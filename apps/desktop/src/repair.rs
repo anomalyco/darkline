@@ -23,6 +23,9 @@ pub struct Damaged {
 /// sound file costs nothing.
 pub fn check(tab: &mut crate::tab::Tab) {
     let Some(doc) = &tab.doc else { return };
+    if !doc.is_pdf() {
+        return;
+    }
     if tab.damaged.is_none() && !doc.repairs().is_empty() {
         tab.damaged = Some(Damaged::default());
     }
@@ -99,6 +102,9 @@ pub fn save_copy_dialog(s: &mut App, tx: &mut Tx) {
 /// checked to hold every page the repaired reading shows before it replaces anything. The tab
 /// then shows the copy, which reads without repairs, as Save As shows the file saved.
 pub fn save_copy(s: &mut App, i: usize, path: PathBuf) -> bool {
+    if !crate::commands::has_editable_document(s) || !s.tabs.get(i).and_then(|t| t.doc.as_ref()).is_some_and(|d| d.is_editable()) {
+        return false;
+    }
     let Some(tab) = s.tabs.get(i) else { return false };
     let in_place = path == tab.path;
     if i == s.active {

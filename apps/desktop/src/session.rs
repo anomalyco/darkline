@@ -42,6 +42,9 @@ pub struct SavedTab {
     /// 0-based page at the top of the view, and how far down it the view starts (0..1).
     pub page: usize,
     pub page_offset: f32,
+    /// A stable place in a reflowable or named-anchor document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<reader_core::DocLocation>,
     pub zoom: f32,
     /// `"width"`, `"page"` or `"none"`.
     pub fit: String,

@@ -353,6 +353,10 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     r.tabs.retain(|id, _| s.tabs.iter().any(|t| t.id == *id && t.edit.editor.is_some()));
     for tab in &s.tabs {
         let Some(ed) = &tab.edit.editor else { continue };
+        // Only an editable document has edits to journal (a read-only format never does).
+        if !tab.doc.as_ref().is_some_and(|d| d.is_editable()) {
+            continue;
+        }
         // Never in clear: an encrypted document's edits aren't journaled (journal::allowed).
         if !journal::allowed(&ed.doc) {
             continue;
@@ -429,6 +433,10 @@ fn restore_now(s: &mut App, i: usize, found: Found, dir: &Path) {
     let path = s.tabs[i].path.clone();
     let name = s.tabs[i].title.clone();
     let failed = |s: &mut App, words: String| s.recovery.result = Some((t::recovery_failed_title().into(), words));
+    if !s.tabs.get(i).and_then(|t| t.doc.as_ref()).is_some_and(|d| d.is_editable()) {
+        failed(s, t::format_read_only_cant_edit().to_string());
+        return;
+    }
     // Edits of its own (an untitled document is unsaved by being untitled, not by edits).
     if s.tabs[i].edit.editor.as_ref().is_some_and(|e| !e.doc.history().is_empty()) {
         failed(s, t::recovery_own_changes(&name));

@@ -1457,4 +1457,24 @@
     <string name="group_yellow">Yellow</string>
     <!-- All apps, tab group colour. -->
     <string name="group_green">Green</string>
+    <!-- All apps: menu and button to convert a read-only document to an editable PDF copy. -->
+    <string name="convert_to_pdf">Convert to PDF…</string>
+    <!-- All apps: shown when converting a document to PDF fails. -->
+    <string name="convert_to_pdf_failed">Couldn’t convert this file to PDF</string>
+    <!-- All apps: neutral notice shown when viewing a read-only non-PDF document. -->
+    <string name="format_read_only_notice">This %1$s file is read-only. Convert it to PDF to edit, annotate, or sign.</string>
+    <!-- All apps: shown when an edit action is refused on a read-only document. -->
+    <string name="format_read_only_cant_edit">This document is read-only. Convert it to PDF to edit it.</string>
+    <!-- All apps: shown when a file cannot be opened because it is protected by DRM. -->
+    <string name="open_drm_body">This file is protected by digital rights management (DRM) and can’t be opened here. Open a DRM-free copy instead.</string>
+    <!-- All apps: shown when a file's built-in format is turned off in Settings. -->
+    <string name="open_format_disabled">%1$s support is turned off in Settings.</string>
+    <!-- All apps: shown when a file's built-in format is turned off in Settings and the format name is unknown. -->
+    <string name="open_format_disabled_generic">This file format is turned off in Settings.</string>
+    <!-- All apps: shown when a non-PDF document of a known format is damaged or incomplete. -->
+    <string name="open_damaged_format">This %1$s file is damaged or incomplete and couldn’t be read.</string>
+    <!-- All apps: shown when a non-PDF document is damaged or incomplete. -->
+    <string name="open_damaged_document">This document is damaged or incomplete and couldn’t be read.</string>
+    <!-- All apps: heading for the built-in document formats section in Settings. -->
+    <string name="plugins_builtin_formats">Built-in formats</string>
 </resources>

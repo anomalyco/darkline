@@ -1203,6 +1203,12 @@ pub fn narrow_frame(s: &App) -> bool {
     s.canvas[0] > 0.0 && s.canvas[0] < crate::tools::wide_w(s, toolbar_kit(false, s.large_icons))
 }
 
+/// Whether the active document can be edited. No document counts as editable so an empty
+/// shell keeps the chrome it had.
+fn active_editable(s: &App) -> bool {
+    s.tab().and_then(|t| t.doc.as_ref()).is_none_or(|d| d.is_editable())
+}
+
 /// The toolbar starts with the sidebar toggle, page, Read, Undo and Redo. The tool group
 /// sits in the middle (`tools.rs`), with layout, zoom, Find and ⋯ at the trailing end.
 /// Empty space moves the window, and a right-click customises the group.
@@ -1219,13 +1225,18 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
     // tool group so the visible gaps on both sides stay equal to the pixel.
     let mut lead = row().gap(2.0).center_y().shrink().min_w(0.0).py(4.0).px(4.0).clip_soft(0.0);
     let mut trail = row().gap(2.0).center_y().justify_end();
+    let mut history: Option<(El, f32)> = None;
     let mut receipt = None;
     let mut width_btn = None;
     let mut group = None;
     let mut rest = None;
     if let Some(tab) = s.tab()
-        && tab.doc.is_some()
+        && let Some(doc) = tab.doc.as_ref()
     {
+        let caps = doc.capabilities();
+        let editable = caps.is_editable();
+        #[cfg(feature = "fs")]
+        let can_sign = caps.contains(reader_core::FormatCapabilities::SIGNATURES);
         lead = lead.child(
             tool(&ic::SIDEBAR, t::sidebar(), crate::keymap::label("toggle-sidebar"))
                 .pressed(s.sidebar)
@@ -1244,7 +1255,13 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
             let label = if crate::overlay::active(s) {
                 format!("{} / {}", s.overlay.page + 1, crate::overlay::page_count(s))
             } else {
-                format!("{} / {n}", crate::reading::current_page(s).unwrap_or(tab.view.vis.current) + 1)
+                let page = crate::reading::current_page(s).unwrap_or(tab.view.vis.current) + 1;
+                let provisional = matches!(doc.pagination_state(), reader_core::PaginationState::Provisional { .. });
+                if provisional {
+                    format!("{page} / ~{n}")
+                } else {
+                    format!("{page} / {n}")
+                }
             };
             lead = lead.child(
                 Button::new(label.clone())
@@ -1256,11 +1273,11 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                     .shortcut(crate::keymap::label("go-to-page"))
                     .on_press(|s: &mut App, tx: &mut Tx| crate::commands::open_goto(s, tx))
                     .build(tk)
-                    .key("page").preserve_focus_on_press(true),
+                    .px(crate::tools::NUMBER_PAD).key("page").preserve_focus_on_press(true),
             );
         }
         #[cfg(feature = "fs")]
-        if tab.edit.signed {
+        if tab.edit.signed && can_sign {
             lead = lead.child(
                 tool(&SIGNATURES, t::sig_panel_view(), crate::keymap::label("signatures"))
                     .label(t::sig_panel_view())
@@ -1275,23 +1292,30 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
         if !narrow && !overlaying {
             lead = lead.child(crate::reading::view::toggle(s, tk, crate::tools::labels(s, tk)));
         }
-        // Undo and Redo, each only while there's a step to take (no greyed-out buttons). Their
-        // places stay while they're hidden, so no edit, undo or redo moves the toolbar.
+        // Undo and Redo, each only while there's a step to take (no greyed-out buttons). They live
+        // at the leading end of the left flex spacer (mirroring `width_btn` on the right) so they
+        // leave no blank gap on clean documents and don't shift the centered tool group when they
+        // appear; with only Redo left, Undo's place stays so Redo never slides under the pointer.
         let reading = tab.reading.on;
-        if !reading {
+        if !reading && editable {
             use reader_view_core::icons;
 
-            let side = crate::tools::icon_side(tk);
-            if crate::edit::can_undo(s) {
-                let help = crate::agents::undo_title_now().unwrap_or_else(|| t::undo().to_string());
-                lead = lead.child(tool(&icons::UNDO, &help, crate::keymap::label("undo")).label(help).on_press(crate::edit::undo).build(tk).key("undo").preserve_focus_on_press(true));
-            } else {
-                lead = lead.child(el().size(side, side).key("undo-room").a11y_hidden());
-            }
-            if crate::edit::can_redo(s) {
-                lead = lead.child(tool(&icons::REDO, t::redo(), crate::keymap::label("redo")).label(t::redo()).on_press(crate::edit::redo).build(tk).key("redo").preserve_focus_on_press(true));
-            } else {
-                lead = lead.child(el().size(side, side).key("redo-room").a11y_hidden());
+            let can_undo = crate::edit::can_undo(s);
+            let can_redo = crate::edit::can_redo(s);
+            if can_undo || can_redo {
+                let side = crate::tools::icon_side(tk);
+                let mut h = row().key("toolbar-history").gap(2.0).center_y();
+                if can_undo {
+                    let help = crate::agents::undo_title_now().unwrap_or_else(|| t::undo().to_string());
+                    h = h.child(tool(&icons::UNDO, &help, crate::keymap::label("undo")).label(help).on_press(crate::edit::undo).build(tk).key("undo").preserve_focus_on_press(true));
+                } else {
+                    h = h.child(el().size(side, side).key("undo-room").a11y_hidden());
+                }
+                if can_redo {
+                    h = h.child(tool(&icons::REDO, t::redo(), crate::keymap::label("redo")).label(t::redo()).on_press(crate::edit::redo).build(tk).key("redo").preserve_focus_on_press(true));
+                }
+                let w = if can_redo { 2.0 * side + 2.0 } else { side };
+                history = Some((h, w));
             }
         }
         // "Saved 14:32" after a save, until the next edit (recovery.rs): lives in the left spacer
@@ -1347,7 +1371,7 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                     .expanded(crate::own_menu::open_under(s, "zoom"))
                     .on_press(|s: &mut App, tx: &mut Tx| zoom_menu(s, tx))
                     .build(tk)
-                    .key("zoom").preserve_focus_on_press(true)
+                    .px(crate::tools::NUMBER_PAD).key("zoom").preserve_focus_on_press(true)
                     .min_w(56.0),
             )
             .children((!narrow).then(|| {
@@ -1381,7 +1405,7 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                 );
         }
         // Notes, with how many there are; the list opens only when asked for.
-        if !reading && !narrow {
+        if !reading && !narrow && editable {
             let n = crate::edit::notes::count(s);
             let keys = crate::keymap::label("notes");
             let notes = if n == 0 {
@@ -1417,15 +1441,23 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
         .center_y()
         .child(lead);
     if has_doc {
+        let left_min = match (&history, group.is_some()) {
+            (Some((_, hw)), true) => hw + 2.0,
+            (Some((_, hw)), false) => hw + 8.0,
+            (None, true) => 4.0,
+            (None, false) => 8.0,
+        };
         let mut left_space = row()
             .key("toolbar-left-space")
             .w(0.0)
-            .min_w(if group.is_some() { 4.0 } else { 8.0 })
+            .min_w(left_min)
             .grow(1.0)
-            .center_y()
-            .clip_soft(0.0);
+            .center_y();
+        if let Some((h, _)) = history {
+            left_space = left_space.child(h);
+        }
         if let Some(r) = receipt {
-            left_space = left_space.child(r);
+            left_space = left_space.child(row().key("saved-receipt-wrap").w(0.0).min_w(0.0).grow(1.0).center_y().clip_soft(0.0).child(r));
         }
         bar = bar.child(left_space);
         if let Some(g) = group {
@@ -1589,7 +1621,7 @@ fn open_page_menu(s: &mut App, at: crate::own_menu::At, edit_at: Option<(usize, 
         // Changing the page's own text, from where people look for it: on the text itself.
         let editable = edit_at.is_some() && crate::commands::by_id("edit-text").is_some_and(|c| c.is_enabled(s));
         // An image copied here goes where the page was pressed (edit/picture.rs).
-        let paste = edit_at.is_some() && s.edit.pi.clip.is_some();
+        let paste = edit_at.is_some() && s.edit.pi.clip.is_some() && crate::commands::has_editable_document(s);
         let has_synctex = edit_at.is_some() && crate::synctex::has_index(tab);
         rows = rows
             .group()
@@ -1941,6 +1973,54 @@ pub fn top_notice(s: &App, p: El, k: &Kit) -> El {
     row().key("top-notice").pin(Some(0.0), Some(top), Some(0.0), None).px(16.0).justify_center().child(k.elevate(p, &k.elevation.floating))
 }
 
+/// A neutral notice under the top bar while a read-only non-PDF document is open: its format,
+/// Convert to PDF… when the format can, and Close.
+pub fn readonly_notice(s: &App, k: &Kit) -> Option<El> {
+    let tab = s.tab()?;
+    let doc = tab.doc.as_ref()?;
+    if doc.is_pdf() || doc.is_editable() || tab.readonly_dismissed {
+        return None;
+    }
+    let c = &k.c;
+    let words = t::format_read_only_notice(reader_core::FormatRegistry::global().display_name(doc.format()));
+    let mut p = row()
+        .key("readonly-notice")
+        .min_h(28.0)
+        .py(2.0)
+        .pl(12.0)
+        .pr(4.0)
+        .gap(6.0)
+        .radius(14.0)
+        .center()
+        .shrink()
+        .min_w(0.0)
+        .fill(c.bg_base)
+        .child(text(words).font(k.ty.small_medium).color(c.text_muted).wrap().shrink().min_w(0.0));
+    if doc.capabilities().can_convert_to_pdf() {
+        p = p.child(
+            Button::new(t::convert_to_pdf())
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(crate::export::convert_to_pdf)
+                .build(k)
+                .key("readonly-convert"),
+        );
+    }
+    p = p.child(
+        IconButton::new(&ic::XMARK_SMALL)
+            .variant(IconButtonVariant::GhostMuted)
+            .help(t::close())
+            .on_press(|s: &mut App| {
+                if let Some(t) = s.tab_mut() {
+                    t.readonly_dismissed = true;
+                }
+            })
+            .build(k)
+            .key("readonly-dismiss"),
+    );
+    Some(top_notice(s, p, k))
+}
+
 /// The document asked to open full screen (`/PageMode /FullScreen`): a neutral notice under the
 /// top bar, as the repaired one, with the presentation it asked for and Close.
 pub fn fullscreen_notice(s: &App, k: &Kit) -> Option<El> {
@@ -2274,6 +2354,7 @@ fn sidebar_at(s: &App, k: &Kit, dark: bool, side_w: f32) -> Option<El> {
         |_: &App, i| format!("o{i}").into(),
         move |s: &App, i| {
             let Some(tab) = s.tab() else { return el() };
+            let editable = active_editable(s);
             let k = kit(dark);
             if let Some(p) = bookmarks::preview(s) {
                 let f = p.shown();
@@ -2299,7 +2380,9 @@ fn sidebar_at(s: &App, k: &Kit, dark: bool, side_w: f32) -> Option<El> {
             // The picked entries, else the one picked or it's folded into.
             let picked = crate::outline::picked(s, r, bookmarks::target(s).and_then(|p| tab.ov.listed_at(p)) == Some(i));
             if tab.ov.filtering() {
-                return filtered_row(tab, r, picked, k, dark).on_press(go).on_secondary_press(menu).key(format!("o{i}"));
+                let row = filtered_row(tab, r, picked, k, dark).on_press(go);
+                let row = if editable { row.on_secondary_press(menu) } else { row };
+                return row.key(format!("o{i}"));
             }
             let mut row_ = SidebarRow::new(item.title.clone()).depth(item.depth.min(u8::MAX as usize) as u8).selected(picked).on_select(go);
             if tab.ov.nested {
@@ -2308,10 +2391,10 @@ fn sidebar_at(s: &App, k: &Kit, dark: bool, side_w: f32) -> Option<El> {
             if let Some(p) = page {
                 row_ = row_.detail((p + 1).to_string());
             }
-            let renaming = s.edit.ol.renaming == Some(r);
+            let renaming = editable && s.edit.ol.renaming == Some(r);
             if renaming {
                 row_ = row_.renaming(&s.edit.ol.name, |s: &mut App| &mut s.edit.ol.name, |s: &mut App, _: &mut Tx| bookmarks::rename_commit(s), |s: &mut App, _: &mut Tx| bookmarks::rename_cancel(s));
-            } else {
+            } else if editable {
                 row_ = row_
                     // A double-click with Ctrl (⌘) or Shift held picks twice; it renames nothing.
                     .on_double_click(move |s: &mut App, tx: &mut Tx| {
@@ -2328,8 +2411,10 @@ fn sidebar_at(s: &App, k: &Kit, dark: bool, side_w: f32) -> Option<El> {
                         bookmarks::rename_cancel(s);
                     }
                 })
-            } else {
+            } else if editable {
                 el.on_secondary_press(menu)
+            } else {
+                el
             }
         },
     );
@@ -2379,18 +2464,6 @@ fn sidebar_at(s: &App, k: &Kit, dark: bool, side_w: f32) -> Option<El> {
         };
         list = list.footer(col().key("outline-review").w_full().gap(6.0).child(actions).child(cancel));
     } else {
-        let add = IconButton::new(&ic::PLUS)
-            .variant(IconButtonVariant::GhostMuted)
-            .help(t::add_bookmark())
-            .shortcut(crate::keymap::label("bookmark"))
-            .on_press(bookmarks::add)
-            .build(k)
-            .key("outline-add");
-        let generate = if bookmarks::generating(s) {
-            busy_icon(k, ControlSize::Regular, t::generate_outline()).key("outline-generate")
-        } else {
-            IconButton::new(&ic::OUTLINE_LIST_CHANGELOG).variant(IconButtonVariant::GhostMuted).help(t::generate_outline()).on_press(bookmarks::generate).build(k).key("outline-generate")
-        };
         let find = IconButton::new(&ic::MAGNIFYING_GLASS)
             .variant(IconButtonVariant::GhostMuted)
             .help(t::filter())
@@ -2412,7 +2485,23 @@ fn sidebar_at(s: &App, k: &Kit, dark: bool, side_w: f32) -> Option<El> {
             IconButton::new(icon).variant(IconButtonVariant::GhostMuted).help(name).on_press(move |s: &mut App, _tx: &mut Tx| crate::outline::set_all(s, open)).build(k).key("outline-folds")
         });
         // Its tools at the end: the switch above already says Outline.
-        list = list.header(row().key("outline-tools").w_full().center_y().justify_end().children(folds).child(find).child(generate).child(add));
+        let mut tools = row().key("outline-tools").w_full().center_y().justify_end().children(folds).child(find);
+        if active_editable(s) {
+            let add = IconButton::new(&ic::PLUS)
+                .variant(IconButtonVariant::GhostMuted)
+                .help(t::add_bookmark())
+                .shortcut(crate::keymap::label("bookmark"))
+                .on_press(bookmarks::add)
+                .build(k)
+                .key("outline-add");
+            let generate = if bookmarks::generating(s) {
+                busy_icon(k, ControlSize::Regular, t::generate_outline()).key("outline-generate")
+            } else {
+                IconButton::new(&ic::OUTLINE_LIST_CHANGELOG).variant(IconButtonVariant::GhostMuted).help(t::generate_outline()).on_press(bookmarks::generate).build(k).key("outline-generate")
+            };
+            tools = tools.child(generate).child(add);
+        }
+        list = list.header(tools);
         // A generated outline just used: said so, with Undo, until the next edit.
         if let Some(replaced) = bookmarks::applied(s) {
             let said = if replaced { t::outline_replaced() } else { t::outline_added() };
@@ -2589,7 +2678,7 @@ pub fn frame(s: &App, k: &Kit, sidebar: bool, notes: bool, col_h: f32, content: 
                 .min_h(0.0)
                 .child(content),
         )
-        .children(crate::edit::markups_list::drawer(s, k, col_h));
+        .children(active_editable(s).then(|| crate::edit::markups_list::drawer(s, k, col_h)).flatten());
     let f = col()
         .key("frame")
         .grow(1.0)
@@ -2611,7 +2700,7 @@ pub fn frame(s: &App, k: &Kit, sidebar: bool, notes: bool, col_h: f32, content: 
 pub fn body(s: &App, k: &Kit, dark: bool, window: (f32, f32), body_y: f32, content: El) -> El {
     let open = sidebar_open(s);
     // Notes on the right (`edit::notes`), as the pages and outline are on the left.
-    let notes = crate::edit::notes::sidebar(s, k);
+    let notes = active_editable(s).then(|| crate::edit::notes::sidebar(s, k)).flatten();
     let width = if notes.is_some() { SIDEBAR_W } else { 0.0 };
     #[cfg(feature = "fs")]
     let (notes, width) = if let Some(panel) = crate::signatures::panel(s, k) {
@@ -2714,14 +2803,25 @@ pub enum Failure {
     Damaged,
     Truncated,
     Unreadable,
+    Drm,
+    FormatDisabled(Option<reader_core::FormatId>),
+    DamagedFormat(Option<reader_core::FormatId>),
 }
 
 impl Failure {
-    /// From a look at the file and the engine's error (`code: message`, `io` when reading it
-    /// failed): gone, not this user's to read, a folder, empty, no PDF header in its first 1024
-    /// bytes (where the format allows it), cut short before any of its pages (the engine's
-    /// `truncated`), else damaged past what the engine repairs.
+    /// From the engine's error (`code: message`) or a look at the file: gone, not this user's to
+    /// read, a folder, empty, no PDF header in its first 1024 bytes, DRM-protected, its format
+    /// turned off, cut short before any of its pages, else damaged past what the engine repairs.
     pub fn of(path: &std::path::Path, error: &str) -> Failure {
+        if error.starts_with("drm_protected:") {
+            return Failure::Drm;
+        }
+        if error.starts_with("format_disabled:") {
+            return Failure::FormatDisabled(reader_core::parse_format_error_code(error).and_then(reader_core::FormatId::from_code));
+        }
+        if error.starts_with("invalid_document:") {
+            return Failure::DamagedFormat(reader_core::parse_format_error_code(error).and_then(reader_core::FormatId::from_code));
+        }
         match crate::files::probe(path) {
             crate::files::Probe::Missing => Failure::Missing,
             crate::files::Probe::Denied => Failure::Denied,
@@ -2732,19 +2832,26 @@ impl Failure {
             crate::files::Probe::Pdf if error.starts_with("io:") => Failure::Unreadable,
             crate::files::Probe::Pdf if error.starts_with("truncated:") => Failure::Truncated,
             crate::files::Probe::Pdf => Failure::Damaged,
+            crate::files::Probe::Document(_) if error.starts_with("io:") => Failure::Unreadable,
+            crate::files::Probe::Document(id) => Failure::DamagedFormat(Some(id)),
         }
     }
 
-    fn words(self) -> &'static str {
+    fn words(self) -> String {
         match self {
-            Failure::Missing => t::open_missing(),
-            Failure::Denied => t::open_denied(),
-            Failure::Folder => t::open_folder(),
-            Failure::Empty => t::open_empty(),
-            Failure::NotPdf => t::open_not_pdf(),
-            Failure::Damaged => t::open_damaged(),
-            Failure::Truncated => t::open_truncated(),
-            Failure::Unreadable => t::open_unreadable(),
+            Failure::Missing => t::open_missing().to_string(),
+            Failure::Denied => t::open_denied().to_string(),
+            Failure::Folder => t::open_folder().to_string(),
+            Failure::Empty => t::open_empty().to_string(),
+            Failure::NotPdf => t::open_not_pdf().to_string(),
+            Failure::Damaged => t::open_damaged().to_string(),
+            Failure::Truncated => t::open_truncated().to_string(),
+            Failure::Unreadable => t::open_unreadable().to_string(),
+            Failure::Drm => t::open_drm_body().to_string(),
+            Failure::FormatDisabled(Some(id)) => t::open_format_disabled(reader_core::FormatRegistry::global().display_name(id)),
+            Failure::FormatDisabled(None) => t::open_format_disabled_generic().to_string(),
+            Failure::DamagedFormat(Some(id)) => t::open_damaged_format(reader_core::FormatRegistry::global().display_name(id)),
+            Failure::DamagedFormat(None) => t::open_damaged_document().to_string(),
         }
     }
 }
@@ -2755,6 +2862,42 @@ pub fn failed(tab: &crate::tab::Tab, error: &str, k: &Kit) -> El {
     let c = &k.c;
     let id = tab.id;
     let why = tab.failure.unwrap_or(Failure::Unreadable).words();
+    let action = match tab.failure {
+        Some(Failure::FormatDisabled(format)) => {
+            let meta = format.and_then(|f| reader_core::FormatRegistry::global().all_meta().into_iter().find(|m| m.id == f));
+            if let Some(meta) = meta {
+                let (fid, settings_id, name) = (meta.id, meta.settings_id, meta.display_name);
+                let path = tab.path.clone();
+                Some(
+                    Button::new(t::open_format_enable(name))
+                        .variant(ButtonVariant::Submit)
+                        .control_size(ControlSize::Regular)
+                        .on_press(move |s: &mut App| {
+                            crate::config::set_format_enabled(fid, settings_id, true);
+                            if let Some(t) = s.tabs.iter_mut().find(|t| t.id == id) {
+                                t.error = None;
+                                t.failure = None;
+                                t.details = false;
+                                t.readonly_dismissed = false;
+                            }
+                            s.start_open(id, path.clone());
+                        })
+                        .build(k)
+                        .key("failed-enable-format"),
+                )
+            } else {
+                Some(
+                    Button::new(t::open_format_settings())
+                        .variant(ButtonVariant::Submit)
+                        .control_size(ControlSize::Regular)
+                        .on_press(|s: &mut App, tx: &mut Tx| crate::settings::open_at(s, crate::plugins::settings::PAGE.id, tx))
+                        .build(k)
+                        .key("failed-open-settings"),
+                )
+            }
+        }
+        _ => None,
+    };
     let details = Button::new(if tab.details { t::open_hide_details() } else { t::open_details() })
         .variant(ButtonVariant::GhostMuted)
         .expanded(tab.details)
@@ -2775,6 +2918,7 @@ pub fn failed(tab: &crate::tab::Tab, error: &str, k: &Kit) -> El {
         .child(text(t::cant_open(&tab.title)).font(TITLE).color(c.text_base).wrap_anywhere().align(rune::Align::Center).w_full().min_w(0.0).max_w(520.0))
         .child(text(why).font(k.ty.ui).color(c.text_muted).wrap().align(rune::Align::Center).w_full().min_w(0.0).max_w(420.0))
         .child(el().h(6.0))
+        .children(action)
         .child(details)
         .children(tab.details.then(|| text(error.to_string()).font(k.ty.small).color(c.text_faint).wrap_anywhere().align(rune::Align::Center).w_full().min_w(0.0).max_w(520.0).key("failed-why")))
 }
@@ -3165,11 +3309,13 @@ mod tests {
             let mut rt = rune::Runtime::new(app, view, (1594.0, 1000.0), rune::Env::new(false, 1.0));
             rt.frame(0.0);
 
-            // Default icons and Large icons both center the tool group evenly between Redo's place and Page layout.
-            assert_centered(&rt, "redo-room", "default icons, no edits");
+            // Default icons and Large icons both center the tool group evenly between Read and Page
+            // layout, with no hidden Undo/Redo placeholders taking up empty space on a clean doc.
+            assert!(rt.find("undo").is_none() && rt.find("redo").is_none() && rt.find("undo-room").is_none() && rt.find("redo-room").is_none());
+            assert_centered(&rt, "reading-toggle", "default icons, no edits");
             rt.update(|s, _| s.large_icons = true);
             rt.frame(1.0 / 60.0);
-            assert_centered(&rt, "redo-room", "large icons, no edits");
+            assert_centered(&rt, "reading-toggle", "large icons, no edits");
 
             // Showing the "Saved HH:MM" receipt inside the left spacer doesn't shift the tool group.
             let group_before_save = rect(&rt, "tool-group");
@@ -3179,17 +3325,30 @@ mod tests {
             assert!(rt.presented("saved-receipt").is_some(), "saved-receipt should show");
             assert_eq!(rect(&rt, "tool-group")[0], group_before_save[0], "saved-receipt shifted the tool group");
 
-            // The first edit shows Undo in its place: the tool group doesn't move.
+            // The first edit shows Undo inside the left spacer: the tool group doesn't move.
             rt.update(|s, _| {
                 crate::edit::apply(s, reader_ops::edit::Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).expect("rotate");
             });
             rt.frame(1.0 / 60.0);
-            assert!(rt.presented("undo").is_some());
+            assert!(rt.presented("undo").is_some() && rt.find("redo").is_none() && rt.find("undo-room").is_none() && rt.find("redo-room").is_none());
             assert_history_a11y(&rt, true, false, "first edit");
             assert_eq!(rect(&rt, "tool-group"), group_before_save, "the first edit shifted the tool group");
 
-            // A second edit, then undo, undo again and redo: the tool group stays put and the
-            // hidden Undo/Redo placeholders never enter the accessibility tree.
+            // Saving while Undo is visible keeps the receipt beside Undo without overlapping or shifting.
+            rt.update(|s, _| {
+                if let Some(e) = s.tab_mut().unwrap().edit.editor.as_mut() {
+                    e.mark_saved(false, None);
+                }
+                crate::recovery::saved(s, 0);
+            });
+            rt.frame(1.0 / 60.0);
+            let u_r = rect(&rt, "undo");
+            let sr = rect(&rt, "saved-receipt");
+            assert!(sr[0] >= u_r[0] + u_r[2], "saved-receipt overlapped undo: undo={u_r:?}, saved={sr:?}");
+            assert_eq!(rect(&rt, "tool-group"), group_before_save, "saved-receipt with undo shifted the tool group");
+
+            // A second edit, then undo, undo again and redo: the tool group stays put and only
+            // undo-room appears (a11y-hidden) when Redo is left alone so Redo stays under the pointer.
             rt.update(|s, _| {
                 crate::edit::apply(s, reader_ops::edit::Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).expect("second rotate");
             });
@@ -3200,8 +3359,11 @@ mod tests {
             rt.frame(1.0 / 60.0);
             assert_history_a11y(&rt, true, true, "after undo");
             assert_eq!(rect(&rt, "tool-group"), group_before_save, "undo shifted the tool group");
+            let redo_at = rect(&rt, "redo");
             rt.update(|s, _| crate::edit::undo(s));
             rt.frame(1.0 / 60.0);
+            assert!(rt.find("undo").is_none() && rt.find("undo-room").is_some() && rt.find("redo-room").is_none());
+            assert_eq!(rect(&rt, "redo"), redo_at, "second undo moved Redo under the pointer");
             assert_history_a11y(&rt, false, true, "after second undo");
             assert_eq!(rect(&rt, "tool-group"), group_before_save, "second undo shifted the tool group");
             rt.update(|s, _| crate::edit::redo(s));

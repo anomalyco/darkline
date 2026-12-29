@@ -17,6 +17,8 @@ pub enum TextSource {
     Ocr,
     /// PDF text plus OCR words for image regions without text.
     Mixed,
+    /// Text from a non-PDF document format.
+    Document,
 }
 
 /// One character. Synthetic spaces between words have `synthetic` set and a quad spanning

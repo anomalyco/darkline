@@ -69,10 +69,12 @@ pub fn natural_size(name: &str, bytes: &[u8]) -> Result<[f64; 2]> {
 }
 
 fn natural(m: &super::images::ImageMade) -> [f64; 2] {
-    let dpi = m.dpi.filter(|d| *d > 0.0).unwrap_or(96.0);
+    let (w, h) = m.upright_size();
+    let (dx, dy) = m.upright_dpi();
+    let dpi = dx.filter(|d| *d > 0.0).unwrap_or(96.0);
     // Pixels that aren't square (a fax's 204 × 98 dpi, an image a page stretched) keep their shape.
-    let dpi_y = m.dpi_y.filter(|d| *d > 0.0).unwrap_or(dpi);
-    [m.w as f64 * 72.0 / dpi, m.h as f64 * 72.0 / dpi_y]
+    let dpi_y = dy.filter(|d| *d > 0.0).unwrap_or(dpi);
+    [w as f64 * 72.0 / dpi, h as f64 * 72.0 / dpi_y]
 }
 
 /// `image` for a small preview: itself while it's at most `side` pixels each way, else a PNG drawn
@@ -149,7 +151,7 @@ pub fn add_with(d: &mut EditDoc, page: usize, rect: [f64; 4], image: &ImageData,
     }
     let pid = d.page(page)?;
     let g = PageGeom::of(d, pid);
-    let (im, _) = super::images::image_object(d, &image.name, &image.bytes)?;
+    let (im, made) = super::images::image_object(d, &image.name, &image.bytes)?;
     let mut pd = d.get_dict(pid).ok_or_else(|| invalid("page object missing"))?;
     let name = add_resource(d, pid, &mut pd, b"XObject", "RdrIm", im);
     // About the box's centre: the page-space rectangle the image is drawn into.
@@ -169,11 +171,22 @@ pub fn add_with(d: &mut EditDoc, page: usize, rect: [f64; 4], image: &ImageData,
     }
     let mut body = vec![Operation::new("q", vec![])];
     body.extend(ops);
-    body.extend([
-        Operation::new("cm", nums(matrix)),
-        Operation::new("Do", vec![Obj::Name(name.into_bytes())]),
-        Operation::new("Q", vec![]),
-    ]);
+    body.push(Operation::new("cm", nums(matrix)));
+    // Keep EXIF orientation in a tagged inner unit-square block so moving/resizing (updating only
+    // the first cm) preserves it, and replacing the image can swap or strip it cleanly.
+    if made.orientation != 1 {
+        body.extend([
+            Operation::new("q", vec![]),
+            Operation::new("BMC", vec![Obj::Name(super::images::EXIF_TAG.to_vec())]),
+            Operation::new("cm", nums(Affine::new(made.orientation_affine()))),
+            Operation::new("Do", vec![Obj::Name(name.into_bytes())]),
+            Operation::new("EMC", vec![]),
+            Operation::new("Q", vec![]),
+        ]);
+    } else {
+        body.push(Operation::new("Do", vec![Obj::Name(name.into_bytes())]));
+    }
+    body.push(Operation::new("Q", vec![]));
     if !opts.locked {
         // The marked-content section stays the image's own; a layer wraps it. A locked image is
         // plain page content: no section, so nothing finds it as an image to move or remove.

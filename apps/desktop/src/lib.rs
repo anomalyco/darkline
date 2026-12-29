@@ -218,16 +218,16 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 if !images.is_empty() && (s.tabs.is_empty() || s.start_active()) {
                     edit::image_pages::new_document(s, &images);
                 }
-                let pdfs: Vec<std::path::PathBuf> = other.iter().filter(|f| files::is_pdf_file(f)).cloned().collect();
-                if !pdfs.is_empty() {
-                    for f in pdfs {
+                let docs: Vec<std::path::PathBuf> = other.iter().filter(|f| files::is_document_file(f)).cloned().collect();
+                if !docs.is_empty() {
+                    for f in docs {
                         s.open_path(f);
                     }
                 } else if images.is_empty()
                     && let Some(first) = other.into_iter().next()
                 {
-                    // Only non-PDF file(s) dropped: open the first so the viewer displays a clear
-                    // "This file isn't a PDF." (or folder/empty) error instead of failing silently.
+                    // Only non-document file(s) dropped: open the first so the viewer displays a
+                    // clear error instead of failing silently.
                     s.open_path(first);
                 }
             })
@@ -411,6 +411,7 @@ pub(crate) fn quit_session_and_update(s: &mut App, run_updater: impl FnOnce(bool
 /// every hook exactly as the window does, without a compositor, a titlebar or a GPU warm-up. The
 /// runtime owns the app on its own thread (a `Runtime` is not `Send`).
 pub fn build_headless_app(size: (f32, f32)) -> rune::App<app::App> {
+    crate::config::apply_formats();
     let spec = AppSpec {
         setup: Some(app::setup),
         poll: Some(app::poll),
@@ -501,6 +502,7 @@ pub fn run() {
     // The interface's language is worked out beside the rest of the launch (`i18n::init` below).
     i18n::start();
     logs::init();
+    crate::config::apply_formats();
     launch::mark("logs.started");
     // Wayland app_id and X11 WM_CLASS: desktops match it to the .desktop entry and its icon.
     // Flatpak launches with the sandbox's app id; native packages use the bundle id.

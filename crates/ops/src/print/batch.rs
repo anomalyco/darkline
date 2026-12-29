@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub enum BatchSource {
     /// An already-open editing document.
     Doc(EditDoc),
+    /// A read-only format to convert to a PDF document in the worker.
+    Convert(reader_core::Document),
     /// A file to open (with an optional password).
     File { path: PathBuf, password: Option<String> },
     /// A tab that can't print now (locked, corrupt, not open yet), with the reason.
@@ -132,6 +134,15 @@ where
                 continue;
             }
             BatchSource::Doc(d) => d.clone(),
+            BatchSource::Convert(source) => {
+                match crate::convert::to_edit_doc(source, &crate::convert::ConvertOptions::for_print(None), &reader_core::CancelToken::new()) {
+                    Ok((d, _)) => d,
+                    Err(e) => {
+                        outcomes.push(BatchOutcome::Failed { id: item.id, title: item.title.clone(), reason: e.message });
+                        continue;
+                    }
+                }
+            }
             BatchSource::File { path, password } => {
                 let opened = Bytes::open(path).and_then(|bytes| edit::open(Arc::new(bytes), password.as_deref(), Some(path)));
                 match opened {
@@ -144,6 +155,10 @@ where
             }
         };
 
+        if cancel.load(Ordering::Relaxed) {
+            cancel_rest(&items[i..], &mut outcomes);
+            return Ok(summarize(outcomes, true, None));
+        }
         let mut low_quality = false;
         match print::permission(&doc) {
             PrintPermission::Denied => {

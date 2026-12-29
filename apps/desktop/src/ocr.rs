@@ -15,7 +15,7 @@
 
 use crate::app::App;
 use crate::chrome::Countdown;
-pub use crate::ocr_types::{AUTO_SETTING, WebOcrErrorKind, WebOcrPrompt, auto_enabled};
+pub use crate::ocr_types::{AUTO_SETTING, DoneKind, WebOcrErrorKind, WebOcrPrompt, auto_enabled};
 use reader_core::{CancelToken, Document, OcrCache, OcrEngine, OcrParams};
 use rune::time::Instant;
 use std::collections::hash_map::Entry;
@@ -141,6 +141,7 @@ struct Saving {
 }
 
 struct DoneToast {
+    kind: DoneKind,
     text: String,
     timer: Countdown,
 }
@@ -150,6 +151,8 @@ struct DoneToast {
 /// 834-870 against 744 MB on CPU tiles; ending idle workers or trimming the heap didn't return
 /// it). Speed wins (the owner, 2026-11-28).
 const WORKERS: usize = 2;
+/// How long the loaded engine may sit idle before its model weights and thread pool are released.
+const IDLE_ENGINE_TTL: Duration = Duration::from_secs(8);
 
 pub struct Ocr {
     state: HashMap<Key, State>,
@@ -160,6 +163,10 @@ pub struct Ocr {
     /// last of them is done, not just the first.
     preparing: Arc<AtomicUsize>,
     engine: Arc<Mutex<Option<Result<OcrEngine, String>>>>,
+    /// External engine users (exports, scans, plugins): the idle trim never unloads under them.
+    external: Arc<AtomicUsize>,
+    /// When the engine last finished a job; drives the idle unload after `IDLE_ENGINE_TTL`.
+    last_used: Arc<Mutex<Option<Instant>>>,
     dir: Option<PathBuf>,
     /// A page has been sent to the recogniser this launch (the warm-up then has nothing to do).
     job_started: Arc<AtomicBool>,
@@ -214,12 +221,43 @@ impl Drop for Ocr {
     }
 }
 
+/// Marks an external engine user active and records when its use ended, so idle trimming neither
+/// unloads the engine under it nor forgets when it was last needed.
+struct EngineUse {
+    external: Arc<AtomicUsize>,
+    last_used: Arc<Mutex<Option<Instant>>>,
+}
+
+impl EngineUse {
+    fn new(external: Arc<AtomicUsize>, last_used: Arc<Mutex<Option<Instant>>>) -> Self {
+        external.fetch_add(1, Ordering::AcqRel);
+        Self { external, last_used }
+    }
+}
+
+impl Drop for EngineUse {
+    fn drop(&mut self) {
+        touch_last_used(&self.last_used);
+        self.external.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn touch_last_used(last_used: &Mutex<Option<Instant>>) {
+    *last_used.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+}
+
+fn last_used_expired(last_used: &Mutex<Option<Instant>>) -> bool {
+    last_used.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|t| t.elapsed() >= IDLE_ENGINE_TTL)
+}
+
 impl Ocr {
     fn new(workers: usize) -> Self {
         let shared: Arc<(Mutex<Shared>, Condvar)> = Arc::default();
         let (tx, events) = channel();
         // One engine for both workers (built on first use), and the cache in the app's cache folder.
         let engine: Arc<Mutex<Option<Result<OcrEngine, String>>>> = Arc::default();
+        let external = Arc::new(AtomicUsize::new(0));
+        let last_used: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
         #[cfg(any(windows, target_os = "linux"))]
         crate::ocr_models::set_engine(engine.clone());
         let dir = crate::app::app_dirs().map(|d| d.cache().join("ocr"));
@@ -227,12 +265,22 @@ impl Ocr {
         let preparing = Arc::new(AtomicUsize::new(0));
         let job_started = Arc::new(AtomicBool::new(false));
         for i in 0..workers {
-            let (s, tx, engine, cache, dir, preparing, started) = (shared.clone(), tx.clone(), engine.clone(), cache.clone(), dir.clone(), preparing.clone(), job_started.clone());
+            let (s, tx, engine, cache, dir, preparing, started, external_worker, last_used_worker) = (
+                shared.clone(),
+                tx.clone(),
+                engine.clone(),
+                cache.clone(),
+                dir.clone(),
+                preparing.clone(),
+                job_started.clone(),
+                external.clone(),
+                last_used.clone(),
+            );
             std::thread::Builder::new()
                 .name(format!("ocr-{i}"))
                 .spawn(move || {
                     reader_core::memtag::set(reader_core::memtag::Tag::Ocr);
-                    worker(s, tx, engine, cache, dir, preparing, started)
+                    worker(s, tx, engine, cache, dir, preparing, started, external_worker, last_used_worker)
                 })
                 .expect("spawn OCR worker");
         }
@@ -242,6 +290,8 @@ impl Ocr {
             events,
             preparing,
             engine,
+            external,
+            last_used,
             dir,
             job_started,
             warm_up_asked: false,
@@ -356,6 +406,9 @@ impl Ocr {
         if self.failed_save.as_ref().is_some_and(|s| s.doc.id() == doc) {
             self.failed_save = None;
         }
+        if self.done.as_ref().is_some_and(|d| d.kind == DoneKind::Recognized { doc_id: doc }) {
+            self.done = None;
+        }
         if self.failed_batch.as_ref().is_some_and(|d| d.id() == doc) {
             self.failed_batch = None;
         }
@@ -377,6 +430,11 @@ impl Ocr {
             m.entry(a).or_default().push(b);
             m
         });
+        if let Some(d) = self.done.as_mut()
+            && d.kind == (DoneKind::Recognized { doc_id: old })
+        {
+            d.kind = DoneKind::Recognized { doc_id: new };
+        }
         let keep_old = self.has_pending_save_for(old);
         if keep_old {
             self.retired_docs.insert(old);
@@ -424,6 +482,30 @@ impl Ocr {
         }
         let s = self.shared.0.lock().unwrap();
         !s.queue.is_empty() || !s.running.is_empty()
+    }
+
+    /// Drop the loaded recognition engine while idle so its model weights and thread pool are
+    /// returned to the system; the next page read loads it again on demand. `force` ignores the
+    /// idle delay (closing all tabs has nothing left that can need it).
+    pub fn release_idle_engine(&self, force: bool) -> bool {
+        if self.busy() || self.external.load(Ordering::Acquire) > 0 {
+            return false;
+        }
+        if !force && !last_used_expired(&self.last_used) {
+            return false;
+        }
+        let Ok(mut slot) = self.engine.try_lock() else { return false };
+        if self.external.load(Ordering::Acquire) > 0 {
+            return false;
+        }
+        let dropped = slot.take();
+        drop(slot);
+        let Some(dropped) = dropped else { return false };
+        let _ = crate::background::spawn("ocr-unload", move || {
+            drop(dropped);
+            trim_heap();
+        });
+        true
     }
 
     /// Pages of `doc` that still need recognition (or haven't been analysed yet; workers inspect
@@ -548,6 +630,14 @@ impl Ocr {
     fn begin_recognize(&mut self, doc: Document, centre: usize) {
         let pages = self.pending_pages(&doc);
         if pages.is_empty() {
+            if (0..doc.page_count()).any(|p| doc.ocr_page(p).is_some()) {
+                self.done = Some(DoneToast {
+                    kind: DoneKind::Recognized { doc_id: doc.id() },
+                    text: reader_i18n::t::ocr_recognized_done().to_string(),
+                    timer: Countdown::new(crate::ocr_types::DONE_RECOGNIZED_LIFE, Instant::now()),
+                });
+                wake();
+            }
             return;
         }
         // Never drop an accepted searchable-PDF save batch: if it is for this document it already
@@ -655,8 +745,16 @@ impl Ocr {
         }
         if finished {
             self.batch = None;
-            if finish_save && let Some(save) = self.pending_save.take() {
-                self.start_save_write(save);
+            if finish_save {
+                if let Some(save) = self.pending_save.take() {
+                    self.start_save_write(save);
+                }
+            } else {
+                self.done = Some(DoneToast {
+                    kind: DoneKind::Recognized { doc_id: key.0 },
+                    text: reader_i18n::t::ocr_recognized_done().to_string(),
+                    timer: Countdown::new(crate::ocr_types::DONE_RECOGNIZED_LIFE, Instant::now()),
+                });
             }
             self.prune_retired(key.0);
             self.start_next_queued();
@@ -771,12 +869,15 @@ impl Ocr {
 #[derive(Clone)]
 pub struct Recognizer {
     engine: Arc<Mutex<Option<Result<OcrEngine, String>>>>,
+    external: Arc<AtomicUsize>,
+    last_used: Arc<Mutex<Option<Instant>>>,
     cache: Option<OcrCache>,
 }
 
 impl Recognizer {
     /// Recognise `page` (from the cache when it has it); the words join the page's text.
     pub fn recognize(&self, doc: &Document, page: usize, cancel: &CancelToken) {
+        let _active = EngineUse::new(self.external.clone(), self.last_used.clone());
         if let Ok(engine) = shared_engine(&self.engine) {
             let _ = doc.recognize_cached(page, &engine, OcrParams::default(), self.cache.as_ref(), cancel);
         }
@@ -785,7 +886,12 @@ impl Recognizer {
 
 impl Ocr {
     pub fn recognizer(&self) -> Recognizer {
-        Recognizer { engine: self.engine.clone(), cache: self.dir.clone().map(|d| OcrCache::new(d, OcrCache::DEFAULT_MAX_BYTES)) }
+        Recognizer {
+            engine: self.engine.clone(),
+            external: self.external.clone(),
+            last_used: self.last_used.clone(),
+            cache: self.dir.clone().map(|d| OcrCache::new(d, OcrCache::DEFAULT_MAX_BYTES)),
+        }
     }
 }
 
@@ -830,11 +936,11 @@ impl Ocr {
             return;
         }
         let Some(dir) = self.dir.clone() else { return };
-        let (engine, started) = (self.engine.clone(), self.job_started.clone());
+        let (engine, started, external, last_used) = (self.engine.clone(), self.job_started.clone(), self.external.clone(), self.last_used.clone());
         let delay = 30.0f32;
         let _ = std::thread::Builder::new().name("ocr-warmup".into()).spawn(move || {
             reader_core::memtag::set(reader_core::memtag::Tag::Ocr);
-            warm_up(&dir, &engine, &started, delay)
+            warm_up(&dir, &engine, &started, delay, &external, &last_used)
         });
     }
 }
@@ -844,10 +950,17 @@ impl Ocr {
 static WARM_UP_PAGE: &[u8] = include_bytes!("../assets/ocr-warmup.pdf");
 
 #[cfg(not(target_os = "macos"))]
-fn warm_up(_: &Path, _: &Mutex<Option<Result<OcrEngine, String>>>, _: &AtomicBool, _: f32) {}
+fn warm_up(_: &Path, _: &Mutex<Option<Result<OcrEngine, String>>>, _: &AtomicBool, _: f32, _: &Arc<AtomicUsize>, _: &Arc<Mutex<Option<Instant>>>) {}
 
 #[cfg(target_os = "macos")]
-fn warm_up(dir: &Path, engine: &Mutex<Option<Result<OcrEngine, String>>>, started: &AtomicBool, delay: f32) {
+fn warm_up(
+    dir: &Path,
+    engine: &Mutex<Option<Result<OcrEngine, String>>>,
+    started: &AtomicBool,
+    delay: f32,
+    external: &Arc<AtomicUsize>,
+    last_used: &Arc<Mutex<Option<Instant>>>,
+) {
     let trace = std::env::var_os(crate::brand::env_var("TRACE")).is_some();
     let skip = |why: &str| {
         if trace {
@@ -868,6 +981,7 @@ fn warm_up(dir: &Path, engine: &Mutex<Option<Result<OcrEngine, String>>>, starte
     if objc2_foundation::NSProcessInfo::processInfo().isLowPowerModeEnabled() {
         return skip("Low Power Mode");
     }
+    let _active = EngineUse::new(external.clone(), last_used.clone());
     let Ok(engine) = shared_engine(engine) else { return skip("no engine") };
     let Some(marker) = vision_marker(dir, &engine) else { return skip("not Vision") };
     if marker.exists() {
@@ -919,6 +1033,8 @@ fn worker(
     dir: Option<PathBuf>,
     preparing: Arc<AtomicUsize>,
     job_started: Arc<AtomicBool>,
+    external: Arc<AtomicUsize>,
+    last_used: Arc<Mutex<Option<Instant>>>,
 ) {
     let mut recognised = false;
     let trace = std::env::var_os(crate::brand::env_var("TRACE")).is_some();
@@ -948,6 +1064,32 @@ fn worker(
                     drop(s);
                     trim_heap();
                     s = lock.lock().unwrap();
+                    continue;
+                }
+                // Idle long enough with no queued or running work and no external user: drop the
+                // loaded engine (off the UI thread) and return its memory.
+                if s.queue.is_empty()
+                    && s.running.is_empty()
+                    && external.load(Ordering::Acquire) == 0
+                    && last_used_expired(&last_used)
+                {
+                    drop(s);
+                    if let Ok(mut slot) = engine.try_lock()
+                        && external.load(Ordering::Acquire) == 0
+                        && let Some(dropped) = slot.take()
+                    {
+                        drop(slot);
+                        drop(dropped);
+                        trim_heap();
+                    }
+                    s = lock.lock().unwrap();
+                    if s.closed {
+                        return;
+                    }
+                    if !s.queue.is_empty() {
+                        continue;
+                    }
+                    s = cv.wait_timeout(s, std::time::Duration::from_secs(1)).unwrap().0;
                     continue;
                 }
                 // Idle: let go of closed documents' render caches, now and every second. Each
@@ -1020,6 +1162,7 @@ fn worker(
                 Err(e) => Event::Failed(key, e.to_string()),
             }
         };
+        touch_last_used(&last_used);
         {
             let mut s = shared.0.lock().unwrap();
             s.running.retain(|r| r.job != job);
@@ -1325,6 +1468,7 @@ pub fn finished(s: &mut App) -> Vec<(u64, usize)> {
             SaveOutcome::Done(Ok(())) => {
                 let name = crate::files::file_name(&saving.save.target);
                 s.ocr.done = Some(DoneToast {
+                    kind: DoneKind::Saved,
                     text: reader_i18n::t::ocr_saved_searchable(name),
                     timer: Countdown::new(DONE_LIFE, Instant::now()),
                 });
@@ -1386,9 +1530,10 @@ pub fn web_prompt(s: &App) -> Option<WebOcrPrompt> {
     s.ocr.prompt()
 }
 
-/// The completion toast after `save_searchable_pdf` finishes, with its `Countdown` bar.
-pub fn done_toast(s: &App) -> Option<(&str, &Countdown)> {
-    s.ocr.done.as_ref().map(|d| (d.text.as_str(), &d.timer))
+/// The completion toast after `recognize_all` or `save_searchable_pdf` finishes, with its
+/// `Countdown` bar.
+pub fn done_toast(s: &App) -> Option<(DoneKind, &str, &Countdown)> {
+    s.ocr.done.as_ref().map(|d| (d.kind, d.text.as_str(), &d.timer))
 }
 
 /// Pause or resume the completion toast's countdown when the pointer enters or leaves it.
@@ -1396,6 +1541,11 @@ pub fn hover_done(s: &mut App, over: bool, tx: &mut rune::Tx) {
     if let Some(d) = s.ocr.done.as_mut() {
         d.timer.hover(over, tx);
     }
+}
+
+/// Dismiss the completion toast immediately.
+pub fn dismiss_done(s: &mut App) {
+    s.ocr.done = None;
 }
 
 /// Expire the completion toast once its countdown ends, and schedule wakes while a save or toast
@@ -1465,7 +1615,7 @@ pub fn recognize_for_search(s: &mut App) {
 /// File ▸ Save searchable PDF…: ask where to save, recognise any remaining scanned pages if needed,
 /// and write a dual-layer searchable copy atomically on a background thread.
 pub fn save_searchable_pdf(s: &mut App, tx: &mut rune::Tx) {
-    let Some(tab) = s.tab().filter(|tab| tab.doc.is_some()) else { return };
+    let Some(tab) = s.tab().filter(|tab| tab.doc.as_ref().is_some_and(|d| d.is_editable())) else { return };
     let id = tab.id;
     let options = crate::ocr_types::save_dialog_options(&tab.path, &tab.title);
     crate::files::ask_save(tx, options, move |s: &mut App, target, _tx| {
@@ -1482,6 +1632,9 @@ pub fn save_searchable_to(s: &mut App, target: crate::files::Target) {
 
 fn save_searchable_tab(s: &mut App, tab_id: u64, target: crate::files::Target) {
     let Some(i) = s.tabs.iter().position(|tab| tab.id == tab_id) else { return };
+    if !s.tabs[i].doc.as_ref().is_some_and(|d| d.is_editable()) {
+        return;
+    }
     if i == s.active {
         crate::edit::commit_typing(s);
     }
@@ -1676,7 +1829,8 @@ mod tests {
         }
         assert!(app.ocr.saving.is_empty(), "save completed");
         assert_eq!(web_prompt(&app), None, "no error pill");
-        let (toast, timer) = done_toast(&app).expect("completion toast shown");
+        let (kind, toast, timer) = done_toast(&app).expect("completion toast shown");
+        assert_eq!(kind, DoneKind::Saved);
         assert!(toast.contains("scan-searchable.pdf"), "toast names file: {toast}");
         assert!(timer.until.is_some(), "countdown running");
 
@@ -1792,9 +1946,11 @@ mod tests {
             rt.frame(FRAME);
         };
 
-        // 1. Trigger Save searchable PDF through the command registry and answer the Save dialog.
+        // 1. Trigger Save searchable PDF via save_searchable_pdf (and confirm the command itself
+        //    stays disabled until an OCR layer exists on the document).
+        assert!(!crate::commands::by_id("save-searchable-pdf").expect("command").is_enabled(&rt.state));
         rt.update(|s, tx| {
-            crate::commands::by_id("save-searchable-pdf").expect("command").run(s, tx);
+            save_searchable_pdf(s, tx);
         });
         rt.frame(FRAME);
         rt.resolve_file_dialog(Some(dst.clone())).expect("save dialog open");

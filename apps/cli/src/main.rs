@@ -132,6 +132,8 @@ pub enum Command {
     /// Sign an incremental copy of an unencrypted PDF with a certificate, or list the available identities.
     Sign(cmd::sign::SignArgs),
     // Transform
+    /// Convert a document to PDF: PDFs as a clean copy, other formats as pages with a text layer, links, outline and metadata.
+    Convert(cmd::convert::ConvertArgs),
     /// Split into several PDFs: every N pages, at given pages, or by ranges.
     Split(cmd::edit::SplitArgs),
     /// Join PDFs (or page ranges of them) into one.
@@ -282,6 +284,7 @@ pub fn dispatch(c: &Command, g: &Global) -> Result<(), Fail> {
         Command::Textdiff(a) => cmd::diff::textdiff(a, g),
         Command::Overlay(a) => cmd::overlay::overlay(a, g),
         Command::ReplacePages(a) => cmd::overlay::replace_pages(a, g),
+        Command::Convert(a) => cmd::convert::run(a, g),
         Command::Split(a) => cmd::edit::split(a, g),
         Command::Merge(a) => cmd::edit::merge(a, g),
         Command::Pages(a) => cmd::edit::pages(a, g),

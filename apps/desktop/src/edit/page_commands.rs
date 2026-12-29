@@ -102,6 +102,10 @@ impl PageCommand {
         if !crate::commands::built(self.id) {
             return false;
         }
+        // A read-only document only offers exporting its pages as images.
+        if self.id != "export-images" && !crate::commands::has_editable_document(s) {
+            return false;
+        }
         let total = s.tab().map_or(0, |t| t.view.layout.len());
         (self.applies)(count(s), total)
     }

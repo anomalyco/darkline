@@ -44,6 +44,24 @@ class Document private constructor(private var handle: Long, sizes: List<PageSiz
 
     val pageCount: Int get() = pageSizes.size
 
+    /** The file's format (Native.FORMAT_*), read once at open. */
+    val format: Int = use(Native.FORMAT_OTHER) { Native.documentFormat(it) }
+
+    /** The document's capability bits (Native.CAP_*), read once at open. */
+    val capabilities: Long = use(0L) { Native.documentCapabilities(it) }
+
+    /** Whether the file is a PDF (the only format with an edit session). */
+    val isPdf: Boolean get() = format == Native.FORMAT_PDF
+
+    /** Whether the core accepts an edit session for this document. */
+    val isEditable: Boolean = use(false) { Native.documentIsEditable(it) }
+
+    /** Whether the core can write this document as a PDF copy. */
+    val canConvertToPdf: Boolean get() = capabilities and Native.CAP_CONVERT_TO_PDF != 0L
+
+    /** The format's name for messages, read once at open. */
+    val formatName: String = use("") { Native.documentFormatName(it) }
+
     private inline fun <T> use(fallback: T, f: (Long) -> T): T = lock.read { if (handle == 0L) fallback else f(handle) }
 
     // Notes are left off: the reader draws them as markers of one size (PageView's notes).

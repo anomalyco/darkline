@@ -34,7 +34,7 @@ pub const GROUPS: [Group; 4] = [
     Group {
         id: "tools-convert",
         title: t::tools_convert,
-        tools: &["create-pdf-from-images", "export-word", "export-excel", "export-markdown", "export-text", "export-images", "export-embedded-images", "export-takeoff-csv", "export-markup-summary", "save-as-pdfa", "recognise-all-pages", "save-searchable-pdf", "print-all-tabs"],
+        tools: &["create-pdf-from-images", "export-word", "export-excel", "export-markdown", "export-text", "export-images", "export-embedded-images", "export-takeoff-csv", "export-markup-summary", "save-as-pdfa", "convert-to-pdf", "recognise-all-pages", "save-searchable-pdf", "print-all-tabs"],
     },
     Group {
         id: "tools-inspect",
@@ -66,6 +66,7 @@ icons! {
     MERGE = "merge-pdfs" r#"<path d="M2.5 2.5H6.5V6.5H2.5V2.5ZM9.5 2.5H13.5V6.5H9.5V2.5ZM5.5 10.5H10.5V13.5H5.5V10.5ZM4.5 6.5V8.5H11.5V6.5M8 8.5V10.5"/>"#;
     FROM_IMAGES = "pdf-from-images" r#"<path d="M3.5 2.5H12.5V13.5H3.5V2.5ZM3.5 11.5L6.5 8L9 10.5L10.5 9L12.5 11"/><circle cx="9.5" cy="5.5" r="1"/>"#;
     PDFA = "archive-copy" r#"<path d="M2.5 3H13.5V6H2.5V3ZM3.5 6V13H12.5V6M6.5 8.5H9.5"/>"#;
+    TO_PDF = "convert-to-pdf" r#"<path d="M4.5 2.5H10.5V13.5H4.5V2.5ZM6.5 5.5H8.5M6.5 8H8.5M6.5 10.5H8.5M11 8H14.5M12.5 6.5L14.5 8L12.5 9.5"/>"#;
     TO_WORD = "export-word" r#"<path d="M3.5 2.5H12.5V13.5H3.5V2.5ZM5.5 6L6.7 10.5L8 7.5L9.3 10.5L10.5 6"/>"#;
     TO_EXCEL = "export-excel" r#"<path d="M2.5 3.5H13.5V12.5H2.5V3.5ZM2.5 6.5H13.5M2.5 9.5H13.5M6.5 3.5V12.5"/>"#;
     TO_MARKDOWN = "export-markdown" r#"<path d="M1.5 3.5H14.5V12.5H1.5V3.5ZM4 10V6L6 8.5L8 6V10M11 6V10M9.5 8.5L11 10L12.5 8.5"/>"#;

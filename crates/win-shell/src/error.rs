@@ -77,7 +77,12 @@ impl From<reader_core::Error> for ShellError {
     fn from(e: reader_core::Error) -> Self {
         match e.kind {
             ErrorKind::Io => ShellError::Io(e.message),
-            ErrorKind::InvalidPdf | ErrorKind::Truncated | ErrorKind::Unsupported => ShellError::InvalidPdf(e.message),
+            ErrorKind::InvalidPdf
+            | ErrorKind::Truncated
+            | ErrorKind::Unsupported
+            | ErrorKind::DrmProtected
+            | ErrorKind::InvalidDocument
+            | ErrorKind::FormatDisabled => ShellError::InvalidPdf(e.message),
             ErrorKind::Encrypted => ShellError::Encrypted,
             ErrorKind::PageOutOfRange | ErrorKind::InvalidArgument => ShellError::InvalidArgument(e.message),
             ErrorKind::Cancelled => ShellError::Cancelled,

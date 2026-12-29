@@ -14,7 +14,7 @@ import reader.engine.BuildConfig
  */
 object Native {
     /** The C interface version this app reads (READER_ABI_VERSION). */
-    const val ABI = 53
+    const val ABI = 54
     /** Per-tab audio indicator states (READER_TAB_AUDIO_*). */
     const val TAB_AUDIO_NONE = 0
     const val TAB_AUDIO_PLAYING = 1
@@ -24,6 +24,27 @@ object Native {
     const val EXPORT_TEXT = 1
     const val EXPORT_DOCX = 2
     const val EXPORT_XLSX = 3
+    const val EXPORT_PDF = 4
+    /** Document formats (READER_FORMAT_*) and the built-in format mask bits (READER_FORMAT_BIT_*). */
+    const val FORMAT_PDF = 0
+    const val FORMAT_EPUB = 1
+    const val FORMAT_DJVU = 2
+    const val FORMAT_OFD = 3
+    const val FORMAT_OTHER = 255
+    const val FORMAT_BIT_EPUB = 1 shl 0
+    const val FORMAT_BIT_DJVU = 1 shl 1
+    const val FORMAT_BIT_OFD = 1 shl 2
+    /** Document capabilities (READER_CAP_*). */
+    const val CAP_FIXED_PAGE = 1L shl 0
+    const val CAP_REFLOWABLE = 1L shl 1
+    const val CAP_EDITABLE = 1L shl 2
+    const val CAP_FORMS = 1L shl 6
+    const val CAP_SCRIPTS = 1L shl 14
+    const val CAP_CONVERT_TO_PDF = 1L shl 17
+    /** [lastStatus]'s format-related codes (READER_STATUS_*). */
+    const val DRM_PROTECTED = 16
+    const val INVALID_DOCUMENT = 17
+    const val FORMAT_DISABLED = 18
     /** [repairs]' kinds (READER_REPAIR_*). */
     const val REPAIR_XREF_REBUILT = 0
     const val REPAIR_STREAM_LENGTH = 1
@@ -223,6 +244,18 @@ object Native {
     const val LAYER_TOGGLE_NOT_FOUND = 3
     /** sizeof(ReaderLayerRow): 32 bytes. */
     const val LAYER_ROW = 32
+    /** The document's format (FORMAT_*). Cheap. */
+    external fun documentFormat(doc: Long): Int
+    /** The document's capability bits (CAP_*). Cheap. */
+    external fun documentCapabilities(doc: Long): Long
+    /** Whether the document accepts an edit session. Cheap. */
+    external fun documentIsEditable(doc: Long): Boolean
+    /** The document's format name for messages (e.g. "EPUB", "PDF"). Cheap. */
+    external fun documentFormatName(doc: Long): String
+    /** Which built-in formats may open (FORMAT_BIT_*); set before opening. */
+    external fun setEnabledFormats(mask: Int)
+    external fun enabledFormats(): Int
+    external fun registeredFormats(): Int
     /** Whether the document declares layers the panel can show. Cheap: nothing is built. */
     external fun documentHasLayers(doc: Long): Boolean
     /** Bumped on every change to the layer state: tiles of another generation are stale. */

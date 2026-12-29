@@ -5,9 +5,100 @@ use crate::input::{Common, Docs, Input, parse_pages};
 use crate::out::{Fail, line, note, print_json, schema};
 use clap::Args;
 use reader_core::{Rect, TextPage};
-use reader_ops::inspect::{Annotation, Attachment, Field, FontInfo, Layer, LayerConfig, Link, OutlineEntry};
+use reader_ops::inspect::{Action, Annotation, Attachment, Dest, Field, FontInfo, Layer, LayerConfig, Link, OutlineEntry};
 use schemars::JsonSchema;
 use serde::Serialize;
+
+/// The largest attachment extracted, matching the inspector's limit.
+const MAX_ATTACHMENT: usize = 256 << 20;
+
+fn is_non_pdf_input(input: &Input) -> bool {
+    let raw = input.bytes.as_ref().as_ref();
+    !reader_core::format::has_pdf_header(raw) && reader_core::FormatRegistry::global().probe_bytes(raw, Some(&input.name)).is_some()
+}
+
+/// A core link target as the inspector reports one.
+fn core_action(target: &reader_core::LinkTarget) -> Action {
+    use reader_core::LinkTarget as LT;
+    match target {
+        LT::Page { page, top } => Action {
+            kind: "goto".into(),
+            dest: Some(Dest { page: Some(page + 1), fit: if top.is_some() { "XYZ" } else { "Fit" }.into(), x: None, y: *top, zoom: None, name: None }),
+            ..Default::default()
+        },
+        LT::Uri(uri) => Action { kind: "uri".into(), uri: Some(uri.clone()), ..Default::default() },
+        LT::GoToR { file, dest, .. } => Action {
+            kind: "goto_remote".into(),
+            file: Some(file.raw_display().to_string()),
+            dest: dest.as_ref().map(|d| match d {
+                reader_core::RemoteDest::Explicit { page, top } => Dest {
+                    page: Some(page + 1),
+                    fit: if top.is_some() { "XYZ" } else { "Fit" }.into(),
+                    y: *top,
+                    ..Default::default()
+                },
+                reader_core::RemoteDest::Named(name) => Dest { name: Some(name.clone()), fit: "XYZ".into(), ..Default::default() },
+            }),
+            ..Default::default()
+        },
+        LT::Named(name) => Action { kind: "named".into(), name: Some(name.as_pdf_name().to_string()), ..Default::default() },
+        LT::Media(_) => Action { kind: "media".into(), ..Default::default() },
+        LT::SetOcgState(a) => Action { kind: "set_ocg_state".into(), preserve_rb: Some(a.preserve_rb), ..Default::default() },
+        LT::JavaScript(_) => Action { kind: "javascript".into(), javascript: Some(true), ..Default::default() },
+        LT::SubmitForm { url, .. } => Action { kind: "submit_form".into(), uri: Some(url.clone()), ..Default::default() },
+        LT::Launch { target } => Action { kind: "launch".into(), file: Some(target.clone()), ..Default::default() },
+        LT::View3D { page, .. } => Action {
+            kind: "goto_3d_view".into(),
+            dest: page.map(|p| Dest { page: Some(p + 1), fit: "XYZ".into(), ..Default::default() }),
+            ..Default::default()
+        }
+    }
+}
+
+fn core_outline_items(items: &[reader_core::OutlineItem]) -> Vec<OutlineEntry> {
+    items
+        .iter()
+        .map(|i| OutlineEntry {
+            title: i.title.clone(),
+            page: i.page.map(|p| p + 1),
+            action: i.action.as_ref().map(core_action),
+            open: i.open,
+            bold: false,
+            italic: false,
+            color: None,
+            children: core_outline_items(&i.children),
+        })
+        .collect()
+}
+
+fn core_links(doc: &reader_core::Document, pages: &[usize]) -> Vec<Link> {
+    let mut out = Vec::new();
+    for &p in pages {
+        for l in doc.links(p) {
+            out.push(Link { page: p + 1, id: None, rect: l.rect, action: core_action(&l.target), highlight: None, border_width: None, text: None });
+        }
+    }
+    out
+}
+
+fn core_attachments(doc: &reader_core::Document) -> Vec<Attachment> {
+    doc.attachments_meta()
+        .into_iter()
+        .enumerate()
+        .map(|(i, m)| Attachment {
+            index: i + 1,
+            key: None,
+            filename: m.name,
+            description: m.description,
+            mime: m.mime_type,
+            size: Some(m.size),
+            created: None,
+            modified: None,
+            relationship: None,
+            page: None,
+        })
+        .collect()
+}
 
 /// The text whose characters' centres fall inside each group of `areas`, in reading order.
 fn text_under_page(tp: &TextPage, groups: &[&[[f32; 4]]]) -> Vec<Option<String>> {
@@ -109,7 +200,7 @@ pub fn outline(a: &OutlineArgs, g: &Global) -> Result<(), Fail> {
         return super::outline::run(action, g);
     }
     a.docs.each(g.json, |input| {
-        let tree = input.inspector()?.outline();
+        let tree = if is_non_pdf_input(input) { core_outline_items(&input.doc()?.outline()) } else { input.inspector()?.outline() };
         let n = count(&tree);
         let mut flat = Vec::new();
         flatten(tree.clone(), 0, &mut flat);
@@ -151,10 +242,16 @@ pub struct LinksDoc {
 
 pub fn links(a: &LinksArgs, g: &Global) -> Result<(), Fail> {
     a.common.each(g.json, |input| {
-        let insp = input.inspector()?;
+        let non_pdf = is_non_pdf_input(input);
+        let insp = if non_pdf { None } else { Some(input.inspector()?) };
         let pages = a.common.pages(input)?;
+        let core = if non_pdf { Some(input.doc()?) } else { None };
         let per = crate::out::par_map(&pages, g.threads, |&p| -> Result<Vec<Link>, Fail> {
-            let mut v = insp.links(p)?;
+            let mut v = match (&insp, core) {
+                (Some(i), _) => i.links(p)?,
+                (None, Some(d)) => core_links(d, &[p]),
+                _ => Vec::new(),
+            };
             if !a.no_text && !v.is_empty() {
                 if let Some(tp) = input.doc().ok().and_then(|d| d.text_page(p).ok()) {
                     let texts = {
@@ -409,8 +506,14 @@ pub fn safe_name(name: &str, fallback: &str) -> String {
 
 pub fn attachments(a: &AttachmentsArgs, g: &Global) -> Result<(), Fail> {
     a.docs.each(g.json, |input| {
-        let insp = input.inspector()?;
-        let mut list = insp.attachments();
+        let non_pdf = is_non_pdf_input(input);
+        let insp = if non_pdf { None } else { Some(input.inspector()?) };
+        let core = if non_pdf { Some(input.doc()?) } else { None };
+        let mut list = match (core, &insp) {
+            (Some(d), _) => core_attachments(d),
+            (None, Some(i)) => i.attachments(),
+            _ => Vec::new(),
+        };
         if !a.index.is_empty() {
             for i in &a.index {
                 if *i == 0 || *i > list.len() {
@@ -423,7 +526,12 @@ pub fn attachments(a: &AttachmentsArgs, g: &Global) -> Result<(), Fail> {
             if list.len() != 1 {
                 return Err(Fail::usage("--stdout writes one attachment; pick it with --index N"));
             }
-            return crate::out::emit(&insp.attachment_bytes(list[0].index)?);
+            let bytes = match (core, &insp) {
+                (Some(d), _) => d.read_attachment(list[0].index - 1, MAX_ATTACHMENT).map_err(Fail::from)?,
+                (None, Some(i)) => i.attachment_bytes(list[0].index)?,
+                _ => Vec::new(),
+            };
+            return crate::out::emit(&bytes);
         }
         let mut extracted = Vec::new();
         if let Some(dir) = &a.extract {
@@ -431,7 +539,11 @@ pub fn attachments(a: &AttachmentsArgs, g: &Global) -> Result<(), Fail> {
             std::fs::create_dir_all(dir).map_err(|e| Fail::io(format!("{dir}: {e}")))?;
             let mut used = std::collections::HashSet::new();
             for x in &list {
-                let bytes = insp.attachment_bytes(x.index)?;
+                let bytes = match (core, &insp) {
+                    (Some(d), _) => d.read_attachment(x.index - 1, MAX_ATTACHMENT).map_err(Fail::from)?,
+                    (None, Some(i)) => i.attachment_bytes(x.index)?,
+                    _ => Vec::new(),
+                };
                 let mut name = safe_name(&x.filename, &format!("attachment-{}", x.index));
                 if !used.insert(name.clone()) {
                     name = format!("{}-{name}", x.index);

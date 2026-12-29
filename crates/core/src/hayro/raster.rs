@@ -199,6 +199,7 @@ pub(super) fn forget_caches(id: u64) {
                     s.cached.with_dependent(|_, cache| {
                         freed = freed.saturating_add(cache.decoded_images.borrow().bytes());
                         freed = freed.saturating_add(cache.outline_cache.borrow().bytes);
+                        freed = freed.saturating_add(cache.glyph_cache.borrow().bytes());
                     });
                     false
                 } else {
@@ -212,13 +213,44 @@ pub(super) fn forget_caches(id: u64) {
     }
 }
 
+/// Clear parsed fonts, decoded images, glyph/outline caches and recent detached pages of one
+/// idle slot, keeping its parsed document, font programs and object cache warm.
+fn trim_slot_caches(cache: &RenderCache<'_>) {
+    cache.pages.borrow_mut().clear();
+    cache.interpreter_cache.clear_fonts();
+    *cache.decoded_images.borrow_mut() = Default::default();
+    *cache.outline_cache.borrow_mut() = Default::default();
+    *cache.glyph_cache.borrow_mut() = Default::default();
+    *cache.glyph_areas.borrow_mut() = Default::default();
+}
+
+/// Clear idle threads' large render caches (pages, fonts, decoded images, outlines and glyph
+/// bitmaps), drop every cache of documents not in `keep_docs`, and let go of pooled render
+/// contexts and replayed glyphs. Display lists are left for the caller's own trim.
+pub fn trim_idle_render_caches(keep_docs: &[&crate::Document]) {
+    let keep_ids: Vec<u64> = keep_docs.iter().filter_map(|d| d.cache_id()).collect();
+    let threads: Vec<Arc<ThreadCaches>> = threads().lock().unwrap_or_else(|e| e.into_inner()).iter().filter_map(Weak::upgrade).collect();
+    for t in threads {
+        // A thread rendering now holds its lock; it catches up when it next goes idle.
+        if let Some(mut slots) = t.try_slots() {
+            slots.retain(|s| s.alive.strong_count() > 0 && keep_ids.contains(&s.id));
+            for s in slots.iter() {
+                s.cached.with_dependent(|_, cache| trim_slot_caches(cache));
+            }
+        }
+    }
+    #[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
+    trim_all_spare_contexts();
+    super::render::trim_all_replayed_glyphs();
+}
+
 /// Let go of what rendering keeps between renders, for memory pressure (the mobile apps' trim),
 /// on every thread, not only this one: glyphs drawn for lists replayed at other scales, closed
-/// documents' caches, pooled multi-threaded render contexts, and display lists past the quarter
-/// of their budget used last. With `all`, every display list and every thread's render caches
-/// too (parsed fonts, glyph and image caches, the pages each drew last): an idle thread's go
-/// now, a busy one's as its next render starts. All are made again as pages are drawn. Then the
-/// freed memory goes back to the system.
+/// documents' caches, pooled multi-threaded render contexts, idle slots' pages, fonts, image,
+/// outline and glyph caches, and display lists past the quarter of their budget used last. With
+/// `all`, every display list and every thread's render caches too (parsed fonts, glyph and image
+/// caches, the pages each drew last): an idle thread's go now, a busy one's as its next render
+/// starts. All are made again as pages are drawn. Then the freed memory goes back to the system.
 pub fn trim_caches(all: bool) {
     if all {
         TRIMS.fetch_add(1, Ordering::Relaxed);
@@ -233,13 +265,14 @@ pub fn trim_caches(all: bool) {
                 t.trimmed.store(trims, Ordering::Relaxed);
             } else {
                 slots.retain(|s| s.alive.strong_count() > 0);
+                for s in slots.iter() {
+                    s.cached.with_dependent(|_, cache| trim_slot_caches(cache));
+                }
             }
         }
     }
     #[cfg(all(feature = "threads", not(target_arch = "wasm32")))]
-    if all {
-        trim_all_spare_contexts();
-    }
+    trim_all_spare_contexts();
     super::render::trim_all_replayed_glyphs();
     if all {
         super::pdf3d::trim_scenes();
@@ -340,10 +373,55 @@ pub fn set_display_list_budget(bytes: usize) {
     evict_locked(&mut l, None, bytes);
 }
 
+/// Bytes of display lists kept across all documents (default 320 MB).
+pub fn display_list_budget() -> usize {
+    LIST_BUDGET.load(Ordering::Relaxed)
+}
+
 /// Bytes of display lists held now, and how many.
 pub fn display_list_usage() -> (usize, usize) {
     let l = lists().lock().unwrap();
     (l.bytes, l.map.len())
+}
+
+/// Drop the least recently used display lists not on `keep` pages until they hold
+/// `target_bytes` bytes or fewer, and return the bytes freed. The budget itself is untouched,
+/// so the next page drawn still has its full share.
+pub fn trim_display_lists_keeping(keep: &[(&crate::Document, std::ops::Range<usize>)], target_bytes: usize) -> usize {
+    let keep_ids: Vec<(u64, std::ops::Range<usize>)> = keep.iter().filter_map(|(d, r)| d.cache_id().map(|id| (id, r.clone()))).collect();
+    let kept = |k: &ListKey| keep_ids.iter().any(|(d, r)| *d == k.doc && r.contains(&k.page));
+    let mut removed = Vec::new();
+    let mut freed = 0usize;
+    {
+        let mut l = lists().lock().unwrap();
+        while l.bytes > target_bytes {
+            let victim = l
+                .map
+                .iter()
+                .filter(|(k, e)| e.bytes > 0 && !kept(k))
+                .min_by_key(|(_, e)| e.tick)
+                .map(|(k, _)| *k);
+            let Some(k) = victim else { break };
+            if let Some(e) = l.map.remove(&k) {
+                l.bytes -= e.bytes;
+                freed = freed.saturating_add(e.bytes);
+                removed.push(e);
+            }
+        }
+        if target_bytes == 0 {
+            let keys: Vec<ListKey> = l.map.keys().filter(|k| !kept(k)).copied().collect();
+            for k in keys {
+                if let Some(e) = l.map.remove(&k) {
+                    l.bytes -= e.bytes;
+                    freed = freed.saturating_add(e.bytes);
+                    removed.push(e);
+                }
+            }
+        }
+    }
+    // Recorded lists own command buffers: drop them outside the cache lock.
+    drop(removed);
+    freed
 }
 
 /// Drop the least recently used lists (not `keep`) until they hold `budget` bytes or fewer.

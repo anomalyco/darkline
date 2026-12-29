@@ -37,19 +37,143 @@ pub struct State {
     pub sheets: usize,
     pub ocr: bool,
     pub error: Option<String>,
+    /// Convert to PDF failed: shown in its error pill until closed or retried.
+    pub convert_error: Option<ConvertError>,
     /// Export was pressed with no usable pages: the range says why until it's fixed.
     pub pressed: bool,
     pub running: Option<(Receiver<Result<(), String>>, CancelToken)>,
+    /// A conversion to PDF running on a worker; its result is opened or shown at `poll`.
+    pub converting: Option<(Receiver<Result<PathBuf, String>>, CancelToken)>,
+}
+
+/// A conversion to PDF that failed.
+pub struct ConvertError {
+    /// The engine's or writer's words, under Details.
+    pub why: String,
+    pub shown: bool,
 }
 
 impl Default for State {
     fn default() -> Self {
-        Self { open: None, pages: 0, range: TextEdit::new(""), images: true, page_marks: false, front_matter: false, layout: 0, form_feeds: false, sheets: 0, ocr: true, error: None, pressed: false, running: None }
+        Self { open: None, pages: 0, range: TextEdit::new(""), images: true, page_marks: false, front_matter: false, layout: 0, form_feeds: false, sheets: 0, ocr: true, error: None, convert_error: None, pressed: false, running: None, converting: None }
     }
 }
 
 pub fn has_selection(s: &App) -> bool {
     s.tab().and_then(|t| t.view.selection).is_some_and(|sel| !sel.is_empty())
+}
+
+/// File ▸ Convert to PDF…: save a PDF copy of a non-PDF document and open it in its own tab.
+pub fn convert_to_pdf(s: &mut App, tx: &mut Tx) {
+    if !crate::commands::can_convert_to_pdf(s) {
+        return;
+    }
+    let Some(tab) = s.tab() else { return };
+    let Some(doc) = tab.doc.clone() else { return };
+    let stem = tab.path.file_stem().map(|n| n.to_string_lossy().into_owned()).filter(|s| !s.is_empty()).unwrap_or_else(|| tab.title.clone());
+    let directory = if tab.edit.untitled { None } else { tab.path.parent().map(Path::to_path_buf) };
+    let options = FileDialogOptions { title: t::convert_to_pdf_save().into(), file_name: Some(crate::files::pdf_file_name(&format!("{stem}.pdf"))), directory, ..Default::default() }.filter("PDF", &["pdf"]);
+    crate::files::ask_export(s, tx, options, move |s, result| match result {
+        Ok(target) => convert_to_target(s, doc, target),
+        Err(e) => {
+            let why = if e.is_empty() { t::convert_to_pdf_failed().to_string() } else { e };
+            s.export.convert_error = Some(ConvertError { why, shown: false });
+        }
+    });
+}
+
+/// Convert the active tab's document to a PDF at out, write it, and open the copy; headless
+/// tests and direct conversion use this. The converted PDF is a new tab, the original stays.
+pub fn convert_to_pdf_to_path(s: &mut App, out: PathBuf) -> Result<PathBuf, String> {
+    let doc = s.tab().and_then(|t| t.doc.as_ref()).cloned().ok_or_else(|| t::convert_to_pdf_failed().to_string())?;
+    let bytes = reader_ops::convert::to_pdf(&doc, &reader_ops::convert::ConvertOptions::default(), &CancelToken::new()).map_err(|e| {
+        tracing::warn!("can't convert to PDF: {e}");
+        t::convert_to_pdf_failed().to_string()
+    })?;
+    #[cfg(feature = "fs")]
+    {
+        crate::files::write(&out, &bytes)?;
+        s.open_path(out.clone());
+        Ok(out)
+    }
+    #[cfg(not(feature = "fs"))]
+    {
+        let name = out.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| crate::files::pdf_file_name(t::convert_to_pdf()));
+        let path = crate::files::hold(&name, bytes);
+        s.open_path(path.clone());
+        Ok(path)
+    }
+}
+
+/// Convert `doc` to a PDF on a worker, write it to `target`, and open the copy; `poll` opens it
+/// or shows the failure in the conversion error pill.
+fn convert_to_target(s: &mut App, doc: Document, target: crate::files::Target) {
+    if let Some((_, previous)) = s.export.converting.take() {
+        previous.cancel();
+    }
+    s.export.convert_error = None;
+    let cancel = CancelToken::new();
+    let stop = cancel.clone();
+    let (tx, rx) = channel();
+    crate::background::spawn("convert-pdf", move || {
+        let r = convert_run(&doc, target, &stop);
+        let _ = tx.send(r);
+        crate::boot::wake();
+    })
+    .expect("spawn convert");
+    s.export.converting = Some((rx, cancel));
+    s.mark_dirty();
+}
+
+fn convert_run(doc: &Document, target: crate::files::Target, cancel: &CancelToken) -> Result<PathBuf, String> {
+    let bytes = reader_ops::convert::to_pdf(doc, &reader_ops::convert::ConvertOptions::default(), cancel).map_err(|e| {
+        tracing::warn!("can't convert to PDF: {e}");
+        reader_log::chain(&e)
+    })?;
+    #[cfg(feature = "fs")]
+    let path = crate::files::path_of(&target);
+    crate::files::write(&target, &bytes).map_err(|e| {
+        tracing::warn!("can't write the converted PDF: {e}");
+        e
+    })?;
+    #[cfg(feature = "fs")]
+    {
+        Ok(path)
+    }
+    #[cfg(not(feature = "fs"))]
+    {
+        Ok(crate::files::hold(&crate::files::file_name(&target), bytes))
+    }
+}
+
+/// A conversion to PDF as working, in the status pill's place while it runs.
+pub fn pill(s: &App) -> Option<String> {
+    s.export.converting.is_some().then(|| t::export_working().to_string())
+}
+
+/// A failed conversion to PDF, in an error pill that stays until closed (DESIGN.md: errors):
+/// what failed, Convert to PDF… again as the fix, the engine's words under Details, and Close.
+pub fn convert_notice(s: &App, k: &Kit) -> Option<El> {
+    let e = s.export.convert_error.as_ref()?;
+    Some(crate::chrome::error_pill(
+        crate::chrome::Failed {
+            key: "convert-error",
+            title: t::convert_to_pdf_failed().into(),
+            about: None,
+            fix: Some(crate::chrome::fix("convert-error-fix", t::convert_to_pdf(), convert_to_pdf, k)),
+            details: Some(crate::chrome::Details {
+                why: e.why.clone(),
+                shown: e.shown,
+                toggle: |s: &mut App| {
+                    if let Some(e) = &mut s.export.convert_error {
+                        e.shown = !e.shown;
+                    }
+                },
+            }),
+            close: |s: &mut App| s.export.convert_error = None,
+        },
+        k,
+    ))
 }
 
 pub fn open(s: &mut App, kind: Kind) {
@@ -198,7 +322,7 @@ fn run(job: &Job, cancel: &CancelToken) -> Result<(), String> {
     }
     // Markdown's images go in files beside it, so only to a file on disk.
     #[cfg(feature = "fs")]
-    let insp = if images {
+    let insp = if images && doc.is_pdf() {
         let (bytes, password) = match edited {
             Some(ed) => (reader_ops::Bytes::Owned(ed.to_bytes(&reader_ops::edit::SaveOptions::default()).map_err(|e| e.to_string())?), None),
             None => (reader_ops::Bytes::open(source).map_err(|e| e.to_string())?, crate::edit::document::password(source)),
@@ -240,19 +364,39 @@ fn run(job: &Job, cancel: &CancelToken) -> Result<(), String> {
     crate::files::write(path, &out)
 }
 
-/// The worker finished: close the sheet, or say why not. True when the view changed.
+/// The worker finished: close the sheet, or say why not; a converted PDF opens in its tab or its
+/// failure is shown. True when the view changed.
 pub fn poll(s: &mut App) -> bool {
-    let Some((rx, _)) = &s.export.running else { return false };
-    let Ok(r) = rx.try_recv() else { return false };
-    s.export.running = None;
-    match r {
-        Ok(()) => {
-            s.export.open = None;
-            s.export.error = None;
+    let mut changed = false;
+    if s.export.converting.is_some() {
+        let ready = s.export.converting.as_ref().and_then(|(rx, _)| rx.try_recv().ok());
+        if let Some(r) = ready {
+            s.export.converting = None;
+            match r {
+                Ok(path) => {
+                    s.export.convert_error = None;
+                    s.open_path(path);
+                }
+                Err(why) => s.export.convert_error = Some(ConvertError { why, shown: false }),
+            }
+            changed = true;
         }
-        Err(e) => s.export.error = Some(t::export_failed(e).to_string()),
     }
-    true
+    if s.export.running.is_some() {
+        let ready = s.export.running.as_ref().and_then(|(rx, _)| rx.try_recv().ok());
+        if let Some(r) = ready {
+            s.export.running = None;
+            match r {
+                Ok(()) => {
+                    s.export.open = None;
+                    s.export.error = None;
+                }
+                Err(e) => s.export.error = Some(t::export_failed(e).to_string()),
+            }
+            changed = true;
+        }
+    }
+    changed
 }
 
 pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {

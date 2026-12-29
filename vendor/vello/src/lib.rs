@@ -568,9 +568,21 @@ impl Renderer {
     }
 
     /// Release the GPU buffers kept between frames for reuse (work buffers of every size used
-    /// so far); the next render allocates what it needs. (Our patch.)
-    pub fn free_pooled_buffers(&mut self) {
-        self.engine.free_pool();
+    /// so far); the next render allocates what it needs. True if any were held. (Our patch.)
+    pub fn free_pooled_buffers(&mut self) -> bool {
+        self.engine.free_pool()
+    }
+
+    /// Drop the persistent image atlas texture and reset the resolver's image cache (which
+    /// otherwise retains strong handles to every uploaded image blob until atlas pressure).
+    /// The next render recreates the atlas and re-uploads only the images it draws. (Our patch.)
+    pub fn free_image_atlas(&mut self) -> bool {
+        self.resolver = Resolver::new();
+        if let Some(proxy) = self.image_atlas.take() {
+            self.engine.free_image(proxy)
+        } else {
+            false
+        }
     }
 
     /// Drop any unread bump-usage readback from a superseded frame so it cannot be attributed to

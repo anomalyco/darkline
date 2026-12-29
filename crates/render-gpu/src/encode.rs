@@ -38,12 +38,12 @@ impl Images {
             return d.clone();
         }
         let (w, h) = (px.width() as u32, px.height() as u32);
+        // The map keeps the Arc<Pixmap> alive until the scene is dropped, so its pointer
+        // cannot be recycled and each distinct key is one retained copy.
+        self.bytes += px.data_as_u8_slice().len();
         let data = match tint {
             None => peniko::Blob::new(Arc::new(PixmapBytes(px.clone()))),
-            Some(t) => {
-                self.bytes += px.data_as_u8_slice().len();
-                peniko::Blob::new(Arc::new(tinted(px, t)))
-            }
+            Some(t) => peniko::Blob::new(Arc::new(tinted(px, t))),
         };
         let d = ImageData { data, format: ImageFormat::Rgba8, alpha_type: ImageAlphaType::AlphaPremultiplied, width: w, height: h };
         self.map.insert(key, d.clone());
@@ -333,5 +333,32 @@ impl Sink for Encoder<'_> {
     fn pop_layer(&mut self) {
         self.scene.pop_layer();
         self.open.pop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_bytes_count_each_retained_blob_once() {
+        let a = Arc::new(Pixmap::new(8, 6));
+        let b = Arc::new(Pixmap::new(8, 6));
+        let size = a.data_as_u8_slice().len();
+        assert_eq!(size, 8 * 6 * 4);
+        let mut images = Images::default();
+        images.get(&a, None);
+        assert_eq!(images.bytes, size);
+        images.get(&a.clone(), None);
+        assert_eq!(images.bytes, size, "same pixmap and tint share one blob");
+        images.get(&b, None);
+        assert_eq!(images.bytes, 2 * size, "a distinct pixmap is its own blob");
+        let tint = Tint { color: peniko::Color::from_rgba8(255, 0, 0, 255), mode: TintMode::Multiply };
+        images.get(&a, Some(tint));
+        assert_eq!(images.bytes, 3 * size, "a tinted copy is allocated separately");
+        images.get(&a, Some(tint));
+        assert_eq!(images.bytes, 3 * size, "same pixmap and tint share the tinted blob");
+        images.get(&a, Some(Tint { color: peniko::Color::from_rgba8(0, 0, 255, 255), mode: TintMode::Multiply }));
+        assert_eq!(images.bytes, 4 * size, "a distinct tint has its own blob");
     }
 }

@@ -1787,4 +1787,30 @@ enum Strings {
     static var groupYellow: String { NSLocalizedString("group-yellow", comment: "") }
     /// All apps, tab group colour.
     static var groupGreen: String { NSLocalizedString("group-green", comment: "") }
+    /// All apps: menu and button to convert a read-only document to an editable PDF copy.
+    static var convertToPdf: String { NSLocalizedString("convert-to-pdf", comment: "") }
+    /// All apps: shown when converting a document to PDF fails.
+    static var convertToPdfFailed: String { NSLocalizedString("convert-to-pdf-failed", comment: "") }
+    /// All apps: neutral notice shown when viewing a read-only non-PDF document.
+    static func formatReadOnlyNotice(_ format: String) -> String {
+        String(format: NSLocalizedString("format-read-only-notice", comment: ""), locale: locale, format)
+    }
+    /// All apps: shown when an edit action is refused on a read-only document.
+    static var formatReadOnlyCantEdit: String { NSLocalizedString("format-read-only-cant-edit", comment: "") }
+    /// All apps: shown when a file cannot be opened because it is protected by DRM.
+    static var openDrmBody: String { NSLocalizedString("open-drm-body", comment: "") }
+    /// All apps: shown when a file's built-in format is turned off in Settings.
+    static func openFormatDisabled(_ format: String) -> String {
+        String(format: NSLocalizedString("open-format-disabled", comment: ""), locale: locale, format)
+    }
+    /// All apps: shown when a file's built-in format is turned off in Settings and the format name is unknown.
+    static var openFormatDisabledGeneric: String { NSLocalizedString("open-format-disabled-generic", comment: "") }
+    /// All apps: shown when a non-PDF document of a known format is damaged or incomplete.
+    static func openDamagedFormat(_ format: String) -> String {
+        String(format: NSLocalizedString("open-damaged-format", comment: ""), locale: locale, format)
+    }
+    /// All apps: shown when a non-PDF document is damaged or incomplete.
+    static var openDamagedDocument: String { NSLocalizedString("open-damaged-document", comment: "") }
+    /// All apps: heading for the built-in document formats section in Settings.
+    static var pluginsBuiltinFormats: String { NSLocalizedString("plugins-builtin-formats", comment: "") }
 }

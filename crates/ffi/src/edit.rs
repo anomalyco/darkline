@@ -872,6 +872,9 @@ pub unsafe extern "C" fn reader_edit_begin(document: *const ReaderDocument, pass
     call(|| {
         // SAFETY: a document from reader_open_*, not yet closed.
         let rd = unsafe { document.as_ref() }.ok_or_else(|| bad("no document"))?;
+        if !rd.doc.is_editable() {
+            return Err(Fail(ReaderStatus::Unsupported, "this document is read-only; convert it to PDF to edit".into()));
+        }
         let home = match &rd.origin {
             Origin::Path(p) => Home::Path(p.clone()),
             Origin::File(f) => Home::File(f.try_clone().map_err(|e| Fail(ReaderStatus::Io, e.to_string()))?),

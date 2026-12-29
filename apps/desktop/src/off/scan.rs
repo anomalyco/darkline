@@ -37,6 +37,9 @@ pub fn wait_to_save(_s: &mut App, _i: usize, _to: &Option<PathBuf>) -> bool {
 pub(crate) fn saving_waits(_s: &App, _id: u64) -> bool {
     false
 }
+pub(crate) fn holds_tab(_s: &App, _tab_id: u64) -> bool {
+    false
+}
 pub fn defer_closing(_s: &mut App, _id: u64, _closing: crate::edit::Closing) -> bool {
     false
 }

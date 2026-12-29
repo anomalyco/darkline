@@ -232,6 +232,8 @@ mod imp {
     const MAX_SCALE: f32 = 8.0;
     /// Scenes kept, most recently wanted first.
     const KEEP: usize = 24;
+    /// Soft byte cap for resident page scenes; visible scenes are never evicted by it.
+    pub const DEFAULT_SCENE_BUDGET: usize = if cfg!(windows) { 64 << 20 } else { 128 << 20 };
     const WORKERS: usize = 2;
 
     /// The GPU path failed (no adapter, shaders that don't build): pages fall back to tiles.
@@ -372,6 +374,9 @@ mod imp {
         cpu_only: bool,
         tick: u64,
         stale: bool,
+        rank: usize,
+        pinned: bool,
+        overflow: Option<(u32, u64, usize)>,
     }
 
     // Layers and scale may reuse an older picture while recording. A change of paper
@@ -388,9 +393,9 @@ mod imp {
         key: SceneKey,
         scale: f32,
         layers: u64,
+        pinned: bool,
     }
 
-    #[derive(Default)]
     struct State {
         map: HashMap<SceneKey, Entry>,
         queue: Vec<Job>,
@@ -398,9 +403,89 @@ mod imp {
         tick: u64,
         waker: Option<Waker>,
         failed: HashSet<(u64, PageTheme)>,
+        budget: usize,
+        closed: bool,
+    }
+
+    impl Default for State {
+        fn default() -> Self {
+            Self {
+                map: HashMap::new(),
+                queue: Vec::new(),
+                building: HashSet::new(),
+                tick: 0,
+                waker: None,
+                failed: HashSet::new(),
+                budget: DEFAULT_SCENE_BUDGET,
+                closed: false,
+            }
+        }
     }
 
     impl State {
+        fn entry_bytes(e: &Entry) -> usize {
+            e.scene.as_ref().map_or(0, |s| s.bytes())
+        }
+
+        fn scene_bytes(&self) -> usize {
+            self.map.values().map(Self::entry_bytes).sum()
+        }
+
+        fn current_tick_bytes(&self) -> usize {
+            self.map.values().filter(|e| e.tick == self.tick).map(Self::entry_bytes).sum()
+        }
+
+        /// Trim to `KEEP` and `budget`. Visible/pinned entries of the current tick are never
+        /// evicted by the byte cap; old ticks go first, then current-tick prefetch by reverse
+        /// rank. Removed entries are returned so callers can drop their scenes outside the lock.
+        fn prune(&mut self) -> Vec<Entry> {
+            let mut dropped = Vec::new();
+            let tick = self.tick;
+            if self.map.len() > KEEP {
+                let mut order: Vec<SceneKey> = self.map.keys().copied().collect();
+                order.sort_by(|a, b| {
+                    let ea = &self.map[a];
+                    let eb = &self.map[b];
+                    let ka = (ea.tick == tick && ea.pinned, ea.tick == tick, ea.tick, std::cmp::Reverse(ea.rank), a.doc, a.page, a.theme.to_bits());
+                    let kb = (eb.tick == tick && eb.pinned, eb.tick == tick, eb.tick, std::cmp::Reverse(eb.rank), b.doc, b.page, b.theme.to_bits());
+                    kb.cmp(&ka)
+                });
+                for k in order.into_iter().skip(KEEP) {
+                    if let Some(e) = self.map.remove(&k) {
+                        dropped.push(e);
+                    }
+                }
+            }
+            loop {
+                if self.scene_bytes() <= self.budget {
+                    break;
+                }
+                let victim = self
+                    .map
+                    .iter()
+                    .filter(|(_, e)| !(e.tick == tick && e.pinned) && e.scene.as_ref().is_some_and(|s| s.bytes() > 0))
+                    .min_by_key(|(k, e)| (e.tick == tick, e.tick, std::cmp::Reverse(e.rank), k.doc, k.page, k.theme.to_bits()))
+                    .map(|(k, _)| *k);
+                let Some(k) = victim else { break };
+                if self.map.get(&k).is_some_and(|e| e.tick == tick && !e.pinned) {
+                    let e = self.map.get_mut(&k).expect("victim present");
+                    let bytes = Self::entry_bytes(e);
+                    let scale_bits = e.scene.as_ref().map_or(e.wanted.to_bits(), |s| s.scale().to_bits());
+                    let layers = e.layers;
+                    let scene = e.scene.take();
+                    e.overflow = Some((scale_bits, layers, bytes));
+                    dropped.push(Entry { scene, ..Default::default() });
+                } else if let Some(e) = self.map.remove(&k) {
+                    dropped.push(e);
+                }
+            }
+            if !dropped.is_empty() {
+                let present: HashSet<SceneKey> = self.map.keys().copied().collect();
+                self.queue.retain(|j| present.contains(&j.key));
+            }
+            dropped
+        }
+
         /// Remember a failed `(doc, theme)`. Custom themes are unbounded in number while colours
         /// are being edited, so keep at most `FAILED_CUSTOM_CAP` per document.
         fn add_failed(&mut self, doc: u64, theme: PageTheme) {
@@ -462,13 +547,16 @@ mod imp {
 
         fn clear(&self) {
             let (lock, cv) = &*self.shared;
-            let mut st = lock.lock().unwrap();
-            if st.map.is_empty() && st.queue.is_empty() {
-                return;
-            }
-            st.map.clear();
-            st.queue.clear();
-            drop(st);
+            let dropped = {
+                let mut st = lock.lock().unwrap();
+                if st.map.is_empty() && st.queue.is_empty() {
+                    return;
+                }
+                let dropped: Vec<Entry> = st.map.drain().map(|(_, e)| e).collect();
+                st.queue.clear();
+                dropped
+            };
+            drop(dropped);
             cv.notify_all();
         }
 
@@ -533,63 +621,91 @@ mod imp {
         }
 
         /// Plan several `(doc, pages, scale, theme)` batches in priority order under a single
-        /// lock and tick, pruning `st.map` to `KEEP` only after every batch has stamped its
-        /// entries so a stationary split pane's visible scenes are never evicted by the focused
-        /// pane's scroll.
+        /// lock and tick, pruning `st.map` after every batch has stamped its entries so a
+        /// stationary split pane's visible scenes are never evicted by the focused pane's
+        /// scroll.
         pub fn want_batches(&self, batches: &[(&Document, &[usize], f32, PageTheme)]) {
+            self.want_batches_visible(batches.len(), batches);
+        }
+
+        /// Like [`Self::want_batches`], but only the first `visible_batches` batches are on-screen.
+        /// They stay pinned against the byte budget; later batches are prefetch and are evicted
+        /// first (oldest ticks first, then reverse rank) once the budget is exceeded.
+        pub fn want_batches_visible(&self, visible_batches: usize, batches: &[(&Document, &[usize], f32, PageTheme)]) {
             if FAILED.load(Ordering::Relaxed) {
                 self.clear();
                 return;
             }
             self.start();
             let (lock, cv) = &*self.shared;
-            let mut st = lock.lock().unwrap();
-            st.tick += 1;
-            let tick = st.tick;
-            let mut planned = 0usize;
-            let mut queue = Vec::new();
-            for &(doc, pages, raw_scale, theme) in batches {
-                if planned >= KEEP {
-                    break;
-                }
-                let scale = scene_scale(raw_scale);
-                let (id, layers) = (doc.id(), doc.layer_generation());
-                if st.failed.contains(&(id, theme)) {
-                    continue;
-                }
-                for &page in pages {
+            let dropped = {
+                let mut st = lock.lock().unwrap();
+                st.tick += 1;
+                let tick = st.tick;
+                let mut planned = 0usize;
+                let mut rank = 0usize;
+                let mut queue = Vec::new();
+                for (bi, &(doc, pages, raw_scale, theme)) in batches.iter().enumerate() {
                     if planned >= KEEP {
                         break;
                     }
-                    let key = SceneKey { doc: id, page, theme };
-                    let building = st.building.contains(&(key, scale.to_bits()));
-                    let e = st.map.entry(key).or_default();
-                    if e.tick == tick {
+                    let pinned = bi < visible_batches;
+                    let scale = scene_scale(raw_scale);
+                    let (id, layers) = (doc.id(), doc.layer_generation());
+                    if st.failed.contains(&(id, theme)) {
                         continue;
                     }
-                    e.tick = tick;
-                    planned += 1;
-                    if e.cpu_only {
-                        continue;
+                    for &page in pages {
+                        if planned >= KEEP {
+                            break;
+                        }
+                        let key = SceneKey { doc: id, page, theme };
+                        let building = st.building.contains(&(key, scale.to_bits()));
+                        let push = {
+                            let e = st.map.entry(key).or_default();
+                            if e.tick == tick {
+                                continue;
+                            }
+                            let page_rank = rank;
+                            rank += 1;
+                            e.tick = tick;
+                            e.pinned = pinned;
+                            e.rank = page_rank;
+                            planned += 1;
+                            if pinned {
+                                e.overflow = None;
+                            }
+                            if e.cpu_only {
+                                continue;
+                            }
+                            e.wanted = scale;
+                            !(building || (!e.stale && e.layers == layers && e.scene.as_ref().is_some_and(|s| s.scale() == scale)))
+                        };
+                        if push {
+                            let current = st.current_tick_bytes();
+                            let known = if pinned {
+                                0
+                            } else {
+                                st.map
+                                    .get(&key)
+                                    .and_then(|e| e.overflow)
+                                    .filter(|&(sb, ly, _)| sb == scale.to_bits() && ly == layers)
+                                    .map_or(0, |(_, _, b)| b)
+                            };
+                            if pinned || (current < st.budget && (known == 0 || current.saturating_add(known) <= st.budget)) {
+                                queue.push(Job { doc: doc.clone(), key, scale, layers, pinned });
+                            }
+                        }
                     }
-                    e.wanted = scale;
-                    if building || (!e.stale && e.layers == layers && e.scene.as_ref().is_some_and(|s| s.scale() == scale)) {
-                        continue;
-                    }
-                    queue.push(Job { doc: doc.clone(), key, scale, layers });
                 }
-            }
-            st.queue = queue;
-            if st.map.len() > KEEP {
-                let mut ticks: Vec<(SceneKey, u64)> = st.map.iter().map(|(k, e)| (*k, e.tick)).collect();
-                ticks.sort_by_key(|(_, t)| std::cmp::Reverse(*t));
-                for (k, _) in ticks.into_iter().skip(KEEP) {
-                    st.map.remove(&k);
+                st.queue = queue;
+                let dropped = st.prune();
+                if self.trace && !st.queue.is_empty() {
+                    eprintln!("trace: gpu: want {} page scene(s)", st.queue.len());
                 }
-            }
-            if self.trace && !st.queue.is_empty() {
-                eprintln!("trace: gpu: want {} page scene(s)", st.queue.len());
-            }
+                dropped
+            };
+            drop(dropped);
             cv.notify_all();
         }
 
@@ -601,108 +717,178 @@ mod imp {
             self.start();
             let scale = scene_scale(scale);
             let (lock, cv) = &*self.shared;
-            let mut st = lock.lock().unwrap();
-            if fresh {
-                st.tick += 1;
-            }
-            let tick = st.tick;
-            let (id, layers) = (doc.id(), doc.layer_generation());
-            if st.failed.contains(&(id, theme)) {
+            let dropped = {
+                let mut st = lock.lock().unwrap();
                 if fresh {
-                    st.queue.clear();
+                    st.tick += 1;
                 }
-                return;
-            }
-            let mut planned = if fresh { 0 } else { st.map.values().filter(|e| e.tick == tick).count() };
-            let mut queue = Vec::new();
-            for page in pages {
-                if planned >= KEEP {
-                    break;
+                let tick = st.tick;
+                let (id, layers) = (doc.id(), doc.layer_generation());
+                if st.failed.contains(&(id, theme)) {
+                    if fresh {
+                        st.queue.clear();
+                    }
+                    return;
                 }
-                let key = SceneKey { doc: id, page, theme };
-                let building = st.building.contains(&(key, scale.to_bits()));
-                let e = st.map.entry(key).or_default();
-                if e.tick == tick {
-                    continue;
+                let mut planned = if fresh { 0 } else { st.map.values().filter(|e| e.tick == tick).count() };
+                let mut rank = if fresh {
+                    0
+                } else {
+                    st.map.values().filter(|e| e.tick == tick).map(|e| e.rank + 1).max().unwrap_or(0)
+                };
+                let mut queue = Vec::new();
+                for page in pages {
+                    if planned >= KEEP {
+                        break;
+                    }
+                    let key = SceneKey { doc: id, page, theme };
+                    let building = st.building.contains(&(key, scale.to_bits()));
+                    {
+                        let e = st.map.entry(key).or_default();
+                        if e.tick == tick {
+                            continue;
+                        }
+                        e.tick = tick;
+                        e.pinned = true;
+                        e.overflow = None;
+                        e.rank = rank;
+                        rank += 1;
+                        planned += 1;
+                        if e.cpu_only {
+                            continue;
+                        }
+                        e.wanted = scale;
+                        if building || (!e.stale && e.layers == layers && e.scene.as_ref().is_some_and(|s| s.scale() == scale)) {
+                            continue;
+                        }
+                    }
+                    queue.push(Job { doc: doc.clone(), key, scale, layers, pinned: true });
                 }
-                e.tick = tick;
-                planned += 1;
-                if e.cpu_only {
-                    continue;
+                if fresh {
+                    st.queue = queue;
+                } else {
+                    st.queue.extend(queue);
                 }
-                e.wanted = scale;
-                if building || (!e.stale && e.layers == layers && e.scene.as_ref().is_some_and(|s| s.scale() == scale)) {
-                    continue;
+                let dropped = st.prune();
+                if self.trace && !st.queue.is_empty() {
+                    eprintln!("trace: gpu: want {} page scene(s) at {scale}", st.queue.len());
                 }
-                queue.push(Job { doc: doc.clone(), key, scale, layers });
-            }
-            if fresh {
-                st.queue = queue;
-            } else {
-                st.queue.extend(queue);
-            }
-            if st.map.len() > KEEP {
-                let mut ticks: Vec<(SceneKey, u64)> = st.map.iter().map(|(k, e)| (*k, e.tick)).collect();
-                ticks.sort_by_key(|(_, t)| std::cmp::Reverse(*t));
-                for (k, _) in ticks.into_iter().skip(KEEP) {
-                    st.map.remove(&k);
-                }
-            }
-            if self.trace && !st.queue.is_empty() {
-                eprintln!("trace: gpu: want {} page scene(s) at {scale}", st.queue.len());
-            }
+                dropped
+            };
+            drop(dropped);
             cv.notify_all();
         }
 
         pub fn replace_doc(&self, old: u64, new: u64, pairs: &[(usize, usize)], redrawn: &HashSet<usize>) {
             let (lock, cv) = &*self.shared;
-            let mut st = lock.lock().unwrap();
-            let olds: HashMap<_, _> = st.map.iter().filter(|(k, _)| k.doc == old).map(|(k, e)| ((k.page, k.theme), e.clone())).collect();
-            let mut themes: HashSet<PageTheme> = olds.keys().map(|&(_, theme)| theme).collect();
-            themes.extend(st.failed.iter().filter(|(d, _)| *d == old).map(|&(_, theme)| theme));
-            for theme in themes {
-                for &(p, page) in pairs {
-                    if let Some(e) = olds.get(&(p, theme)) {
-                        st.map.insert(SceneKey { doc: new, page, theme }, e.clone());
+            let (olds, pruned) = {
+                let mut st = lock.lock().unwrap();
+                let olds: HashMap<_, Entry> = st
+                    .map
+                    .extract_if(|k, _| k.doc == old)
+                    .map(|(k, e)| ((k.page, k.theme), e))
+                    .collect();
+                let mut themes: HashSet<PageTheme> = olds.keys().map(|&(_, theme)| theme).collect();
+                themes.extend(st.failed.iter().filter(|(d, _)| *d == old).map(|&(_, theme)| theme));
+                for theme in themes {
+                    for &(p, page) in pairs {
+                        if let Some(e) = olds.get(&(p, theme)) {
+                            st.map.insert(SceneKey { doc: new, page, theme }, Entry { overflow: None, ..e.clone() });
+                        }
+                    }
+                    for &page in redrawn {
+                        let key = SceneKey { doc: new, page, theme };
+                        match olds.get(&(page, theme)) {
+                            Some(e) if e.cpu_only => {
+                                st.map.entry(key).or_insert(Entry { scene: None, overflow: None, ..e.clone() });
+                            }
+                            Some(e) if e.scene.is_some() => {
+                                st.map.entry(key).or_insert(Entry { stale: true, overflow: None, ..e.clone() });
+                            }
+                            _ => {}
+                        }
+                    }
+                    if st.failed.remove(&(old, theme)) {
+                        st.add_failed(new, theme);
                     }
                 }
-                for &page in redrawn {
-                    let key = SceneKey { doc: new, page, theme };
-                    match olds.get(&(page, theme)) {
-                        Some(e) if e.cpu_only => {
-                            st.map.entry(key).or_insert(Entry { scene: None, ..e.clone() });
-                        }
-                        Some(e) if e.scene.is_some() => {
-                            st.map.entry(key).or_insert(Entry { stale: true, ..e.clone() });
-                        }
-                        _ => {}
-                    }
-                }
-                if st.failed.remove(&(old, theme)) {
-                    st.add_failed(new, theme);
-                }
-            }
-            st.queue.retain(|j| j.doc.id() != old);
-            drop(st);
+                st.queue.retain(|j| j.doc.id() != old);
+                let pruned = st.prune();
+                (olds, pruned)
+            };
+            drop(olds);
+            drop(pruned);
             cv.notify_all();
         }
 
         pub fn forget(&self, doc: u64) {
             let (lock, cv) = &*self.shared;
-            let mut st = lock.lock().unwrap();
-            st.map.retain(|k, _| k.doc != doc);
-            st.failed.retain(|(d, _)| *d != doc);
-            st.queue.retain(|j| j.doc.id() != doc);
-            drop(st);
+            let dropped = {
+                let mut st = lock.lock().unwrap();
+                let dropped: Vec<Entry> = st.map.extract_if(|k, _| k.doc == doc).map(|(_, e)| e).collect();
+                st.failed.retain(|(d, _)| *d != doc);
+                st.queue.retain(|j| j.doc.id() != doc);
+                dropped
+            };
+            drop(dropped);
             cv.notify_all();
+        }
+
+        pub fn set_budget(&self, bytes: usize) {
+            let dropped = {
+                let mut st = self.shared.0.lock().unwrap();
+                if bytes > st.budget {
+                    for e in st.map.values_mut() {
+                        e.overflow = None;
+                    }
+                }
+                st.budget = bytes;
+                st.prune()
+            };
+            drop(dropped);
+        }
+
+        pub fn budget(&self) -> usize {
+            self.shared.0.lock().unwrap().budget
+        }
+
+        pub fn usage(&self) -> (usize, usize) {
+            let st = self.shared.0.lock().unwrap();
+            (st.scene_bytes(), st.map.values().filter(|e| e.scene.is_some()).count())
+        }
+
+        /// Drop scenes and queued jobs outside `keep` (matching document, page range and theme),
+        /// except zero-byte `cpu_only` marks for kept documents. Returns the scene bytes freed.
+        pub fn trim_keeping(&self, keep: &[(u64, std::ops::Range<usize>, PageTheme)]) -> usize {
+            let kept = |k: &SceneKey| keep.iter().any(|(doc, pages, theme)| *doc == k.doc && *theme == k.theme && pages.contains(&k.page));
+            let doc_kept = |doc: u64| keep.iter().any(|(d, _, _)| *d == doc);
+            let (freed, dropped) = {
+                let mut st = self.shared.0.lock().unwrap();
+                st.queue.retain(|j| kept(&j.key));
+                let mut freed = 0usize;
+                let dropped: Vec<Entry> = st
+                    .map
+                    .extract_if(|k, e| !kept(k) && (!e.cpu_only || !doc_kept(k.doc)))
+                    .map(|(_, e)| {
+                        freed += State::entry_bytes(&e);
+                        e
+                    })
+                    .collect();
+                (freed, dropped)
+            };
+            drop(dropped);
+            freed
         }
 
         pub fn invalidate_doc_layers(&self, doc: u64) {
             let (lock, cv) = &*self.shared;
             let mut st = lock.lock().unwrap();
             for (k, e) in st.map.iter_mut() {
-                if k.doc == doc && e.scene.is_some() {
-                    e.stale = true;
+                if k.doc == doc {
+                    e.overflow = None;
+                    if e.scene.is_some() {
+                        e.stale = true;
+                    }
                 }
             }
             st.queue.retain(|j| j.doc.id() != doc);
@@ -770,7 +956,7 @@ mod imp {
                 let mut st = self.shared.0.lock().unwrap();
                 for p in pages {
                     let e = st.map.entry(p).or_default();
-                    (e.cpu_only, e.scene) = (true, None);
+                    (e.cpu_only, e.scene, e.overflow) = (true, None, None);
                 }
                 st.waker.clone()
             };
@@ -818,6 +1004,24 @@ mod imp {
         }
     }
 
+    impl Drop for Scenes {
+        fn drop(&mut self) {
+            let (lock, cv) = &*self.shared;
+            let dropped = {
+                let mut st = lock.lock().unwrap();
+                st.closed = true;
+                let dropped: Vec<Entry> = st.map.drain().map(|(_, e)| e).collect();
+                st.queue.clear();
+                st.building.clear();
+                st.failed.clear();
+                st.waker = None;
+                dropped
+            };
+            cv.notify_all();
+            drop(dropped);
+        }
+    }
+
     fn worker(shared: Arc<(Mutex<State>, Condvar)>, landed: Arc<AtomicBool>, trace: bool) {
         reader_core::memtag::set(reader_core::memtag::Tag::Scene);
         let (lock, cv) = &*shared;
@@ -825,15 +1029,37 @@ mod imp {
             let job = {
                 let mut st = lock.lock().unwrap();
                 loop {
-                    if !st.queue.is_empty() {
-                        let job = st.queue.remove(0);
+                    if st.closed {
+                        return;
+                    }
+                    let current = st.current_tick_bytes();
+                    let idx = st.queue.iter().position(|j| {
+                        if j.pinned {
+                            return true;
+                        }
+                        if current >= st.budget {
+                            return false;
+                        }
+                        let known = st
+                            .map
+                            .get(&j.key)
+                            .and_then(|e| e.overflow)
+                            .filter(|&(sb, ly, _)| sb == j.scale.to_bits() && ly == j.layers)
+                            .map_or(0, |(_, _, b)| b);
+                        known == 0 || current.saturating_add(known) <= st.budget
+                    });
+                    if let Some(idx) = idx {
+                        let job = st.queue.remove(idx);
                         st.building.insert((job.key, job.scale.to_bits()));
                         break job;
+                    }
+                    if !st.queue.is_empty() {
+                        st.queue.clear();
                     }
                     drop(st);
                     reader_core::trim_thread_caches();
                     st = lock.lock().unwrap();
-                    if !st.queue.is_empty() {
+                    if !st.queue.is_empty() || st.closed {
                         continue;
                     }
                     st = cv.wait(st).unwrap();
@@ -855,9 +1081,13 @@ mod imp {
                     if scene.is_none() { " (no display list: CPU tiles)" } else { "" }
                 );
             }
-            let waker = {
+            let (waker, dropped, notify) = {
                 let mut st = lock.lock().unwrap();
+                if st.closed {
+                    return;
+                }
                 st.building.remove(&key);
+                let mut updated = false;
                 if let Some(e) = st.map.get_mut(&job.key)
                     && job.layers >= e.layers
                     && job.scale == e.wanted
@@ -867,17 +1097,25 @@ mod imp {
                             e.scene_id = NEXT_SCENE_ID.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1)).expect("scene identities exhausted");
                             e.scene = Some(s);
                             e.cpu_only = false;
+                            e.overflow = None;
                         }
-                        None => (e.cpu_only, e.scene) = (true, None),
+                        None => (e.cpu_only, e.scene, e.overflow) = (true, None, None),
                     }
                     e.stale = job.layers != job.doc.layer_generation();
                     e.layers = job.layers;
+                    updated = true;
                 }
-                st.waker.clone()
+                let dropped = st.prune();
+                let notify = updated && st.map.get(&job.key).is_some_and(|e| e.cpu_only || e.scene.is_some());
+                let waker = if notify { st.waker.clone() } else { None };
+                (waker, dropped, notify)
             };
-            landed.store(true, Ordering::Release);
-            if let Some(w) = waker {
-                w();
+            drop(dropped);
+            if notify {
+                landed.store(true, Ordering::Release);
+                if let Some(w) = waker {
+                    w();
+                }
             }
         }
     }
@@ -1755,6 +1993,46 @@ mod imp {
         pub fn animating(&self) -> bool {
             (self.pending.is_some() && rune::is_headless()) || self.eng.as_ref().is_some_and(|e| e.activity.animating())
         }
+
+        pub fn trim_caches(&mut self, trim: rune::CacheTrim) -> bool {
+            let Some(eng) = self.eng.as_mut() else { return false };
+            match trim {
+                rune::CacheTrim::Active => {
+                    if !eng.activity.busy && !eng.activity.unchecked {
+                        eng.renderer.trim_caches(false)
+                    } else {
+                        false
+                    }
+                }
+                rune::CacheTrim::Rest { all } | rune::CacheTrim::MemoryWarning { all } => {
+                    let mut freed = false;
+                    if all {
+                        if eng.target.take().is_some() {
+                            eng.presenter.clear_bind();
+                            freed = true;
+                        }
+                        if !eng.drawn.is_empty() {
+                            eng.drawn.clear();
+                            freed = true;
+                        }
+                        eng.renderer.discard_pending();
+                        eng.activity.busy = false;
+                        eng.activity.unchecked = false;
+                        freed |= eng.renderer.trim_caches(true);
+                    } else {
+                        // Keep target and drawn marks: a UI-only redraw blits the existing
+                        // target without re-rendering. Drop the atlas only when no async
+                        // frame can still be reading it.
+                        freed |= eng.renderer.trim_caches(!eng.activity.unchecked);
+                    }
+                    if freed {
+                        eng.activity.busy = false;
+                    }
+                    freed
+                }
+                _ => false,
+            }
+        }
     }
 
     #[cfg(test)]
@@ -1765,6 +2043,40 @@ mod imp {
             let d = std::env::temp_dir().join(format!("reader-rune-view-gpu-cache-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&d);
             d
+        }
+
+        fn pdf_doc(pages: usize) -> super::Document {
+            let kids: Vec<String> = (0..pages).map(|i| format!("{} 0 R", 3 + i)).collect();
+            let mut s = String::from("%PDF-1.4\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+            s.push_str(&format!("2 0 obj << /Type /Pages /Kids [{}] /Count {pages} >> endobj\n", kids.join(" ")));
+            for i in 0..pages {
+                s.push_str(&format!("{} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >> endobj\n", 3 + i));
+            }
+            s.push_str(&format!("trailer << /Root 1 0 R /Size {} >>\n%%EOF\n", 3 + pages));
+            super::Document::from_bytes(s.into_bytes(), None).unwrap()
+        }
+
+        fn bitmap_scene(page: usize, bytes: usize) -> std::sync::Arc<super::PageScene> {
+            use reader_core::{Bitmap, Transform};
+            let pixels = (bytes / 4).max(1) as u32;
+            let data = vec![0u8; bytes.max(4)];
+            let bmp = Bitmap { width: pixels, height: 1, data, page_to_pixel: Transform::scale(1.0), truncated: false, provisional: false };
+            std::sync::Arc::new(super::PageScene::from_bitmap(page, 1.0, (pixels as f32, 1.0), bmp))
+        }
+
+        fn scene_entry(page: usize, bytes: usize, tick: u64, pinned: bool, rank: usize, layers: u64) -> super::Entry {
+            super::Entry {
+                scene: Some(bitmap_scene(page, bytes)),
+                scene_id: page + 1,
+                wanted: super::scene_scale(1.0),
+                layers,
+                cpu_only: false,
+                tick,
+                stale: false,
+                rank,
+                pinned,
+                overflow: None,
+            }
         }
 
         fn a_damaged_or_foreign_pipeline_cache_is_never_used() {
@@ -2102,6 +2414,211 @@ mod imp {
                 st.building.remove(&(key, s1.to_bits()));
             }
         }
+
+        #[test]
+        fn scene_budget_prunes_old_ticks_then_prefetch_and_keeps_pinned() {
+            use super::{DEFAULT_SCENE_BUDGET, PageTheme, SceneKey, Scenes};
+
+            let doc = pdf_doc(3);
+            let id = doc.id();
+            let layers = doc.layer_generation();
+            let scenes = Scenes::new_with_headless(false, true).expect("GPU scenes enabled");
+            assert_eq!(scenes.budget(), DEFAULT_SCENE_BUDGET);
+            let old_key = SceneKey { doc: id + 1000, page: 0, theme: PageTheme::Original };
+            let visible_key = SceneKey { doc: id, page: 0, theme: PageTheme::Original };
+            let near_a = SceneKey { doc: id, page: 1, theme: PageTheme::Original };
+            let near_b = SceneKey { doc: id, page: 2, theme: PageTheme::Original };
+            {
+                let mut st = scenes.shared.0.lock().unwrap();
+                st.tick = 5;
+                st.budget = 1 << 30;
+                st.map.insert(old_key, scene_entry(0, 4096, 2, false, 0, 0));
+                st.map.insert(visible_key, scene_entry(0, 8192, 1, false, 0, layers));
+                st.map.insert(near_a, scene_entry(1, 2048, 1, false, 0, layers));
+                st.map.insert(near_b, scene_entry(2, 1024, 1, false, 0, layers));
+            }
+            let visible_pages = [0usize];
+            let near_pages = [1usize, 2usize];
+            scenes.want_batches_visible(1, &[(&doc, &visible_pages, 1.0, PageTheme::Original), (&doc, &near_pages, 1.0, PageTheme::Original)]);
+            {
+                let st = scenes.shared.0.lock().unwrap();
+                assert_eq!((st.map[&visible_key].tick, st.map[&visible_key].pinned, st.map[&visible_key].rank), (st.tick, true, 0));
+                assert_eq!((st.map[&near_a].pinned, st.map[&near_a].rank), (false, 1));
+                assert_eq!((st.map[&near_b].pinned, st.map[&near_b].rank), (false, 2));
+                assert!(st.queue.is_empty(), "matching scenes must not queue jobs");
+            }
+            // Total 15360. Cap 11264 drops the oldest off-screen entry (4096) only.
+            scenes.set_budget(11264);
+            assert_eq!(scenes.usage(), (11264, 3));
+            {
+                let st = scenes.shared.0.lock().unwrap();
+                assert!(!st.map.contains_key(&old_key), "oldest off-screen scene must go first");
+                assert!(st.map.contains_key(&visible_key) && st.map.contains_key(&near_a) && st.map.contains_key(&near_b));
+            }
+            // Cap 10000 evicts prefetch scenes in reverse rank order (near_b 1024, then near_a
+            // 2048), keeping zero-byte overflow marks so they are not immediately requeued.
+            scenes.set_budget(10000);
+            assert_eq!(scenes.usage(), (8192, 1));
+            {
+                let st = scenes.shared.0.lock().unwrap();
+                assert!(st.map.get(&near_a).is_some_and(|e| e.scene.is_none() && e.overflow.is_some()));
+                assert!(st.map.get(&near_b).is_some_and(|e| e.scene.is_none() && e.overflow.is_some()));
+                assert!(st.map.contains_key(&visible_key));
+            }
+            // Pinned visible scenes are never evicted, even alone above the budget.
+            scenes.set_budget(1024);
+            assert_eq!(scenes.usage(), (8192, 1));
+            assert!(scenes.shared.0.lock().unwrap().map.contains_key(&visible_key));
+            assert_eq!(scenes.budget(), 1024);
+        }
+
+        #[test]
+        fn scene_cache_replace_trim_and_drop_release_entries() {
+            use super::{Job, PageTheme, SceneKey, Scenes};
+            use std::collections::HashSet;
+            use std::sync::Arc;
+
+            let old_doc = pdf_doc(1);
+            let new_doc = pdf_doc(1);
+            let old = old_doc.id();
+            let new = new_doc.id();
+            let layers = new_doc.layer_generation();
+            let scenes = Scenes::new_with_headless(false, true).expect("GPU scenes enabled");
+            let old_key = SceneKey { doc: old, page: 0, theme: PageTheme::Original };
+            let moved_key = SceneKey { doc: new, page: 0, theme: PageTheme::Original };
+            let extra_key = SceneKey { doc: new, page: 1, theme: PageTheme::Original };
+            let cpu_key = SceneKey { doc: new, page: 2, theme: PageTheme::Original };
+            let foreign_key = SceneKey { doc: new + 1000, page: 0, theme: PageTheme::Original };
+            {
+                let mut st = scenes.shared.0.lock().unwrap();
+                st.map.insert(old_key, scene_entry(0, 4096, 1, false, 0, old_doc.layer_generation()));
+                st.queue.push(Job { doc: old_doc.clone(), key: old_key, scale: 1.0, layers: old_doc.layer_generation(), pinned: true });
+            }
+            scenes.replace_doc(old, new, &[(0, 0)], &HashSet::new());
+            assert_eq!(scenes.usage(), (4096, 1));
+            {
+                let st = scenes.shared.0.lock().unwrap();
+                assert!(!st.map.contains_key(&old_key), "replaced document entries must be removed");
+                assert!(st.map.contains_key(&moved_key));
+                assert!(st.queue.is_empty(), "queued jobs for the replaced document must be dropped");
+            }
+            {
+                let mut st = scenes.shared.0.lock().unwrap();
+                st.map.insert(extra_key, scene_entry(1, 1024, 1, false, 0, layers));
+                st.map.insert(foreign_key, scene_entry(0, 2048, 1, false, 0, layers));
+                let cpu = super::Entry { cpu_only: true, ..Default::default() };
+                st.map.insert(cpu_key, cpu);
+            }
+            let keep = [(new, 0..1, PageTheme::Original)];
+            let freed = scenes.trim_keeping(&keep);
+            assert_eq!(freed, 3072);
+            assert_eq!(scenes.usage(), (4096, 1));
+            {
+                let st = scenes.shared.0.lock().unwrap();
+                assert!(st.map.contains_key(&moved_key));
+                assert!(st.map.contains_key(&cpu_key), "zero-byte cpu-only mark for a kept document stays");
+                assert!(!st.map.contains_key(&extra_key) && !st.map.contains_key(&foreign_key));
+            }
+
+            let shared = scenes.shared.clone();
+            let key = *shared.0.lock().unwrap().map.keys().next().unwrap();
+            {
+                let mut st = shared.0.lock().unwrap();
+                st.failed.insert((new, PageTheme::Original));
+                st.queue.push(Job { doc: old_doc.clone(), key, scale: 1.0, layers, pinned: true });
+                st.waker = Some(Arc::new(|| {}));
+            }
+            drop(scenes);
+            let st = shared.0.lock().unwrap();
+            assert!(st.closed);
+            assert!(st.map.is_empty() && st.queue.is_empty() && st.failed.is_empty());
+            assert!(st.waker.is_none());
+        }
+
+        #[test]
+        fn overflowing_prefetch_is_deferred_and_not_requeued() {
+            use super::{PageTheme, SceneKey, Scenes, scene_scale};
+            use std::sync::atomic::Ordering;
+
+            let doc = pdf_doc(2);
+            let id = doc.id();
+            let layers = doc.layer_generation();
+            let pinned_key = SceneKey { doc: id, page: 0, theme: PageTheme::Original };
+            let prefetch_key = SceneKey { doc: id, page: 1, theme: PageTheme::Original };
+            let scale = scene_scale(1.0);
+            let visible = [0usize];
+            let prefetch = [1usize];
+            let both = [0usize, 1usize];
+
+            let scenes = Scenes::new_with_headless(false, true).expect("GPU scenes enabled");
+            scenes.started.store(true, Ordering::Release);
+            {
+                let mut st = scenes.shared.0.lock().unwrap();
+                st.tick = 5;
+                st.budget = 10000;
+                st.map.insert(pinned_key, scene_entry(0, 4096, 5, true, 0, layers));
+                assert_eq!(st.current_tick_bytes(), 4096);
+                assert!(st.current_tick_bytes() < st.budget, "pinned scene fits before prefetch lands");
+                st.map.insert(prefetch_key, scene_entry(1, 8192, 5, false, 1, layers));
+                let dropped = st.prune();
+                drop(dropped);
+                let prefetch_entry = st.map.get(&prefetch_key).expect("overflow mark stays in map");
+                assert!(prefetch_entry.scene.is_none(), "overflowing prefetch scene must be dropped");
+                assert_eq!(prefetch_entry.overflow, Some((scale.to_bits(), layers, 8192)));
+                assert!(st.map[&pinned_key].scene.is_some(), "pinned scene must survive");
+                assert_eq!(st.current_tick_bytes(), 4096);
+            }
+            scenes.want_batches_visible(
+                1,
+                &[(&doc, &visible, 1.0, PageTheme::Original), (&doc, &prefetch, 1.0, PageTheme::Original)],
+            );
+            {
+                let st = scenes.shared.0.lock().unwrap();
+                assert!(
+                    st.queue.iter().all(|j| j.key != prefetch_key),
+                    "overflowing prefetch must not be requeued while budget is unchanged"
+                );
+                assert!(st.map.get(&prefetch_key).is_some_and(|e| e.scene.is_none() && e.overflow.is_some()));
+                assert!(st.map[&pinned_key].scene.is_some());
+            }
+            scenes.want_batches_visible(1, &[(&doc, &both, 1.0, PageTheme::Original)]);
+            {
+                let st = scenes.shared.0.lock().unwrap();
+                assert!(
+                    st.queue.iter().any(|j| j.key == prefetch_key && j.pinned),
+                    "pinning must queue the deferred prefetch"
+                );
+                assert_eq!(st.map.get(&prefetch_key).and_then(|e| e.overflow), None, "pinning clears overflow mark");
+            }
+
+            let scenes = Scenes::new_with_headless(false, true).expect("GPU scenes enabled");
+            scenes.started.store(true, Ordering::Release);
+            {
+                let mut st = scenes.shared.0.lock().unwrap();
+                st.tick = 5;
+                st.budget = 10000;
+                st.map.insert(pinned_key, scene_entry(0, 4096, 5, true, 0, layers));
+                st.map.insert(prefetch_key, scene_entry(1, 8192, 5, false, 1, layers));
+                let dropped = st.prune();
+                drop(dropped);
+            }
+            scenes.set_budget(20000);
+            {
+                let st = scenes.shared.0.lock().unwrap();
+                assert_eq!(st.map.get(&prefetch_key).and_then(|e| e.overflow), None, "growing budget clears overflow marks");
+            }
+            scenes.want_batches_visible(
+                1,
+                &[(&doc, &visible, 1.0, PageTheme::Original), (&doc, &prefetch, 1.0, PageTheme::Original)],
+            );
+            {
+                let st = scenes.shared.0.lock().unwrap();
+                assert!(
+                    st.queue.iter().any(|j| j.key == prefetch_key && !j.pinned),
+                    "growing the budget must allow the deferred prefetch"
+                );
+            }
+        }
     }
 }
 
@@ -2121,6 +2638,8 @@ mod imp {
         rs
     }
 
+    pub const DEFAULT_SCENE_BUDGET: usize = if cfg!(windows) { 64 << 20 } else { 128 << 20 };
+
     pub struct Scenes;
 
     impl Scenes {
@@ -2137,6 +2656,17 @@ mod imp {
         pub fn want_themed(&self, _doc: &Document, _pages: impl IntoIterator<Item = usize>, _scale: f32, _theme: PageTheme) {}
         pub fn want_more_themed(&self, _doc: &Document, _pages: impl IntoIterator<Item = usize>, _scale: f32, _theme: PageTheme) {}
         pub fn want_batches(&self, _batches: &[(&Document, &[usize], f32, PageTheme)]) {}
+        pub fn want_batches_visible(&self, _visible_batches: usize, _batches: &[(&Document, &[usize], f32, PageTheme)]) {}
+        pub fn set_budget(&self, _bytes: usize) {}
+        pub fn budget(&self) -> usize {
+            DEFAULT_SCENE_BUDGET
+        }
+        pub fn usage(&self) -> (usize, usize) {
+            (0, 0)
+        }
+        pub fn trim_keeping(&self, _keep: &[(u64, std::ops::Range<usize>, PageTheme)]) -> usize {
+            0
+        }
         pub fn forget(&self, _doc: u64) {}
         pub fn invalidate_doc_layers(&self, _doc: u64) {}
         pub fn replace_doc(&self, _old: u64, _new: u64, _pairs: &[(usize, usize)], _redrawn: &std::collections::HashSet<usize>) {}
@@ -2176,6 +2706,9 @@ mod imp {
         }
         pub fn release_gpu(&mut self) {}
         pub fn animating(&self) -> bool {
+            false
+        }
+        pub fn trim_caches(&mut self, _trim: rune::CacheTrim) -> bool {
             false
         }
     }
@@ -2237,6 +2770,11 @@ impl<S: 'static, F: Fn(&S) -> &crate::PdfView + 'static> rune::Compositor<S> for
 
     fn animating(&self) -> bool {
         self.pages.as_ref().is_some_and(|p| p.animating())
+    }
+
+    fn trim_caches(&mut self, trim: rune::CacheTrim) -> bool {
+        let Some(pages) = self.pages.as_mut() else { return false };
+        pages.trim_caches(trim)
     }
 
     fn partial_frames(&self) -> bool {

@@ -83,6 +83,8 @@ enum Source {
     Ocr,
     /// PDF text plus OCR words for image regions without text.
     Mixed,
+    /// Text from a non-PDF document format.
+    Document,
 }
 
 impl From<TextSource> for Source {
@@ -91,6 +93,7 @@ impl From<TextSource> for Source {
             TextSource::Pdf => Source::Pdf,
             TextSource::Ocr => Source::Ocr,
             TextSource::Mixed => Source::Mixed,
+            TextSource::Document => Source::Document,
         }
     }
 }

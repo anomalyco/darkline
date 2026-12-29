@@ -740,4 +740,14 @@
     <string name="group_orange">Oranye</string>
     <string name="group_yellow">Kuning</string>
     <string name="group_green">Hijau</string>
+    <string name="convert_to_pdf">Konversi ke PDF…</string>
+    <string name="convert_to_pdf_failed">Tidak dapat mengonversi file ini ke PDF</string>
+    <string name="format_read_only_notice">File %1$s ini hanya baca. Konversi ke PDF untuk mengedit, memberi anotasi, atau menandatangani.</string>
+    <string name="format_read_only_cant_edit">Dokumen ini hanya baca. Konversi ke PDF untuk mengeditnya.</string>
+    <string name="open_drm_body">File ini dilindungi manajemen hak digital (DRM) dan tidak dapat dibuka di sini. Buka salinan tanpa DRM sebagai gantinya.</string>
+    <string name="open_format_disabled">Dukungan %1$s dinonaktifkan di Pengaturan.</string>
+    <string name="open_format_disabled_generic">Format file ini dinonaktifkan di Pengaturan.</string>
+    <string name="open_damaged_format">File %1$s ini rusak atau tidak lengkap dan tidak dapat dibaca.</string>
+    <string name="open_damaged_document">Dokumen ini rusak atau tidak lengkap dan tidak dapat dibaca.</string>
+    <string name="plugins_builtin_formats">Format bawaan</string>
 </resources>

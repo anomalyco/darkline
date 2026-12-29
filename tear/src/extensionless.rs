@@ -146,6 +146,9 @@ enum FailureTag {
     Damaged,
     Truncated,
     Unreadable,
+    Drm,
+    FormatDisabled,
+    DamagedFormat,
 }
 
 impl From<OpenFailure> for FailureTag {
@@ -159,6 +162,9 @@ impl From<OpenFailure> for FailureTag {
             OpenFailure::Damaged => Self::Damaged,
             OpenFailure::Truncated => Self::Truncated,
             OpenFailure::Unreadable => Self::Unreadable,
+            OpenFailure::Drm => Self::Drm,
+            OpenFailure::FormatDisabled(_) => Self::FormatDisabled,
+            OpenFailure::DamagedFormat(_) => Self::DamagedFormat,
         }
     }
 }

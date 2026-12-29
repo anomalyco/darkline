@@ -35,6 +35,13 @@ pub struct State {
     toast: Option<Said>,
 }
 
+impl State {
+    /// Whether a replace is still running on its worker.
+    pub(super) fn is_running(&self) -> bool {
+        self.running.is_some()
+    }
+}
+
 /// A replace running: its tab, the rev it read and how many files its pages came from then, and
 /// its answer to come.
 struct Running {

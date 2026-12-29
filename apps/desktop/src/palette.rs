@@ -400,8 +400,12 @@ mod tests {
             app.palette.open = true;
             app.palette.query.text = "OCR".into();
             let ids: Vec<String> = listed(&app).into_iter().map(|i| i.key()).collect();
-            assert!(ids.iter().any(|k| k == "cmd-save-searchable-pdf"), "listed: {ids:?}");
+            assert!(!ids.iter().any(|k| k == "cmd-save-searchable-pdf"), "should stay hidden before any OCR layer exists: {ids:?}");
             assert!(ids.iter().any(|k| k == "cmd-recognise-all-pages"), "listed: {ids:?}");
+            // Once an OCR layer exists on the document, Save searchable PDF becomes available.
+            doc.set_ocr(0, reader_core::OcrPage { engine: "test".into(), ms: 1.0, regions: Vec::new(), lines: Vec::new() }).unwrap();
+            let ids_after: Vec<String> = listed(&app).into_iter().map(|i| i.key()).collect();
+            assert!(ids_after.iter().any(|k| k == "cmd-save-searchable-pdf"), "listed after OCR: {ids_after:?}");
             if cfg!(feature = "ocr-native") {
                 assert!(ids.iter().any(|k| k == "cmd-recognise-text-on-this-page"), "listed: {ids:?}");
             }

@@ -164,7 +164,7 @@ impl Presenter {
 
     /// Release the currently bound source texture view (used after offscreen self-tests so
     /// temporary test textures are not retained).
-    pub(crate) fn clear_bind(&mut self) {
+    pub fn clear_bind(&mut self) {
         self.bind = None;
     }
 

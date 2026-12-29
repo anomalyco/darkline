@@ -901,7 +901,7 @@ fn change_inner(d: &mut EditDoc, page: usize, index: usize, c: Change, cleanup: 
         }
         let (stream, at) = (p.stream, p.op);
         let mut streams = w.streams;
-        let (im, _) = super::images::image_object(d, &image.name, &image.bytes)?;
+        let (im, made) = super::images::image_object(d, &image.name, &image.bytes)?;
         let mut ops = (*streams[stream].ops).clone();
         let name = if streams[stream].form.is_none() {
             let mut pd = d.get_dict(pid).ok_or_else(|| invalid("page object missing"))?;
@@ -926,8 +926,29 @@ fn change_inner(d: &mut EditDoc, page: usize, index: usize, c: Change, cleanup: 
             streams[stream].res = res;
             String::from_utf8_lossy(&name).into_owned()
         };
-        if let Some(op) = ops.get_mut(at) {
-            op.operands = vec![Obj::Name(name.into_bytes())];
+        if at < ops.len() {
+            let wrapped = at >= 3
+                && at + 2 < ops.len()
+                && ops[at - 3].operator == "q"
+                && ops[at - 2].operator == "BMC"
+                && ops[at - 2].operands.first().and_then(|o| o.as_name()) == Some(super::images::EXIF_TAG)
+                && ops[at - 1].operator == "cm"
+                && ops[at + 1].operator == "EMC"
+                && ops[at + 2].operator == "Q";
+            let span = if wrapped { at - 3..=at + 2 } else { at..=at };
+            let replacement = if made.orientation != 1 {
+                vec![
+                    Operation::new("q", vec![]),
+                    Operation::new("BMC", vec![Obj::Name(super::images::EXIF_TAG.to_vec())]),
+                    Operation::new("cm", nums(Affine::new(made.orientation_affine()))),
+                    Operation::new("Do", vec![Obj::Name(name.into_bytes())]),
+                    Operation::new("EMC", vec![]),
+                    Operation::new("Q", vec![]),
+                ]
+            } else {
+                vec![Operation::new("Do", vec![Obj::Name(name.into_bytes())])]
+            };
+            ops.splice(span, replacement);
         }
         write(&streams, d, pid, stream, ops)?;
         if cleanup {

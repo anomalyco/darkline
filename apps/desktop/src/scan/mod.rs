@@ -883,6 +883,21 @@ pub(crate) fn saving_waits(s: &App, id: u64) -> bool {
     (s.scan.run.is_some() && s.scan.tab == Some(id)) || s.scan.reading.iter().any(|(t, _)| *t == id) || s.scan.acks.iter().any(|(t, ..)| *t == id)
 }
 
+/// Whether tab `tab_id` still has scan state that may write into its editor: blank pages waiting
+/// to be restored, or an active/waiting scan targeting it.
+pub(crate) fn holds_tab(s: &App, tab_id: u64) -> bool {
+    s.scan.blanks.iter().any(|b| b.tab == tab_id)
+        || (s.scan.tab == Some(tab_id)
+            && (s.scan.run.is_some()
+                || s.scan.start_when_ready
+                || !s.scan.waiting.is_empty()
+                || !s.scan.reading.is_empty()
+                || !s.scan.acks.is_empty()
+                || s.scan.file_page == Some(tab_id)
+                || s.scan.rescan.is_some()
+                || s.scan.save_after.as_ref().is_some_and(|(t, ..)| *t == tab_id)))
+}
+
 /// Attach a pending close/quit continuation to a deferred scan save for tab `id`.
 /// Returns true if a deferred save for `id` is active and now owns the continuation.
 pub fn defer_closing(s: &mut App, id: u64, closing: crate::edit::Closing) -> bool {

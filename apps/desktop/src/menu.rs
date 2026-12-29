@@ -42,9 +42,10 @@ const MENUS: [&str; 6] = ["File", "Edit", "View", "Bookmarks", "Tools", "Window"
 /// menus leave these out, and Quit (Exit on Windows) comes last, off macOS.
 const TOP: [&[(&str, Option<&rune::Icon>)]; 3] = [
     &[("open", Some(&ic::FOLDER)), ("open-recent", Some(&ic::FILE_DOCUMENT)), ("new-from-scanner", Some(&crate::tools::SCANNER))],
-    // Saving at the top, not in File (owner): Save, the browser's Save as (Drive)… and Save as…;
-    // on a Google Drive file's tab Save (Drive), Save as (Drive)… and Download… (`icon_now`).
-    &[("save", Some(&ic::DOWNLOAD)), ("save-as-drive", Some(&ic::CLOUD_UPLOAD)), ("save-as", None)],
+    // Saving at the top, not in File (owner): Save, the browser's Save as (Drive)…, Save as…, and
+    // Save searchable PDF…; on a Google Drive file's tab Save (Drive), Save as (Drive)… and
+    // Download… (`icon_now`).
+    &[("save", Some(&ic::DOWNLOAD)), ("save-as-drive", Some(&ic::CLOUD_UPLOAD)), ("save-as", None), ("save-searchable-pdf", None)],
     // The kit's keyboard: the theme's KEYBOARD is an arrow up, which reads as Shift.
     &[("all-commands", Some(&ic::MAGNIFYING_GLASS_MENU)), ("settings", Some(&ic::SETTINGS_GEAR)), ("keyboard-shortcuts", Some(&glyphs::KEYBOARD)), ("whats-new", Some(&ic::OUTLINE_LIST_CHANGELOG)), ("check-for-updates", None), ("about", Some(&ic::INFO))],
 ];

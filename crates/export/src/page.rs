@@ -1378,7 +1378,7 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
 
     // Figures: images an inch or more each way, not the whole page; short lines on them are
     // their labels.
-    let mut figures: Vec<Rect> = if tp.source == TextSource::Pdf && range.is_none() {
+    let mut figures: Vec<Rect> = if matches!(tp.source, TextSource::Pdf | TextSource::Document) && range.is_none() {
         content.images.iter().map(|q| q.bbox().intersect(&Rect::new(0.0, 0.0, size.w, size.h))).filter(|b| b.width() >= 54.0 && b.height() >= 54.0 && b.area() < 0.9 * page_area).collect()
     } else {
         Vec::new()
@@ -1390,8 +1390,8 @@ pub(crate) fn read(doc: &Document, page: usize, range: Option<Range<usize>>, how
     // is the figure and the words its labels, where they were text left out. A lone vertical
     // line (an arXiv stamp, spine text) is still left out.
     let images = figures.len();
-    let mut drawn = if tp.source == TextSource::Pdf && range.is_none() && content.paths > 0 { drawn_figures(&tp, &in_table, &figures) } else { Vec::new() };
-    if tp.source == TextSource::Pdf && range.is_none() && content.paths > 0 {
+    let mut drawn = if matches!(tp.source, TextSource::Pdf | TextSource::Document) && range.is_none() && content.paths > 0 { drawn_figures(&tp, &in_table, &figures) } else { Vec::new() };
+    if matches!(tp.source, TextSource::Pdf | TextSource::Document) && range.is_none() && content.paths > 0 {
         let taken: Vec<usize> = drawn.iter().flat_map(|(_, ls)| ls.iter().copied()).collect();
         drawn.extend(axis_figures(&tp, &in_table, &figures, &taken, &mut scan_ops));
     }

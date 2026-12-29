@@ -806,4 +806,14 @@
     <string name="group_orange">Оранжевый</string>
     <string name="group_yellow">Жёлтый</string>
     <string name="group_green">Зелёный</string>
+    <string name="convert_to_pdf">Преобразовать в PDF…</string>
+    <string name="convert_to_pdf_failed">Не удалось преобразовать этот файл в PDF</string>
+    <string name="format_read_only_notice">Этот файл %1$s доступен только для чтения. Преобразуйте его в PDF, чтобы редактировать, добавлять примечания или подписывать.</string>
+    <string name="format_read_only_cant_edit">Этот документ доступен только для чтения. Преобразуйте его в PDF, чтобы редактировать.</string>
+    <string name="open_drm_body">Этот файл защищён управлением цифровыми правами (DRM), и его нельзя открыть здесь. Откройте вместо него копию без DRM.</string>
+    <string name="open_format_disabled">Поддержка %1$s отключена в настройках.</string>
+    <string name="open_format_disabled_generic">Этот формат файлов отключён в настройках.</string>
+    <string name="open_damaged_format">Этот файл %1$s повреждён или неполон, и его не удалось прочитать.</string>
+    <string name="open_damaged_document">Этот документ повреждён или неполон, и его не удалось прочитать.</string>
+    <string name="plugins_builtin_formats">Встроенные форматы</string>
 </resources>

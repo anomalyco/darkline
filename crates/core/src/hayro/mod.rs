@@ -418,6 +418,10 @@ impl Backend for HayroBackend {
         "hayro"
     }
 
+    fn cache_id(&self) -> Option<u64> {
+        Some(self.id)
+    }
+
     fn page_count(&self) -> usize {
         self.count
     }

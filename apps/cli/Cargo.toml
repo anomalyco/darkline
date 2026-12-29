@@ -1,6 +1,6 @@
 [package]
 name = "reader-cli"
-version = "1.8.3"
+version = "1.8.4"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -10,6 +10,10 @@ description = "Headless command-line tools for PDFs, built for scripts and agent
 [[bin]]
 name = "darkline"
 path = "src/main.rs"
+
+[features]
+# The deterministic test document format, for tests and tear; never on by default.
+test-format = ["reader-core/test-format"]
 
 [dependencies]
 reader-ink = { path = "../../crates/ink" }

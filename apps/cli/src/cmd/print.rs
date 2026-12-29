@@ -4,6 +4,8 @@
 use crate::Global;
 use crate::cmd::edit::open;
 use crate::input::{Input, parse_pages};
+use reader_core::CancelToken;
+use reader_ops::convert::{self, ConvertOptions};
 use crate::out::{Fail, emit, line, print_json, schema};
 use crate::write::{WriteReport, Written, report};
 use clap::{ArgGroup, Args, ValueEnum};
@@ -104,6 +106,19 @@ pub struct PrintArgs {
     /// Print in colour.
     #[arg(long, conflicts_with_all = ["output", "monochrome"])]
     pub color: bool,
+}
+
+/// A PDF is printed as it is; a convertible format becomes print-ready pages first.
+fn open_for_print(input: &Input, password: Option<&str>) -> Result<EditDoc, Fail> {
+    let raw = input.bytes.as_ref().as_ref();
+    if !reader_core::format::has_pdf_header(raw) && reader_core::FormatRegistry::global().probe_bytes(raw, Some(&input.name)).is_some() {
+        let doc = input.doc()?;
+        if !doc.is_pdf() && doc.capabilities().can_convert_to_pdf() {
+            let (ed, _) = convert::to_edit_doc(doc, &ConvertOptions::for_print(None), &CancelToken::new()).map_err(|e| Fail::from(e).file(&input.name))?;
+            return Ok(ed);
+        }
+    }
+    open(input, password)
 }
 
 fn parse_margins(m: &str) -> Result<[f64; 4], Fail> {
@@ -253,7 +268,7 @@ fn run_output(a: &PrintArgs, output: &str, g: &Global) -> Result<(), Fail> {
     let file = &a.files[0];
     let sheet = sheet(a)?;
     let input = Input::open(file, a.password.get()?)?;
-    let doc = open(&input, a.password.get()?)?;
+    let doc = open_for_print(&input, a.password.get()?)?;
     let n = doc.page_count();
     let pages = selected_pages(a, n)?;
     let o = PrintOptions { pages, markups: !a.no_markups, sheet, as_image: a.as_image, drawn_by_us: false };
@@ -290,7 +305,7 @@ fn run_output(a: &PrintArgs, output: &str, g: &Global) -> Result<(), Fail> {
     w.warnings = r.warnings.clone();
     // A job is for the print system, which can't take a password: unlike the writing commands'
     // copies it isn't encrypted (only one the document allows printing is made), and says so.
-    if doc.source(0).trailer.encrypted {
+    if doc.source_count() > 0 && doc.source(0).trailer.encrypted {
         w.warnings.push(ENCRYPTED_WARNING.into());
     }
     w.details = serde_json::to_value(&r).unwrap_or_default();
@@ -347,10 +362,10 @@ fn run_printer(a: &PrintArgs, g: &Global) -> Result<(), Fail> {
         let pw = a.password.get()?;
         let prepared = (|| -> Result<(EditDoc, PrintOptions, bool), Fail> {
             let input = Input::open(file, pw)?;
-            let doc = open(&input, pw)?;
+            let doc = open_for_print(&input, pw)?;
             let n = doc.page_count();
             let pages = selected_pages(a, n)?;
-            let encrypted = doc.source(0).trailer.encrypted;
+            let encrypted = doc.source_count() > 0 && doc.source(0).trailer.encrypted;
             let opts = PrintOptions { pages, markups: !a.no_markups, sheet: None, as_image: a.as_image, drawn_by_us: false };
             Ok((doc, opts, encrypted))
         })();

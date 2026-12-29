@@ -322,7 +322,8 @@ fn embed_button_icon(d: &mut EditDoc, img: &ButtonImage) -> Result<Ref> {
         Some(Artwork::Pdf) => Ok(artwork::form_of_pdf_page(d, img.bytes.clone(), img.src_page)?.0),
         None => {
             let (im, made) = super::images::image_object(d, &img.name, &img.bytes)?;
-            let (w, h) = (f64::from(made.w), f64::from(made.h));
+            let (uw, uh) = made.upright_size();
+            let (w, h) = (f64::from(uw), f64::from(uh));
             let mut xobjects = Dict::new();
             xobjects.set("Im0", Obj::Ref(im));
             let mut resources = Dict::new();
@@ -333,7 +334,8 @@ fn embed_button_icon(d: &mut EditDoc, img: &ButtonImage) -> Result<Ref> {
             dict.set("FormType", Obj::Int(1));
             dict.set("BBox", rect_obj([0.0, 0.0, w, h]));
             dict.set("Resources", Obj::Dict(resources));
-            let content = format!("q {} 0 0 {} 0 0 cm /Im0 Do Q\n", fmt(w), fmt(h));
+            let [a, b, c, dd, e, f] = made.orientation_matrix(0.0, 0.0, w, h).map(fmt);
+            let content = format!("q {a} {b} {c} {dd} {e} {f} cm /Im0 Do Q\n");
             Ok(d.add(Obj::Stream(Box::new(StreamObj { dict, data: Data::Bytes(content.into_bytes().into()) }))))
         }
     }

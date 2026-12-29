@@ -780,9 +780,21 @@ impl WgpuEngine {
         self.downloads.get(&buf.id)
     }
 
-    /// Drop the buffers kept for reuse. (Our patch.)
-    pub fn free_pool(&mut self) {
+    /// Drop the buffers kept for reuse; true if any were held. (Our patch.)
+    pub fn free_pool(&mut self) -> bool {
+        let freed = self.pool.bufs.values().any(|bufs| !bufs.is_empty());
         self.pool.bufs.clear();
+        freed
+    }
+
+    /// Destroy the image created for `proxy`, if any, returning whether it existed. (Our patch.)
+    pub fn free_image(&mut self, proxy: ImageProxy) -> bool {
+        if let Some((texture, _view)) = self.bind_map.image_map.remove(&proxy.id) {
+            texture.destroy();
+            true
+        } else {
+            false
+        }
     }
 
     pub fn take_download(&mut self, buf: BufferProxy) -> Option<Buffer> {

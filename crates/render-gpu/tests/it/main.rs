@@ -1060,3 +1060,29 @@ fn page_themes_draw_the_same_on_the_gpu_and_cpu() {
         }
     }
 }
+
+/// CPU-only: embedded image pixmaps are counted in the scene's bytes, and a distinct image
+/// XObject adds its own pixels (a repeated draw is only checked for the lower bound).
+#[test]
+fn page_scene_counts_embedded_image_bytes() {
+    let side = 64usize;
+    let image = format!(
+        "<< /Type /XObject /Subtype /Image /Width {side} /Height {side} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length {} >> stream\n{}>\nendstream",
+        side * side * 2 + 1,
+        "80".repeat(side * side)
+    );
+    let draw = |name: &str| format!("q {side} 0 0 {side} 0 0 cm /{name} Do Q");
+    let bytes = |doc: &Document| {
+        let scene = PageScene::build_with(doc, 0, 1.0, ListOptions::default()).unwrap();
+        assert!(scene.fallback().is_none(), "built from the display list");
+        scene.bytes()
+    };
+    let one = page_pdf("/XObject << /Im1 5 0 R >>", &draw("Im1"), &[&image]);
+    let repeated = page_pdf("/XObject << /Im1 5 0 R >>", &format!("{} {}", draw("Im1"), draw("Im1")), &[&image]);
+    let two = page_pdf("/XObject << /Im1 5 0 R /Im2 6 0 R >>", &format!("{} {}", draw("Im1"), draw("Im2")), &[&image, &image]);
+    let (one, repeated, two) = (bytes(&one), bytes(&repeated), bytes(&two));
+    let pixels = side * side * 4;
+    assert!(one >= pixels, "one embedded image: {one} bytes < {pixels}");
+    assert!(repeated >= pixels, "repeated embedded image: {repeated} bytes < {pixels}");
+    assert!(two >= one + pixels, "a distinct embedded image adds {pixels} bytes: {one} -> {two}");
+}

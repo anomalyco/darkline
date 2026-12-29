@@ -3,7 +3,7 @@
 //! its pixels are ready when the first frame is built. Everything else (other tabs, outline,
 //! text, OCR) waits until the first page is on screen.
 
-use crate::app::{Opened, RENDER_BUDGET};
+use crate::app::{Opened, RENDER_BUDGET, configure_budgets};
 use crate::session::{self, Session};
 use crate::tab::{Fit, Restore};
 use reader_core::{PageRenderer, PageTheme};
@@ -186,6 +186,8 @@ pub fn open_args(app: &mut crate::app::App, launch: rune::LaunchArgs) -> bool {
 
 /// Called first thing in `main` (not for headless runs, which open synchronously).
 pub fn start(session_on: bool) {
+    // Set the core budgets before the first page opens and queues its renders.
+    configure_budgets();
     let args: Vec<PathBuf> = file_args(rune::extra_args()).into_iter().map(|a| std::fs::canonicalize(a).unwrap_or_else(|_| PathBuf::from(a))).collect();
     let sess: Option<Session> = if session_on {
         crate::app::app_dirs().and_then(|d| session::load_for_launch(d.state())).or_else(session::load_web)
@@ -331,10 +333,10 @@ pub fn open_now(id: u64, path: PathBuf, prerender: Option<Prerender>, renderer: 
         let t0 = Instant::now();
         // A certification can live only in the catalog. Avoid opening an editor
         // for documents without form fields and verify signatures only on request.
-        let (fields, scripts, signed) = if doc.info().has_form {
+        let (fields, scripts, signed) = if doc.capabilities().contains(reader_core::FormatCapabilities::FORMS) && doc.info().has_form {
             crate::edit::forms::load(&doc, &path)
         } else {
-            (Vec::new(), false, reader_ops::edit::EditDoc::has_doc_mdp(&doc))
+            (Vec::new(), false, doc.is_pdf() && reader_ops::edit::EditDoc::has_doc_mdp(&doc))
         };
         if !fields.is_empty() || scripts || signed {
             if std::env::var_os(crate::brand::env_var("TRACE")).is_some() {

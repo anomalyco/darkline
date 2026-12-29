@@ -762,4 +762,14 @@
     <string name="group_orange">Turuncu</string>
     <string name="group_yellow">Sarı</string>
     <string name="group_green">Yeşil</string>
+    <string name="convert_to_pdf">PDF’ye dönüştür…</string>
+    <string name="convert_to_pdf_failed">Bu dosya PDF’ye dönüştürülemedi</string>
+    <string name="format_read_only_notice">Bu %1$s dosyası salt okunur. Düzenlemek, açıklama eklemek veya imzalamak için PDF’ye dönüştürün.</string>
+    <string name="format_read_only_cant_edit">Bu belge salt okunur. Düzenlemek için PDF’ye dönüştürün.</string>
+    <string name="open_drm_body">Bu dosya dijital hak yönetimi (DRM) ile korunuyor ve burada açılamıyor. Bunun yerine DRM’siz bir kopya açın.</string>
+    <string name="open_format_disabled">%1$s desteği Ayarlar’da kapalı.</string>
+    <string name="open_format_disabled_generic">Bu dosya biçimi Ayarlar’da kapalı.</string>
+    <string name="open_damaged_format">Bu %1$s dosyası hasarlı veya eksik ve okunamadı.</string>
+    <string name="open_damaged_document">Bu belge hasarlı veya eksik ve okunamadı.</string>
+    <string name="plugins_builtin_formats">Yerleşik biçimler</string>
 </resources>

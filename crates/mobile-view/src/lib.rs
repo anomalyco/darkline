@@ -178,6 +178,7 @@ struct Stashed {
     thumbs: Vec<(usize, rune::Pixels)>,
     read_page: usize,
     flow: Option<ui::ReadingPage>,
+    readonly_dismissed: bool,
 }
 impl Default for Stashed {
     fn default() -> Self {
@@ -217,6 +218,7 @@ impl Default for Stashed {
             thumbs: Vec::new(),
             read_page: 0,
             flow: None,
+            readonly_dismissed: false,
         }
     }
 }
@@ -298,6 +300,7 @@ pub struct MobileView {
     thumbs: Vec<(usize, rune::Pixels)>,
     read_page: usize,
     flow: Option<ui::ReadingPage>,
+    readonly_dismissed: bool,
     /// The browser window's outer size; `viewport` is the page area beside a vertical rail.
     window: [f32; 2],
     tablet_hint: bool,
@@ -385,6 +388,7 @@ impl MobileView {
             thumbs: vec![],
             read_page: 0,
             flow: None,
+            readonly_dismissed: false,
             window: [390., 844.],
             tablet_hint: false,
             pages: Vec::new(),
@@ -443,6 +447,7 @@ impl MobileView {
             thumbs: std::mem::take(&mut self.thumbs),
             read_page: std::mem::take(&mut self.read_page),
             flow: self.flow.take(),
+            readonly_dismissed: std::mem::take(&mut self.readonly_dismissed),
         }
     }
     fn put_doc(&mut self, st: Stashed) {
@@ -481,6 +486,14 @@ impl MobileView {
         self.thumbs = st.thumbs;
         self.read_page = st.read_page;
         self.flow = st.flow;
+        self.readonly_dismissed = st.readonly_dismissed;
+        self.drop_read_only_tool();
+    }
+    fn drop_read_only_tool(&mut self) {
+        if !self.is_editable() {
+            self.tool = None;
+            self.sign.pending = None;
+        }
     }
     fn reset_active_doc(&mut self) {
         self.opening = None;
@@ -1126,7 +1139,26 @@ impl MobileView {
         self.open_bytes(name, bytes.to_vec())
     }
     pub fn open_bytes(&mut self, name: impl Into<String>, bytes: Vec<u8>) -> Result<(), String> {
-        self.open_document(name, Document::from_bytes(bytes, None).map_err(|e| e.to_string())?)
+        let name = name.into();
+        let doc = Document::from_bytes_named(bytes, Some(&name), None).map_err(|e| Self::open_error(&e))?;
+        self.open_document(name, doc)
+    }
+    fn open_error(e: &reader_core::Error) -> String {
+        use reader_core::{ErrorKind, FormatId, FormatRegistry, parse_format_error_code};
+        use reader_i18n::t;
+        let format_name = || parse_format_error_code(&e.message).and_then(FormatId::from_code).map(|id| FormatRegistry::global().display_name(id));
+        match e.kind {
+            ErrorKind::DrmProtected => t::open_drm_body().to_string(),
+            ErrorKind::FormatDisabled => match format_name() {
+                Some(name) => t::open_format_disabled(name),
+                None => t::open_format_disabled_generic().to_string(),
+            },
+            ErrorKind::InvalidDocument => match format_name() {
+                Some(name) => t::open_damaged_format(name),
+                None => t::open_damaged_document().to_string(),
+            },
+            _ => e.to_string(),
+        }
     }
     pub fn open_document(&mut self, name: impl Into<String>, doc: Document) -> Result<(), String> {
         self.load_document(name.into(), doc.clone())?;
@@ -1207,6 +1239,7 @@ impl MobileView {
             self.reset_active_doc();
         }
         self.name = name;
+        self.readonly_dismissed = false;
         self.base = Some(doc.clone());
         self.refresh(doc);
         self.relayout(1.);
@@ -1246,6 +1279,29 @@ impl MobileView {
     pub fn document(&self) -> Option<&Document> {
         self.doc.as_ref()
     }
+    pub fn is_pdf(&self) -> bool {
+        self.doc.as_ref().is_none_or(Document::is_pdf)
+    }
+    pub fn is_editable(&self) -> bool {
+        self.doc.as_ref().is_some_and(Document::is_editable)
+    }
+    pub fn can_convert_to_pdf(&self) -> bool {
+        self.doc.as_ref().is_some_and(|d| d.capabilities().can_convert_to_pdf())
+    }
+    pub fn dismiss_readonly_notice(&mut self) {
+        self.readonly_dismissed = true;
+    }
+    pub fn shows_readonly_notice(&self) -> bool {
+        self.doc.as_ref().is_some_and(|d| !d.is_pdf() && !d.is_editable()) && !self.readonly_dismissed
+    }
+    pub fn format_name(&self) -> &'static str {
+        self.doc.as_ref().map_or(reader_core::FormatId::Pdf.display_name(), |d| {
+            reader_core::FormatRegistry::global().display_name(d.format())
+        })
+    }
+    pub fn convert_to_pdf(&mut self) -> Result<(), String> {
+        self.export(export::Format::Pdf)
+    }
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -1272,7 +1328,15 @@ impl MobileView {
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
-    pub fn show(&mut self, sheet: Option<Sheet>) {
+    pub fn show(&mut self, mut sheet: Option<Sheet>) {
+        if !self.is_editable()
+            && matches!(
+                sheet,
+                Some(Sheet::Tools | Sheet::Arrange | Sheet::Save | Sheet::Sign | Sheet::ConfirmRedaction | Sheet::Input | Sheet::Colour)
+            )
+        {
+            sheet = None;
+        }
         if !matches!(sheet, Some(Sheet::Save)) {
             self.closing_group = None;
         }
@@ -1469,7 +1533,12 @@ impl MobileView {
             self.thumbs.clear();
         }
         self.carry_ocr(&doc);
+        let editable = doc.is_editable();
         self.doc = Some(doc);
+        if !editable {
+            self.tool = None;
+            self.sign.pending = None;
+        }
         if *self.layout.sizes != sizes {
             self.layout.sizes = Arc::new(sizes);
             self.relayout(ratio);
@@ -1486,6 +1555,9 @@ impl MobileView {
         }
     }
     pub fn select_tool(&mut self, t: Tool) {
+        if !self.is_editable() {
+            return;
+        }
         self.show(None);
         self.sign.pending = None;
         self.reading = false;
@@ -1532,13 +1604,13 @@ impl MobileView {
         let (page, p) = self.anchor(at);
         if self.field.is_some() {
             self.finish_form_input();
-            if self.field.is_none() {
+            if self.is_editable() && self.field.is_none() {
                 self.activate_field(page, p);
             }
             return;
         }
         self.target = (page, p);
-        if self.place_pending_signature(page, p) {
+        if self.is_editable() && self.place_pending_signature(page, p) {
             return;
         }
         match self.tool {
@@ -1569,7 +1641,7 @@ impl MobileView {
                     self.show(Some(Sheet::Note));
                     return;
                 }
-                if !self.activate_field(page, p) && !self.activate_link(page, p) {
+                if !(self.is_editable() && self.activate_field(page, p)) && !self.activate_link(page, p) {
                     self.chrome = !self.chrome;
                 }
             }

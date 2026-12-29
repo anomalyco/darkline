@@ -32,8 +32,15 @@ pub fn set_glyph_budget(bytes: usize) {
 }
 
 /// The render caches' glyph budget.
-pub(crate) fn glyph_budget() -> usize {
+pub fn glyph_budget() -> usize {
     GLYPH_BUDGET.load(Ordering::Relaxed)
+}
+
+impl GlyphCache {
+    /// Bytes of glyph bitmaps currently cached.
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -103,7 +110,7 @@ impl Renderer<'_> {
 
 /// A glyph's cached bitmap for `transform` (made on first use) and the pixel it's placed at:
 /// `None` when it's too big to cache (it's filled as a path), `Some(None)` when it covers nothing.
-/// The cache is emptied first when it holds more than `limit` bytes.
+/// The cache is emptied before adding a bitmap past `limit` bytes; one larger than `limit` isn't kept.
 pub(crate) fn place(
     cache: &mut GlyphCache,
     glyph: u128,
@@ -148,12 +155,20 @@ pub(crate) fn place(
             let offset_x = f64::from(sx) / SUBPIXEL_STEPS;
             let offset_y = f64::from(sy) / SUBPIXEL_STEPS;
             let rasterized = rasterize(outline, Affine::new([a, b, c, d, offset_x, offset_y]))?.map(Arc::new);
-            if cache.bytes > limit {
-                *cache = GlyphCache::default();
+            let cost = rasterized.as_ref().map_or(0, |g| g.bytes()) + 64;
+            if cost > limit {
+                if cache.bytes > limit {
+                    *cache = GlyphCache::default();
+                }
+                rasterized
+            } else {
+                if cache.bytes.saturating_add(cost) > limit {
+                    *cache = GlyphCache::default();
+                }
+                cache.bytes += cost;
+                cache.map.insert(key, rasterized.clone());
+                rasterized
             }
-            cache.bytes += rasterized.as_ref().map_or(0, |g| g.bytes()) + 64;
-            cache.map.insert(key, rasterized.clone());
-            rasterized
         }
     };
     Some(cached.map(|g| (g, x, y)))

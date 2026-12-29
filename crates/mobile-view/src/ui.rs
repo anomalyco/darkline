@@ -68,19 +68,20 @@ impl<H: Host> Ui<'_, H> {
             });
             if s.chrome {
                 // Find and compact editors take the row beneath the main toolbar.
-                if s.horizontal_tabs() && !matches!(s.sheet, Some(Sheet::Find | Sheet::Input | Sheet::Sign)) {
+                let top_sheet = matches!(s.sheet, Some(Sheet::Find | Sheet::Input | Sheet::Sign));
+                if s.horizontal_tabs() && !top_sheet {
                     root = root.child(self.horizontal_tabs_bar());
                 }
+                let compact = top_sheet && h - s.view_insets()[0] - s.view_insets()[2] < 240.;
                 root = match s.sheet {
                     // A compact IME editor owns the top row, including its own Close action.
-                    Some(Sheet::Find | Sheet::Input | Sheet::Sign)
-                        if h - s.view_insets()[0] - s.view_insets()[2] < 240. =>
-                    {
-                        root
-                    }
+                    Some(Sheet::Find | Sheet::Input | Sheet::Sign) if compact => root,
                     Some(Sheet::Find | Sheet::Input) => root.child(self.top_bar(false, false)),
                     _ => self.bars(root, doc.page_count()),
                 };
+                if s.shows_readonly_notice() && !top_sheet {
+                    root = root.child(self.readonly_notice());
+                }
             }
         } else {
             root = root.child(self.home());
@@ -186,6 +187,48 @@ impl<H: Host> Ui<'_, H> {
             outer = outer.child(self.tab_rail());
         }
         outer
+    }
+    fn readonly_notice(&self) -> El {
+        let s = self.s;
+        let k = self.k;
+        let [w, h] = s.viewport;
+        let [top, right, _, left] = s.view_insets();
+        let width = (w - left - right - 32.).clamp(1., 560.);
+        let strip = if s.horizontal_tabs() && !matches!(s.sheet, Some(Sheet::Find | Sheet::Input | Sheet::Sign)) { 48. } else { 0. };
+        let y = top + if h < 440. { 48. } else { 56. } + strip + 8.;
+        let mut notice = row()
+            .key("mobile-readonly-notice")
+            .absolute(left + (w - left - right - width) / 2., y)
+            .w(width)
+            .min_h(56.)
+            .center_y()
+            .pl(16.)
+            .pr(4.)
+            .py(4.)
+            .gap(4.)
+            .radius(28.)
+            .fill(k.c.bg_base)
+            .border(1., k.c.border_base)
+            .role("status")
+            .child(
+                text(t::format_read_only_notice(s.format_name()))
+                    .font(k.ty.ui)
+                    .color(k.c.text_base)
+                    .wrap()
+                    .min_w(0.)
+                    .grow(1.),
+            );
+        if s.can_convert_to_pdf() {
+            notice = notice.child(
+                self.word(t::convert_to_pdf().trim_end_matches('…'), |s| {
+                    let _ = s.convert_to_pdf();
+                })
+                .key("mobile-readonly-convert")
+                .radius(24.)
+                .shrink(),
+            );
+        }
+        notice.child(self.glyph(t::close(), &ic::CLOSE, |s| s.dismiss_readonly_notice()).key("mobile-readonly-dismiss").radius(24.))
     }
     fn swatch(&self, ink: Color, size: f32) -> El {
         let outline = if self.s.dark { Color::WHITE.alpha(0.55) } else { Color::BLACK.alpha(0.25) };

@@ -227,7 +227,7 @@ pub fn open_pages(s: &mut App) {
 
 /// File ▸ Export ▸ Embedded images…: the embedded-images dialog and its fast count.
 pub fn open_embedded(s: &mut App) {
-    if s.tab().is_none_or(|t| t.doc.is_none()) || s.image_export.running.is_some() {
+    if s.tab().is_none_or(|t| t.doc.as_ref().is_none_or(|d| !d.is_pdf())) || s.image_export.running.is_some() {
         return;
     }
     s.popup = None;
@@ -313,6 +313,9 @@ fn page_name(stem: &str, page: usize, digits: usize, ext: &str) -> String {
 }
 
 fn open_inspector(doc: &Document, source: &Path) -> Result<Inspector, String> {
+    if !doc.is_pdf() {
+        return Err(t::format_read_only_cant_edit().to_string());
+    }
     if let Some(pdf) = doc.engine_pdf() {
         return Ok(Inspector::from_engine(pdf));
     }
@@ -323,7 +326,7 @@ fn open_inspector(doc: &Document, source: &Path) -> Result<Inspector, String> {
 
 /// Fast background count of the active scope's embedded images.
 fn recount(s: &mut App) {
-    if s.tab().is_none_or(|t| t.doc.is_none()) {
+    if s.tab().is_none_or(|t| t.doc.as_ref().is_none_or(|d| !d.is_pdf())) {
         return;
     }
     let pages = match targets(s) {

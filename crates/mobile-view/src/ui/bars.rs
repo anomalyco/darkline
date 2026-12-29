@@ -8,14 +8,15 @@ pub(super) static PAGES: Icon = Icon {
 
 type DockAction = (&'static str, &'static Icon, fn(&mut MobileView));
 
-fn tools() -> [DockAction; 5] {
-    [
-        (t::pages(), &PAGES, |s| s.show(Some(Sheet::Pages))),
-        (t::mobile_highlight(), &icons::HIGHLIGHT, |s| s.select_tool(Tool::Highlight)),
-        (t::mobile_draw(), &icons::INK, |s| s.select_tool(Tool::Ink)),
-        (t::mobile_sign(), &icons::SIGN, MobileView::sign),
-        (t::mobile_add(), &ic::PLUS, |s| s.show(Some(Sheet::Tools))),
-    ]
+fn tools(editable: bool) -> Vec<DockAction> {
+    let mut actions: Vec<DockAction> = vec![(t::pages(), &PAGES, |s| s.show(Some(Sheet::Pages)))];
+    if editable {
+        actions.push((t::mobile_highlight(), &icons::HIGHLIGHT, |s| s.select_tool(Tool::Highlight)));
+        actions.push((t::mobile_draw(), &icons::INK, |s| s.select_tool(Tool::Ink)));
+        actions.push((t::mobile_sign(), &icons::SIGN, MobileView::sign));
+        actions.push((t::mobile_add(), &ic::PLUS, |s| s.show(Some(Sheet::Tools))));
+    }
+    actions
 }
 
 impl<H: Host> Ui<'_, H> {
@@ -48,7 +49,7 @@ impl<H: Host> Ui<'_, H> {
             bar = bar.child(self.scrubber(s.layout.len(), (w - left - right - 560.).clamp(136., 210.)).0);
         }
         if wide && !s.reading && s.selection.is_none() && s.tool.is_none() {
-            for (name, glyph, action) in tools() {
+            for (name, glyph, action) in tools(s.is_editable()) {
                 bar = bar.child(self.glyph(name, glyph, action));
             }
         }
@@ -57,9 +58,9 @@ impl<H: Host> Ui<'_, H> {
         } else {
             bar = bar.child(self.glyph(t::reading_mode(), &ic::OUTLINE_TEXT, |s| s.show(Some(Sheet::Read))));
         }
-        if s.edit.as_ref().is_some_and(EditDoc::can_undo) {
+        if s.is_editable() && s.edit.as_ref().is_some_and(EditDoc::can_undo) {
             bar = bar.child(self.glyph(t::undo(), &icons::UNDO, MobileView::undo));
-        } else if s.edit.as_ref().is_some_and(EditDoc::can_redo) {
+        } else if s.is_editable() && s.edit.as_ref().is_some_and(EditDoc::can_redo) {
             bar = bar.child(self.glyph(t::redo(), &icons::REDO, MobileView::redo));
         }
         bar.child(self.glyph(t::find(), &ic::MAGNIFYING_GLASS, |s| s.show(Some(Sheet::Find))).key("mobile-find"))
@@ -131,17 +132,20 @@ impl<H: Host> Ui<'_, H> {
         {
             let y = if a.y > top + 136. { a.y - 76. } else { b.y + 60. }.clamp(top + 56., (h - 64. - bottom).max(top + 56.));
             let mut actions = pill(y, width.min(360.)).key("selection-actions");
-            for (name, glyph, tool) in [
-                (t::mobile_highlight(), &icons::HIGHLIGHT, Some(Tool::Highlight)),
-                (t::markup_note(), &ic::COMMENT, Some(Tool::Note)),
-                (t::mobile_underline(), &icons::UNDERLINE, Some(Tool::Underline)),
-                (t::mobile_strike_through(), &icons::STRIKE, Some(Tool::Strikeout)),
-                (t::mobile_edit_text(), &ic::PENCIL_LINE, Some(Tool::EditText)),
-                (t::copy(), &ic::COPY, None),
-            ] {
-                actions = actions.child(self.glyph(name, glyph, move |s| if let Some(t) = tool { s.select_tool(t) } else { s.copy() }).grow(1.));
+            let editable = s.is_editable();
+            if editable {
+                for (name, glyph, tool) in [
+                    (t::mobile_highlight(), &icons::HIGHLIGHT, Tool::Highlight),
+                    (t::markup_note(), &ic::COMMENT, Tool::Note),
+                    (t::mobile_underline(), &icons::UNDERLINE, Tool::Underline),
+                    (t::mobile_strike_through(), &icons::STRIKE, Tool::Strikeout),
+                    (t::mobile_edit_text(), &ic::PENCIL_LINE, Tool::EditText),
+                ] {
+                    actions = actions.child(self.glyph(name, glyph, move |s| s.select_tool(tool)).grow(1.));
+                }
             }
-            if width >= 344. {
+            actions = actions.child(self.glyph(t::copy(), &ic::COPY, MobileView::copy).grow(1.));
+            if editable && width >= 344. {
                 actions = actions.child(
                     self.button(t::mobile_colour(), |s| s.show(Some(Sheet::Colour)))
                         .w(48.)
@@ -165,7 +169,7 @@ impl<H: Host> Ui<'_, H> {
                     .child(self.primary(t::done(), MobileView::back)),
             );
         }
-        if let Some(t) = s.tool {
+        if let Some(t) = s.tool.filter(|_| s.is_editable()) {
             let mut controls = pill(y, (width - 32.).min(400.)).key("active-tool");
             if matches!(t, Tool::Highlight | Tool::Underline | Tool::Strikeout) {
                 for (mark, glyph) in [(Tool::Highlight, &icons::HIGHLIGHT), (Tool::Underline, &icons::UNDERLINE), (Tool::Strikeout, &icons::STRIKE)] {
@@ -195,8 +199,10 @@ impl<H: Host> Ui<'_, H> {
         }
         let dock_width = (width - 32.).min(528.);
         let mut dock = pill(y - 4., dock_width).h(60.).radius(30.).key("mobile-dock");
-        let actions = tools();
-        let labels = actions.iter().all(|(name, _, _)| rune::text::measure(name, &[], k.ty.small, None).0.ceil() + 4. <= (dock_width - 8.) / 5.);
+        let actions = tools(s.is_editable());
+        let labels = actions.iter().all(|(name, _, _)| {
+            rune::text::measure(name, &[], k.ty.small, None).0.ceil() + 4. <= (dock_width - 8.) / actions.len() as f32
+        });
         for (index, (name, glyph, action)) in actions.into_iter().enumerate() {
             let mut cell = col().center().gap(3.).child(icon(glyph, 20.).color(k.c.icon_base));
             if labels {

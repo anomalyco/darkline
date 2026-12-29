@@ -94,6 +94,18 @@ pub fn can_flatten(s: &App) -> bool {
     value
 }
 
+/// A clean editor was just released from `tab`: keep cached `can_flatten` answers valid for the
+/// document shown without an editor so the next poll doesn't re-scan every page's annotations.
+pub(super) fn on_clean_editor_released(tab: &crate::tab::Tab) {
+    let Some(doc) = tab.doc.as_ref() else { return };
+    let Some(mut cache) = tab.edit.flatten_cache.get() else { return };
+    if cache.doc_id == doc.id() && cache.editor_mark == Some((0, 0)) {
+        cache.editor_mark = None;
+        cache.layer_gen = doc.layer_generation();
+        tab.edit.flatten_cache.set(Some(cache));
+    }
+}
+
 /// Open the flatten dialog for the active document, if it has any form widgets or annotations.
 pub fn open(s: &mut App, _tx: &mut Tx) {
     if s.tab().is_none_or(|t| t.doc.is_none()) {

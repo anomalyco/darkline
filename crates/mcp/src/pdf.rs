@@ -157,7 +157,7 @@ const OPS: [(&str, &[&str]); 8] = [
             "repair_accessibility",
         ],
     ),
-    ("export", &["convert", "compress", "encrypt", "decrypt", "repair", "print_pdf", "greyscale", "pdfa"]),
+    ("export", &["convert", "to_pdf", "compress", "encrypt", "decrypt", "repair", "print_pdf", "greyscale", "pdfa"]),
 ];
 const FILE_NOT: &[&str] = &["extract", "signatures", "verify", "extract_signed_version", "compress", "encrypt", "decrypt", "repair", "print_pdf"];
 /// Operations that only read (or write a new file): no `rev` needed, the document unchanged.
@@ -178,6 +178,7 @@ const READS: &[&str] = &[
     "extract_attachment",
     "media",
     "convert",
+    "to_pdf",
     "compress",
     "encrypt",
     "decrypt",
@@ -479,11 +480,11 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
         Tool::new(
             "export",
             format!(
-                "Convert {of} to Word, Excel, Markdown, text or JSON{}: a new file.\n{rules}\nop: convert (format, pages, {copy}: markdown (default), text, docx (Word), xlsx (Excel: the tables found, numbers as numbers) or json (the reading flow: blocks in reading order with their page and rects; pages a run, \"5-9\"); scanned pages need document's ocr first){}. convert's options: tables (auto, lattice, stream or none), keep_furniture (running heads and page numbers); for markdown images (figures saved beside it, or in images_dir), page_markers, front_matter; for text text_mode (paragraphs, lines or layout), page_breaks; for xlsx sheets (table, page or document). greyscale (pages, include_markup: also converts markup and form fields, leaving them as they are when false; converts colour operators and raster images to greyscale, keeping text selectable; {copy}); pdfa ({copy}: PDF/A-2b archival copy with warnings for what changed).",
+                "Convert {of} to Word, Excel, Markdown, text, JSON or PDF{}: a new file.\n{rules}\nop: convert (format, pages, {copy}: markdown (default), text, docx (Word), xlsx (Excel: the tables found, numbers as numbers), json (the reading flow: blocks in reading order with their page and rects; pages a run, \"5-9\") or pdf (a PDF copy, as op to_pdf does); scanned pages need document's ocr first){}. convert's options: tables (auto, lattice, stream or none), keep_furniture (running heads and page numbers); for markdown images (figures saved beside it, or in images_dir), page_markers, front_matter; for text text_mode (paragraphs, lines or layout), page_breaks; for xlsx sheets (table, page or document). to_pdf (pages, {copy}: converts any document to a PDF copy with its text, links, outline and metadata). greyscale (pages, include_markup: also converts markup and form fields, leaving them as they are when false; converts colour operators and raster images to greyscale, keeping text selectable; {copy}); pdfa ({copy}: PDF/A-2b archival copy with warnings for what changed).",
                 if live { ", or make a smaller (compressed), encrypted, decrypted, repaired or print-ready copy" } else { "" },
                 if live { format!("; compress (level: lossless, balanced or smallest; or instead target_bytes, or target as \"2M\" or \"500K\" (binary units): the finest copy no larger, saying target_met, and when even the smallest readable copy is larger, that one with a warning; linearize: true saves a Fast Web View copy; {copy}); encrypt (password, {copy}); decrypt ({copy}); repair ({copy}); print_pdf (pages, markups: false leaves comments out, {copy})") } else { String::new() }
             ),
-            schema("export", json!({"format": {"type": "string", "enum": ["markdown", "text", "docx", "xlsx", "json"]}, "pages": pages, "to": text, "level": text, "target_bytes": {"type": "integer"}, "target": text, "password": text, "markups": flag, "tables": text, "keep_furniture": flag, "images": flag, "images_dir": text, "page_markers": flag, "front_matter": flag, "text_mode": text, "page_breaks": flag, "sheets": text, "linearize": flag, "include_markup": flag})),
+            schema("export", json!({"format": {"type": "string", "enum": ["markdown", "text", "docx", "xlsx", "json", "pdf"]}, "pages": pages, "to": text, "level": text, "target_bytes": {"type": "integer"}, "target": text, "password": text, "markups": flag, "tables": text, "keep_furniture": flag, "images": flag, "images_dir": text, "page_markers": flag, "front_matter": flag, "text_mode": text, "page_breaks": flag, "sheets": text, "linearize": flag, "include_markup": flag, "dpi": number, "text_layer": flag, "outline": flag, "links": flag, "metadata": flag})),
             true,
             false,
         ),
@@ -2687,7 +2688,8 @@ impl Run<'_> {
                     }
                     return Ok(v);
                 }
-                let index = self.a.get("index").and_then(Value::as_u64).ok_or("extract_attachment needs index, from attachments")? as usize;
+                let index = self.a.get("index").and_then(Value::as_u64).ok_or("extract_attachment needs index, from attachments")?;
+                let index = usize::try_from(index).map_err(|_| "index is too large".to_string())?;
                 let to = self.new_file(op)?;
                 let data = insp.attachment_bytes(index).map_err(|e| e.to_string())?;
                 let mut out = json!({"written": to.display().to_string(), "bytes": data.len()});
@@ -3142,7 +3144,23 @@ impl Run<'_> {
                 let r = write_via_temp(&to, "repair", |tmp| edit::repair::write(self.d, tmp, false).map_err(|e| e.to_string()))?;
                 Ok(json!({"written": to.display().to_string(), "bytes": r.bytes, "damage": damage}))
             }
-            "convert" => {
+            "convert" | "to_pdf" => {
+                if op == "to_pdf" || self.str("format") == Some("pdf") {
+                    let to = self.new_file(op)?;
+                    let pages = self.optional_pages(op)?;
+                    let opts = convert_opts(self.a, pages)?;
+                    let view = self.view()?;
+                    let cancel = CancelToken::new();
+                    let bytes = reader_ops::convert::to_pdf(&view, &opts, &cancel).map_err(|e| e.to_string())?;
+                    if !self.dry_run() {
+                        write_new(&to, &bytes)?;
+                    }
+                    let mut reply = json!({"written": to.display().to_string(), "bytes": bytes.len(), "pages": opts.pages.as_ref().map_or(view.page_count(), Vec::len)});
+                    if self.dry_run() {
+                        reply["dry_run"] = json!(true);
+                    }
+                    return Ok(reply);
+                }
                 let to = self.new_file(op)?;
                 let pages = self.pages_arg("pages", op, true)?;
                 let format = match self.str("format") {
@@ -3151,7 +3169,7 @@ impl Run<'_> {
                     Some("docx") => Some(reader_export::Format::Docx),
                     Some("xlsx") => Some(reader_export::Format::Xlsx),
                     Some("json") => None,
-                    Some(f) => return Err(format!("export's format is markdown, text, docx, xlsx or json, not {f}")),
+                    Some(f) => return Err(format!("export's format is markdown, text, docx, xlsx, json or pdf, not {f}")),
                 };
                 let opts = reader_export::Options {
                     format: format.unwrap_or_default(),
@@ -3291,6 +3309,443 @@ impl Run<'_> {
             }
             _ => unreachable!(),
         }
+    }
+}
+
+/// Read-only operations on a non-PDF document: the same answers as the document tools'
+/// read ops, without an editor behind them.
+pub fn call_read(kind: Kind, name: &str, a: &Map<String, Value>, base: &Document, host: &dyn Host) -> Result<Done, String> {
+    if !TOOLS.contains(&name) {
+        return Err(format!("no tool called {name}"));
+    }
+    let ops = ops_of(name, kind);
+    let op = op_of(name, a).ok_or_else(|| format!("{name} needs op: one of {}", ops.join(", ")))?;
+    if !ops.contains(&op) {
+        return Err(format!("{name} has no op {op}: one of {}", ops.join(", ")));
+    }
+    const UNSUPPORTED: &str = "unsupported: this operation only works on PDF files; use export with op \"to_pdf\" (or format \"pdf\") to create an editable PDF copy";
+    let r = ReadRun { base, host, a };
+    let answer = match (name, op) {
+        ("find", "find") => r.find(),
+        ("document", "info") => r.info(),
+        ("document", "outline") => r.outline(),
+        ("document", "attachments") => r.attachments(),
+        ("document", "extract_attachment") => r.extract_attachment(),
+        ("document", "page_labels") => r.page_labels(),
+        ("annotations", "list_links") => r.list_links(),
+        ("export", "convert" | "to_pdf") => r.export_convert(op),
+        _ => return Err(UNSUPPORTED.to_string()),
+    }?;
+    Ok(Done { answer, ops: Vec::new(), first_source: 0, label: default_label(name, op) })
+}
+
+/// Options for a conversion to PDF from tool arguments.
+fn convert_opts(a: &Map<String, Value>, pages: Option<Vec<usize>>) -> Result<reader_ops::convert::ConvertOptions, String> {
+    let dpi = match a.get("dpi") {
+        None | Some(Value::Null) => 150.0,
+        Some(v) => {
+            let d = v.as_f64().filter(|d| d.is_finite() && *d > 0.0).ok_or("dpi must be a positive number")?;
+            let d = d as f32;
+            if !d.is_finite() || d <= 0.0 {
+                return Err("dpi must be a positive number".into());
+            }
+            d
+        }
+    };
+    let flag = |k: &str, default: bool| a.get(k).and_then(Value::as_bool).unwrap_or(default);
+    Ok(reader_ops::convert::ConvertOptions {
+        pages,
+        dpi,
+        reflow: None,
+        text_layer: !flag("no_text_layer", false) && flag("text_layer", true),
+        outline: !flag("no_outline", false) && flag("outline", true),
+        links: !flag("no_links", false) && flag("links", true),
+        metadata: !flag("no_metadata", false) && flag("metadata", true),
+    })
+}
+
+fn parse_page_size(spec: &str) -> Result<(f32, f32), String> {
+    if let Some((w, h)) = reader_ops::print::Sheet::paper(spec) {
+        return Ok((w as f32, h as f32));
+    }
+    let bad = || format!("no page size {spec}: a4, a5, letter or WxH in points");
+    let (w, h) = spec.trim().split_once(['x', 'X']).ok_or_else(bad)?;
+    match (w.trim().parse::<f32>(), h.trim().parse::<f32>()) {
+        (Ok(w), Ok(h)) if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 => Ok((w, h)),
+        _ => Err(bad()),
+    }
+}
+
+fn core_outline_entries(items: &[reader_core::OutlineItem]) -> Vec<outline::Entry> {
+    items
+        .iter()
+        .map(|i| {
+            let target = match &i.action {
+                Some(reader_core::LinkTarget::Uri(u)) => outline::Target::Uri(u.clone()),
+                Some(reader_core::LinkTarget::Named(n)) => outline::Target::Named(n.as_pdf_name().to_string()),
+                Some(reader_core::LinkTarget::Page { page, top }) => outline::Target::Page(outline::View { page: *page, left: None, top: top.map(f64::from), zoom: None }),
+                _ => i.page.map_or(outline::Target::None, |page| outline::Target::Page(outline::View { page, left: None, top: i.top.map(f64::from), zoom: None })),
+            };
+            outline::Entry { title: i.title.clone(), target, open: i.open, children: core_outline_entries(&i.children), ..Default::default() }
+        })
+        .collect()
+}
+
+fn read_link_json(l: &reader_core::PageLink, page: usize) -> Value {
+    let mut v = json!({"page": page + 1, "rect": round4(l.rect.map(f64::from))});
+    match &l.target {
+        reader_core::LinkTarget::Page { page: target, .. } => {
+            v["kind"] = json!("goto");
+            v["target_page"] = json!(target + 1);
+        }
+        reader_core::LinkTarget::Uri(u) => {
+            v["kind"] = json!("uri");
+            v["uri"] = json!(u);
+        }
+        reader_core::LinkTarget::GoToR { file, dest, .. } => {
+            v["kind"] = json!("goto_remote");
+            v["file"] = json!(file.raw_display());
+            match dest {
+                Some(reader_core::RemoteDest::Explicit { page, .. }) => v["target_page"] = json!(page + 1),
+                Some(reader_core::RemoteDest::Named(name)) => v["dest"] = json!(name),
+                None => {}
+            }
+        }
+        reader_core::LinkTarget::Launch { target } => {
+            v["kind"] = json!("launch");
+            v["file"] = json!(target);
+        }
+        reader_core::LinkTarget::Named(name) => {
+            v["kind"] = json!("named");
+            v["name"] = json!(name.as_pdf_name());
+        }
+        reader_core::LinkTarget::SetOcgState(a) => {
+            v["kind"] = json!("set_ocg_state");
+            v["preserve_rb"] = json!(a.preserve_rb);
+        }
+        reader_core::LinkTarget::JavaScript(_) => v["kind"] = json!("javascript"),
+        reader_core::LinkTarget::SubmitForm { url, .. } => {
+            v["kind"] = json!("submit_form");
+            v["uri"] = json!(url);
+        }
+        reader_core::LinkTarget::Media(_) => v["kind"] = json!("media"),
+        reader_core::LinkTarget::View3D { page, .. } => {
+            v["kind"] = json!("goto_3d_view");
+            if let Some(p) = page {
+                v["target_page"] = json!(p + 1);
+            }
+        }
+    }
+    v
+}
+
+struct ReadRun<'a> {
+    base: &'a Document,
+    host: &'a dyn Host,
+    a: &'a Map<String, Value>,
+}
+
+impl ReadRun<'_> {
+    fn str(&self, k: &str) -> Option<&str> {
+        self.a.get(k).and_then(Value::as_str)
+    }
+
+    fn bool(&self, k: &str) -> Option<bool> {
+        self.a.get(k).and_then(Value::as_bool)
+    }
+
+    fn n(&self) -> usize {
+        self.base.page_count()
+    }
+
+    fn dry_run(&self) -> bool {
+        self.bool("dry_run").unwrap_or(false)
+    }
+
+    fn pages_arg(&self, k: &str, op: &str, all: bool) -> Result<Vec<usize>, String> {
+        match self.a.get(k) {
+            None | Some(Value::Null) if all => Ok((0..self.n()).collect()),
+            None | Some(Value::Null) => Err(format!("{op} needs {k} (\"1-3,5\")")),
+            Some(Value::String(spec)) => parse_pages(spec, self.n()),
+            Some(_) => Err(format!("{k} must be a string such as \"1-3,5\" or \"all\"")),
+        }
+    }
+
+    fn new_file(&self, op: &str) -> Result<PathBuf, String> {
+        let to = self.str("to").or_else(|| self.str("output")).filter(|s| !s.is_empty()).ok_or_else(|| format!("{op} needs to"))?;
+        let to = self.host.path(to, true)?;
+        if std::fs::symlink_metadata(&to).is_ok() {
+            return Err(format!("{} is there already; pick a new name", to.display()));
+        }
+        Ok(to)
+    }
+
+    fn query(&self) -> Result<Option<Query>, String> {
+        match (self.str("pattern").filter(|p| !p.is_empty()), self.str("query").filter(|q| !q.is_empty())) {
+            (Some(_), Some(_)) => Err("give query or pattern, not both".into()),
+            (Some(p), None) => Pattern::parse(p).map(|p| Some(Query::pattern(p))).ok_or_else(|| format!("no pattern {p:?}: email, phone, iban, card, date or url")),
+            (None, Some(q)) => {
+                let flag = |k: &str| self.bool(k).unwrap_or(false);
+                let opts = SearchOptions { case_sensitive: flag("case_sensitive"), whole_word: flag("whole_word"), ignore_diacritics: flag("ignore_diacritics"), regex: flag("regex") };
+                Query::new(q, opts).map(Some).map_err(|e| e.to_string())
+            }
+            (None, None) => Ok(None),
+        }
+    }
+
+    fn find(&self) -> Result<Value, String> {
+        let q = self.query()?.ok_or("find needs query, or pattern: email, phone, iban, card, date or url")?;
+        let detail = self.str("detail").unwrap_or("ids");
+        if !matches!(detail, "count" | "ids" | "text") {
+            return Err(format!("detail is count, ids or text, not {detail}"));
+        }
+        let max = self.a.get("max").and_then(Value::as_u64).map_or(MAX_ITEMS, |m| (m as usize).clamp(1, MAX_ITEMS * 10));
+        let pages = self.pages_arg("pages", "find", true)?;
+        let limit = if detail == "count" { 0 } else { max };
+        let found = find_with_limit(self.base, &q, pages, limit)?;
+        let count: usize = found.iter().map(|pm| pm.count).sum();
+        let mut v = json!({"count": count, "pages": found.iter().map(|pm| json!({"page": pm.page + 1, "n": pm.count})).collect::<Vec<_>>()});
+        if detail == "count" {
+            return Ok(v);
+        }
+        let rev = fold(self.host.revision().unwrap_or(0));
+        let mut matches = Vec::new();
+        'pages: for pm in &found {
+            let tp = self.base.text_page(pm.page).map_err(|e| e.to_string())?;
+            for h in tp.hits_for(&pm.matches) {
+                if matches.len() == max {
+                    v["more"] = json!(format!("only the first {max} matches: give pages, or a larger max"));
+                    break 'pages;
+                }
+                let mut m = json!({"id": match_id(rev, pm.page, h.start, h.end), "page": pm.page + 1, "rects": h.rects.iter().map(|r| round4(rect64(r))).collect::<Vec<_>>()});
+                if detail == "text" {
+                    let flat = |r: std::ops::Range<usize>| tp.text_range(r).replace('\n', " ");
+                    m["text"] = json!(flat(h.start..h.end));
+                    m["before"] = json!(flat(h.start.saturating_sub(40)..h.start));
+                    m["after"] = json!(flat(h.end..(h.end + 40).min(tp.chars.len())));
+                }
+                matches.push(m);
+            }
+        }
+        v["matches"] = json!(matches);
+        Ok(v)
+    }
+
+    fn info(&self) -> Result<Value, String> {
+        let n = self.n();
+        let sizes = (0..n.min(MAX_ITEMS))
+            .map(|p| self.base.page_size(p).map(|s| [((s.w as f64) * 100.0).round() / 100.0, ((s.h as f64) * 100.0).round() / 100.0]).map_err(|e| e.to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let i = self.base.info();
+        let metadata = edit::Metadata {
+            title: i.title,
+            author: i.author,
+            subject: i.subject,
+            keywords: i.keywords,
+            creator: i.creator,
+            producer: i.producer,
+            creation_date: i.creation_date,
+            modification_date: i.modification_date,
+            trapped: None,
+            custom: Default::default(),
+            xmp: None,
+            has_xmp: false,
+        };
+        let damage = edit::repair::Damage { damaged: false, repairs: Vec::new(), objects_recovered: None, objects_lost: 0, pages_claimed: None, pages_found: n };
+        Ok(json!({
+            "pages": n,
+            "page_sizes": sizes,
+            "metadata": metadata,
+            "encrypted": self.base.is_encrypted(),
+            "damage": damage,
+            "format": self.base.format().code(),
+            "format_version": self.base.format_version(),
+            "capabilities": self.base.capabilities().names(),
+        }))
+    }
+
+    fn outline(&self) -> Result<Value, String> {
+        let mut left = 2000;
+        let entries = core_outline_entries(&self.base.outline());
+        Ok(json!({"outline": outline_json(&entries, &mut left)}))
+    }
+
+    fn attachments(&self) -> Result<Value, String> {
+        let list: Vec<reader_ops::inspect::Attachment> = self
+            .base
+            .attachments_meta()
+            .into_iter()
+            .enumerate()
+            .map(|(i, m)| reader_ops::inspect::Attachment {
+                index: i + 1,
+                key: None,
+                filename: m.name,
+                description: m.description,
+                mime: m.mime_type,
+                size: Some(m.size),
+                created: None,
+                modified: None,
+                relationship: None,
+                page: None,
+            })
+            .collect();
+        Ok(json!({"attachments": list}))
+    }
+
+    fn extract_attachment(&self) -> Result<Value, String> {
+        let index = self.a.get("index").and_then(Value::as_u64).ok_or("extract_attachment needs index, from attachments")?;
+        let index = usize::try_from(index).map_err(|_| "index is too large".to_string())?;
+        let to = self.new_file("extract_attachment")?;
+        let metas = self.base.attachments_meta();
+        if index == 0 || index > metas.len() {
+            return Err(format!("attachment {index} doesn't exist (the document has {})", metas.len()));
+        }
+        let data = self.base.read_attachment(index - 1, 256 << 20).map_err(|e| e.to_string())?;
+        let mut out = json!({"written": to.display().to_string(), "bytes": data.len()});
+        if self.dry_run() {
+            out["dry_run"] = json!(true);
+        } else {
+            write_new(&to, &data)?;
+        }
+        Ok(out)
+    }
+
+    fn page_labels(&self) -> Result<Value, String> {
+        let pages: Vec<Value> = (0..self.n()).map(|p| json!({"page": p + 1, "label": self.base.page_label(p).unwrap_or_default()})).collect();
+        Ok(json!({"ranges": Vec::<Value>::new(), "pages": pages}))
+    }
+
+    fn list_links(&self) -> Result<Value, String> {
+        let pages = self.pages_arg("pages", "list_links", true)?;
+        let more = pages.len() > MAX_PAGES;
+        let mut out = Vec::new();
+        for p in pages.into_iter().take(MAX_PAGES) {
+            for l in self.base.links(p) {
+                if out.len() >= MAX_ITEMS {
+                    return Ok(json!({"links": out, "more": "list fewer pages at a time"}));
+                }
+                out.push(read_link_json(&l, p));
+            }
+        }
+        let mut v = json!({"links": out});
+        if more {
+            v["more"] = json!(format!("only the first {MAX_PAGES} pages; list the rest by pages"));
+        }
+        Ok(v)
+    }
+
+    fn export_convert(&self, op: &str) -> Result<Value, String> {
+        let to = self.new_file(op)?;
+        let cancel = CancelToken::new();
+        if op == "to_pdf" || self.str("format") == Some("pdf") {
+            let reflowed: Option<Document> = if self.base.capabilities().is_reflowable() && (self.a.contains_key("page_size") || self.a.contains_key("font_size")) {
+                let mut r = self.base.reflow_options().cloned().unwrap_or_default();
+                match self.a.get("page_size") {
+                    None | Some(Value::Null) => {}
+                    Some(Value::String(ps)) => {
+                        let (w, h) = parse_page_size(ps)?;
+                        r.page_width_pt = w;
+                        r.page_height_pt = h;
+                    }
+                    Some(_) => return Err("page_size must be a string such as \"a4\" or \"612x792\"".into()),
+                }
+                match self.a.get("font_size") {
+                    None | Some(Value::Null) => {}
+                    Some(v) => {
+                        let fs = v.as_f64().filter(|f| f.is_finite() && *f > 0.0).ok_or("font_size must be a positive number of points")?;
+                        let fs = fs as f32;
+                        if !fs.is_finite() || fs <= 0.0 {
+                            return Err("font_size must be a positive number of points".into());
+                        }
+                        r.font_size_pt = fs;
+                    }
+                }
+                r.eager = true;
+                Some(self.base.reflow(&r, &cancel).map_err(|e| e.to_string())?)
+            } else if matches!(self.base.pagination_state(), reader_core::PaginationState::Provisional { .. }) {
+                self.base.settle_pagination(&cancel).map_err(|e| e.to_string())?
+            } else {
+                None
+            };
+            let view = reflowed.as_ref().unwrap_or(self.base);
+            let pages = match self.a.get("pages") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(spec)) => Some(parse_pages(spec, view.page_count())?),
+                Some(_) => return Err("pages must be a string such as \"1-3,5\" or \"all\"".into()),
+            };
+            let opts = convert_opts(self.a, pages)?;
+            let bytes = reader_ops::convert::to_pdf(view, &opts, &cancel).map_err(|e| e.to_string())?;
+            if !self.dry_run() {
+                write_new(&to, &bytes)?;
+            }
+            let mut reply = json!({"written": to.display().to_string(), "bytes": bytes.len(), "pages": opts.pages.as_ref().map_or(view.page_count(), Vec::len)});
+            if self.dry_run() {
+                reply["dry_run"] = json!(true);
+            }
+            return Ok(reply);
+        }
+        let pages = self.pages_arg("pages", op, true)?;
+        let format = match self.str("format") {
+            None | Some("markdown") => Some(reader_export::Format::Markdown),
+            Some("text") => Some(reader_export::Format::Text),
+            Some("docx") => Some(reader_export::Format::Docx),
+            Some("xlsx") => Some(reader_export::Format::Xlsx),
+            Some("json") => None,
+            Some(f) => return Err(format!("export's format is markdown, text, docx, xlsx, json or pdf, not {f}")),
+        };
+        if matches!(format, Some(reader_export::Format::Markdown)) && (self.bool("images") == Some(true) || self.str("images_dir").is_some()) {
+            return Err("unsupported: figures as image files need a PDF; use export with op \"to_pdf\" first".into());
+        }
+        let opts = reader_export::Options {
+            format: format.unwrap_or_default(),
+            text_mode: match self.str("text_mode") {
+                None | Some("paragraphs") => reader_export::TextMode::Paragraphs,
+                Some("lines") => reader_export::TextMode::Lines,
+                Some("layout") => reader_export::TextMode::Layout,
+                Some(m) => return Err(format!("text_mode is paragraphs, lines or layout, not {m}")),
+            },
+            page_breaks: self.bool("page_breaks").unwrap_or(false),
+            page_markers: self.bool("page_markers").unwrap_or(false),
+            front_matter: self.bool("front_matter").unwrap_or(false),
+            keep_furniture: self.bool("keep_furniture").unwrap_or(false),
+            tables: match self.str("tables") {
+                None | Some("auto") => reader_export::Tables::Auto,
+                Some("lattice") => reader_export::Tables::Lattice,
+                Some("stream") => reader_export::Tables::Stream,
+                Some("none") => reader_export::Tables::None,
+                Some(t) => return Err(format!("tables is auto, lattice, stream or none, not {t}")),
+            },
+            sheets: match self.str("sheets") {
+                None | Some("table") => reader_export::Sheets::Table,
+                Some("page") => reader_export::Sheets::Page,
+                Some("document") => reader_export::Sheets::Document,
+                Some(s) => return Err(format!("sheets is table, page or document, not {s}")),
+            },
+            ..Default::default()
+        };
+        let dry_run = self.dry_run();
+        let mut out = Vec::new();
+        match format {
+            Some(_) => {
+                reader_export::export(self.base, &pages, &opts, None, &cancel, &mut out).map_err(|e| e.to_string())?;
+            }
+            None => {
+                if pages.windows(2).any(|w| w[1] != w[0] + 1) {
+                    return Err("export as json takes a run of pages (\"5-9\")".into());
+                }
+                let pass = reader_export::Pass::sample(self.base, &cancel).map_err(|e| e.to_string())?;
+                let flow = reader_export::flow_with_tables(self.base, &pages, &pass, opts.tables, &cancel).map_err(|e| e.to_string())?;
+                out = serde_json::to_vec(&flow.to_json()).map_err(|e| e.to_string())?;
+            }
+        }
+        if !dry_run {
+            write_new(&to, &out)?;
+        }
+        let mut reply = json!({"written": to.display().to_string(), "bytes": out.len()});
+        if dry_run {
+            reply["dry_run"] = json!(true);
+        }
+        Ok(reply)
     }
 }
 

@@ -298,6 +298,9 @@ private fun Failed(s: ReaderModel.State.Failed, onBack: () -> Unit, onOpenAnothe
                 ReaderModel.Failure.Damaged -> stringResource(R.string.error_invalid)
                 ReaderModel.Failure.Truncated -> stringResource(R.string.truncated)
                 ReaderModel.Failure.Unreadable -> stringResource(R.string.error_io)
+                ReaderModel.Failure.Drm -> stringResource(R.string.open_drm_body)
+                ReaderModel.Failure.FormatDisabled -> stringResource(R.string.open_format_disabled_generic)
+                ReaderModel.Failure.DamagedDocument -> stringResource(R.string.open_damaged_document)
                 ReaderModel.Failure.Other -> stringResource(R.string.error_other, s.detail.trimEnd('.'))
             }
             Text(body, style = MaterialTheme.typography.bodyLarge, color = t.textMuted)
@@ -313,6 +316,17 @@ private fun Failed(s: ReaderModel.State.Failed, onBack: () -> Unit, onOpenAnothe
                 }
             }
         }
+    }
+}
+
+/** A read-only non-PDF document's notice (the desktop's), under the bar, until it's closed. */
+@Composable
+private fun ReadOnlyBanner(formatName: String, onConvert: (() -> Unit)?, onClose: () -> Unit) {
+    val t = LocalTokens.current
+    Row(Modifier.fillMaxWidth().background(t.layer01).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(R.string.format_read_only_notice, formatName), Modifier.weight(1f).padding(vertical = 12.dp), style = MaterialTheme.typography.bodyMedium, color = t.text)
+        if (onConvert != null) TextButton(onClick = onConvert, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.convert_to_pdf), color = t.text) }
+        IconButton(onClick = onClose) { Icon(painterResource(R.drawable.ic_r_close), stringResource(R.string.close), Modifier.size(20.dp), tint = t.icon) }
     }
 }
 
@@ -332,6 +346,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     val fitPage by model.fitPage.collectAsStateWithLifecycle()
     val source by model.source.collectAsStateWithLifecycle()
     val edits by model.edits.collectAsStateWithLifecycle()
+    val editable = model.isEditable && edits != null
     val annot by model.annot.collectAsStateWithLifecycle()
     val saveCopy by model.saveCopy.collectAsStateWithLifecycle()
     val exportSheet by model.export.collectAsStateWithLifecycle()
@@ -340,6 +355,8 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     val leaveFailed by model.leaveFailed.collectAsStateWithLifecycle()
     // A damaged file read repaired: asked at once, and again as tiles land (some repairs are found reading a page).
     val repaired by model.repaired.collectAsStateWithLifecycle()
+    // A non-PDF format opens read-only: said under the bar until it's closed (or converted).
+    val readOnlyNotice = !model.isPdf && !model.isEditable && !model.readOnlyDismissed
     // The file moved or deleted under unsaved edits, or their journal unwritable: said under the bar while it lasts.
     val fit by model.fit.collectAsStateWithLifecycle()
     val fileChanged by model.fileChanged.collectAsStateWithLifecycle()
@@ -645,12 +662,24 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
         editTextAt(page, first[0] + 1, (first[1] + first[3]) / 2)
     }
     val count = pages.doc.pageCount
+    // The printer takes PDF bytes: a non-PDF format goes through a converted copy.
+    val printable = !model.encrypted && (model.isPdf || model.canConvertToPdf)
     // Print: the original file. A scripted document's words being typed go in first, then its Will Print scripts, and
     // the job is its print copy (form values drawn, no form or scripts left: nothing downstream runs or redraws them),
     // then Did Print as the print dialog closes.
     val print: () -> Unit = {
         val pm = context.getSystemService(PrintManager::class.java)
-        if (!scripts.runs) {
+        if (!model.isPdf) {
+            if (model.canConvertToPdf) {
+                model.printPdfCopy { file ->
+                    if (file == null) {
+                        failure = Failure(resources.getString(R.string.convert_to_pdf_failed), null, onClose = { failure = null }) {}
+                    } else {
+                        pm.print(name, PdfPrint(name, count, { file.inputStream() }) { file.delete() }, null)
+                    }
+                }
+            }
+        } else if (!scripts.runs) {
             pm.print(name, PdfPrint(name, count, model::original), null)
         } else {
             commitFilling(false)
@@ -684,7 +713,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
         val v = view
         val (p, o) = v?.position() ?: (pageState.intValue to 0f)
         when (a.code) {
-            Native.NAMED_PRINT -> if (!model.encrypted) print()
+            Native.NAMED_PRINT -> if (printable) print()
             Native.NAMED_GO_BACK -> model.historyBack(p, o)?.let { to -> v?.goTo(to.page, to.top) }
             Native.NAMED_GO_FORWARD -> model.historyForward(p, o)?.let { to -> v?.goTo(to.page, to.top) }
             else -> a.targetPage(pageState.intValue, pages.doc.pageCount)?.let { to ->
@@ -740,8 +769,8 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     // The dock's room under the pages while an edit session is on: kept whether it shows or not,
     // so the pages don't move (in tabletop it's over the fold's top half).
     // A wide window has the tools in its top bar instead (the toolbar design's tablet row).
-    val toolRow = wide && !tabletop && edits != null
-    val dockGap = if (edits != null && !toolRow) DOCK + 1.dp else 0.dp
+    val toolRow = wide && !tabletop && editable
+    val dockGap = if (editable && !toolRow) DOCK + 1.dp else 0.dp
     val signHere = {
         model.loadSignatures()
         val p = pageState.intValue
@@ -892,7 +921,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
             Failure(text, fix, onClose = { playback.problem = null }) { pr.save?.let { playback.save(pr.page, it) } }
         }
     // Each one that changes pages goes back to them first (the pane shows beside the flow too).
-    val pageActions = if (edits == null) null else PageActions(
+    val pageActions = if (!editable) null else PageActions(
         rotate = { list, turn ->
             toPages()
             model.rotatePages(list, turn)
@@ -1021,12 +1050,18 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     }
 
     // Export: Save to Files asks where (a picker for each type); a file for the share sheet goes on to it.
+    val exportPdf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(PDF)) { u -> u?.let(model::exportTo) }
     val exportDocx = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(DOCX)) { u -> u?.let(model::exportTo) }
     val exportXlsx = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(XLSX)) { u -> u?.let(model::exportTo) }
     LaunchedEffect(exported) {
         val u = exported ?: return@LaunchedEffect
         model.sharedExport()
-        val type = if (u.path.orEmpty().endsWith(".xlsx")) XLSX else DOCX
+        val path = u.path.orEmpty()
+        val type = when {
+            path.endsWith(".pdf", ignoreCase = true) -> PDF
+            path.endsWith(".xlsx", ignoreCase = true) -> XLSX
+            else -> DOCX
+        }
         val send = Intent(Intent.ACTION_SEND).setType(type).putExtra(Intent.EXTRA_STREAM, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         runCatching { context.startActivity(Intent.createChooser(send, null)) }
     }
@@ -1097,12 +1132,13 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
         keys.handler = handler@{ e ->
             if (e.action != KeyEvent.ACTION_DOWN) return@handler false
             val ctrl = e.isCtrlPressed
+            val canEdit = model.isEditable && edits != null
             when {
                 playback.fullscreen && e.keyCode == KeyEvent.KEYCODE_ESCAPE -> setFullscreen(false)
                 playback.fullscreen -> return@handler false
                 ctrl && e.keyCode == KeyEvent.KEYCODE_H -> toggleReading()
                 // Replace…, the desktop's key off the Mac (Ctrl+H is Reading mode's); again with the row open, it closes it.
-                ctrl && e.isShiftPressed && e.keyCode == KeyEvent.KEYCODE_F -> if (edits != null) {
+                ctrl && e.isShiftPressed && e.keyCode == KeyEvent.KEYCODE_F -> if (canEdit) {
                     if (searching && replaceShown) replaceShown = false else {
                         searching = true
                         replaceShown = true
@@ -1120,9 +1156,9 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                 e.keyCode == KeyEvent.KEYCODE_ESCAPE && para != null -> closePara()
                 // The search field, a form's text field and the text being edited type (and undo their own typing); everything else reads.
                 searching || filling != null || para != null -> return@handler false
-                ctrl && e.keyCode == KeyEvent.KEYCODE_Z -> if (e.isShiftPressed) model.redo() else model.undo()
-                ctrl && e.keyCode == KeyEvent.KEYCODE_Y -> model.redo()
-                annot != null && (e.keyCode == KeyEvent.KEYCODE_DEL || e.keyCode == KeyEvent.KEYCODE_FORWARD_DEL) -> annot?.let(model::deleteAnnot)
+                ctrl && e.keyCode == KeyEvent.KEYCODE_Z -> if (canEdit) { if (e.isShiftPressed) model.redo() else model.undo() }
+                ctrl && e.keyCode == KeyEvent.KEYCODE_Y -> if (canEdit) model.redo()
+                canEdit && annot != null && (e.keyCode == KeyEvent.KEYCODE_DEL || e.keyCode == KeyEvent.KEYCODE_FORWARD_DEL) -> annot?.let(model::deleteAnnot)
                 e.keyCode == KeyEvent.KEYCODE_ESCAPE && (annot != null || mode != ON_NONE) -> if (annot != null) model.deselect() else mode = ON_NONE
                 e.keyCode == KeyEvent.KEYCODE_ESCAPE && reading.on -> toPages()
                 // While reading, the flow scrolls itself (not the pages out of sight).
@@ -1137,7 +1173,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     Row(Modifier.fillMaxSize()) {
         // The vertical tab rail sits beside the reader with the chrome, like the strip under the bar; a tap on the
         // page hides both, and comes back with them.
-        if (rail != null && (chrome || searching || repaired || missing || unkept || offerPresent || scripts.notice != null)) {
+        if (rail != null && (chrome || searching || repaired || missing || unkept || offerPresent || scripts.notice != null || readOnlyNotice)) {
             ReadingChrome(reading, window, bars = false) { rail() }
         }
         if (showPane) {
@@ -1273,7 +1309,9 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
 
                                 // Notes: a marker opens its bubble; a sticky note's, held, drags it; Add note on a
                                 // selection makes a highlight carrying the note.
-                                override fun onNoteMarker(note: PageNote, anchor: RectF) = model.openNote(note)
+                                override fun onNoteMarker(note: PageNote, anchor: RectF) {
+                                    if (model.isEditable) model.openNote(note)
+                                }
 
                                 override fun onNoteMoved(note: PageNote, dx: Float, dy: Float) = model.moveNote(note, dx, dy)
 
@@ -1281,7 +1319,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
 
                                 // A long press on no text, while editing: the image there, picked.
                                 override fun onPressNoText(page: Int, x: Float, y: Float) {
-                                    if (edits != null) model.pickImage(page, x, y) {}
+                                    if (model.isEditable && edits != null) model.pickImage(page, x, y) {}
                                 }
 
                                 override fun onEditText(page: Int, x: Float, y: Float) = editTextAt(page, x, y)
@@ -1368,14 +1406,14 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                         v.setHits(search.hits, search.current)
                         v.dim = if (dim) DIM_AMOUNT else 0f
                         v.fitPage = fitPage
-                        v.markable = edits != null
-                        v.tool = if (edits == null) PageView.TOOL_NONE else when (mode) {
+                        v.markable = editable
+                        v.tool = if (!editable) PageView.TOOL_NONE else when (mode) {
                             ON_DRAW -> tool
                             ON_NOTE -> PageView.TOOL_NOTE
                             ON_TEXT_BOX -> PageView.TOOL_TEXT
                             else -> PageView.TOOL_NONE
                         }
-                        v.stickyMark = if (mode == ON_HIGHLIGHT && edits != null) markKind else 0
+                        v.stickyMark = if (mode == ON_HIGHLIGHT && editable) markKind else 0
                         v.toolColor = SWATCHES[colour].color.toArgb()
                         v.toolWidth = if (mode == ON_TEXT_BOX) 1f else LINE
                         v.textBoxSize = boxSize
@@ -1383,7 +1421,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                         v.dangerColor = t.danger.toArgb()
                         v.selectedAnnot = annot
                         v.selectedStampName = annot?.takeIf { it.turnable }?.let { frame.context.getString(R.string.stamps_named, it.text.orEmpty().replace(" · ", ", ")) }
-                        v.forms = edits != null
+                        v.forms = editable
                         v.mediaEnabled = playback.enabled
                         v.mediaAccentColor = t.accent.toArgb()
                         v.playLabel = frame.context.getString(R.string.media_play)
@@ -1465,7 +1503,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                     noteAnchor = v.noteAnchor(n.page, n.index) ?: v.viewRect(n.page, n.rect)
                 }
                 openNote?.let { n ->
-                    noteAnchor?.let { a -> if (!reading.on) NoteBubble(model, n, a) }
+                    noteAnchor?.let { a -> if (model.isEditable && !reading.on) NoteBubble(model, n, a) }
                 }
                 if (reading.on) {
                     // Reading mode's image viewer, over everything: a figure or a tile tapped.
@@ -1498,7 +1536,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                 model3D?.let { o -> Model3DViewer(pages.doc, o, setTrim = { model.trim3D = it }, onClose = model::close3D) }
                 // While reading, the bars in the reading theme.
                 val scriptsNotice = scripts.notice
-                if (chrome || searching || repaired || missing || unkept || scriptsNotice != null || offerPresent) ReadingChrome(reading, window) {
+                if (chrome || searching || repaired || missing || unkept || scriptsNotice != null || offerPresent || readOnlyNotice) ReadingChrome(reading, window) {
                     Column(Modifier.fillMaxWidth().background(LocalTokens.current.bgBase)) {
                         Spacer(Modifier.windowInsetsTopHeight(WindowInsets.statusBarsIgnoringVisibility))
                         // The top bar stays while searching, as on iOS: the field floats under it, the steps over the bottom.
@@ -1509,7 +1547,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                 if (edits?.canUndo == true) model.undo() else showHint(R.string.nothing_to_undo)
                             }
                             TopBar(
-                                name, edited = edits?.unsaved == true, leave, onUndo = undo.takeIf { edits != null && !reading.on },
+                                name, edited = edits?.unsaved == true, leave, onUndo = undo.takeIf { editable && !reading.on },
                                 // With the tab strip, the tab's speaker is the mute.
                                 muted = playback.muted, onMute = if (strip == null && playback.enabled && hasMedia) playback::toggleMute else null,
                                 onSearch = {
@@ -1576,15 +1614,16 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                     MenuRow(R.drawable.ic_m_scan, stringResource(R.string.scan_pages), onClick = act { scanIn() })
                                 }
                                 MenuDivider()
-                                if (edits?.unsaved == true) MenuRow(R.drawable.ic_m_save, stringResource(R.string.save), onClick = act { model.save() })
-                                if (edits != null) MenuRow(R.drawable.ic_m_save_copy, stringResource(R.string.save_copy), onClick = act { model.askSaveCopy() })
+                                if (editable && edits?.unsaved == true) MenuRow(R.drawable.ic_m_save, stringResource(R.string.save), onClick = act { model.save() })
+                                if (editable) MenuRow(R.drawable.ic_m_save_copy, stringResource(R.string.save_copy), onClick = act { model.askSaveCopy() })
+                                if (model.canConvertToPdf) MenuRow(R.drawable.ic_m_export, stringResource(R.string.convert_to_pdf), onClick = act { model.askConvertToPdf() })
                                 MenuRow(R.drawable.ic_m_export, stringResource(R.string.export_menu), onClick = act { model.askExport() })
-                                if (edits != null) MenuRow(R.drawable.ic_m_reduce, stringResource(R.string.reduce_file_size), onClick = act { model.askReduce() })
+                                if (editable) MenuRow(R.drawable.ic_m_reduce, stringResource(R.string.reduce_file_size), onClick = act { model.askReduce() })
                                 MenuDivider()
                                 MenuRow(R.drawable.ic_m_share, stringResource(R.string.share), onClick = act { onShare() })
                                 // The original file goes to the printer (a scripted document's print copy); a password-protected one
-                                // can't be previewed there.
-                                if (!model.encrypted) {
+                                // can't be previewed there. A non-PDF one is converted first.
+                                if (printable) {
                                     MenuRow(R.drawable.ic_m_print, stringResource(R.string.print)) {
                                         close()
                                         print()
@@ -1628,6 +1667,10 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                         }
                         if (repaired) {
                             RepairedBanner(onClose = model::closeRepaired)
+                            HorizontalDivider(color = t.border, thickness = 1.dp)
+                        }
+                        if (readOnlyNotice) {
+                            ReadOnlyBanner(model.formatName, onConvert = if (model.canConvertToPdf) model::askConvertToPdf else null, onClose = model::dismissReadOnly)
                             HorizontalDivider(color = t.border, thickness = 1.dp)
                         }
                         if (offerPresent) {
@@ -1721,10 +1764,10 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                         Column(Modifier.widthIn(max = 640.dp).onSizeChanged { searchPills = it.height }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             replaceNotice?.let { n -> key(n.id) { ReplaceNoticePill(n, Modifier, onClose = model::dismissReplace) } }
                             if (search.query.isNotBlank()) {
-                                if (replaceShown && edits != null) {
+                                if (replaceShown && editable) {
                                     ReplacePill(replacement, hits = search.hits.isNotEmpty(), replacing, Modifier.fillMaxWidth()) { all -> model.replace(all, replacement.text.toString()) }
                                 }
-                                SearchSteps(search, onStep = model::step, onList = { matches = true }, replaceShown = replaceShown, onReplaceToggle = if (edits != null) ({ replaceShown = !replaceShown }) else null)
+                                SearchSteps(search, onStep = model::step, onList = { matches = true }, replaceShown = replaceShown, onReplaceToggle = if (editable) ({ replaceShown = !replaceShown }) else null)
                             }
                         }
                     }
@@ -1747,12 +1790,12 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                             onKeep = { model.keepStamp(a) { ok -> if (ok) showHint(R.string.stamps_saved) } },
                         )
                     }
-                    mode == ON_DRAW && edits != null -> Box(Modifier.fillMaxSize().then(above).padding(horizontal = 8.dp), contentAlignment = Alignment.BottomCenter) {
+                    mode == ON_DRAW && editable -> Box(Modifier.fillMaxSize().then(above).padding(horizontal = 8.dp), contentAlignment = Alignment.BottomCenter) {
                         DrawPill(tool, colour, canUndo = edits?.canUndo == true, onTool = { tool = it }, onColour = { colour = it }, onUndo = model::undo, onDone = { mode = ON_NONE }, modifier = Modifier)
                     }
                     else -> {
                         // The dock with the chrome, and while a tool is on (Highlight, a note's place).
-                        if (edits != null && !toolRow && !reading.on && (chrome || mode != ON_NONE)) {
+                        if (editable && !toolRow && !reading.on && (chrome || mode != ON_NONE)) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                                 Dock(
                                     mode, adding, onAdding = { adding = it }, onPages = openContents, onTool = { on ->
@@ -1840,7 +1883,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
 
     // Presenting: over the reader, the whole window; leaving shows the page it reached.
     if (presenting) {
-        Presentation(model, pages, pageState.intValue, keys, window, onPrint = print.takeIf { !model.encrypted }, onUri = onUri) { p ->
+        Presentation(model, pages, pageState.intValue, keys, window, onPrint = print.takeIf { printable }, onUri = onUri) { p ->
             presenting = false
             view?.goTo(p)
         }
@@ -1936,8 +1979,12 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
         }
     }
     exportSheet?.let { e ->
-        ExportSheet(e, onFormat = model::setExportFormat, onShare = model::exportToShare, onFiles = {
-            (if (e.format == Native.EXPORT_XLSX) exportXlsx else exportDocx).launch(model.exportName(e.format))
+        ExportSheet(e, canConvertPdf = model.canConvertToPdf, onFormat = model::setExportFormat, onShare = model::exportToShare, onFiles = {
+            when (e.format) {
+                Native.EXPORT_PDF -> exportPdf
+                Native.EXPORT_XLSX -> exportXlsx
+                else -> exportDocx
+            }.launch(model.exportName(e.format))
         }, onCancel = model::cancelExport, onDismiss = model::dismissExport)
     }
 
@@ -2060,7 +2107,8 @@ internal class FailureDetails(val title: String, val why: String, val onTryAgain
 /** Pages from [file] that couldn't be put in after page [after]: the engine's reason, [why]. */
 private class FileFailed(val file: String, val why: String, val after: Int)
 
-/** Word's and Excel's file types (Export's files). */
+/** The export types (Export's files). */
+private const val PDF = "application/pdf"
 private const val DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 private const val XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
@@ -2385,7 +2433,7 @@ private fun Contents(model: ReaderModel, pages: Pages, count: Int, current: IntS
         if (tab == 2) {
             NotesList(model, Modifier.weight(1f)) { n ->
                 onGo(n.page, max(0f, n.rect[1] - 60f))
-                model.openNote(n)
+                if (model.isEditable) model.openNote(n)
             }
         } else if (tab == 3) {
             LayersList(model, Modifier.weight(1f))

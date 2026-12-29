@@ -74,7 +74,7 @@ const PRINTER_ARGS: &[&str] = &["printer", "default_printer", "copies", "duplex"
 /// Commands the document tools (`reader_mcp::pdf`) do as operations, with the app's: served
 /// as those tools here, not as commands of their own (one name for each, in the tools the app has).
 const AS_DOCUMENT_TOOLS: &[&str] = &[
-    "pages", "rotate", "crop", "resize", "metadata", "stamp", "number", "edit-image", "redact", "export", "form", "link", "annotate",
+    "pages", "rotate", "crop", "resize", "metadata", "stamp", "number", "edit-image", "redact", "convert", "export", "form", "link", "annotate",
     // content's draw, add_text and add_image.
     "draw", "add-text", "add-image",
     // content's text_runs, edit_text and images; document's info, outline, attachments, ocr,
@@ -525,6 +525,21 @@ fn document_tool(name: &str, a: &Map<String, Value>) -> Result<Value, Fail> {
     };
     let path = PathBuf::from(file);
     let bytes = Arc::new(reader_ops::Bytes::open(&path).map_err(Fail::from)?);
+    // A recognised non-PDF format is read through its own document backend; only PDFs are edited.
+    let raw = bytes.as_ref().as_ref();
+    if !reader_core::format::has_pdf_header(raw) && reader_core::FormatRegistry::global().probe_bytes(raw, Some(file)).is_some() {
+        let opts = reader_core::OpenOptions { password: pw.as_deref().cloned(), ..Default::default() };
+        let shared: reader_core::format::SharedBytes = bytes.clone();
+        let core = reader_core::Document::from_shared_with(shared, Some(file), Some(&path), reader_core::FormatRegistry::global(), &opts)
+            .map_err(|e| Fail::from(e).file(file))?;
+        if !core.is_editable() {
+            let done = pdf::call_read(Kind::File, name, a, &core, &Files { password: pw }).map_err(|e| match e.strip_prefix("unsupported:") {
+                Some(rest) => Fail::unsupported(rest.trim_start()).file(file),
+                None => Fail::new("invalid", 2, e).file(file),
+            })?;
+            return Ok(done.answer);
+        }
+    }
     let mut doc = reader_ops::edit::open(bytes, pw.as_deref().map(String::as_str), Some(&path)).map_err(|e| Fail::from(e).file(file))?;
     let base = doc.engine_document(0).map_err(|e| Fail::from(e).file(file))?;
     let done = pdf::call(Kind::File, name, a, &mut doc, &base, &Files { password: pw }).map_err(|e| Fail::new("invalid", 2, e))?;

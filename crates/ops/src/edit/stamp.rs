@@ -602,9 +602,11 @@ pub fn stamp_image(d: &mut EditDoc, pages: &[usize], image: &super::picture::Ima
     }
     let (im, made) = super::images::image_object(d, &image.name, &image.bytes)?;
     // Only the shape matters here: pixels that aren't square keep theirs.
-    let dpi = made.dpi.filter(|v| *v > 0.0).unwrap_or(96.0);
-    let dpi_y = made.dpi_y.filter(|v| *v > 0.0).unwrap_or(dpi);
-    let (iw, ih) = (made.w as f64 / dpi, made.h as f64 / dpi_y);
+    let (mw, mh) = made.upright_size();
+    let (dx, dy) = made.upright_dpi();
+    let dpi = dx.filter(|v| *v > 0.0).unwrap_or(96.0);
+    let dpi_y = dy.filter(|v| *v > 0.0).unwrap_or(dpi);
+    let (iw, ih) = (mw as f64 / dpi, mh as f64 / dpi_y);
     let alpha = spec.opacity.clamp(0.0, 1.0);
     let gs_id = (alpha < 1.0).then(|| {
         let mut gs = Dict::new();
@@ -646,7 +648,7 @@ pub fn stamp_image(d: &mut EditDoc, pages: &[usize], image: &super::picture::Ima
             None => (String::new(), ""),
         };
         // The unit square an image fills, upright and centred, then turned and put in its place.
-        let c = (g.to_page().inverse() * Affine::translate((cx, cy)) * turn * Affine::new([w, 0.0, 0.0, -h, -w / 2.0, h / 2.0])).as_coeffs().map(fmt);
+        let c = (g.to_page().inverse() * Affine::translate((cx, cy)) * turn * Affine::new([w, 0.0, 0.0, -h, -w / 2.0, h / 2.0]) * Affine::new(made.orientation_affine())).as_coeffs().map(fmt);
         let content = format!("{a_open}q {layer}{gs}{} cm /{name} Do {layer_end}Q\n{a_close}", c.join(" "));
         add_content(d, &mut pd, content.as_bytes(), spec.under);
         d.set(id, Obj::Dict(pd));

@@ -61,7 +61,33 @@ fn plugins(s: &App, k: &Kit) -> El {
     for i in 0..s.plugins.entries.len() {
         list = list.child(plugin_card(s, i, k));
     }
-    col().key("plugins-page").w_full().gap(24.0).child(top).child(list)
+    col().key("plugins-page").w_full().gap(24.0).child(top).children(builtin_formats(k)).child(list)
+}
+
+/// Built-in document formats (on unless turned off), each a non-removable switch row.
+fn builtin_formats(k: &Kit) -> Option<El> {
+    let formats = reader_core::FormatRegistry::global().all_meta();
+    if formats.is_empty() {
+        return None;
+    }
+    let mut rows = vec![row()
+        .key("plugins-builtin-formats-about")
+        .w_full()
+        .py(12.0)
+        .child(text(t::plugins_builtin_formats_about()).font(k.ty.small).color(k.c.text_muted).wrap_anywhere().w_full().min_w(0.0))];
+    for meta in formats {
+        let on = reader_core::FormatRegistry::global().is_enabled(meta.id);
+        let (id, settings_id) = (meta.id, meta.settings_id);
+        let switch = Switch::new(on)
+            .label(meta.display_name)
+            .hide_label()
+            .on_toggle(move |_: &mut App| crate::config::set_format_enabled(id, settings_id, !on))
+            .build(crate::chrome::switch_kit(k.dark))
+            .key(format!("format-toggle-{settings_id}"));
+        let about = t::format_read_only_desc(meta.display_name);
+        rows.push(crate::settings::setting(k, &format!("format-{settings_id}"), meta.display_name, Some(about.as_str()), Some(switch)));
+    }
+    Some(crate::settings::section(k, "plugins-builtin-formats", Some(t::plugins_builtin_formats()), rows))
 }
 
 fn permission(capability: Capability) -> &'static str {

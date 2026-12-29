@@ -302,7 +302,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         | pdfa::poll(s)
         | greyscale::poll(s)
         | accessibility::poll(s)
-        | markups_list::poll(s)
+        | (crate::commands::has_editable_document(s) && markups_list::poll(s))
         | measure::poll(s)
         | tool_palette::poll(s)
         | replace_pages::poll(s)
@@ -410,8 +410,8 @@ pub fn sync_panel(s: &mut App) -> bool {
         }
         return true;
     }
-    // The tool palette is available only while enabled.
-    if s.edit.panel == Panel::ToolPalette && !tool_palette::enabled(s) {
+    // The tool palette is available only while enabled, on an editable document.
+    if s.edit.panel == Panel::ToolPalette && (!tool_palette::enabled(s) || !crate::commands::has_editable_document(s)) {
         s.edit.panel = Panel::Pages;
         if s.edit.panel_override_tab == Some(id) {
             s.edit.panel_override_tab = None;
@@ -427,7 +427,7 @@ pub fn sync_panel(s: &mut App) -> bool {
         return false;
     }
     let desired = match s.edit.preferred_panel {
-        Panel::ToolPalette if tool_palette::enabled(s) => Panel::ToolPalette,
+        Panel::ToolPalette if tool_palette::enabled(s) && crate::commands::has_editable_document(s) => Panel::ToolPalette,
         Panel::Layers if layered => Panel::Layers,
         Panel::Plugins if crate::plugins::has_panels(s) => Panel::Plugins,
         Panel::Outline if outlined => Panel::Outline,
@@ -457,7 +457,7 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool, outline: Option<El>, width: f32) ->
         if layered {
             panels.push((Panel::Layers, t::layers(), &crate::layers::ICON, "layers"));
         }
-        if tool_palette::enabled(s) {
+        if tool_palette::enabled(s) && crate::commands::has_editable_document(s) {
             panels.push((Panel::ToolPalette, t::tool_palette_tab(), &tool_palette::ICON, "tool-palette"));
         }
         if comparing {
@@ -468,7 +468,7 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool, outline: Option<El>, width: f32) ->
         }
         let shown = match s.edit.panel {
             _ if outline.is_none() => Panel::Pages,
-            Panel::ToolPalette if tool_palette::enabled(s) => Panel::ToolPalette,
+            Panel::ToolPalette if tool_palette::enabled(s) && crate::commands::has_editable_document(s) => Panel::ToolPalette,
             Panel::Changes if comparing => Panel::Changes,
             Panel::Layers if layered => Panel::Layers,
             Panel::Plugins if plugin_panels => Panel::Plugins,
@@ -543,6 +543,9 @@ fn open_bytes(path: &Path) -> reader_core::Result<Arc<Bytes>> {
 /// Keep the fields, including signature targets, on the same snapshot as the
 /// editor and the displayed pages even if another app replaces the file.
 fn open_edit(doc: &Document, path: &Path) -> reader_core::Result<EditDoc> {
+    if !doc.is_editable() {
+        return Err(reader_core::Error::unsupported("this document is read-only; convert it to PDF to edit"));
+    }
     let password = document::password(path);
     match doc.engine_file() {
         Some(pdf) => edit::open_engine(pdf, password.as_deref(), Some(path)),
@@ -558,6 +561,9 @@ pub(crate) fn editor(s: &mut App) -> Option<&mut Editor> {
 /// Tab `i`'s editor, opened on its first edit.
 pub(crate) fn editor_at(s: &mut App, i: usize) -> Option<&mut Editor> {
     let tab = s.tabs.get_mut(i)?;
+    if tab.doc.as_ref().is_some_and(|d| !d.is_editable()) {
+        return None;
+    }
     if tab.edit.editor.is_none() {
         let base = tab.doc.clone()?;
         let t0 = rune::time::now();
@@ -579,6 +585,11 @@ pub(crate) fn editor_at(s: &mut App, i: usize) -> Option<&mut Editor> {
         tab.edit.editor = Some(Editor::new(doc, base, keys, ckeys));
     }
     tab.edit.editor.as_mut()
+}
+
+/// Whether tab `i` has an editor open (its edits are loaded).
+pub fn has_editor(s: &App, i: usize) -> bool {
+    s.tabs.get(i).is_some_and(|t| t.edit.editor.is_some())
 }
 
 /// Give tab `i` an editor holding `doc`'s edits (restored from a recovery journal), unsaved,
@@ -627,7 +638,7 @@ impl Editor {
     /// The file now holds this state (a save wrote it, `rewritten` when it wrote every object
     /// rather than appending; `file` is the file as it was left, for a later append): it's the
     /// clean point from here, and undo back to it makes the tab clean again.
-    fn mark_saved(&mut self, rewritten: bool, file: Option<(u64, i128)>) {
+    pub(crate) fn mark_saved(&mut self, rewritten: bool, file: Option<(u64, i128)>) {
         self.saved = self.doc.state_mark();
         self.rebased = rewritten;
         self.saved_file = file;
@@ -1267,6 +1278,122 @@ pub(crate) fn has_uncommitted_in(s: &App, tab_id: u64) -> bool {
         || markup::has_uncommitted_in(s, tab_id)
 }
 
+/// Whether tab `i`'s editor is untouched since it opened and every dialog, inline editor,
+/// background task or script that could still write through it is idle. Dropping such an editor
+/// frees its document state without changing what the tab shows or its revision.
+pub fn can_release_clean_editor(s: &App, i: usize) -> bool {
+    let Some(tab) = s.tabs.get(i) else { return false };
+    let Some(ed) = tab.edit.editor.as_ref() else { return false };
+    let Some(doc) = &tab.doc else { return false };
+    if tab.edit.dirty() || tab.edit.untitled {
+        return false;
+    }
+    if ed.doc.revision() != 0 || ed.doc.state_mark() != ed.saved || ed.saved != 0 {
+        return false;
+    }
+    if ed.doc.can_undo() || ed.doc.can_redo() || !ed.doc.history().is_empty() || !ed.groups.is_empty() {
+        return false;
+    }
+    if ed.doc.source_count() > 1 {
+        return false;
+    }
+    if ed.rebased || ed.saved_file.is_some() {
+        return false;
+    }
+    #[cfg(feature = "fs")]
+    if ed.saved_pdf.is_some() {
+        return false;
+    }
+    // The shown document must be the exact original base, never an edit preview.
+    if doc.id() != ed.base.id() {
+        return false;
+    }
+    #[cfg(feature = "fs")]
+    if tab.edit.has_signing_retry() || sign::cert_busy(s, tab.id) {
+        return false;
+    }
+    if tab.js.holds_editor() {
+        return false;
+    }
+    if s.edit.closing.is_some() || s.edit.signed_save.is_some() || s.edit.after_signing.is_some() || s.edit.discarding.contains(&tab.id) {
+        return false;
+    }
+    if dialog_open(s) {
+        return false;
+    }
+    if s.edit.rp.is_running() || s.edit.rp.open {
+        return false;
+    }
+    if s.edit.rd.marked(tab.id) {
+        return false;
+    }
+    if s.edit.fm.focus.is_some_and(|(t, _, _)| t == tab.id) {
+        return false;
+    }
+    if s.edit.te.open.is_some() || s.edit.tb.open.is_some() {
+        return false;
+    }
+    if table_edit::typing(s) || table_edit::held_in(s, Some(tab.id)).is_some() {
+        return false;
+    }
+    if elements::busy(s) || s.edit.el.picked.is_some() {
+        return false;
+    }
+    if s.edit.pi.is_busy() || s.edit.inserting.is_some() {
+        return false;
+    }
+    if crate::scan::holds_tab(s, tab.id) {
+        return false;
+    }
+    #[cfg(feature = "fs")]
+    if has_uncommitted_in(s, tab.id) {
+        return false;
+    }
+    // A visible tab also guards every tool, palette or placement armed over its pages.
+    let shown = i == s.active || (crate::split::two(s) && crate::split::other(s).is_some_and(|(j, _)| j == i));
+    if shown
+        && (s.edit.mk.tool != markup::Tool::Select
+            || s.edit.mk.picked.is_some()
+            || s.edit.mk.note_open
+            || markup::dragging(s)
+            || markup::busy(s)
+            || measure::active(s)
+            || placement::active(s)
+            || sign::placing(s)
+            || stamping::placing(s)
+            || tool_palette::placing(s)
+            || s.edit.cr.on
+            || s.edit.ml.open
+            || s.edit.nt.open)
+    {
+        return false;
+    }
+    true
+}
+
+/// Drop tab `i`'s clean, untouched editor when nothing holds it. True when it was dropped.
+pub fn release_clean_editor(s: &mut App, i: usize) -> bool {
+    if !can_release_clean_editor(s, i) {
+        return false;
+    }
+    if let Some(tab) = s.tabs.get_mut(i) {
+        tab.edit.editor = None;
+        flatten::on_clean_editor_released(tab);
+    }
+    true
+}
+
+/// Drop every clean, untouched editor. Returns how many were dropped.
+pub fn release_clean_editors(s: &mut App) -> usize {
+    let mut n = 0;
+    for i in 0..s.tabs.len() {
+        if release_clean_editor(s, i) {
+            n += 1;
+        }
+    }
+    n
+}
+
 /// What's being typed into a form field, a text edit, a table's cell, a text box or a note, taken into the
 /// document before a save or close. Returns false if any active editor refused to commit (e.g. an
 /// overflowing paragraph, a form script refusal, or unrepresentable text-box characters).
@@ -1292,6 +1419,9 @@ pub fn save_over(s: &mut App, i: usize) -> bool {
 }
 
 fn save_to(s: &mut App, i: usize, to: Option<PathBuf>, over: bool) -> bool {
+    if !s.tabs.get(i).and_then(|t| t.doc.as_ref()).is_some_and(|d| d.is_editable()) {
+        return false;
+    }
     if i == s.active && !commit_typing(s) {
         return false;
     }
@@ -1430,6 +1560,9 @@ fn save_to(s: &mut App, i: usize, to: Option<PathBuf>, over: bool) -> bool {
 
 /// ⌘S: save the active tab where it is, or ask where for an untitled one.
 pub fn save_command(s: &mut App, tx: &mut Tx) {
+    if !crate::commands::has_editable_document(s) {
+        return;
+    }
     // In the browser a file opened has nowhere to be written back: Save asks where (files.rs).
     // A Google Drive file the person can only view is saved as a new file of theirs in Drive.
     #[cfg(target_arch = "wasm32")]

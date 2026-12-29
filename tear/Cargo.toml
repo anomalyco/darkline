@@ -44,7 +44,7 @@ reader-view-core = { debug = "line-tables-only" }
 
 [dependencies]
 reader-mobile-view = { path = "../crates/mobile-view", features = ["headless"] }
-reader-core = { path = "../crates/core" }
+reader-core = { path = "../crates/core", features = ["test-format"] }
 # The real desktop app (its state, view and Rune wiring), which the desktop-ui suite drives
 # through Rune's headless runtime. No GPU: the page path is the CPU one.
 reader-desktop = { path = "../apps/desktop", default-features = false, features = ["fs", "threads", "system-fonts", "printing", "ocr-native"] }

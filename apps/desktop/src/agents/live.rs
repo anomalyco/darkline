@@ -212,6 +212,23 @@ impl Live {
         if rev.is_none() && !pdf::reads(op) && !dry_run {
             return Err(format!("{name} {op} changes the document: pass rev, from status or your last call"));
         }
+        if pdf::reads(op) {
+            let (shown_doc, info) = snapshot(session, doc)?;
+            if !shown_doc.is_editable() {
+                let now = info["rev"].as_u64().unwrap_or(0);
+                let host = Here { live: self, session, progress, password: None, saved: Vec::new(), doc, rev: now };
+                let done = pdf::call_read(Kind::Live, name, a, &shown_doc, &host)?;
+                let mut answer = done.answer;
+                if let Some(o) = answer.as_object_mut() {
+                    o.insert("doc".into(), json!(doc));
+                    o.insert("rev".into(), json!(now));
+                    if dry_run {
+                        o.insert("dry_run".into(), json!(true));
+                    }
+                }
+                return Ok(McpReply::json(answer).untrusted());
+            }
+        }
         let signatures = name == "annotations" && matches!(op, "sign" | "signatures");
         let signed_revision = name == "document" && matches!(op, "signatures" | "verify" | "extract_signed_version");
         let action = Action::Editable { doc, rev, signatures, signed_revision, claim: !pdf::reads(op) && !dry_run, figure: Figure::of(name, op) };
@@ -608,6 +625,10 @@ fn page_image(session: &Session, doc: u64, a: &Map<String, Value>) -> Result<Mcp
 
 // ---- On the UI thread ----
 
+fn read_only_edit_error() -> String {
+    "unsupported: this document is read-only; use export with op \"to_pdf\" to create an editable PDF copy".into()
+}
+
 fn tab_index(s: &App, doc: u64) -> Result<usize, String> {
     s.tabs.iter().position(|t| t.id == doc).ok_or_else(|| format!("no document {doc} is open; call status"))
 }
@@ -731,13 +752,16 @@ pub(crate) fn run(s: &mut App, r: Request) {
             Ok(Answer::Json(json!({"doc": doc, "page": p + 1})))
         }),
         Action::Editable { doc, rev, signatures, signed_revision, claim: claims, figure } => tab_index(s, doc).and_then(|i| {
+            if s.tabs[i].doc.is_none() {
+                return Err("the document is still opening; try again".into());
+            }
+            if !s.tabs[i].doc.as_ref().is_some_and(|d| d.is_editable()) {
+                return Err(read_only_edit_error());
+            }
             if claims {
                 claim(s, doc, &session)?;
             }
             busy(s, doc, None, Some(figure));
-            if s.tabs[i].doc.is_none() {
-                return Err("the document is still opening; try again".into());
-            }
             if crate::edit::editor_at(s, i).is_none() {
                 return Err(s.edit.error.clone().unwrap_or_else(|| "it can't be edited".into()));
             }
@@ -792,6 +816,9 @@ pub(crate) fn run(s: &mut App, r: Request) {
             let into = match doc {
                 Some(d) => {
                     let i = tab_index(s, d)?;
+                    if !s.tabs[i].doc.as_ref().is_some_and(|d| d.is_editable()) {
+                        return Err(read_only_edit_error());
+                    }
                     claim(s, d, &session)?;
                     busy(s, d, None, None);
                     if crate::edit::editor_at(s, i).is_none() {
@@ -849,6 +876,9 @@ pub(crate) fn run(s: &mut App, r: Request) {
             undo_own(s, doc, &session).map(Answer::Json)
         }),
         Action::Save { doc, to } => tab_index(s, doc).and_then(|i| {
+            if !s.tabs[i].doc.as_ref().is_some_and(|d| d.is_editable()) {
+                return Err(read_only_edit_error());
+            }
             claim(s, doc, &session)?;
             busy(s, doc, None, None);
             if crate::edit::save(s, i, to.clone()) {
@@ -1020,6 +1050,9 @@ fn apply(s: &mut App, i: usize, rev: u64, label: &str, first_source: usize, afte
 /// Undo `session`'s last edit in tab `doc`, when it's on top of the history.
 pub(crate) fn undo_own(s: &mut App, doc: u64, session: &Session) -> Result<Value, String> {
     let i = tab_index(s, doc)?;
+    if !s.tabs[i].doc.as_ref().is_some_and(|d| d.is_editable()) {
+        return Err(read_only_edit_error());
+    }
     let len = s.tabs[i].edit.editor.as_ref().map_or(0, |e| e.doc.history().len());
     let steps = s.agents.steps.entry(doc).or_default();
     // Steps the history no longer has on top (undone by the person, or below a newer edit).

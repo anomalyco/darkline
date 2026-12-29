@@ -168,6 +168,7 @@ pub fn pick(s: &mut App, i: usize, mods: rune::Mods) {
 
 /// Click selects (and shows the page), ⌘-click and ⇧-click add; a drag moves the selected pages.
 fn on_drag(s: &mut App, i: usize, d: &mut Drag, mods: rune::Mods) {
+    let editable = crate::commands::has_editable_document(s);
     // The keys held at the press decide, whatever is held at the release.
     let mods = if d.phase == Phase::Down {
         s.edit.press = mods;
@@ -176,6 +177,7 @@ fn on_drag(s: &mut App, i: usize, d: &mut Drag, mods: rune::Mods) {
         s.edit.press
     };
     if d.phase == Phase::Up
+        && editable
         && let Some(to) = s.edit.drag.take()
     {
         super::move_to(s, to);
@@ -202,7 +204,7 @@ fn on_drag(s: &mut App, i: usize, d: &mut Drag, mods: rune::Mods) {
             s.edit.drop_at = None;
         }
         Phase::Move => {
-            if d.dy.abs() > 6.0 && !mods.cmd && !mods.shift {
+            if editable && d.dy.abs() > 6.0 && !mods.cmd && !mods.shift {
                 // The pointer in the pressed row's points: the gap nearest it.
                 let to = (i as f32 + d.y / ROW_H).round().clamp(0.0, n as f32) as usize;
                 s.edit.drag = Some(to);
@@ -377,7 +379,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
 /// ⋯ for the rest.
 pub fn strip(s: &App, k: &Kit) -> Option<El> {
     let n = page_commands::count(s);
-    if n == 0 || s.custom.open {
+    if n == 0 || s.custom.open || !page_commands::ALL.iter().any(|c| c.is_bar() && c.applies(s)) {
         return None;
     }
     use crate::edit::markup::strip_button as b;
@@ -467,6 +469,7 @@ fn gap_edge(s: &App, k: &Kit, row: usize, top: bool) -> El {
 /// The thumbnails, with why the last edit or save failed above them.
 pub fn panel(s: &App, k: &Kit, dark: bool) -> El {
     let Some(tab) = s.tab() else { return el() };
+    let editable = crate::commands::has_editable_document(s);
     let n = tab.view.layout.len();
     let rows = col()
         .key("thumb-rows")
@@ -500,7 +503,7 @@ pub fn panel(s: &App, k: &Kit, dark: bool) -> El {
         // Dropped below the last page: at the end.
         .on_drop_files(|s: &mut App, files: &[std::path::PathBuf], _tx: &mut Tx| dropped(s, files, usize::MAX, usize::MAX))
         .on_drop_hover(move |s: &mut App, over: bool, _tx: &mut Tx| hover(s, usize::MAX, over.then_some(n)))
-        .accepts_files(takes)
+        .accepts_files(move |p| editable && takes(p))
         .child(rows)
         .scroll_bar(k);
     let panel = col().key("pages").w_full().grow(1.0).min_h(0.0);
@@ -513,6 +516,7 @@ fn thumb(s: &App, i: usize, dark: bool) -> El {
     let k = crate::chrome::kit(dark);
     let c = &k.c;
     let Some(tab) = s.tab() else { return el() };
+    let editable = crate::commands::has_editable_document(s);
     let Some(&sz) = tab.view.layout.sizes.get(i) else { return el() };
     let f = fit(sz);
     let (w, h) = (sz.w * f, sz.h * f);
@@ -557,8 +561,8 @@ fn thumb(s: &App, i: usize, dark: bool) -> El {
         .child(text((i + 1).to_string()).font(k.ty.small.features(crate::chrome::TNUM)).color(if tab.view.vis.current == i { c.text_base } else { c.text_muted }))
         .child(el().grow(1.0))
         .child(line(mark == Some(i + 1)))
-        .child(gap_edge(s, k, i, true))
-        .child(gap_edge(s, k, i, false))
+        .children(editable.then(|| gap_edge(s, k, i, true)))
+        .children(editable.then(|| gap_edge(s, k, i, false)))
         .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| on_drag(s, i, d, tx.mods()))
         .on_secondary_press(move |s: &mut App, p: PointerPress, _tx: &mut Tx| page_menu(s, i, Some((p.x, p.y))))
         // A PDF dropped on a page goes after it; images go between pages, where they're dropped.
@@ -566,7 +570,7 @@ fn thumb(s: &App, i: usize, dark: bool) -> El {
             let at = gap(i, tx.drop_point().map(|p| p.y), Some(files));
             dropped(s, files, at, i + 1);
         })
-        .accepts_files(takes)
+        .accepts_files(move |p| editable && takes(p))
         .on_drop_hover(move |s: &mut App, over: bool, tx: &mut Tx| {
             let at = over.then(|| gap(i, tx.drop_point().map(|p| p.y), tx.drag_paths()));
             hover(s, i, at);

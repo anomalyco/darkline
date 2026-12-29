@@ -100,7 +100,7 @@ impl PageScene {
         let mut enc = Encoder::new(&mut scene, &mut images, Affine::IDENTITY, bounds, list.theme());
         list.replay(&mut enc, None);
         let dropped = enc.dropped;
-        let bytes = scene_bytes(&scene) + images.bytes;
+        let bytes = scene_bytes(&scene) + images.bytes + std::mem::size_of_val(images.regions.as_slice());
         Self { scene, photos: images.regions, page, theme: list.theme(), scale: list.scale(), size, fallback: None, bytes, dropped }
     }
 
@@ -159,7 +159,8 @@ impl PageScene {
     pub fn fallback(&self) -> Option<&'static str> {
         self.fallback
     }
-    /// Estimated CPU memory of the encoding (images are shared with the core's list).
+    /// Estimated CPU memory the encoding retains, including image pixmaps deduplicated within
+    /// the scene (the core's display list is dropped, but the scene keeps them alive).
     pub fn bytes(&self) -> usize {
         self.bytes
     }
@@ -175,7 +176,18 @@ impl PageScene {
 
 fn scene_bytes(scene: &vello::Scene) -> usize {
     let e = scene.encoding();
-    e.path_tags.len() + e.path_data.len() * 4 + e.draw_tags.len() * 4 + e.draw_data.len() * 4 + e.transforms.len() * 24 + e.styles.len() * 8
+    let r = &e.resources;
+    std::mem::size_of_val(e.path_tags.as_slice())
+        + std::mem::size_of_val(e.path_data.as_slice())
+        + std::mem::size_of_val(e.draw_tags.as_slice())
+        + std::mem::size_of_val(e.draw_data.as_slice())
+        + std::mem::size_of_val(e.transforms.as_slice())
+        + std::mem::size_of_val(e.styles.as_slice())
+        + std::mem::size_of_val(r.patches.as_slice())
+        + std::mem::size_of_val(r.color_stops.as_slice())
+        + std::mem::size_of_val(r.glyphs.as_slice())
+        + std::mem::size_of_val(r.glyph_runs.as_slice())
+        + std::mem::size_of_val(r.normalized_coords.as_slice())
 }
 
 /// A scene placed in the target.
@@ -526,9 +538,26 @@ impl Renderer {
             .map_err(|e| Error::new(ErrorKind::Render, format!("GPU render: {e}")))
     }
 
-    /// Give back the work buffers; the next render allocates them again.
+    /// Give back the work buffers and the reusable frame scene; the next render allocates them
+    /// again.
     pub fn free_work(&mut self) {
         self.vello.free_pooled_buffers();
+        self.frame = vello::Scene::new();
+    }
+
+    /// Release cached GPU resources and the CPU-side reusable `frame` scene capacity. When
+    /// `drop_atlas`, the image atlas is dropped too. Returns `true` only if GPU resources
+    /// (pooled buffers or the image atlas) were dropped, matching `rune::Compositor::trim_caches`
+    /// so the caller can decide whether to poll the GPU device; clearing `frame` alone does not
+    /// report a drop. `sizes` stays: it costs no memory and lets a zoomed view draw again
+    /// without an overflow retry while the buffers themselves are gone.
+    pub fn trim_caches(&mut self, drop_atlas: bool) -> bool {
+        let mut freed = self.vello.free_pooled_buffers();
+        self.frame = vello::Scene::new();
+        if drop_atlas {
+            freed |= self.vello.free_image_atlas();
+        }
+        freed
     }
 
     /// Forget a superseded frame's pending bump readback and overflow flag so it cannot fail an

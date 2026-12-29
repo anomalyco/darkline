@@ -90,7 +90,7 @@ import reader.pages.Pages
  */
 class ReaderModel(app: Application) : AndroidViewModel(app) {
     /** Why a document didn't open, which decides what its screen offers. */
-    enum class Failure { Gone, Damaged, Truncated, Unreadable, Other }
+    enum class Failure { Gone, Damaged, Truncated, Unreadable, Drm, FormatDisabled, DamagedDocument, Other }
 
     sealed interface State {
         data object Opening : State
@@ -193,6 +193,14 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     private val settings by lazy { app.getSharedPreferences("reader", Context.MODE_PRIVATE) }
     // The document drawn: the opened one, then the document as edited (Pages.swap).
     private val doc: Document? get() = pages?.doc
+    /** Whether the open document is a PDF (the only editable format). */
+    val isPdf: Boolean get() = doc?.isPdf == true
+    /** Whether the open document accepts edits, markup and forms. */
+    val isEditable: Boolean get() = doc?.isEditable == true
+    /** Whether the open document can be written as a PDF copy. */
+    val canConvertToPdf: Boolean get() = doc?.canConvertToPdf == true
+    /** The open document's format name for messages. */
+    val formatName: String get() = doc?.formatName ?: ""
     private var pages: Pages? = null
     private var searchJob: Job? = null
 
@@ -479,7 +487,10 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                 val failure = when {
                     e is SecurityException || e is java.io.FileNotFoundException -> Failure.Gone
                     e is EngineException && e.status == STATUS_INVALID -> Failure.Damaged
+                    e is EngineException && e.status == STATUS_INVALID_DOCUMENT -> Failure.DamagedDocument
                     e is EngineException && e.status == STATUS_TRUNCATED -> Failure.Truncated
+                    e is EngineException && e.status == STATUS_DRM_PROTECTED -> Failure.Drm
+                    e is EngineException && e.status == STATUS_FORMAT_DISABLED -> Failure.FormatDisabled
                     e is EngineException && e.status == STATUS_IO || e is java.io.IOException -> Failure.Unreadable
                     else -> Failure.Other
                 }
@@ -931,6 +942,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         // its notices, alerts, sheet and the pages just scanned in.
         _repaired.value = false
         repairedClosed = false
+        readOnlyDismissed = false
         _saveCopy.value = null
         _saveError.value = null
         _closing.value = false
@@ -1155,6 +1167,11 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
 
     // The password goes straight to the session (which keeps its own copy, wiped with it), not kept here.
     private fun beginEditing(d: Document, key: Uri, password: String?, kept: Edit? = null) {
+        // Read-only formats have no edit session, journal or change path.
+        if (!d.isEditable) {
+            kept?.let(::endEdit)
+            return
+        }
         viewModelScope.launch(editor) {
             val e = kept ?: runCatching { Edit.begin(d, password, journalDir().path, key.toString()) }.getOrNull() ?: return@launch
             // The session is this coroutine's until the main thread takes it: ended here if it never does (another
@@ -2034,6 +2051,16 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         _repaired.value = false
     }
 
+    // ---- A read-only document ----
+
+    /** The read-only notice was closed for the open document (a new document shows it again). */
+    var readOnlyDismissed by mutableStateOf(false)
+        private set
+
+    fun dismissReadOnly() {
+        readOnlyDismissed = true
+    }
+
     // ---- Export (Word, Excel) ----
     //
     // The core writes the whole document as it's shown into a new file, unsaved edits and all (the
@@ -2063,6 +2090,13 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         if (doc != null) _export.value = Export()
     }
 
+    /** Convert to PDF… in the More menu: the Export sheet, its PDF format picked. */
+    fun askConvertToPdf() {
+        val d = doc ?: return
+        if (!d.canConvertToPdf) return
+        _export.value = Export(format = Native.EXPORT_PDF)
+    }
+
     fun setExportFormat(format: Int) {
         _export.value = _export.value?.takeIf { it.running == null }?.copy(format = format, error = null) ?: return
     }
@@ -2089,7 +2123,11 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         val base = FileNames.sanitizeSuggested(name, fallback)
             .replace(Regex("\\.pdf$", RegexOption.IGNORE_CASE), "")
             .ifBlank { fallback }
-        return base + if (format == Native.EXPORT_XLSX) ".xlsx" else ".docx"
+        return base + when (format) {
+            Native.EXPORT_XLSX -> ".xlsx"
+            Native.EXPORT_PDF -> ".pdf"
+            else -> ".docx"
+        }
     }
 
     /** Writes the file into the cache for the share sheet ([exported]). */
@@ -2145,9 +2183,9 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                         uri?.let { _exported.value = it }
                     }
                     STATUS_CANCELLED -> _export.value = now.copy(running = null)
-                    STATUS_IO -> _export.value = now.copy(running = null, error = app.getString(R.string.export_cant_write))
+                    STATUS_IO -> _export.value = now.copy(running = null, error = if (e.format == Native.EXPORT_PDF) app.getString(R.string.convert_to_pdf_failed) else app.getString(R.string.export_cant_write))
                     NO_TABLES -> _export.value = now.copy(running = null, error = app.getString(R.string.export_no_tables))
-                    else -> _export.value = now.copy(running = null, error = app.getString(R.string.export_failed, why.ifEmpty { "$status" }))
+                    else -> _export.value = now.copy(running = null, error = if (e.format == Native.EXPORT_PDF) app.getString(R.string.convert_to_pdf_failed) else app.getString(R.string.export_failed, why.ifEmpty { "$status" }))
                 }
             }
         }
@@ -2578,6 +2616,25 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** A read-only document's print job as a PDF copy, written to the cache: [done] hears the file, or null. */
+    fun printPdfCopy(done: (File?) -> Unit) {
+        val d = doc ?: return done(null)
+        if (d.isPdf || !d.canConvertToPdf) return done(null)
+        viewModelScope.launch(Dispatchers.IO) {
+            val dir = File(getApplication<Application>().cacheDir, "print").apply { mkdirs() }
+            val file = File(dir, "${java.util.UUID.randomUUID()}.pdf")
+            val cancel = Cancel()
+            val ok = runCatching {
+                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_CREATE or ParcelFileDescriptor.MODE_TRUNCATE).use { pfd ->
+                    d.export(Native.EXPORT_PDF, pfd.fd, cancel, LongArray(9)) == STATUS_OK
+                }
+            }.getOrDefault(false)
+            cancel.close()
+            if (!ok) file.delete()
+            withContext(Dispatchers.Main) { done(file.takeIf { ok }) }
+        }
+    }
+
     fun setFieldText(f: Field, text: String) = change({ it.setFieldText(f.id, text) })
 
     fun setFieldChoice(f: Field, indices: IntArray) = change({ it.setFieldChoice(f.id, indices) })
@@ -2767,6 +2824,9 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         const val NO_TABLES = -1
         const val STATUS_INVALID = 3 // READER_STATUS_INVALID_PDF
         const val STATUS_TRUNCATED = 12 // READER_STATUS_TRUNCATED
+        const val STATUS_DRM_PROTECTED = 16 // READER_STATUS_DRM_PROTECTED
+        const val STATUS_INVALID_DOCUMENT = 17 // READER_STATUS_INVALID_DOCUMENT
+        const val STATUS_FORMAT_DISABLED = 18 // READER_STATUS_FORMAT_DISABLED
         const val FIT_PAGE = "fit_page"
 
         /** A full-screen document's notice closed (the key's prefix; the document's URI hashed after it). */

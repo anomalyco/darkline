@@ -56,7 +56,7 @@
  * The interface's version: bumped when a call or a record changes, so an app can check the
  * library it loaded is the one it was built against.
  */
-#define READER_ABI_VERSION 53
+#define READER_ABI_VERSION 54
 
 /**
  * Don't draw annotation appearances (form fields, stamps): a render flag.
@@ -93,6 +93,69 @@
  * Draw light text on dark paper for reading. A view-only render flag.
  */
 #define READER_RENDER_DARK_PAGES 16
+
+/**
+ * Document formats (reader_document_format).
+ */
+#define READER_FORMAT_PDF 0
+
+#define READER_FORMAT_EPUB 1
+
+#define READER_FORMAT_DJVU 2
+
+#define READER_FORMAT_OFD 3
+
+#define READER_FORMAT_OTHER 255
+
+/**
+ * Built-in formats that settings can disable (reader_enabled_formats): PDF is always enabled.
+ */
+#define READER_FORMAT_BIT_EPUB (1 << 0)
+
+#define READER_FORMAT_BIT_DJVU (1 << 1)
+
+#define READER_FORMAT_BIT_OFD (1 << 2)
+
+/**
+ * Document capabilities (reader_document_capabilities): what its format can do.
+ */
+#define READER_CAP_FIXED_PAGE (1 << 0)
+
+#define READER_CAP_REFLOWABLE (1 << 1)
+
+#define READER_CAP_EDITABLE (1 << 2)
+
+#define READER_CAP_TEXT (1 << 3)
+
+#define READER_CAP_OUTLINE (1 << 4)
+
+#define READER_CAP_LINKS (1 << 5)
+
+#define READER_CAP_FORMS (1 << 6)
+
+#define READER_CAP_LAYERS (1 << 7)
+
+#define READER_CAP_ANNOTATIONS (1 << 8)
+
+#define READER_CAP_SIGNATURES (1 << 9)
+
+#define READER_CAP_VISUAL_SEALS (1 << 10)
+
+#define READER_CAP_ATTACHMENTS (1 << 11)
+
+#define READER_CAP_MEDIA (1 << 12)
+
+#define READER_CAP_MODEL_3D (1 << 13)
+
+#define READER_CAP_SCRIPTS (1 << 14)
+
+#define READER_CAP_DISPLAY_LIST (1 << 15)
+
+#define READER_CAP_OCR_CANDIDATE (1 << 16)
+
+#define READER_CAP_CONVERT_TO_PDF (1 << 17)
+
+#define READER_CAP_SYNCTEX (1 << 18)
 
 /**
  * Page theme bits: bits 0..3 select the kind (0 original, 1 dark, 2 sepia, 3 sage,
@@ -348,8 +411,9 @@
 /**
  * reader_export's formats: Markdown (CommonMark with GFM tables and footnotes, figures left out),
  * plain text (a paragraph a line), Word (.docx: Word's own heading styles, lists, tables,
- * footnotes, links, figures drawn from the page), and Excel (.xlsx: a sheet per table, numbers as
- * numbers; with no tables, the paragraphs).
+ * footnotes, links, figures drawn from the page), Excel (.xlsx: a sheet per table, numbers as
+ * numbers; with no tables, the paragraphs), and PDF (a PDF copy; other formats as page images
+ * with a text layer).
  */
 #define READER_EXPORT_MARKDOWN 0
 
@@ -358,6 +422,8 @@
 #define READER_EXPORT_DOCX 2
 
 #define READER_EXPORT_XLSX 3
+
+#define READER_EXPORT_PDF 4
 
 /**
  * Annotation kinds (`ReaderAnnot::kind`, and what reader_edit_mark_selection and
@@ -1193,6 +1259,18 @@ typedef enum ReaderStatus {
    * READER_FIT_MISSING). Nothing was written: offer Save As.
    */
   READER_STATUS_GONE = 15,
+  /**
+   * The document is protected by digital rights management.
+   */
+  READER_STATUS_DRM_PROTECTED = 16,
+  /**
+   * The document's format was recognised but its bytes are invalid.
+   */
+  READER_STATUS_INVALID_DOCUMENT = 17,
+  /**
+   * Support for the document's format is turned off in settings.
+   */
+  READER_STATUS_FORMAT_DISABLED = 18,
 } ReaderStatus;
 
 /**
@@ -2691,6 +2769,45 @@ void reader_close(struct ReaderDocument *document);
  * Pages in the document (0 for null).
  */
 uint32_t reader_page_count(const struct ReaderDocument *document);
+
+/**
+ * The document's format (READER_FORMAT_*): READER_FORMAT_PDF for null.
+ */
+uint32_t reader_document_format(const struct ReaderDocument *document);
+
+/**
+ * The document's capability bits (READER_CAP_*): 0 for null.
+ */
+uint64_t reader_document_capabilities(const struct ReaderDocument *document);
+
+/**
+ * Whether the document accepts an edit session: false for null.
+ */
+bool reader_document_is_editable(const struct ReaderDocument *document);
+
+/**
+ * The document's format name (e.g. "EPUB", "PDF"), UTF-8: written into `buf` up to
+ * `capacity` bytes; the whole length in bytes is returned (0 for null), so a caller can ask
+ * again with room enough.
+ */
+size_t reader_document_format_name(const struct ReaderDocument *document,
+                                   uint8_t *buf,
+                                   size_t capacity);
+
+/**
+ * Which built-in formats may open (READER_FORMAT_BIT_*); set before opening.
+ */
+void reader_set_enabled_formats(uint32_t mask);
+
+/**
+ * The enabled built-in format bits (READER_FORMAT_BIT_*).
+ */
+uint32_t reader_enabled_formats(void);
+
+/**
+ * The registered built-in format bits (READER_FORMAT_BIT_*).
+ */
+uint32_t reader_registered_formats(void);
 
 /**
  * What reading the document has needed repairing so far, in memory (none for a sound file; the

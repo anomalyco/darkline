@@ -740,4 +740,14 @@
     <string name="group_orange">オレンジ</string>
     <string name="group_yellow">イエロー</string>
     <string name="group_green">グリーン</string>
+    <string name="convert_to_pdf">PDFに変換…</string>
+    <string name="convert_to_pdf_failed">このファイルをPDFに変換できませんでした</string>
+    <string name="format_read_only_notice">この%1$sファイルは読み取り専用です。編集、注釈、署名を行うにはPDFに変換してください。</string>
+    <string name="format_read_only_cant_edit">この書類は読み取り専用です。編集するにはPDFに変換してください。</string>
+    <string name="open_drm_body">このファイルはデジタル著作権管理（DRM）で保護されているため、ここでは開けません。代わりにDRMのないコピーを開いてください。</string>
+    <string name="open_format_disabled">%1$sのサポートは設定でオフになっています。</string>
+    <string name="open_format_disabled_generic">このファイル形式は設定でオフになっています。</string>
+    <string name="open_damaged_format">この%1$sファイルは破損または不完全なため、読み込めませんでした。</string>
+    <string name="open_damaged_document">この書類は破損または不完全なため、読み込めませんでした。</string>
+    <string name="plugins_builtin_formats">組み込み形式</string>
 </resources>

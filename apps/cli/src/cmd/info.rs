@@ -121,6 +121,15 @@ pub struct Info {
     file: String,
     engine: &'static str,
     page_count: usize,
+    /// The format code for a document that isn't a PDF (absent for PDFs).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    format: Option<String>,
+    /// The format's version, when the format has one (absent for PDFs).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    format_version: Option<String>,
+    /// What the document's format can do (absent for PDFs).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capabilities: Option<Vec<String>>,
     #[serde(flatten)]
     meta: Meta,
     outline: Vec<Outline>,
@@ -153,13 +162,21 @@ pub fn run(a: &InfoArgs, g: &Global) -> Result<(), Fail> {
 
 fn one(a: &InfoArgs, g: &Global, input: &Input) -> Result<(), Fail> {
     let doc = input.doc()?;
+    let is_pdf = doc.is_pdf();
     let pages = a.common.pages(input)?;
-    let insp = if a.sizes || a.colors {
+    let insp = if is_pdf {
+        if a.sizes || a.colors {
+            Some(input.inspector()?)
+        } else if a.no_structure {
+            None
+        } else {
+            input.inspector().ok()
+        }
+    } else if a.sizes || a.colors {
+        // The structure breakdown is a PDF-only report; surfaces its conversion hint.
         Some(input.inspector()?)
-    } else if a.no_structure {
-        None
     } else {
-        input.inspector().ok()
+        None
     };
     let rows = par_map(&pages, g.threads, |&p| -> Result<Page, Fail> {
         let s = doc.page_size(p)?;
@@ -217,6 +234,9 @@ fn one(a: &InfoArgs, g: &Global, input: &Input) -> Result<(), Fail> {
         file: input.name.clone(),
         engine: doc.engine(),
         page_count: doc.page_count(),
+        format: (!is_pdf).then(|| doc.format().code().to_string()),
+        format_version: if is_pdf { None } else { doc.format_version() },
+        capabilities: (!is_pdf).then(|| doc.capabilities().names().into_iter().map(str::to_string).collect()),
         meta: Meta {
             title: m.title,
             author: m.author,
@@ -244,7 +264,13 @@ fn one(a: &InfoArgs, g: &Global, input: &Input) -> Result<(), Fail> {
     }
     line(format!("file:      {}", info.file))?;
     line(format!("pages:     {}", info.page_count))?;
-    line(format!("version:   PDF {}{}", info.meta.pdf_version, if info.meta.encrypted { " (encrypted)" } else { "" }))?;
+    if is_pdf {
+        line(format!("version:   PDF {}{}", info.meta.pdf_version, if info.meta.encrypted { " (encrypted)" } else { "" }))?;
+    } else {
+        let name = reader_core::FormatRegistry::global().display_name(doc.format());
+        let version = info.format_version.as_deref().map(|v| format!(" [{v}]")).unwrap_or_default();
+        line(format!("format:    {name}{version}"))?;
+    }
     for (k, v) in [("title", &info.meta.title), ("author", &info.meta.author), ("creator", &info.meta.creator), ("producer", &info.meta.producer)] {
         if let Some(v) = v {
             line(format!("{:<10} {v}", format!("{k}:")))?;

@@ -137,7 +137,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
              #[cfg(feature = "debug_layers")]
              debug,
              #[cfg(feature = "wgpu-profiler")]
-@@ -516,6 +518,85 @@
+@@ -516,6 +518,97 @@
          Ok(())
      }
 
@@ -191,9 +191,21 @@ diff -ruN a/src/lib.rs b/src/lib.rs
 +    }
 +
 +    /// Release the GPU buffers kept between frames for reuse (work buffers of every size used
-+    /// so far); the next render allocates what it needs. (Our patch.)
-+    pub fn free_pooled_buffers(&mut self) {
-+        self.engine.free_pool();
++    /// so far); the next render allocates what it needs. True if any were held. (Our patch.)
++    pub fn free_pooled_buffers(&mut self) -> bool {
++        self.engine.free_pool()
++    }
++
++    /// Drop the persistent image atlas texture and reset the resolver's image cache (which
++    /// otherwise retains strong handles to every uploaded image blob until atlas pressure).
++    /// The next render recreates the atlas and re-uploads only the images it draws. (Our patch.)
++    pub fn free_image_atlas(&mut self) -> bool {
++        self.resolver = Resolver::new();
++        if let Some(proxy) = self.image_atlas.take() {
++            self.engine.free_image(proxy)
++        } else {
++            false
++        }
 +    }
 +
 +    /// Drop any unread bump-usage readback from a superseded frame so it cannot be attributed to
@@ -223,7 +235,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
      /// Overwrite `image` with `texture`.
      ///
      /// Most users should prefer [`register_texture`](Self::register_texture), which
-@@ -538,8 +619,8 @@
+@@ -538,8 +631,8 @@
      pub fn override_image(
          &mut self,
          image: &ImageData,
@@ -234,7 +246,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
          self.resolver.mark_image_dirty(image);
          match texture {
              Some(texture) => self.engine.image_overrides.insert(image.data.id(), texture),
-@@ -586,7 +667,7 @@
+@@ -586,7 +679,7 @@
          };
 
          // For this utility API, we take the full texture and use the base layer and mip level
@@ -387,13 +399,25 @@ diff -ruN a/src/wgpu_engine.rs b/src/wgpu_engine.rs
      pipeline_cache: Option<PipelineCache>,
  }
 
-@@ -780,6 +780,15 @@
+@@ -780,6 +780,27 @@
          self.downloads.get(&buf.id)
      }
  
-+    /// Drop the buffers kept for reuse. (Our patch.)
-+    pub fn free_pool(&mut self) {
++    /// Drop the buffers kept for reuse; true if any were held. (Our patch.)
++    pub fn free_pool(&mut self) -> bool {
++        let freed = self.pool.bufs.values().any(|bufs| !bufs.is_empty());
 +        self.pool.bufs.clear();
++        freed
++    }
++
++    /// Destroy the image created for `proxy`, if any, returning whether it existed. (Our patch.)
++    pub fn free_image(&mut self, proxy: ImageProxy) -> bool {
++        if let Some((texture, _view)) = self.bind_map.image_map.remove(&proxy.id) {
++            texture.destroy();
++            true
++        } else {
++            false
++        }
 +    }
 +
 +    pub fn take_download(&mut self, buf: BufferProxy) -> Option<Buffer> {
@@ -403,7 +427,7 @@ diff -ruN a/src/wgpu_engine.rs b/src/wgpu_engine.rs
      pub fn free_download(&mut self, buf: BufferProxy) {
          self.downloads.remove(&buf.id);
      }
-@@ -843,16 +852,10 @@
+@@ -843,16 +864,10 @@
          entries: Vec<wgpu::BindGroupLayoutEntry>,
          cache: Option<&PipelineCache>,
      ) -> WgpuShader {

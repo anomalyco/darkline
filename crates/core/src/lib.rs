@@ -16,6 +16,11 @@ pub mod dest_frame;
 pub mod display;
 pub mod document;
 pub mod error;
+pub mod format;
+#[cfg(any(test, feature = "test-format"))]
+pub mod formats;
+#[cfg(any(test, feature = "test-format"))]
+pub use formats::test_format;
 pub mod fonts;
 pub mod geom;
 pub mod gotor;
@@ -52,10 +57,11 @@ pub use backend::{Backend, DocInfo, FontInfo, HiddenBy, Overlay, PageContent, Ra
 // The 3D scene types, for callers that drive a viewer themselves (`pdf3d::Viewer3D`).
 pub use reader_3d;
 pub use document::{Document, OcrParams, PageAnalysis, PageKind};
-pub use error::{Error, ErrorKind, Result};
-pub use hayro::raster::{display_list_usage, fill_paths, fill_paths_each, set_display_list_budget, trim_caches, trim_thread_caches};
+pub use error::{parse_format_error_code, Error, ErrorKind, Result};
+pub use format::{AttachmentMeta, DocLocation, DocSource, EnabledFormats, FormatCapabilities, FormatId, FormatMeta, FormatPlugin, FormatRegistry, NotePreview, OpenOptions, PaginationMode, PaginationState, ReflowAlign, ReflowFont, ReflowOptions, SealInfo, SealStatus};
+pub use hayro::raster::{display_list_budget, display_list_usage, fill_paths, fill_paths_each, set_display_list_budget, trim_caches, trim_display_lists_keeping, trim_idle_render_caches, trim_thread_caches};
 pub use hayro::strings::{decode_js_bytes, decode_text_raw};
-pub use hayro::render::{set_decoded_image_budget, set_glyph_budget};
+pub use hayro::render::{glyph_budget, set_decoded_image_budget, set_glyph_budget};
 
 /// The browser build: installs the standard fonts and cmaps the page fetched beside
 /// app_bg.wasm (`assets/standard-fonts.bin`, `assets/cmaps.brotli`), so a PDF without its own
