@@ -24,7 +24,9 @@
 //! the Watermark dialog is closed with Esc once its image is chosen, not OK;
 //! `stamp-toolbar-pressed`: picking a stamp from the library's chevron leaves Draw on beside Stamp;
 //! `markup-ux-stale-picked-on-close`: closing a duplicate tab leaves `mk.picked` pointing at the
-//! shared annotation so Backspace or recolor mutates the surviving tab.
+//! shared annotation so Backspace or recolor mutates the surviving tab;
+//! `annotation-pill-square-corners`: annotation mode pill buttons keep square corners instead of
+//! concentric capsule corners.
 
 use super::{FRAME, Pdf, Rt, Snap, primary_mod, settle, stream};
 use crate::common;
@@ -42,6 +44,7 @@ const BUG_REDO_TYPING: &str = "toolbar-redo-drops-typing";
 const BUG_WATERMARK: &str = "watermark-image-dialog-cancelled";
 const BUG_STAMP_PRESSED: &str = "stamp-toolbar-pressed";
 const BUG_STALE_PICKED: &str = "markup-ux-stale-picked-on-close";
+const BUG_PILL_CORNERS: &str = super::invariants::BUG_PILL_CORNERS;
 /// What the Watermark dialog's file picker is answered with, in the trial's folder: an image, and
 /// a file named like one that isn't.
 const LOGO: &str = "logo.png";
@@ -141,6 +144,9 @@ pub(super) enum Action {
     /// copy, and verify `mk.picked` is cleared and Backspace / recolor does not mutate the
     /// surviving tab (#870).
     DuplicateClosePick { recolor: bool },
+    /// Arm Draw (Pen or Rectangle), verify concentric capsule corners on every button in the
+    /// floating annotation pill, then close with Done (#1087).
+    AnnotationPillCorners { rect: bool },
 }
 
 /// One document as a person sees it: its text boxes and stamps, and the edits made (what undo
@@ -793,6 +799,47 @@ fn duplicate_close_pick(rt: &mut Rt, dir: &std::path::Path, recolor: bool, stale
     res
 }
 
+fn check_markup_pill_concentric(rt: &Rt, keys: &[&str], edge_keys: Option<(&str, &str)>) -> Result<(), String> {
+    let els = rt.elements();
+    let pill = els
+        .iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("markup-pill"))
+        .ok_or("markup-pill is not presented")?;
+    if (pill.radius - pill.rect[3] * 0.5).abs() > 0.5 {
+        return Err(format!("markup-pill outer radius {} != height/2 ({})", pill.radius, pill.rect[3] * 0.5));
+    }
+    for &key in keys {
+        let btn = els
+            .iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .ok_or_else(|| format!("missing button {key:?} inside markup-pill"))?;
+        let top_inset = btn.rect[1] - pill.rect[1];
+        let bottom_inset = (pill.rect[1] + pill.rect[3]) - (btn.rect[1] + btn.rect[3]);
+        let want_inset = pill.radius - btn.radius;
+        let expected_r = btn.rect[3] * 0.5;
+        if btn.radius < expected_r - 0.5 || (top_inset - want_inset).abs() > 0.5 || (bottom_inset - want_inset).abs() > 0.5 {
+            return Err(format!(
+                "markup-pill button {key:?} has non-concentric corner radius {} (h={}, pill r={}, T={top_inset}, B={bottom_inset}, want={want_inset})",
+                btn.radius, btn.rect[3], pill.radius
+            ));
+        }
+    }
+    if let Some((first_key, last_key)) = edge_keys {
+        let first = els.iter().find(|e| !e.exiting && e.key.as_deref() == Some(first_key)).ok_or("missing first pill button")?;
+        let last = els.iter().find(|e| !e.exiting && e.key.as_deref() == Some(last_key)).ok_or("missing last pill button")?;
+        let left_inset = first.rect[0] - pill.rect[0];
+        let right_inset = (pill.rect[0] + pill.rect[2]) - (last.rect[0] + last.rect[2]);
+        let want_left = pill.radius - first.radius;
+        let want_right = pill.radius - last.radius;
+        if (left_inset - want_left).abs() > 0.5 || (right_inset - want_right).abs() > 0.5 {
+            return Err(format!(
+                "markup-pill edge insets (L={left_inset}, R={right_inset}) do not match R_outer - R_inner (want L={want_left}, R={want_right})"
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn perform(rt: &mut Rt, a: Action, m: &Model, dir: &std::path::Path, planted: bool, drops_typing: bool, cancels: bool, planted_stamp: bool, stale_picked: bool) -> Result<(), String> {
     match a {
@@ -915,7 +962,7 @@ fn perform(rt: &mut Rt, a: Action, m: &Model, dir: &std::path::Path, planted: bo
             // Draw first so picking from the library's chevron has to put Draw down for Stamp.
             click(rt, "tool-draw")?;
             settle(rt);
-            if !markup::pressed(&rt.state, "draw") || rt.state.edit.mk.tool != Tool::Ink {
+            if !markup::pressed(&rt.state, "draw") || !rt.state.edit.mk.tool.draws() {
                 return Err(format!("Draw tool pressed: {} (tool {:?})", markup::pressed(&rt.state, "draw"), rt.state.edit.mk.tool));
             }
             if a11y_pressed(rt, "tool-draw") != Some(true) {
@@ -1106,11 +1153,42 @@ fn perform(rt: &mut Rt, a: Action, m: &Model, dir: &std::path::Path, planted: bo
             if on != page || (r[3] as f32 - want).abs() > 1.5 {
                 return Err(format!("the mark on page {on} ends at {}, the pointer let go over {want} of page {page}", r[3]));
             }
+            check_markup_pill_concentric(rt, &["redact-clear", "redact-apply", "pill-done"], None)?;
             markup::set_tool(&mut rt.state, Tool::Select);
             settle(rt);
         }
         Action::DuplicateClosePick { recolor } => {
             duplicate_close_pick(rt, dir, recolor, stale_picked)?;
+        }
+        Action::AnnotationPillCorners { rect } => {
+            markup::set_tool(&mut rt.state, if rect { Tool::Rect } else { Tool::Ink });
+            settle(rt);
+            let mut keys = vec![
+                "pill-Pen",
+                "pill-Rectangle",
+                "pill-Ellipse",
+                "pill-Arrow",
+                "pill-Line",
+                "pill-colours-button",
+                "pill-undo",
+                "pill-done",
+            ];
+            if rect {
+                keys.push("pill-fills-button");
+            }
+            check_markup_pill_concentric(rt, &keys, Some((keys[0], "pill-done")))?;
+            crate::ui_geometry::require_clean(rt, "markup-ux-pill")?;
+            click(rt, "pill-done")?;
+            if rt.find("pill-Pen").is_some() {
+                return Err("Done did not leave Draw mode".into());
+            }
+            if redact::marks(&rt.state).is_empty() {
+                if rt.find("markup-pill").is_some() {
+                    return Err("Done did not dismiss markup-pill".into());
+                }
+            } else {
+                check_markup_pill_concentric(rt, &["redact-clear", "redact-apply"], None)?;
+            }
         }
     }
     Ok(())
@@ -1183,7 +1261,8 @@ impl Host for MarkupUxHost {
         common::ok(HOST, std::fs::write(dir.join(BROKEN), b"not a picture"))?;
         common::ok(HOST, std::fs::write(dir.join(DUP_HL), dup_hl_pdf()))?;
         common::ok(HOST, std::fs::write(dir.join("marks.pdf"), pdf(1)))?;
-        let desktop = super::Desktop::start(dir.clone())?;
+        let view_bug = ctx.bug.as_deref().filter(|b| *b == BUG_PILL_CORNERS).map(str::to_string);
+        let desktop = super::Desktop::start_with_bug(dir.clone(), view_bug)?;
         common::ok(
             HOST,
             desktop.run(move |rt| {
@@ -1264,6 +1343,8 @@ impl Test for MarkupUx {
             Choice::exact(EdgeRedact { depth: -6, fast: true }),
             Choice::exact(DuplicateClosePick { recolor: false }).weight(2),
             Choice::exact(DuplicateClosePick { recolor: true }).weight(2),
+            Choice::exact(AnnotationPillCorners { rect: false }).weight(2),
+            Choice::exact(AnnotationPillCorners { rect: true }).weight(2),
         ];
         for drag in 0..3 {
             c.push(Choice::exact(TextBox { drag, long: drag == 2 }).weight(2));
@@ -1393,8 +1474,11 @@ impl Test for MarkupUx {
                 m.image_mode = true;
                 m.picked = Some(Picked::Nothing);
             }
+            // Returning to the start window point after edge-scrolling can release over a placed box
+            // with an empty text selection (picking it), so leave `picked` unconstrained there.
+            EdgeSelect { back: true, .. } => m.picked = None,
             // A press on the pages, off anything placed, lets go of what was picked.
-            EdgeSelect { .. } | EdgeRedact { .. } | DuplicateClosePick { .. } => m.picked = Some(Picked::Nothing),
+            EdgeSelect { back: false, .. } | EdgeRedact { .. } | DuplicateClosePick { .. } | AnnotationPillCorners { .. } => m.picked = Some(Picked::Nothing),
         }
         let after = w.state.clone();
         w.send(HOST, (action, after));

@@ -1151,6 +1151,7 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
                 .min_w(0.0)
                 .py(5.0),
         );
+    let ck = crate::chrome::capsule_kit(k.dark);
     if crate::files::SUPPORTS_FOLDERS && folder.is_some() {
         p = p.child(
             Button::new(t::img_export_show_folder())
@@ -1161,7 +1162,7 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
                         crate::files::open_folder_in_shell(dir);
                     }
                 })
-                .build(k)
+                .build(ck)
                 .key("img-export-show-folder"),
         );
     }
@@ -1171,7 +1172,7 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
                 .variant(IconButtonVariant::GhostMuted)
                 .help(t::close())
                 .on_press(dismiss_done)
-                .build(k)
+                .build(ck)
                 .key("img-export-done-close"),
         )
         .child(timer.line("img-export-done-time", 320.0, 14.0, k))

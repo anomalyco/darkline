@@ -574,7 +574,7 @@ pub(crate) fn error_pill(s: &App, k: &Kit) -> Option<El> {
                 s.activate(i);
             }
         })
-        .build(k)
+        .build(crate::chrome::capsule_kit(k.dark))
         .key("cert-retry");
     Some(crate::chrome::error_pill(
         crate::chrome::Failed {

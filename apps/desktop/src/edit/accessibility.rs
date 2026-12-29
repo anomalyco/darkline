@@ -2754,7 +2754,7 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Small)
             .on_press(|s: &mut App, _tx: &mut Tx| undo_repair(s))
-            .build(k)
+            .build(chrome::capsule_kit(k.dark))
             .key("a11y-pill-undo");
         return Some(pill_row(
             s,
@@ -2776,7 +2776,7 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
                 s.edit.a11y.jump_pill = None;
                 open(s, Pane::Findings, tx);
             })
-            .build(k)
+            .build(chrome::capsule_kit(k.dark))
             .key("a11y-pill-back");
         return Some(pill_row(
             s,

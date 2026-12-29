@@ -31,6 +31,7 @@ pub const BUG_SIDEBAR_PLUS_OVERLAP: &str = "desktop-ui-sidebar-plus-overlap";
 pub const BUG_TOP_EDGE_TAB_MISS: &str = "desktop-ui-top-edge-tab-miss";
 pub const BUG_FIT_PAGE_DRIFT: &str = "desktop-ui-fit-page-drift";
 pub const BUG_EMPTY_TAB_MENU: &str = "desktop-ui-empty-tab-menu";
+pub const BUG_PILL_CORNERS: &str = "annotation-pill-square-corners";
 
 pub const NARROW: (f32, f32) = (580.0, 480.0);
 const SCRATCH_ID: u64 = u64::MAX - 100;
@@ -43,6 +44,7 @@ pub fn build_app(bug: Option<&str>) -> reader_desktop::rune::App<App> {
         Some(BUG_GEOM_OVERLAP) => view_geom_overlap,
         Some(BUG_SIDEBAR_PLUS_OVERLAP) => view_sidebar_plus_overlap,
         Some(BUG_TOP_EDGE_TAB_MISS) => view_top_edge_miss,
+        Some(BUG_PILL_CORNERS) => view_pill_square_corners,
         _ => return reader_desktop::build_headless_app(WINDOW),
     };
     let spec = AppSpec {
@@ -67,6 +69,20 @@ pub fn build_app(bug: Option<&str>) -> reader_desktop::rune::App<App> {
         .on_rest(reader_desktop::rest::on_rest)
         .on_close_request(reader_desktop::edit::on_close_request)
         .on_quit_request(reader_desktop::edit::on_quit_request)
+}
+
+fn view_pill_square_corners(s: &App, cx: &mut Cx<App>) -> El {
+    fn square_pill_buttons(e: &mut El) {
+        if matches!(e.key_ref(), Some("pill-done" | "pill-Pen")) {
+            e.vis.radius = 8.0;
+        }
+        for c in &mut e.children {
+            square_pill_buttons(c);
+        }
+    }
+    let mut root = reader_desktop::view(s, cx);
+    square_pill_buttons(&mut root);
+    root
 }
 
 fn view_geom_overflow(s: &App, cx: &mut Cx<App>) -> El {

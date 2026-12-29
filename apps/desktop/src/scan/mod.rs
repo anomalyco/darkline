@@ -1748,6 +1748,7 @@ pub fn notice(s: &App, k: &Kit) -> Option<El> {
     if n == 0 || s.scan.run.is_some() {
         return None;
     }
+    let ck = crate::chrome::capsule_kit(k.dark);
     let p = row()
         .key("scan-blanks")
         .h(28.0)
@@ -1758,12 +1759,12 @@ pub fn notice(s: &App, k: &Kit) -> Option<El> {
         .center()
         .fill(k.c.bg_base)
         .child(text(t::scan_blanks(n as u64)).font(k.ty.small_medium).color(k.c.text_muted))
-        .child(Button::new(t::scan_restore()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(restore_blanks).build(k).key("scan-restore"))
+        .child(Button::new(t::scan_restore()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(restore_blanks).build(ck).key("scan-restore"))
         .child(IconButton::new(&ic::XMARK_SMALL).variant(IconButtonVariant::GhostMuted).help(t::close()).on_press(|s: &mut App| {
             if let Some(id) = s.tab().map(|t| t.id) {
                 s.scan.blanks.retain(|b| b.tab != id);
             }
-        }).build(k).key("scan-blanks-close"));
+        }).build(ck).key("scan-blanks-close"));
     Some(row().justify_center().child(k.elevate(p, &k.elevation.floating)))
 }
 

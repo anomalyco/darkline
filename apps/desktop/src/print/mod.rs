@@ -372,7 +372,7 @@ pub fn notice(s: &App, k: &Kit) -> Option<El> {
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Small)
                     .on_press(cancel_batch)
-                    .build(k)
+                    .build(crate::chrome::capsule_kit(k.dark))
                     .key("print-batch-cancel"),
             );
         return Some(row().w_full().px(16.0).justify_center().child(k.elevate(p, &k.elevation.floating)));

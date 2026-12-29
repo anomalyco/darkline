@@ -1915,6 +1915,7 @@ pub struct Details {
 /// works or what it's about goes, so it has no countdown line.
 pub fn error_pill(f: Failed, k: &Kit) -> El {
     let c = &k.c;
+    let ck = capsule_kit(k.dark);
     let mut words = col().shrink().min_w(0.0).py(5.0).gap(2.0).child(text(f.title).font(k.ty.small_medium).color(c.text_base).wrap_anywhere().min_w(0.0));
     if let Some(about) = f.about {
         words = words.child(text(about).font(k.ty.small).color(c.text_muted).wrap_anywhere().min_w(0.0));
@@ -1930,7 +1931,7 @@ pub fn error_pill(f: Failed, k: &Kit) -> El {
                 .control_size(ControlSize::Small)
                 .expanded(shown)
                 .on_press(toggle)
-                .build(k)
+                .build(ck)
                 .key(format!("{}-details", f.key)),
         );
     }
@@ -1950,13 +1951,13 @@ pub fn error_pill(f: Failed, k: &Kit) -> El {
         .child(words)
         .children(f.fix)
         .children(details)
-        .child(IconButton::new(&ic::XMARK_SMALL).variant(IconButtonVariant::GhostMuted).help(t::close()).on_press(f.close).build(k).key(format!("{}-close", f.key)));
+        .child(IconButton::new(&ic::XMARK_SMALL).variant(IconButtonVariant::GhostMuted).help(t::close()).on_press(f.close).build(ck).key(format!("{}-close", f.key)));
     row().w_full().px(16.0).justify_center().child(k.elevate(p, &k.elevation.floating))
 }
 
 /// An error pill's fix: its button.
 pub fn fix(key: &str, label: &str, then: fn(&mut App, &mut Tx), k: &Kit) -> El {
-    Button::new(label).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(then).build(k).key(key.to_string())
+    Button::new(label).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(then).build(capsule_kit(k.dark)).key(key.to_string())
 }
 
 /// Under the find bar, 8 below it: its 32 pt row, and the replace row's when that's open.
@@ -1998,6 +1999,7 @@ pub fn readonly_notice(s: &App, k: &Kit) -> Option<El> {
         return None;
     }
     let c = &k.c;
+    let ck = capsule_kit(k.dark);
     let words = t::format_read_only_notice(reader_core::FormatRegistry::global().display_name(doc.format()));
     let mut p = row()
         .key("readonly-notice")
@@ -2018,7 +2020,7 @@ pub fn readonly_notice(s: &App, k: &Kit) -> Option<El> {
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
                 .on_press(crate::export::convert_to_pdf)
-                .build(k)
+                .build(ck)
                 .key("readonly-convert"),
         );
     }
@@ -2031,7 +2033,7 @@ pub fn readonly_notice(s: &App, k: &Kit) -> Option<El> {
                     t.readonly_dismissed = true;
                 }
             })
-            .build(k)
+            .build(ck)
             .key("readonly-dismiss"),
     );
     Some(top_notice(s, p, k))
@@ -2044,6 +2046,7 @@ pub fn fullscreen_notice(s: &App, k: &Kit) -> Option<El> {
         return None;
     }
     let c = &k.c;
+    let ck = capsule_kit(k.dark);
     let p = row()
         .key("fullscreen-notice")
         .min_h(28.0)
@@ -2065,10 +2068,10 @@ pub fn fullscreen_notice(s: &App, k: &Kit) -> Option<El> {
                     crate::present::dismiss_fullscreen_notice(s);
                     crate::present::enter(s, tx);
                 })
-                .build(k)
+                .build(ck)
                 .key("fullscreen-notice-action"),
         )
-        .child(IconButton::new(&ic::XMARK_SMALL).variant(IconButtonVariant::GhostMuted).help(t::close()).on_press(crate::present::dismiss_fullscreen_notice).build(k).key("fullscreen-notice-close"));
+        .child(IconButton::new(&ic::XMARK_SMALL).variant(IconButtonVariant::GhostMuted).help(t::close()).on_press(crate::present::dismiss_fullscreen_notice).build(ck).key("fullscreen-notice-close"));
     Some(top_notice(s, p, k))
 }
 

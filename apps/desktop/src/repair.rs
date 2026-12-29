@@ -41,6 +41,7 @@ pub fn is_repaired(s: &App) -> bool {
 pub fn notice(s: &App, k: &Kit) -> Option<El> {
     s.tab()?.damaged.as_ref().filter(|d| !d.dismissed)?;
     let c = &k.c;
+    let ck = crate::chrome::capsule_kit(k.dark);
     let words = t::repaired_notice(crate::brand::NAME);
     // The words wrap and the pill shrinks to the window (a long language in a narrow one ran off
     // both sides, its close button with it); its buttons keep their size.
@@ -57,7 +58,7 @@ pub fn notice(s: &App, k: &Kit) -> Option<El> {
         .min_w(0.0)
         .fill(c.bg_base)
         .child(text(words).font(k.ty.small_medium).color(c.text_muted).wrap().shrink().min_w(0.0))
-        .child(Button::new(t::save_repaired_copy()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(save_copy_dialog).build(k).key("repair-save"))
+        .child(Button::new(t::save_repaired_copy()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(save_copy_dialog).build(ck).key("repair-save"))
         .child(
             IconButton::new(&ic::XMARK_SMALL)
                 .variant(IconButtonVariant::GhostMuted)
@@ -67,7 +68,7 @@ pub fn notice(s: &App, k: &Kit) -> Option<El> {
                         d.dismissed = true;
                     }
                 })
-                .build(k)
+                .build(ck)
                 .key("repair-close"),
         );
     Some(crate::chrome::top_notice(s, p, k))
