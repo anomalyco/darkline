@@ -35,6 +35,9 @@ fn gap(i: usize, y: Option<f32>, paths: Option<&[std::path::PathBuf]>) -> usize 
 fn dropped(s: &mut App, files: &[std::path::PathBuf], images_at: usize, pdfs_at: usize) {
     s.edit.drop_at = None;
     s.edit.drop_row = None;
+    for f in files {
+        crate::files::remember_scope(f);
+    }
     let (images, pdfs): (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) = files.iter().cloned().partition(|f| super::image_pages::is_image(f));
     if !images.is_empty() {
         super::image_pages::insert(s, &images, images_at);

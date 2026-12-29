@@ -540,6 +540,7 @@ fn submit(plan: Plan, doc: &reader_ops::edit::EditDoc, to_file: Option<PathBuf>,
             (super::prepare(doc, &o)?, n)
         }
     };
+    let _src_scope = crate::files::acquire_scope(handoff.path());
     let bytes = std::fs::metadata(handoff.path()).map(|m| m.len()).unwrap_or(0);
     let r = match &to_file {
         Some(dst) => {
@@ -548,7 +549,21 @@ fn submit(plan: Plan, doc: &reader_ops::edit::EditDoc, to_file: Option<PathBuf>,
             // operation is over. The file is made meanwhile; the minute is a bound, never waited
             // in practice (a cancelled job ends at once).
             over.wait(std::time::Duration::from_secs(60));
-            std::fs::copy(handoff.path(), dst).map(|_| ()).map_err(|e| reader_log::chain(&e))
+            let _scope = crate::files::acquire_scope(dst);
+            let r = (|| -> std::io::Result<()> {
+                let mut src = std::fs::File::open(handoff.path())?;
+                let (tmp, mut out) = reader_ops::pdf::durable::create_beside(dst, "print")?;
+                let copied = std::io::copy(&mut src, &mut out).and_then(|_| reader_ops::pdf::durable::sync_file(&out));
+                drop(out);
+                let r = copied.and_then(|_| reader_ops::pdf::durable::replace(&tmp, dst));
+                if r.is_err() {
+                    reader_ops::pdf::durable::remove_temp(&tmp);
+                } else {
+                    crate::files::remember_scope(dst);
+                }
+                r
+            })();
+            r.map_err(|e| reader_log::chain(&e))
         }
         None => {
             let url = CFURL::from_file_path(handoff.path()).ok_or("the job's path")?;

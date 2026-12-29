@@ -58,7 +58,7 @@ impl Needs {
             Needs::Updates => crate::updater::BUILT,
             Needs::Scanner => cfg!(feature = "scanner"),
             Needs::Printing => cfg!(feature = "printing"),
-            Needs::Agents => cfg!(feature = "agents"),
+            Needs::Agents => cfg!(all(feature = "agents", not(feature = "mas"))),
             Needs::Quit => !cfg!(target_arch = "wasm32"),
             Needs::Ocr => cfg!(any(feature = "ocr-native", target_arch = "wasm32")),
             Needs::NativeOcr => cfg!(feature = "ocr-native"),
@@ -1019,9 +1019,9 @@ fn table() -> Vec<Command> {
         item("Edit", msg::MEASURE_TOOL, per("ctrl+cmd+m", "shift+alt+m", "shift+alt+m"), |s, _| crate::edit::measure::open(s)).after_standard().id_("measure").edit_tool("measure", &crate::edit::measure::ICON).sub_(msg::MARK_UP, msg::MEASURE_TOOL).keywords_(msg::MEASURE_KEYWORDS).doc(),
         plain("Edit", msg::ADD_IMAGE, crate::edit::picture::add_dialog).after_standard().edit_tool("image", &ic::PHOTO),
         // Native only: these need the local MCP connection and the system URL handler.
-        #[cfg(feature = "agents")]
+        #[cfg(all(feature = "agents", not(feature = "mas")))]
         plain("", msg::AGENTS_ASK_PDF, crate::agents::handoff::document).listed().id_("ask-opencode").when(crate::agents::handoff::available).needs(Needs::Agents),
-        #[cfg(feature = "agents")]
+        #[cfg(all(feature = "agents", not(feature = "mas")))]
         plain("", msg::AGENTS_ASK_SELECTION, crate::agents::handoff::selection).listed().id_("ask-opencode-selection").when(crate::agents::handoff::selected).needs(Needs::Agents),
         item("Edit", msg::AGENTS_STOP_MENU, same("mod+period"), |s, _| crate::agents::stop(s)).after_standard().when(crate::agents::working).needs(Needs::Agents),
         plain("Edit", msg::AGENTS_RESUME_MENU, |s, _| crate::agents::resume(s)).after_standard().when(crate::agents::stopped_now).needs(Needs::Agents),
@@ -1513,6 +1513,59 @@ mod tests {
     #[test]
     fn replace_is_in_a_build_without_agents() {
         assert!(by_id("replace").is_some_and(|c| c.needs.is_none()));
+    }
+
+    /// The Mac App Store build leaves out the updater and the local agent bridge, yet keeps the
+    /// core reading, saving and export commands, and no menu is left with stray separators.
+    #[test]
+    #[cfg(all(test, feature = "mas"))]
+    fn mas_leaves_out_updates_and_agents_without_stray_separators() {
+        const { assert!(!crate::updater::BUILT) };
+        for id in ["check-for-updates", "ask-opencode", "ask-opencode-selection", "stop-the-agent", "resume-the-agent"] {
+            assert!(by_id(id).is_none(), "{id} must not be built under mas");
+            assert!(all().iter().all(|c| c.id != id), "{id} must not be in all() under mas");
+        }
+        for id in ["open", "open-recent", "close-tab", "save", "save-as", "export-markdown", "export-text", "export-images", "print", "print-all-tabs"] {
+            assert!(by_id(id).is_some(), "{id} must remain in the mas build");
+        }
+        let mut menus: Vec<(&'static str, Vec<bool>)> = Vec::new();
+        for c in all().iter().filter(|c| !c.menu.is_empty()) {
+            let k = match menus.iter().position(|m| m.0 == c.menu) {
+                Some(k) => k,
+                None => {
+                    menus.push((c.menu, Vec::new()));
+                    menus.len() - 1
+                }
+            };
+            menus[k].1.push(c.action.is_some());
+        }
+        for (menu, items) in menus {
+            assert!(!items.is_empty(), "{menu} has no commands");
+            assert!(items[0], "{menu} starts with a separator");
+            assert!(items[items.len() - 1], "{menu} ends with a separator");
+            for pair in items.windows(2) {
+                assert!(pair[0] || pair[1], "{menu} has consecutive separators");
+            }
+        }
+        // Submenus keep their own separators in order too.
+        let mut subs: Vec<(Msg, Vec<bool>)> = Vec::new();
+        for c in all().iter().filter(|c| !c.menu.is_empty()).filter_map(|c| c.sub.map(|s| (s, c.action.is_some()))) {
+            let k = match subs.iter().position(|m| m.0 == c.0) {
+                Some(k) => k,
+                None => {
+                    subs.push((c.0, Vec::new()));
+                    subs.len() - 1
+                }
+            };
+            subs[k].1.push(c.1);
+        }
+        for (sub, items) in subs {
+            assert!(items[0], "{} starts with a separator", sub.english());
+            assert!(items[items.len() - 1], "{} ends with a separator", sub.english());
+            for pair in items.windows(2) {
+                assert!(pair[0] || pair[1], "{} has consecutive separators", sub.english());
+            }
+        }
     }
 
     /// The palette found nothing for "field" or "form": Next and Previous form field were keys

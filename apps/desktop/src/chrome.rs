@@ -1091,7 +1091,7 @@ fn tab_menu(s: &mut App, id: u64, p: PointerPress, _tx: &mut Tx) {
         .item_if(other, Item::new("compare", t::compare_with_current_tab()).icon(&ic::OUTLINE_PAIR))
         // A file on disk to show; the browser's are held in the page.
         .item_if(cfg!(feature = "fs") && !s.tabs[i].start, Item::new("reveal", reveal).icon(&ic::FOLDER));
-    #[cfg(feature = "agents")]
+    #[cfg(all(feature = "agents", not(feature = "mas")))]
     let rows = if let Some(c) = crate::commands::by_id("ask-opencode").filter(|_| crate::agents::handoff::for_tab(&s.tabs[i])) {
         rows.group().item(Item::new(c.id(), c.title()).icon(&ic::MCP))
     } else {

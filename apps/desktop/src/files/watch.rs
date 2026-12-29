@@ -53,6 +53,7 @@ struct File {
     pending: Option<Stamp>,
     failed: Option<Instant>,
     inbox: Weak<Inbox>,
+    _scope: super::ScopeGuard,
 }
 
 #[derive(Default)]
@@ -76,7 +77,7 @@ impl Watcher {
             }
         };
         let inbox = Arc::new(Inbox { ready: AtomicBool::new(false), latest: Mutex::new(None), applied: Mutex::new(stamp) });
-        let file = File { path: tab.path.clone(), seen: stamp, pending: stamp, failed: None, inbox: Arc::downgrade(&inbox) };
+        let file = File { path: tab.path.clone(), seen: stamp, pending: stamp, failed: None, inbox: Arc::downgrade(&inbox), _scope: super::acquire_scope(&tab.path) };
         if tx.send(file).is_ok() {
             tab.inbox = Some(inbox);
         } else {
@@ -169,11 +170,13 @@ fn tab_blocked(s: &App, i: usize) -> bool {
 /// Apply an already-prepared external `Reload` to tab `i` through the same dirty, uncommitted-edit,
 /// active-drag, and signing guards used by the background watcher. Returns `true` iff the tab was
 /// reloaded; a matching stamp is a no-op so post-save requests never wipe undo/form/signed state.
+#[cfg(any(test, not(feature = "mas")))]
 pub(crate) fn apply_external(s: &mut App, tx: &rune::Tx, i: usize, reload: Reload, stamp: Stamp) -> bool {
     let Some(tab) = s.tabs.get(i) else { return false };
     if tab.doc.is_none() || tab.inbox.as_ref().is_some_and(|ib| *ib.applied.lock().unwrap() == Some(stamp)) {
         return false;
     }
+    let _scope = super::acquire_scope(&tab.path);
     // Read before the file changed again (the app's own save, a newer build): not what's there.
     if Stamp::read(&tab.path) != Some(stamp) {
         return false;
@@ -196,6 +199,7 @@ pub(crate) fn apply_external(s: &mut App, tx: &rune::Tx, i: usize, reload: Reloa
 
 /// If the background watcher already prepared a fresh build for tab `i`, apply it now (subject to
 /// the same guards as `poll`). Used by SyncTeX forward jumps so they land on the new build.
+#[cfg(not(feature = "mas"))]
 pub(crate) fn drain_ready(s: &mut App, tx: &rune::Tx, i: usize) -> bool {
     let Some(inbox) = s.tabs.get(i).and_then(|t| t.inbox.as_ref()).cloned() else { return false };
     if !inbox.ready.load(Ordering::Acquire) || globally_blocked(s, tx) || tab_blocked(s, i) {

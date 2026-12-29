@@ -33,6 +33,9 @@ struct Saved {
 fn prepare(items: Vec<(Package, Storage)>) -> Vec<Record> {
     let mut out: Vec<Record> = Vec::new();
     for (package, storage) in items {
+        if cfg!(feature = "mas") && !reader_plugins::is_bundled(package.manifest.id.as_str()) {
+            continue;
+        }
         let storage = if package.manifest.has(Capability::StorageLocal) {
             storage
         } else {
@@ -64,6 +67,9 @@ fn parse_saved(bytes: &[u8]) -> Option<Vec<(Package, Storage)>> {
         return None;
     }
     for Record { package, storage } in saved.plugins {
+        if cfg!(feature = "mas") && !reader_plugins::is_bundled(package.manifest.id.as_str()) {
+            continue;
+        }
         package.validate().ok()?;
         if validate_storage(&storage).is_err() || items.iter().any(|(p, _)| p.manifest.id == package.manifest.id) {
             return None;

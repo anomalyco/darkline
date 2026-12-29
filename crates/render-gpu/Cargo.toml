@@ -13,7 +13,7 @@ doctest = false
 [dependencies]
 reader-core = { path = "../core" }
 # Same GPU API as the desktop app's UI framework, so the app can share its device.
-wgpu = { package = "rune-gpu", git = "https://github.com/anomalyco/rune", rev = "bbbf8f0dfab3c614bce4313426f2678d84707305", default-features = false, features = ["metal-backend"] }
+wgpu = { package = "rune-gpu", git = "https://github.com/anomalyco/rune", rev = "bbbf8f0dfab3c614bce4313426f2678d84707305", default-features = false, features = ["dx12-backend", "metal-backend"] }
 # Classic vello: paths are flattened and rasterised on the GPU, so a page encoded once redraws
 # at any zoom without CPU work per frame.
 # Not vello_gpu: it cuts paths into strips on the CPU every frame at the target size, which on

@@ -83,6 +83,9 @@ fn spawn(f: impl FnOnce() + Send + 'static) {
 /// Look again, off the main thread (xdg-mime is a script): the person may have chosen in the
 /// system's settings since.
 pub fn refresh() {
+    if cfg!(feature = "mas") {
+        return;
+    }
     {
         let mut sh = SHARED.lock().unwrap();
         if sh.checking {
@@ -101,6 +104,9 @@ pub fn refresh() {
 /// Settings' Set as default and the toast's: set where the system lets the app, else open the
 /// system's settings on it. Either way the offer is answered.
 pub fn set(s: &mut App) {
+    if cfg!(feature = "mas") {
+        return;
+    }
     answer(s);
     {
         let mut sh = SHARED.lock().unwrap();
@@ -227,7 +233,7 @@ pub fn acted(s: &mut App) {
 }
 
 impl Offer {
-    #[cfg(feature = "agents")]
+    #[cfg(all(feature = "agents", not(feature = "mas")))]
     pub fn showing(&self) -> bool {
         self.showing
     }
@@ -235,7 +241,7 @@ impl Offer {
 
 /// The app in real use: past the first launch's first hour and two minutes into this one, with
 /// documents opened.
-#[cfg(feature = "agents")]
+#[cfg(all(feature = "agents", not(feature = "mas")))]
 pub fn in_real_use(s: &mut App) -> bool {
     if !ready() {
         return false;
@@ -248,12 +254,15 @@ pub fn in_real_use(s: &mut App) -> bool {
 }
 
 /// This offer still to come: not answered, and another app opens PDFs (or it isn't known yet).
-#[cfg(feature = "agents")]
+#[cfg(all(feature = "agents", not(feature = "mas")))]
 pub fn due(s: &mut App) -> bool {
     !history(&mut s.default_app).answered && SHARED.lock().unwrap().status.is_none_or(|st| st == Status::Other)
 }
 
 fn own(s: &mut App) {
+    if cfg!(feature = "mas") {
+        return;
+    }
     if !ready() {
         return;
     }
@@ -282,6 +291,9 @@ fn own(s: &mut App) {
 /// 320 wide; at 600 or narrower, 16 in from the sides and the bottom). Whole on its first frame,
 /// it fades when it goes. It stays until it's closed or its button is pressed.
 pub fn toast(s: &App, k: &Kit, window_w: Option<f32>) -> Option<El> {
+    if cfg!(feature = "mas") {
+        return None;
+    }
     if !s.default_app.showing {
         return None;
     }
@@ -350,7 +362,7 @@ mod system {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(feature = "mas")))]
 mod system {
     use super::Status;
     use crate::brand::BUNDLE_ID;
@@ -389,6 +401,23 @@ mod system {
         // SAFETY: two CFStrings that live through the call.
         let err = unsafe { LSSetDefaultRoleHandlerForContentType(&pdf(), ROLES_ALL, &CFString::from_str(BUNDLE_ID)) };
         if err == 0 { Ok(()) } else { Err(format!("Launch Services refused ({err})")) }
+    }
+}
+
+/// App Sandbox forbids changing the default PDF reader (Launch Services returns -54), so there
+/// is nothing to look up or set. Settings hides the row and the offer never shows.
+#[cfg(all(target_os = "macos", feature = "mas"))]
+mod system {
+    use super::Status;
+
+    pub const CHOOSES: bool = false;
+
+    pub fn status() -> Status {
+        Status::Unavailable
+    }
+
+    pub fn set() -> Result<(), String> {
+        Err("unavailable".to_string())
     }
 }
 

@@ -32,7 +32,8 @@ pub(super) fn busy(import: &Import) -> bool {
 }
 
 pub fn import(s: &mut App, tx: &mut Tx) {
-    if busy(&s.plugins.import) {
+    // App Store builds ship only the bundled plugins: no external packages are imported.
+    if cfg!(feature = "mas") || busy(&s.plugins.import) {
         return;
     }
     let options = FileDialogOptions {

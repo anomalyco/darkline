@@ -41,7 +41,7 @@ fn shown(path: &std::path::Path) -> String {
 
 /// The default PDF reader: whether it's this app, else the button that makes it so (and what
 /// came of it). Not shown where this copy can't be chosen.
-#[cfg(feature = "fs")]
+#[cfg(all(feature = "fs", not(feature = "mas")))]
 fn default_app(k: &Kit) -> Option<El> {
     use crate::default_app::{Note, Status, state};
     let (status, busy, note) = state();
@@ -201,7 +201,7 @@ fn general(s: &App, k: &Kit) -> El {
         .build(k)
         .key("language");
     let mut rows = vec![setting(k, "language", t::language(), Some(t::language_about()), Some(language))];
-    #[cfg(feature = "fs")]
+    #[cfg(all(feature = "fs", not(feature = "mas")))]
     rows.extend(default_app(k));
     // The browser reopens no tabs (session::load_web): the switch is where a launch does.
     #[cfg(feature = "fs")]

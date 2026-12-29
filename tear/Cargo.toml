@@ -56,14 +56,14 @@ reader-ink = { path = "../crates/ink" }
 reader-ink-gpu = { path = "../crates/ink-gpu" }
 # The GPU page renderer (vello on wgpu) night-mode draws its pages with, with READER_TEAR_GPU=1.
 reader-render-gpu = { path = "../crates/render-gpu" }
-wgpu = { package = "rune-gpu", git = "https://github.com/anomalyco/rune", rev = "bbbf8f0dfab3c614bce4313426f2678d84707305", default-features = false, features = ["metal-backend"] }
+wgpu = { package = "rune-gpu", git = "https://github.com/anomalyco/rune", rev = "bbbf8f0dfab3c614bce4313426f2678d84707305", default-features = false, features = ["dx12-backend", "metal-backend"] }
 # The phones' C interface (its library is `reader`).
 reader-ffi = { path = "../crates/ffi" }
 reader-js = { path = "../crates/js" }
 # The confined plugin engine and transport the plugins suite drives directly.
 reader-plugins = { path = "../crates/plugins", features = ["engine"] }
 reader-mcp = { path = "../crates/mcp" }
-reader-ops = { path = "../crates/ops", features = ["signing"] }
+reader-ops = { path = "../crates/ops", features = ["signing", "pkcs11"] }
 reader-export = { path = "../crates/export", features = ["images", "xlsx"] }
 # Reading the Excel exports the export-tables suite checks.
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }

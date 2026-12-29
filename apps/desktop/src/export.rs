@@ -239,6 +239,30 @@ fn choose(s: &mut App, tx: &mut Tx) {
         Kind::Word => t::export_as_word(),
         Kind::Excel => t::export_as_excel(),
     };
+    // App Sandbox: a save panel grants access to the .md file alone, not the sibling <stem>_images
+    // folder Markdown writes into, so pick a folder and write the file and its images there.
+    #[cfg(all(target_os = "macos", feature = "mas", feature = "fs"))]
+    if kind == Kind::Markdown && s.export.images {
+        let folder_options = FileDialogOptions { title: title.into(), directory, ..Default::default() };
+        let name = format!("{stem}.{ext}");
+        let source = tab.path.clone();
+        crate::files::ask_folder(tx, folder_options, move |s, folder, _tx| {
+            let scope = crate::files::acquire_scope(&folder);
+            let target = folder.join(&name);
+            if crate::files::same_file(&target, &source) {
+                s.export.error = Some(reader_i18n::t::print_same_file().into());
+                return;
+            }
+            // A folder picker gives no overwrite prompt of its own; refuse silently clobbering an
+            // existing Markdown file with the same name.
+            if crate::files::existing_in_folder(&folder, std::slice::from_ref(&name)) > 0 {
+                s.export.error = Some(reader_i18n::t::mobile_name_taken_title(&name));
+                return;
+            }
+            start_with_scope(s, target, Some(scope));
+        });
+        return;
+    }
     let options = FileDialogOptions { title: title.into(), file_name: Some(format!("{stem}.{ext}")), directory, ..Default::default() }.filter(filter, &[ext]);
     crate::files::ask_export(s, tx, options, |s, result| match result {
         Ok(target) => start(s, target),
@@ -247,6 +271,10 @@ fn choose(s: &mut App, tx: &mut Tx) {
 }
 
 fn start(s: &mut App, path: crate::files::Target) {
+    start_with_scope(s, path, None);
+}
+
+fn start_with_scope(s: &mut App, path: crate::files::Target, _scope: Option<crate::files::ScopeGuard>) {
     let Some(kind) = s.export.open else { return };
     let Ok(pages) = pages(s) else { return };
     let Some(tab) = s.tab() else { return };
@@ -270,7 +298,19 @@ fn start(s: &mut App, path: crate::files::Target) {
     let images = kind == Kind::Markdown && st.images;
     #[cfg(feature = "fs")]
     let edited = images.then(|| tab.edit.editor.as_ref().filter(|e| e.doc.has_overlay()).map(|e| e.doc.clone())).flatten();
-    let job = Job { doc, source, #[cfg(feature = "fs")] edited, pages, opts, images, ocr: st.ocr.then(|| s.ocr.recognizer()), path };
+    let job = Job {
+        doc,
+        source,
+        #[cfg(feature = "fs")]
+        edited,
+        pages,
+        opts,
+        images,
+        ocr: st.ocr.then(|| s.ocr.recognizer()),
+        path,
+        #[cfg(all(target_os = "macos", feature = "mas"))]
+        folder_scope: _scope,
+    };
     let cancel = CancelToken::new();
     let (tx, rx) = channel();
     let stop = cancel.clone();
@@ -303,12 +343,28 @@ struct Job {
     images: bool,
     ocr: Option<crate::ocr::Recognizer>,
     path: crate::files::Target,
+    /// Keeps the chosen folder's security scope alive while Markdown writes its sibling images.
+    #[cfg(all(target_os = "macos", feature = "mas"))]
+    folder_scope: Option<crate::files::ScopeGuard>,
 }
 
 /// Scanned pages recognised first (through the OCR cache), then the export, written whole
 /// beside the target and renamed over it.
 fn run(job: &Job, cancel: &CancelToken) -> Result<(), String> {
-    let Job { doc, source, #[cfg(feature = "fs")] edited, pages, opts, images, ocr, path } = job;
+    let Job {
+        doc,
+        source,
+        #[cfg(feature = "fs")]
+        edited,
+        pages,
+        opts,
+        images,
+        ocr,
+        path,
+        #[cfg(all(target_os = "macos", feature = "mas"))]
+        folder_scope: _folder_scope,
+    } = job;
+    let _src_scope = crate::files::acquire_scope(source);
     let (images, pages) = (*images, pages.as_slice());
     if let Some(r) = ocr {
         for &p in pages {

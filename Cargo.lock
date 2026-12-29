@@ -3115,7 +3115,7 @@ dependencies = [
 
 [[package]]
 name = "reader-cli"
-version = "1.9.7"
+version = "1.9.8"
 dependencies = [
  "clap",
  "flate2",
@@ -3182,7 +3182,7 @@ dependencies = [
 
 [[package]]
 name = "reader-desktop"
-version = "1.9.7"
+version = "1.9.8"
 dependencies = [
  "base64 0.22.1",
  "embed-resource",
@@ -3418,6 +3418,8 @@ dependencies = [
  "kurbo",
  "libc",
  "memmap2",
+ "objc2",
+ "objc2-foundation",
  "png",
  "rayon",
  "reader-core",
