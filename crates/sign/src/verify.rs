@@ -146,6 +146,8 @@ pub struct Verification {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub qualification: Option<super::eutl::Qualification>,
     pub error: Option<String>,
+    #[serde(skip)]
+    non_document_usage_only: bool,
 }
 
 impl Verification {
@@ -175,6 +177,7 @@ impl Verification {
             timestamp_provider: None,
             qualification: None,
             error,
+            non_document_usage_only: false,
         }
     }
     pub fn invalid(error: impl Into<String>) -> Self {
@@ -187,13 +190,22 @@ impl Verification {
         self.content_changed == Some(true)
     }
     pub fn valid(&self) -> bool {
+        self.valid_for_policy(super::UsagePolicy::Strict)
+    }
+    pub fn valid_for_policy(&self, policy: super::UsagePolicy) -> bool {
+        let usage_ok = match policy {
+            super::UsagePolicy::Strict => self.certificate_usage == Some(true) && self.error.is_none(),
+            super::UsagePolicy::AllowNonDocumentSigning => {
+                (self.certificate_usage == Some(true) && self.error.is_none())
+                    || (self.certificate_usage == Some(false) && self.non_document_usage_only)
+            }
+        };
         self.integrity == "valid"
             && self.certificate_valid == Some(true)
-            && self.certificate_usage == Some(true)
+            && usage_ok
             && matches!(self.trust.as_str(), "trusted" | "not_checked")
             && matches!(self.timestamp.as_str(), "absent" | "valid")
             && self.revocation != "revoked"
-            && self.error.is_none()
     }
 }
 
@@ -412,6 +424,12 @@ fn check(
     }
     let signer_roots = trust.signer_roots();
     if signer_roots.is_none() && eutl_store.is_none() {
+        if allowed.is_err()
+            && report.error.is_none()
+            && super::check_usage_with_policy(cert, None, super::UsagePolicy::AllowNonDocumentSigning).is_ok()
+        {
+            report.non_document_usage_only = true;
+        }
         return allowed.map(drop);
     }
     report.trust = "untrusted".into();

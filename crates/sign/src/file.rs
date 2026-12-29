@@ -1,5 +1,5 @@
 use super::{
-    Algorithm, Identity, Key, NoIdentities, Oid, Result,
+    Algorithm, Candidate, Identity, Key, Oid, Result, UsagePolicy, eligible_only, is_ca_cert, sort_candidates,
     detached::{RSA_PSS, SHA256_OID, pss_key, pss_salt},
 };
 use der::{AnyRef, Decode, Encode};
@@ -44,27 +44,40 @@ pub(super) fn read(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
     Ok(bytes)
 }
 
-pub(super) fn open(path: &Path, password: &str) -> Result<Vec<Identity>> {
-    Identity::from_pkcs12(&read(path)?, password)
+pub(super) fn open(path: &Path, password: &str, policy: UsagePolicy) -> Result<Vec<Candidate>> {
+    Identity::candidates_from_pkcs12(&read(path)?, password, policy)
 }
 
-pub(super) fn pem(path: &Path, separate: Option<&Path>, password: &str) -> Result<Vec<Identity>> {
+pub(super) fn pem(path: &Path, separate: Option<&Path>, password: &str, policy: UsagePolicy) -> Result<Vec<Candidate>> {
     let key = separate.map(read).transpose()?;
-    Identity::from_pem(&read(path)?, key.as_ref().map(|k| k.as_slice()), password)
+    Identity::candidates_from_pem(&read(path)?, key.as_ref().map(|k| k.as_slice()), password, policy)
 }
 
 impl Identity {
     pub fn from_pkcs12(bytes: &[u8], password: &str) -> Result<Vec<Identity>> {
+        eligible_only(Self::candidates_from_pkcs12(bytes, password, UsagePolicy::Strict)?)
+    }
+
+    pub fn candidates_from_pkcs12(bytes: &[u8], password: &str, policy: UsagePolicy) -> Result<Vec<Candidate>> {
         check_size(bytes)?;
         let archive = p12_keystore::Pkcs12Archive::from_pkcs12(bytes, password)
             .map_err(|_| "could not open PKCS#12 file, check the file and password")?;
         let keys = archive.keys.iter().map(|bag| bag.key.as_der());
         let certs = archive.certs.iter().map(|bag| bag.cert.as_der()).collect::<Vec<_>>();
-        identities(&certs, keys)
+        candidates(&certs, keys, policy)
     }
 
     /// A PEM bundle or concatenated DER objects. A separate key takes precedence over bundled keys.
     pub fn from_pem(certificates: &[u8], key: Option<&[u8]>, password: &str) -> Result<Vec<Identity>> {
+        eligible_only(Self::candidates_from_pem(certificates, key, password, UsagePolicy::Strict)?)
+    }
+
+    pub fn candidates_from_pem(
+        certificates: &[u8],
+        key: Option<&[u8]>,
+        password: &str,
+        policy: UsagePolicy,
+    ) -> Result<Vec<Candidate>> {
         let mut certs = Vec::new();
         let mut private = None;
         for (index, bytes) in std::iter::once(certificates).chain(key).enumerate() {
@@ -84,7 +97,7 @@ impl Identity {
             })?;
         }
         let private = private.ok_or("provide a PKCS#8, RSA PKCS#1 or EC SEC1 private key")?;
-        identities(&certs.iter().map(|c| c.as_slice()).collect::<Vec<_>>(), [private.as_slice()])
+        candidates(&certs.iter().map(|c| c.as_slice()).collect::<Vec<_>>(), [private.as_slice()], policy)
     }
 }
 
@@ -154,32 +167,42 @@ fn rsa_key(bytes: &[u8]) -> Result<rsa::PrivateKey> {
 
 // A PKCS#12 localKeyId can be absent or reused. Match by public key, including
 // when a PEM chain has been supplied in issuer-first order.
-fn identities<'a>(certs: &[&[u8]], keys: impl IntoIterator<Item = &'a [u8]>) -> Result<Vec<Identity>> {
-    let keys = keys
-        .into_iter()
-        .filter_map(|bytes| {
-            let oid = PrivateKeyInfoRef::from_der(bytes).ok()?.algorithm.oid;
-            let public = if matches!(oid, RSA | RSA_PSS) {
-                rsa_key(bytes).ok()?.to_public_key().to_public_key_der()
-            } else if let Ok(key) = p256::ecdsa::SigningKey::from_pkcs8_der(bytes) {
-                key.verifying_key().to_public_key_der()
-            } else if let Ok(key) = p384::ecdsa::SigningKey::from_pkcs8_der(bytes) {
-                key.verifying_key().to_public_key_der()
-            } else if let Ok(key) = p521::ecdsa::SigningKey::from_pkcs8_der(bytes) {
-                key.verifying_key().to_public_key_der()
-            } else {
-                let key = ed25519_dalek::SigningKey::from_pkcs8_der(bytes).ok()?.verifying_key();
-                pkcs8::SubjectPublicKeyInfoRef {
-                    algorithm: ed25519_dalek::pkcs8::ALGORITHM_ID,
-                    subject_public_key: der::asn1::BitStringRef::from_bytes(key.as_bytes()).ok()?,
-                }
-                .try_into()
-            }
-            .ok()?;
-            Some((public, FileKey(Arc::new(Zeroizing::new(bytes.to_vec()))), oid))
-        })
-        .collect::<Vec<_>>();
-    let mut ids = vec![];
+fn candidates<'a>(
+    certs: &[&[u8]],
+    keys: impl IntoIterator<Item = &'a [u8]>,
+    policy: UsagePolicy,
+) -> Result<Vec<Candidate>> {
+    let mut parsed_keys = Vec::new();
+    let mut unsupported_key_oids = Vec::new();
+    for bytes in keys {
+        let Ok(info) = PrivateKeyInfoRef::from_der(bytes) else {
+            continue;
+        };
+        let oid = info.algorithm.oid;
+        let public = if matches!(oid, RSA | RSA_PSS) {
+            rsa_key(bytes).ok().and_then(|k| k.to_public_key().to_public_key_der().ok())
+        } else if let Ok(key) = p256::ecdsa::SigningKey::from_pkcs8_der(bytes) {
+            key.verifying_key().to_public_key_der().ok()
+        } else if let Ok(key) = p384::ecdsa::SigningKey::from_pkcs8_der(bytes) {
+            key.verifying_key().to_public_key_der().ok()
+        } else if let Ok(key) = p521::ecdsa::SigningKey::from_pkcs8_der(bytes) {
+            key.verifying_key().to_public_key_der().ok()
+        } else if let Ok(key) = ed25519_dalek::SigningKey::from_pkcs8_der(bytes) {
+            let vk = key.verifying_key();
+            der::asn1::BitStringRef::from_bytes(vk.as_bytes()).ok().and_then(|bits| {
+                pkcs8::SubjectPublicKeyInfoRef { algorithm: ed25519_dalek::pkcs8::ALGORITHM_ID, subject_public_key: bits }.try_into().ok()
+            })
+        } else {
+            None
+        };
+        if let Some(public) = public {
+            parsed_keys.push((public, FileKey(Arc::new(Zeroizing::new(bytes.to_vec()))), oid));
+        } else if !unsupported_key_oids.contains(&oid) {
+            // Keep only the algorithm OID so unsupported leaf certificates can be explained without retaining key bytes.
+            unsupported_key_oids.push(oid);
+        }
+    }
+    let mut out = vec![];
     for der in certs {
         let Ok(cert) = x509_cert::Certificate::from_der(der) else {
             continue;
@@ -188,24 +211,50 @@ fn identities<'a>(certs: &[&[u8]], keys: impl IntoIterator<Item = &'a [u8]>) -> 
         let mut spki = info.to_der()?;
         if info.algorithm.oid == RSA_PSS {
             // RustCrypto writes RSA public keys with rsaEncryption regardless of key restrictions.
-            let Ok(public) = pss_key(&spki, SHA256_OID, 32) else { continue };
+            let Ok(public) = pss_key(&spki, SHA256_OID, 32) else {
+                if !is_ca_cert(der)
+                    && let Ok(candidate) = Candidate::unsupported_key(der, &cert)
+                    && !out.iter().any(|other: &Candidate| other.fingerprint() == candidate.fingerprint())
+                {
+                    out.push(candidate);
+                }
+                continue;
+            };
             spki = public.to_public_key_der()?.as_bytes().to_vec();
         }
-        if let Some((_, key, oid)) = keys.iter().find(|(public, _, _)| public.as_bytes() == spki)
-            && let Ok(mut id) = Identity::new(der, key.clone())
-            && !ids.iter().any(|other: &Identity| other.fingerprint == id.fingerprint)
-        {
-            if *oid == RSA_PSS {
-                id.use_rsa_pss()?;
+        let Some((_, key, oid)) = parsed_keys.iter().find(|(public, _, _)| public.as_bytes() == spki) else {
+            if unsupported_key_oids.contains(&info.algorithm.oid)
+                && !is_ca_cert(der)
+                && let Ok(candidate) = Candidate::unsupported_key(der, &cert)
+                && !out.iter().any(|other: &Candidate| other.fingerprint() == candidate.fingerprint())
+            {
+                out.push(candidate);
             }
-            while certs.iter().any(|issuer| id.add_issuer(issuer)) {}
-            ids.push(id);
+            continue;
+        };
+        let Ok(candidate) = Candidate::new(der, key.clone(), policy) else {
+            continue;
+        };
+        if out.iter().any(|other: &Candidate| other.fingerprint() == candidate.fingerprint()) {
+            continue;
+        }
+        match candidate {
+            Candidate::Eligible(mut id) => {
+                if *oid == RSA_PSS {
+                    id.use_rsa_pss()?;
+                }
+                while certs.iter().any(|issuer| id.add_issuer(issuer)) {}
+                out.push(Candidate::Eligible(id));
+            }
+            Candidate::Ineligible(c) => {
+                if !is_ca_cert(der) {
+                    out.push(Candidate::Ineligible(c));
+                }
+            }
         }
     }
-    if ids.is_empty() {
-        return Err(NoIdentities.into());
-    }
-    Ok(ids)
+    sort_candidates(&mut out);
+    Ok(out)
 }
 
 #[derive(Clone)]

@@ -3383,6 +3383,33 @@ cert-changed = Il documento è stato modificato. Riapri la finestra di firma per
 cert-encrypted = Un PDF protetto da password non può essere firmato. Rimuovi la password, poi firma una copia.
 cert-about-field = Firma il campo “{ $field }” in una copia di “{ $name }”.
 cert-time-privacy = Il server riceve un’impronta della firma e, per una marca temporale di archiviazione, anche del documento. Il PDF resta sul dispositivo.
+cert-group-ready = Pronti per la firma
+cert-status-unmarked = Non contrassegnato per la firma
+cert-status-cant-sign = Non può firmare
+cert-status-future = Non ancora valido
+cert-status-blocked = Bloccato
+cert-status-other-use = Per altri usi
+cert-status-key = Chiave non supportata
+
+cert-unmarked-off = Questo certificato non è contrassegnato per la firma di documenti. Puoi consentirlo nelle Impostazioni.
+cert-unmarked-on = Consentito nelle Impostazioni. Le firme create con questo certificato potrebbero risultare non attendibili.
+cert-future = Questo certificato non è valido fino al { $date }. Scegli un altro certificato.
+cert-cant-sign = Questo certificato non consente le firme digitali. Scegli un altro certificato.
+cert-blocked = Il tuo sistema o la tua organizzazione non consente di firmare con questo certificato. Scegli un altro certificato.
+cert-other-use = Questo certificato è destinato ad altri usi, non alla firma di documenti. Scegli un altro certificato.
+cert-key-unsupported = Il tipo o la dimensione della chiave di questo certificato non sono supportati. Scegli un altro certificato.
+
+cert-issued-for = Emesso per: { $purposes }
+cert-use-sign-in = Accesso
+cert-use-smart-card = Accesso con smart card
+cert-use-email = Posta elettronica
+cert-use-website = Siti web
+cert-use-software = Software
+cert-use-timestamp = Marche temporali
+cert-use-status = Stato del certificato
+
+cert-unlock-again = Sblocca di nuovo il certificato per usare la nuova impostazione.
+cert-none-found = Nessun certificato con chiave privata trovato. Scegli un altro file o token.
 
 signatures-title = Firme
 signature-details = Dettagli della firma
@@ -3932,6 +3959,9 @@ cert-cloud-wait-signing = Firma in corso…
 cert-cloud-pin-needed = Inserisci il PIN di firma per continuare.
 
 settings-verification = Verifica
+settings-signing = Firma
+settings-non-doc-certs = Consenti certificati non contrassegnati per la firma
+settings-non-doc-certs-about = Comprende certificati di accesso e di posta elettronica, come quelli presenti sulle smart card aziendali. Le firme create con essi potrebbero risultare non attendibili.
 settings-cloud-add = Aggiungi fornitore…
 settings-cloud-empty = Nessun fornitore cloud
 settings-cloud-about = Aggiungi un fornitore CSC v2 per firmare con un certificato remoto.

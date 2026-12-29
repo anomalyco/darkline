@@ -882,7 +882,7 @@ fn owner(dir: PathBuf, bug: Option<String>, rx: Receiver<Cmd>, ready: Sender<Res
     // Settings are the process's, read once: every trial starts from the defaults it checks
     // (another suite may have switched these in this process), before building the app and its
     // first frame.
-    for key in [reader_desktop::edit::autosave::SETTING, reader_desktop::ocr::AUTO_SETTING, "recent-files", "reopen-documents", "tool-palette", "toolbar.large-icons"] {
+    for key in [reader_desktop::edit::autosave::SETTING, reader_desktop::ocr::AUTO_SETTING, "recent-files", "reopen-documents", "tool-palette", "toolbar.large-icons", "signatures.allow-non-document-certs"] {
         reader_desktop::config::set(key, None::<bool>);
     }
     for key in ["synctex.editor", "synctex.editor-program", "synctex.editor-args"] {
@@ -892,7 +892,12 @@ fn owner(dir: PathBuf, bug: Option<String>, rx: Receiver<Cmd>, ready: Sender<Res
     reader_desktop::keymap::reset_all();
     let built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let app = invariants::build_app(bug.as_deref());
-        let mut rt = app.headless_runtime(WINDOW, Env::new(false, 1.0));
+        let scale = std::env::var("READER_TEAR_SCALE")
+            .ok()
+            .and_then(|s| s.parse::<f32>().ok())
+            .filter(|&s| s.is_finite() && (1.0..=4.0).contains(&s))
+            .unwrap_or(1.0);
+        let mut rt = app.headless_runtime(WINDOW, Env::new(false, scale));
         rt.frame(FRAME);
         rt
     }));

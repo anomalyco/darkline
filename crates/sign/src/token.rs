@@ -1,7 +1,7 @@
 //! Only an explicit local action can load vendor middleware. The certificate and key
 //! share CKA_ID on the same token. No private attributes leave the device.
 
-use super::{Algorithm, Identity, Key, Result, Token};
+use super::{Algorithm, Candidate, Key, Result, Token, UsagePolicy, is_ca_cert, sort_candidates};
 use cryptoki::{
     context::{CInitializeArgs, CInitializeFlags, Pkcs11},
     mechanism::Mechanism,
@@ -11,6 +11,7 @@ use cryptoki::{
     types::AuthPin,
 };
 use cryptoki_sys::{CK_C_Sign, CK_FUNCTION_LIST, CK_ULONG, CKR_OK};
+use der::Decode;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -178,10 +179,10 @@ impl Drop for Login<'_> {
     }
 }
 
-pub(super) fn open(path: &Path, login: Option<(&str, &str)>) -> Result<Vec<Identity>> {
+pub(super) fn open(path: &Path, login: Option<(&str, &str)>, policy: UsagePolicy) -> Result<Vec<Candidate>> {
     let module = Module::open(path)?;
     let _sessions = module.sessions.lock().map_err(|_| "PKCS#11 session interrupted")?;
-    let mut ids = vec![];
+    let mut out = vec![];
     let slots = match login {
         Some((name, _)) => vec![module.selected(name)?],
         None => module.slots()?,
@@ -195,7 +196,7 @@ pub(super) fn open(path: &Path, login: Option<(&str, &str)>) -> Result<Vec<Ident
             None
         };
         let mut issuers = vec![];
-        let first = ids.len();
+        let first = out.len();
         let attributes = if login.is_some() {
             &[AttributeType::Id, AttributeType::Value, AttributeType::Private][..]
         } else {
@@ -220,24 +221,37 @@ pub(super) fn open(path: &Path, login: Option<(&str, &str)>) -> Result<Vec<Ident
             // An intermediate may carry a CKA_ID and allow digital signatures
             // even though its private key is absent from this token.
             if !id.is_empty()
-                && let Ok(mut identity) = Identity::new(der, key)
-                && let Ok(constraints) = identity.cert.tbs_certificate().get_extension::<BasicConstraints>()
+                && !is_ca_cert(der)
+                && let Ok(cert) = x509_cert::Certificate::from_der(der)
+                && let Ok(constraints) = cert.tbs_certificate().get_extension::<BasicConstraints>()
                 && constraints.is_none_or(|(_, c)| !c.ca)
             {
-                identity.needs_pin = info.login_required() && !info.protected_authentication_path();
-                identity.token = Some(token_name(&info));
-                ids.push(identity);
+                match Candidate::new(der, key, policy) {
+                    Ok(Candidate::Eligible(mut identity)) => {
+                        identity.needs_pin = info.login_required() && !info.protected_authentication_path();
+                        identity.token = Some(token_name(&info));
+                        out.push(Candidate::Eligible(identity));
+                    }
+                    Ok(Candidate::Ineligible(mut candidate)) => {
+                        candidate.token = Some(token_name(&info));
+                        out.push(Candidate::Ineligible(candidate));
+                    }
+                    Err(_) => issuers.push(der.clone()),
+                }
             } else {
                 issuers.push(der.clone());
             }
         }
         drop(auth);
         session.close()?;
-        for identity in &mut ids[first..] {
-            while issuers.iter().any(|der| identity.add_issuer(der)) {}
+        for candidate in &mut out[first..] {
+            if let Candidate::Eligible(identity) = candidate {
+                while issuers.iter().any(|der| identity.add_issuer(der)) {}
+            }
         }
     }
-    Ok(ids)
+    sort_candidates(&mut out);
+    Ok(out)
 }
 
 impl TokenKey {

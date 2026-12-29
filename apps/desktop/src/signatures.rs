@@ -270,6 +270,14 @@ pub(crate) fn eutl_enabled() -> bool {
     config::switch("signatures.eutl").unwrap_or(false)
 }
 
+pub(crate) fn allow_non_document_certs() -> bool {
+    config::switch("signatures.allow-non-document-certs").unwrap_or(false)
+}
+
+pub(crate) fn set_allow_non_document_certs(on: bool) {
+    config::set("signatures.allow-non-document-certs", on.then_some(toml_edit::Value::from(true)));
+}
+
 pub(crate) fn eutl_status(s: &App) -> EutlStatus {
     let enabled = eutl_enabled();
     let busy = s.signatures.eutl.job.is_some();

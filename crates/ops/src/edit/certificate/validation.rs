@@ -36,7 +36,8 @@ fn append(bytes: Vec<u8>, edit: impl FnOnce(&mut EditDoc) -> Result<Vec<u8>>) ->
 
 pub(super) fn extend(bytes: Vec<u8>, options: &Options<'_>, evidence: &LongTerm, revision: &Revision, cms: &[u8]) -> Result<Vec<u8>> {
     let server = options.timestamp.ok_or_else(|| invalid("long-term signing requires a timestamp"))?;
-    let certs = reader_sign::validation_certs(cms, &evidence.crls, &evidence.ocsps, server).map_err(|e| invalid(e.to_string()))?;
+    let policy = options.identity.usage_policy();
+    let certs = reader_sign::validation_certs_with_policy(cms, &evidence.crls, &evidence.ocsps, server, policy).map_err(|e| invalid(e.to_string()))?;
     // A VRI key covers the decoded /Contents, including its zero padding.
     let mut contents = cms.to_vec();
     contents.resize(revision.contents.len() / 2 - 1, 0);

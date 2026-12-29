@@ -3941,3 +3941,36 @@ cert-cloud-ca-custom = Certificado de AC personalizado
 cert-cloud-digest = O PDF fica neste dispositivo. Só o hash é enviado para assinatura.
 cert-cloud-unverified = Não verificado
 cert-options = Opções
+
+## Signing certificate settings and picker status.
+settings-signing = Assinatura
+settings-non-doc-certs = Permitir certificados não marcados para assinatura
+settings-non-doc-certs-about = Inclui certificados de login e de e-mail, como os de cartões inteligentes da empresa. As assinaturas feitas com eles podem aparecer como não confiáveis.
+
+cert-group-ready = Prontos para assinar
+cert-status-unmarked = Não marcado para assinatura
+cert-status-cant-sign = Não pode assinar
+cert-status-future = Ainda não válido
+cert-status-blocked = Bloqueado
+cert-status-other-use = Para outros usos
+cert-status-key = Chave não suportada
+
+cert-unmarked-off = Este certificado não está marcado para assinatura de documentos. Você pode permiti-lo nas Configurações.
+cert-unmarked-on = Permitido nas Configurações. As assinaturas feitas com este certificado podem aparecer como não confiáveis.
+cert-future = Este certificado não é válido até { $date }. Escolha outro certificado.
+cert-cant-sign = Este certificado não permite assinaturas digitais. Escolha outro certificado.
+cert-blocked = Seu sistema ou sua organização não permite assinar com este certificado. Escolha outro certificado.
+cert-other-use = Este certificado é para outros usos, não para assinatura de documentos. Escolha outro certificado.
+cert-key-unsupported = O tipo ou tamanho de chave deste certificado não é suportado. Escolha outro certificado.
+
+cert-issued-for = Emitido para: { $purposes }
+cert-use-sign-in = Login
+cert-use-smart-card = Login com cartão inteligente
+cert-use-email = E-mail
+cert-use-website = Sites
+cert-use-software = Software
+cert-use-timestamp = Carimbos de tempo
+cert-use-status = Status do certificado
+
+cert-unlock-again = Desbloqueie o certificado novamente para usar a nova configuração.
+cert-none-found = Nenhum certificado com chave privada foi encontrado. Escolha outro arquivo ou token.

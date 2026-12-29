@@ -4,7 +4,8 @@ use super::{fit, library, open_create, paper_box};
 use crate::app::App;
 use reader_i18n::t;
 use reader_ops::edit::certificate::{
-    self, Identity, LongTerm, Options, Placement, Source, TimestampServer,
+    self, Candidate, CertPurpose, Identity, IneligibleReason, LongTerm, Options, Placement, Source,
+    TimestampServer, UsagePolicy,
 };
 use rune::{El, FileDialogOptions, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
@@ -65,6 +66,12 @@ pub(in crate::edit) struct State {
     details_error: Option<DetailsError>,
     job: Option<Receiver<Result<Outcome, String>>>,
     cloud: cloud::State,
+    paused_for_settings: bool,
+    policy_at_pause: bool,
+    loaded_with_secret: bool,
+    reloading: bool,
+    unlock_again: bool,
+    preferred_choice: Option<(String, Option<String>)>,
 }
 
 /// A signer-details problem shown under the fields it belongs to, not as a failed save.
@@ -97,10 +104,74 @@ enum Store {
 struct Choice {
     name: String,
     signer: String,
+    issuer: String,
+    expires: String,
+    not_before: String,
+    token: Option<String>,
     needs_pin: bool,
-    details: String,
     fingerprint: String,
-    key: Arc<Mutex<Identity>>,
+    non_document_signing: bool,
+    ineligible: Option<IneligibleReason>,
+    purposes: Vec<CertPurpose>,
+    key: Option<Arc<Mutex<Identity>>>,
+}
+
+impl Choice {
+    fn is_eligible(&self) -> bool {
+        self.key.is_some() && self.ineligible.is_none()
+    }
+
+    fn is_standard(&self) -> bool {
+        self.is_eligible() && !self.non_document_signing
+    }
+
+    fn opt_in_eligible(&self) -> bool {
+        self.ineligible
+            .is_some_and(IneligibleReason::opt_in_eligible)
+    }
+
+    fn group_label(&self) -> &'static str {
+        if self.is_standard() {
+            t::cert_group_ready()
+        } else if self.non_document_signing || self.opt_in_eligible() {
+            t::cert_status_unmarked()
+        } else {
+            t::cert_status_cant_sign()
+        }
+    }
+
+    fn status_badge(&self) -> Option<&'static str> {
+        match self.ineligible {
+            Some(IneligibleReason::Expired) => Some(t::cert_cloud_status_expired()),
+            Some(IneligibleReason::NotYetValid) => Some(t::cert_status_future()),
+            Some(IneligibleReason::KeyUsageExcludesSigning) => Some(t::cert_status_cant_sign()),
+            Some(IneligibleReason::EkuExcludesDocumentSigning) => Some(t::cert_status_unmarked()),
+            Some(IneligibleReason::EkuExcludedByPolicy) => Some(t::cert_status_blocked()),
+            Some(IneligibleReason::IncompatiblePurpose) => Some(t::cert_status_other_use()),
+            Some(IneligibleReason::UnsupportedKey) => Some(t::cert_status_key()),
+            None if self.non_document_signing => Some(t::cert_status_unmarked()),
+            None => None,
+        }
+    }
+
+    fn sort_rank(&self) -> u8 {
+        if self.is_eligible() {
+            u8::from(self.non_document_signing)
+        } else if self.opt_in_eligible() {
+            2
+        } else {
+            3
+        }
+    }
+
+    fn downgrade_non_document(&mut self) {
+        if self.non_document_signing && self.ineligible.is_none() {
+            self.key = None;
+            self.needs_pin = false;
+            self.non_document_signing = false;
+            self.ineligible = Some(IneligibleReason::EkuExcludesDocumentSigning);
+        }
+    }
 }
 
 enum Outcome {
@@ -127,7 +198,9 @@ impl State {
     }
 
     pub(super) fn visible(&self, s: &App) -> bool {
-        !self.placing && s.tab().is_some_and(|t| self.tab == Some(t.id))
+        !self.placing
+            && !(self.paused_for_settings && s.settings.open)
+            && s.tab().is_some_and(|t| self.tab == Some(t.id))
     }
 
     fn clear_secret(&mut self) {
@@ -147,7 +220,7 @@ impl State {
     }
 
     pub(super) fn saving(&self) -> bool {
-        (self.job.is_some() && !self.choices.is_empty())
+        (self.job.is_some() && !self.choices.is_empty() && !self.reloading)
             || (self.source == Provider::Cloud && self.job.is_some() && self.cloud.signing())
     }
 
@@ -170,6 +243,63 @@ impl State {
 impl Drop for State {
     fn drop(&mut self) {
         self.secret.text.zeroize();
+    }
+}
+
+fn current_policy() -> UsagePolicy {
+    if crate::signatures::allow_non_document_certs() {
+        UsagePolicy::AllowNonDocumentSigning
+    } else {
+        UsagePolicy::Strict
+    }
+}
+
+fn choice_key(choice: &Choice) -> (String, Option<String>) {
+    (choice.fingerprint.clone(), choice.token.clone())
+}
+
+fn find_preferred(choices: &[Choice], preferred: Option<(String, Option<String>)>) -> usize {
+    preferred
+        .and_then(|(fingerprint, token)| {
+            choices
+                .iter()
+                .position(|choice| choice.fingerprint == fingerprint && choice.token == token)
+                .or_else(|| choices.iter().position(|choice| choice.fingerprint == fingerprint))
+        })
+        .unwrap_or(0)
+}
+
+fn display_date(raw: &str) -> String {
+    // Non-breaking hyphens keep ISO dates intact when the issuer line wraps beside a badge.
+    raw.get(..10).unwrap_or(raw).replace('-', "‑")
+}
+
+fn downgrade_non_document_choices(st: &mut State) {
+    if st.preferred_choice.is_none() {
+        st.preferred_choice = st.choices.get(st.identity).map(choice_key);
+    }
+    for choice in &mut st.choices {
+        choice.downgrade_non_document();
+    }
+    st.choices.sort_by_key(Choice::sort_rank);
+    st.identity = find_preferred(&st.choices, st.preferred_choice.take());
+    st.clear_secret();
+    st.missing_pin = false;
+    st.menu = None;
+}
+
+fn ensure_eligible_selection(st: &mut State) -> bool {
+    let selection = st
+        .choices
+        .get(st.identity)
+        .map(|choice| (choice.is_eligible(), choice.non_document_signing));
+    match selection {
+        Some((true, true)) if !crate::signatures::allow_non_document_certs() => {
+            downgrade_non_document_choices(st);
+            false
+        }
+        Some((true, _)) => true,
+        _ => false,
     }
 }
 
@@ -249,6 +379,17 @@ pub(super) fn poll(s: &mut App) -> super::Poll {
         && let Some(retry) = s.tab_mut().and_then(|t| t.edit.signing_retry.take())
     {
         s.edit.sg.cert = *retry;
+        if !s.edit.sg.cert.choices.is_empty()
+            && !crate::signatures::allow_non_document_certs()
+            && s.edit
+                .sg
+                .cert
+                .choices
+                .iter()
+                .any(|choice| choice.non_document_signing)
+        {
+            downgrade_non_document_choices(&mut s.edit.sg.cert);
+        }
         return super::Poll::Changed;
     }
     let tab = s.tab().map(|t| t.id);
@@ -274,6 +415,51 @@ pub(super) fn poll(s: &mut App) -> super::Poll {
             return super::Poll::Changed;
         }
     }
+    let mut reload = false;
+    {
+        let st = &mut s.edit.sg.cert;
+        if st.paused_for_settings && !s.settings.open {
+            st.paused_for_settings = false;
+            let now = crate::signatures::allow_non_document_certs();
+            let before = st.policy_at_pause;
+            if now != before {
+                st.preferred_choice = st.choices.get(st.identity).map(choice_key);
+                if !now {
+                    downgrade_non_document_choices(st);
+                } else if st.source != Provider::Local && st.source != Provider::Cloud {
+                    if st.loaded_with_secret {
+                        st.choices.clear();
+                        st.identity = 0;
+                        st.error = None;
+                        st.missing_pin = false;
+                        st.bad_password = false;
+                        st.unlock_again = true;
+                    } else {
+                        reload = true;
+                    }
+                }
+            }
+            if !reload {
+                return super::Poll::Changed;
+            }
+        }
+    }
+    if reload {
+        reload_without_secret(s);
+        return super::Poll::Changed;
+    }
+    if !s.edit.sg.cert.choices.is_empty()
+        && !crate::signatures::allow_non_document_certs()
+        && s.edit
+            .sg
+            .cert
+            .choices
+            .iter()
+            .any(|choice| choice.non_document_signing)
+    {
+        downgrade_non_document_choices(&mut s.edit.sg.cert);
+        return super::Poll::Changed;
+    }
     if s.edit.sg.cert.source == Provider::Cloud && cloud::poll_link(s) {
         return super::Poll::Changed;
     }
@@ -288,6 +474,8 @@ pub(super) fn poll(s: &mut App) -> super::Poll {
     };
     st.job = None;
     st.store = Store::Unchecked;
+    let was_reloading = st.reloading;
+    st.reloading = false;
     match result {
         Ok(Outcome::Cloud(result)) => {
             cloud::on_outcome(s, result, tab);
@@ -302,6 +490,9 @@ pub(super) fn poll(s: &mut App) -> super::Poll {
             fields,
             can_certify,
         }) => {
+            st.unlock_again = false;
+            st.error = None;
+            let identity = find_preferred(&choices, st.preferred_choice.take());
             if let Some(name) = &st.target {
                 let Some(i) = fields.iter().position(|f| f == name) else {
                     st.error = Some(t::cert_changed().to_string());
@@ -310,13 +501,26 @@ pub(super) fn poll(s: &mut App) -> super::Poll {
                 st.field = i + 1;
             }
             st.choices = choices;
+            st.identity = identity;
             st.fields = fields;
             st.can_certify = can_certify;
             st.clear_secret();
         }
         #[cfg(any(windows, target_os = "macos"))]
-        Ok(Outcome::NoIdentities) if st.source == Provider::System => st.store = Store::Empty,
-        Ok(Outcome::NoIdentities) => st.error = Some(t::cert_no_eligible().to_string()),
+        Ok(Outcome::NoIdentities) if st.source == Provider::System => {
+            if was_reloading {
+                st.choices.clear();
+                st.identity = 0;
+            }
+            st.store = Store::Empty;
+        }
+        Ok(Outcome::NoIdentities) => {
+            if was_reloading {
+                st.choices.clear();
+                st.identity = 0;
+            }
+            st.error = Some(t::cert_none_found().to_string());
+        }
         #[cfg(any(windows, target_os = "macos"))]
         Ok(Outcome::StoreOpened(opened)) => {
             st.store = Store::Empty;
@@ -333,7 +537,7 @@ pub(super) fn poll(s: &mut App) -> super::Poll {
                 s.open_in_background(path);
             }
         }
-        Err(e) if !st.choices.is_empty() => {
+        Err(e) if !st.choices.is_empty() && !was_reloading => {
             st.cloud.abort_worker();
             st.error = Some(t::cert_failure(e));
             if st.tab != tab {
@@ -342,6 +546,10 @@ pub(super) fn poll(s: &mut App) -> super::Poll {
             return super::Poll::SaveFailed;
         }
         Err(e) => {
+            if was_reloading {
+                st.choices.clear();
+                st.identity = 0;
+            }
             st.cloud.abort_worker();
             st.bad_password = st.source == Provider::File && st.choices.is_empty();
             st.error = Some(if st.bad_password {
@@ -596,6 +804,11 @@ fn load(s: &mut App, tx: &mut Tx) {
     if st.job.is_some() {
         return;
     }
+    st.reloading = false;
+    st.loaded_with_secret = !st.secret.text.is_empty()
+        || (st.source == Provider::Card
+            && st.tokens.get(st.token).is_some_and(|token| token.needs_pin));
+    let policy = current_policy();
     let source = match (st.source, st.file.clone()) {
         (Provider::File, Some(path)) if pkcs12(&path) => Some(Source::Pkcs12(path)),
         (Provider::File, Some(certificates)) => Some(Source::Pem {
@@ -638,42 +851,139 @@ fn load(s: &mut App, tx: &mut Tx) {
     let local_name = st.local_name.text.trim().to_owned();
     let pw = Zeroizing::new(st.secret.text.clone());
     st.clear_secret();
-    st.work(move || {
-        let loaded = match source {
-            Some(source) => source.identities(&pw),
-            None => certificate::create_local(&local_name)
-                .and_then(|pem| Identity::from_pem(&pem, None, "")),
-        };
-        let ids = match loaded {
-            Ok(ids) if ids.is_empty() => return Ok(Outcome::NoIdentities),
-            Ok(ids) => ids,
-            Err(e) if e.is::<certificate::NoIdentities>() => return Ok(Outcome::NoIdentities),
-            Err(e) => return Err(e.to_string()),
-        };
-        let choices = ids
-            .into_iter()
-            .map(|id| {
-                let signer = id.display_name();
-                let name = id
-                    .token
-                    .as_ref()
-                    .map_or_else(|| signer.clone(), |token| format!("{signer} · {token}"));
-                Choice {
-                    name: format!("{name} · {}", &id.fingerprint[..12]),
-                    signer,
-                    needs_pin: id.needs_pin,
-                    details: t::cert_issuer(id.issuer_name(), &id.expires[..10]),
-                    fingerprint: id.fingerprint.clone(),
-                    key: Arc::new(Mutex::new(id)),
-                }
+    st.work(move || outcome_for(doc, source, local_name, pw, policy));
+}
+
+fn choice_from_candidate(candidate: Candidate) -> Choice {
+    match candidate {
+        Candidate::Eligible(id) => {
+            let signer = id.display_name();
+            let label = id
+                .token
+                .as_ref()
+                .map_or_else(|| signer.clone(), |token| format!("{signer} · {token}"));
+            let fingerprint = id.fingerprint.clone();
+            let issuer = id.issuer_name();
+            let expires = display_date(&id.expires);
+            let not_before = display_date(&id.not_before());
+            let token = id.token.clone();
+            Choice {
+                name: format!(
+                    "{label} · {}",
+                    fingerprint.get(..12).unwrap_or(&fingerprint)
+                ),
+                signer,
+                issuer,
+                expires,
+                not_before,
+                token,
+                needs_pin: id.needs_pin,
+                fingerprint,
+                non_document_signing: id.is_non_document_signing(),
+                ineligible: None,
+                purposes: id.purposes().to_vec(),
+                key: Some(Arc::new(Mutex::new(id))),
+            }
+        }
+        Candidate::Ineligible(cert) => {
+            let signer = cert.display_name;
+            let label = cert
+                .token
+                .as_ref()
+                .map_or_else(|| signer.clone(), |token| format!("{signer} · {token}"));
+            let fingerprint = cert.fingerprint;
+            let expires = display_date(&cert.expires);
+            let not_before = display_date(&cert.not_before);
+            Choice {
+                name: format!(
+                    "{label} · {}",
+                    fingerprint.get(..12).unwrap_or(&fingerprint)
+                ),
+                signer,
+                issuer: cert.issuer_name,
+                expires,
+                not_before,
+                token: cert.token,
+                needs_pin: false,
+                fingerprint,
+                non_document_signing: false,
+                ineligible: Some(cert.reason),
+                purposes: cert.purposes,
+                key: None,
+            }
+        }
+    }
+}
+
+fn outcome_for(
+    doc: reader_ops::edit::EditDoc,
+    source: Option<Source>,
+    local_name: String,
+    pw: Zeroizing<String>,
+    policy: UsagePolicy,
+) -> Result<Outcome, String> {
+    let loaded = match source {
+        Some(source) => source.candidates(&pw, policy),
+        None => certificate::create_local(&local_name)
+            .and_then(|pem| Identity::from_pem(&pem, None, ""))
+            .map(|ids| ids.into_iter().map(Candidate::Eligible).collect()),
+    };
+    let candidates = match loaded {
+        Ok(candidates) if candidates.is_empty() => return Ok(Outcome::NoIdentities),
+        Ok(candidates) => candidates,
+        Err(e) if e.is::<certificate::NoIdentities>() => return Ok(Outcome::NoIdentities),
+        Err(e) => return Err(e.to_string()),
+    };
+    let choices = candidates.into_iter().map(choice_from_candidate).collect();
+    Ok(Outcome::Loaded {
+        choices,
+        fields: certificate::unsigned_fields(&doc),
+        can_certify: !doc.is_signed(),
+    })
+}
+
+fn reload_without_secret(s: &mut App) {
+    s.edit.sg.cert.reloading = true;
+    let Some(doc) = signing_document(s) else {
+        s.edit.sg.cert.reloading = false;
+        return;
+    };
+    let st = &mut s.edit.sg.cert;
+    if st.job.is_some() {
+        st.reloading = false;
+        return;
+    }
+    let source = match (st.source, st.file.clone()) {
+        (Provider::File, Some(path)) if pkcs12(&path) => Some(Source::Pkcs12(path)),
+        (Provider::File, Some(certificates)) => Some(Source::Pem {
+            certificates,
+            key: st.key_file.clone(),
+        }),
+        (Provider::Card, Some(module)) if !st.tokens.is_empty() => {
+            let token = &st.tokens[st.token];
+            if token.needs_pin {
+                st.reloading = false;
+                return;
+            }
+            Some(Source::Pkcs11Login {
+                module,
+                token: token.name.clone(),
             })
-            .collect();
-        Ok(Outcome::Loaded {
-            choices,
-            fields: certificate::unsigned_fields(&doc),
-            can_certify: !doc.is_signed(),
-        })
-    });
+        }
+        (Provider::Card, Some(path)) => Some(Source::Pkcs11(path)),
+        #[cfg(any(windows, target_os = "macos"))]
+        (Provider::System, _) => Some(Source::System),
+        _ => {
+            st.reloading = false;
+            return;
+        }
+    };
+    let policy = current_policy();
+    let pw = Zeroizing::new(String::new());
+    st.work(move || outcome_for(doc, source, String::new(), pw, policy));
+    if st.job.is_none() {
+        st.reloading = false;
+    }
 }
 
 fn back(s: &mut App) {
@@ -690,6 +1000,8 @@ fn back(s: &mut App) {
     st.field = 0;
     st.menu = None;
     st.error = None;
+    st.unlock_again = false;
+    st.preferred_choice = None;
 }
 
 fn begin_placement(s: &mut App, tx: &mut Tx, signer: &str) -> bool {
@@ -758,18 +1070,37 @@ fn begin_placement(s: &mut App, tx: &mut Tx, signer: &str) -> bool {
     true
 }
 
+fn open_settings(s: &mut App, tx: &mut Tx) {
+    let st = &mut s.edit.sg.cert;
+    if st.job.is_some() {
+        return;
+    }
+    st.menu = None;
+    st.paused_for_settings = true;
+    st.policy_at_pause = crate::signatures::allow_non_document_certs();
+    crate::settings::open_at(s, "signatures", tx);
+    tx.focus_when_shown("settings-non-doc-certs-toggle", false);
+}
+
 fn save(s: &mut App, tx: &mut Tx) {
     let Some(tab) = s.tab() else { return };
     let id = tab.id;
     let revision = tab.edit.rev();
+    let stem = tab.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    {
+        let st = &s.edit.sg.cert;
+        if st.tab != Some(id) || st.job.is_some() || st.reloading {
+            return;
+        }
+        if st.revision != revision {
+            s.edit.sg.cert.error = Some(t::cert_changed().to_string());
+            return;
+        }
+    }
+    if !ensure_eligible_selection(&mut s.edit.sg.cert) {
+        return;
+    }
     let st = &s.edit.sg.cert;
-    if st.tab != Some(id) || st.job.is_some() {
-        return;
-    }
-    if st.revision != revision {
-        s.edit.sg.cert.error = Some(t::cert_changed().to_string());
-        return;
-    }
     if st.needs_position() {
         let signer = if st.show_details {
             let Some(choice) = st.choices.get(st.identity) else {
@@ -797,7 +1128,6 @@ fn save(s: &mut App, tx: &mut Tx) {
         tx.focus_when_shown("cert-secret", false);
         return;
     }
-    let stem = tab.path.file_stem().unwrap_or_default().to_string_lossy();
     let options = FileDialogOptions {
         title: t::cert_title().into(),
         file_name: Some(t::cert_filename(stem)),
@@ -812,18 +1142,29 @@ fn save(s: &mut App, tx: &mut Tx) {
             s.edit.sg.cert.error = Some(t::cert_changed().to_string());
             return;
         }
+        {
+            let st = &s.edit.sg.cert;
+            if st.tab != Some(id) || st.job.is_some() || st.reloading {
+                return;
+            }
+        }
+        if !ensure_eligible_selection(&mut s.edit.sg.cert) {
+            return;
+        }
         let Some(doc) = signing_document(s) else {
             return;
         };
         let sg = &mut s.edit.sg;
         let st = &mut sg.cert;
-        if st.tab != Some(id) || st.job.is_some() {
+        if st.tab != Some(id) || st.job.is_some() || st.reloading {
             return;
         }
         let Some(choice) = st.choices.get(st.identity) else {
             return;
         };
-        let key = choice.key.clone();
+        let Some(key) = choice.key.clone() else {
+            return;
+        };
         let sig = st
             .artwork
             .checked_sub(1)
@@ -976,6 +1317,9 @@ fn unlock(st: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         }))
         .child(hint(t::cert_token_hint(), k));
     if st.tokens[st.token].needs_pin {
+        if st.unlock_again {
+            body = body.child(hint(t::cert_unlock_again().to_owned(), k).key("cert-unlock-again"));
+        }
         body = body.child(secret(st, k, t::cert_pin(), load));
         if st.missing_pin {
             body = body.child(
@@ -1077,6 +1421,8 @@ fn pick_source(s: &mut App, i: usize, tx: &mut Tx) {
     st.file = None;
     st.set_key_file(None);
     st.menu = None;
+    st.unlock_again = false;
+    st.preferred_choice = None;
     if st.source == Provider::Local {
         if st.local_name.text.is_empty() {
             st.local_name = TextEdit::new(t::cert_sign_new_signer());
@@ -1191,6 +1537,10 @@ fn source(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                 );
                 body = body.child(key.key("cert-key-row"));
             }
+            if st.unlock_again {
+                body =
+                    body.child(hint(t::cert_unlock_again().to_owned(), k).key("cert-unlock-again"));
+            }
             body = body.child(secret(st, k, t::password(), load));
         } else if st.source == Provider::Card {
             body = body.child(
@@ -1259,6 +1609,92 @@ impl Picker {
     }
 }
 
+fn status_notice(choice: &Choice) -> String {
+    match choice.ineligible {
+        None => t::cert_unmarked_on().to_owned(),
+        Some(IneligibleReason::EkuExcludesDocumentSigning) => t::cert_unmarked_off().to_owned(),
+        Some(IneligibleReason::Expired) => t::cert_cloud_err_expired().to_owned(),
+        Some(IneligibleReason::NotYetValid) => t::cert_future(&choice.not_before),
+        Some(IneligibleReason::KeyUsageExcludesSigning) => t::cert_cant_sign().to_owned(),
+        Some(IneligibleReason::EkuExcludedByPolicy) => t::cert_blocked().to_owned(),
+        Some(IneligibleReason::IncompatiblePurpose) => t::cert_other_use().to_owned(),
+        Some(IneligibleReason::UnsupportedKey) => t::cert_key_unsupported().to_owned(),
+    }
+}
+
+fn purpose_labels(purposes: &[CertPurpose]) -> Vec<&'static str> {
+    let mut labels = Vec::new();
+    for purpose in purposes {
+        let label = match purpose {
+            CertPurpose::ClientAuth => t::cert_use_sign_in(),
+            CertPurpose::SmartCardLogon => t::cert_use_smart_card(),
+            CertPurpose::EmailProtection => t::cert_use_email(),
+            CertPurpose::ServerAuth | CertPurpose::WebsiteAuth => t::cert_use_website(),
+            CertPurpose::CodeSigning => t::cert_use_software(),
+            CertPurpose::TimeStamping => t::cert_use_timestamp(),
+            CertPurpose::OcspSigning => t::cert_use_status(),
+        };
+        if !labels.contains(&label) {
+            labels.push(label);
+        }
+    }
+    labels
+}
+
+fn id_picker(st: &State, k: &Kit, layer: &mut Vec<El>, label: &'static str) -> El {
+    let grouped = st.choices.len() >= 2 && st.choices.iter().any(|choice| !choice.is_standard());
+    let options: Vec<SelectOption> = st
+        .choices
+        .iter()
+        .enumerate()
+        .map(|(i, choice)| {
+            let mut option = SelectOption::new(i.to_string(), choice.name.clone());
+            if grouped {
+                option = option.group(choice.group_label());
+            }
+            if let Some(badge) = choice.status_badge() {
+                option = option.detail(badge);
+            }
+            option
+        })
+        .collect();
+    let count = st.choices.len();
+    let select = Select::options("cert-id", options)
+        .appearance(SelectAppearance::Field)
+        .fill()
+        .match_trigger_width()
+        .label(label)
+        .current(Some(&st.identity.to_string()))
+        .open(st.menu == Some("cert-id"))
+        .on_toggle(|s: &mut App| {
+            let st = &mut s.edit.sg.cert;
+            st.menu = (st.menu != Some("cert-id")).then_some("cert-id");
+        })
+        .on_close(|s: &mut App| {
+            if s.edit.sg.cert.menu == Some("cert-id") {
+                s.edit.sg.cert.menu = None;
+            }
+        })
+        .on_choose(move |s: &mut App, v: &str, _: &mut Tx| {
+            let st = &mut s.edit.sg.cert;
+            st.menu = None;
+            st.error = None;
+            if let Ok(i) = v.parse::<usize>()
+                && i < count
+            {
+                st.identity = i;
+                st.missing_pin = false;
+                st.details_error = None;
+                st.clear_secret();
+            }
+        });
+    Field::new()
+        .label(label)
+        .control(select.build(k, layer))
+        .build(k)
+        .key("cert-id-row")
+}
+
 fn details(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let st = &s.edit.sg.cert;
     let label = if st.source == Provider::Local {
@@ -1266,27 +1702,78 @@ fn details(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     } else {
         t::cert_pick()
     };
-    let picker = Picker {
-        key: "cert-id",
-        label,
-        values: st.choices.iter().map(|c| c.name.clone()).collect(),
-        index: st.identity,
+    let Some(id) = st.choices.get(st.identity) else {
+        return col().key("cert-details-body").w_full().gap(12.0);
     };
-    let id = &st.choices[st.identity];
-    let identity = picker.build(st, k, layer, |s, i| {
-        s.edit.sg.cert.identity = i;
-        s.edit.sg.cert.missing_pin = false;
-        s.edit.sg.cert.details_error = None;
-        s.edit.sg.cert.clear_secret();
-    });
-    let mut body = col().key("cert-details-body").w_full().gap(12.0).child(
-        card(k)
-            .key("cert-holder")
-            .w_full()
-            .gap(8.0)
-            .child(identity)
-            .child(hint(id.details.clone(), k).help(id.fingerprint.clone())),
+    let identity = id_picker(st, k, layer, label);
+    let mut meta = row().w_full().center_y().gap(8.0).child(
+        hint(t::cert_issuer(&id.issuer, &id.expires), k)
+            .help(id.fingerprint.clone())
+            .grow(1.0)
+            .min_w(0.0),
     );
+    if let Some(badge) = id.status_badge() {
+        meta = meta.child(
+            text(badge)
+                .key("cert-status-badge")
+                .font(k.ty.small_medium)
+                .color(k.c.text_muted)
+                .px(6.0)
+                .py(3.0)
+                .radius(5.0)
+                .fill(k.c.layer_02),
+        );
+    }
+    let mut holder = card(k)
+        .key("cert-holder")
+        .w_full()
+        .gap(8.0)
+        .child(identity)
+        .child(meta);
+    if id.ineligible.is_some() || id.non_document_signing {
+        let notice = status_notice(id);
+        holder = holder.child(
+            row()
+                .key("cert-status-notice")
+                .w_full()
+                .gap(6.0)
+                .items_start()
+                .child(rune::icon(&ic::INFO, 14.0).color(k.c.icon_muted))
+                .child(
+                    text(notice)
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .wrap()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .mt(1.0),
+                ),
+        );
+        let purposes = purpose_labels(&id.purposes);
+        if !purposes.is_empty() {
+            holder = holder
+                .child(hint(t::cert_issued_for(purposes.join(" · ")), k).key("cert-issued-for"));
+        }
+    }
+    if id.opt_in_eligible() && !st.reloading {
+        holder = holder.child(
+            row().child(
+                Button::new(t::agents_open_settings())
+                    .variant(ButtonVariant::Outline)
+                    .on_press(open_settings)
+                    .build(k)
+                    .key("cert-open-settings"),
+            ),
+        );
+    }
+    let mut body = col()
+        .key("cert-details-body")
+        .w_full()
+        .gap(12.0)
+        .child(holder);
+    if !id.is_eligible() {
+        return body;
+    }
     if id.needs_pin {
         body = body.child(secret(st, k, t::cert_pin(), save));
         if st.missing_pin {
@@ -1608,7 +2095,7 @@ pub(super) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let Some(tab) = s.tab().filter(|t| st.tab == Some(t.id)) else {
         return;
     };
-    if st.placing || s.edit.sg.create.is_some() {
+    if st.placing || s.edit.sg.create.is_some() || (st.paused_for_settings && s.settings.open) {
         return;
     }
     let mut kit = k.clone();
@@ -1626,6 +2113,7 @@ pub(super) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let ready = !st.choices.is_empty();
     let busy = st.job.is_some();
     let unlocking = !st.tokens.is_empty();
+    let can_sign = !st.reloading && st.choices.get(st.identity).is_some_and(Choice::is_eligible);
     let mut body = if st.refused {
         col().w_full()
     } else if ready {
@@ -1649,7 +2137,7 @@ pub(super) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         );
     }
     actions = actions.child(el().grow(1.0));
-    if !busy || !ready {
+    if !busy || !ready || st.reloading {
         actions = actions.child(
             Button::new(t::cancel())
                 .variant(ButtonVariant::Ghost)
@@ -1685,7 +2173,7 @@ pub(super) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         )
     };
     let working = busy && st.store != Store::Opening;
-    if !st.refused {
+    if !st.refused && (!ready || can_sign) {
         actions = actions.child(
             crate::chrome::busy_button(label, working, ButtonVariant::Submit, k)
                 .on_press(act)
@@ -1701,7 +2189,15 @@ pub(super) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .child(crate::chrome::inline_error("cert-error", e.clone(), k).w_full())
             .child(actions);
     }
-    frame(st, &tab.title, k, layer, body, actions, busy && ready);
+    frame(
+        st,
+        &tab.title,
+        k,
+        layer,
+        body,
+        actions,
+        busy && ready && !st.reloading,
+    );
 }
 
 fn frame(

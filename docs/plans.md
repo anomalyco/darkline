@@ -214,6 +214,7 @@ their entries.
 - **Browser (wasm32) CSC API v2 signing and live EUTL download, deferred 2026-12-29.** CSC API v2 and EU/national trusted list servers do not guarantee CORS headers, and loopback `127.0.0.1` OAuth 2.0 redirect listeners are unavailable in a browser sandbox. Back when: a user-configured CORS-enabled endpoint or server-side proxy is requested.
 - **Mobile (iOS/Android) certificate and CSC API v2 signing UI, deferred 2026-12-21, updated 2026-12-29.** Mobile now inspects and verifies cryptographic signatures and displays eIDAS qualification details offline (with optional local EUTL directory via FFI). Back when: mobile certificate signing is requested; revisit mobile CSC signing and in-app EUTL download then.
 - **Persisting CSC OAuth 2.0 tokens across restarts, deferred 2026-12-29.** Tokens stay in zeroized memory only until an OS keychain/credential-manager backend is added across macOS, Windows and Linux.
+- **Browser (wasm32) file certificate signing, strict-only, 2026-12-29.** `web_sign.rs` does not yet list ineligible certificates or expose the opt-in toggle; the browser build has no `Settings > Signatures` page, and smart cards, PKCS#11 and OS certificate stores are desktop-only. Back when: bringing `Settings > Signatures` to the browser build.
 
 #### Headers and footers
 - **Deferred 2026-11-30 by the owner** (only the three in Next are next). Back when: the owner schedules it.

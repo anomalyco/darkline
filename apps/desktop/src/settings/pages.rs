@@ -173,8 +173,23 @@ fn signatures(s: &App, k: &Kit) -> El {
                 ),
         );
     }
+    let allow_non_doc = crate::signatures::allow_non_document_certs();
+    let non_doc_switch = Switch::new(allow_non_doc)
+        .label(t::settings_non_doc_certs())
+        .hide_label()
+        .on_toggle(move |_: &mut App| crate::signatures::set_allow_non_document_certs(!allow_non_doc))
+        .build(crate::chrome::switch_kit(k.dark))
+        .key("settings-non-doc-certs-toggle");
+    let signing_rows = vec![setting(
+        k,
+        "settings-non-doc-certs",
+        t::settings_non_doc_certs(),
+        Some(t::settings_non_doc_certs_about()),
+        Some(non_doc_switch),
+    )];
     col().w_full().gap(24.0)
         .child(section(k, "signatures", Some(t::settings_verification()), rows))
+        .child(section(k, "signatures-signing", Some(t::settings_signing()), signing_rows))
         .child(super::providers::section(s, k))
 }
 
@@ -961,6 +976,37 @@ mod tests {
         });
         crate::config::with_test("version = 1\narrow-key-navigation = \"yes\"\n", || {
             assert!(!crate::app::arrow_key_navigation());
+            assert_eq!(crate::config::problems().len(), 1);
+        });
+    }
+
+    /// Allowing non-document signing certificates (`signatures.allow-non-document-certs`, default
+    /// off) defaults cleanly when absent, round-trips through settings.toml, drops back out at its
+    /// default (including the empty `[signatures]` table), and flags a wrong-typed value.
+    #[cfg(feature = "fs")]
+    #[test]
+    fn allow_non_document_certs_config_round_trip() {
+        crate::config::with_test("version = 1\n", || {
+            assert!(!crate::signatures::allow_non_document_certs());
+            assert!(crate::config::problems().is_empty());
+            crate::signatures::set_allow_non_document_certs(true);
+            assert!(crate::signatures::allow_non_document_certs());
+            let saved = crate::config::export();
+            assert!(saved.contains("allow-non-document-certs = true"), "{saved}");
+            crate::config::with_test(&saved, || {
+                assert_eq!(crate::config::switch("signatures.allow-non-document-certs"), Some(true));
+                assert!(crate::signatures::allow_non_document_certs());
+                crate::signatures::set_allow_non_document_certs(false);
+                let cleared = crate::config::export();
+                assert!(!cleared.contains("signatures"), "{cleared}");
+                crate::config::with_test(&cleared, || {
+                    assert_eq!(crate::config::switch("signatures.allow-non-document-certs"), None);
+                    assert!(!crate::signatures::allow_non_document_certs());
+                });
+            });
+        });
+        crate::config::with_test("version = 1\n[signatures]\nallow-non-document-certs = \"yes\"\n", || {
+            assert!(!crate::signatures::allow_non_document_certs());
             assert_eq!(crate::config::problems().len(), 1);
         });
     }

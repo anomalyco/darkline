@@ -3656,3 +3656,35 @@ cert-cloud-ca-custom = Sertifikat CA khusus
 cert-cloud-digest = PDF tetap di perangkat ini. Hanya hash yang dikirim untuk ditandatangani.
 cert-cloud-unverified = Belum diverifikasi
 cert-options = Opsi
+
+settings-signing = Penandatanganan
+settings-non-doc-certs = Izinkan sertifikat yang tidak ditandai untuk penandatanganan
+settings-non-doc-certs-about = Mencakup sertifikat masuk dan email, seperti yang ada di kartu pintar perusahaan. Tanda tangan yang dibuat dengannya mungkin ditampilkan sebagai tidak tepercaya.
+
+cert-group-ready = Siap menandatangani
+cert-status-unmarked = Tidak ditandai untuk penandatanganan
+cert-status-cant-sign = Tidak dapat menandatangani
+cert-status-future = Belum berlaku
+cert-status-blocked = Diblokir
+cert-status-other-use = Untuk kegunaan lain
+cert-status-key = Kunci tidak didukung
+
+cert-unmarked-off = Sertifikat ini tidak ditandai untuk penandatanganan dokumen. Anda dapat mengizinkannya di Pengaturan.
+cert-unmarked-on = Diizinkan di Pengaturan. Tanda tangan yang dibuat dengan sertifikat ini mungkin ditampilkan sebagai tidak tepercaya.
+cert-future = Sertifikat ini baru berlaku mulai { $date }. Pilih sertifikat lain.
+cert-cant-sign = Sertifikat ini tidak mengizinkan tanda tangan digital. Pilih sertifikat lain.
+cert-blocked = Sistem atau organisasi Anda tidak mengizinkan penandatanganan dengan sertifikat ini. Pilih sertifikat lain.
+cert-other-use = Sertifikat ini untuk kegunaan lain, bukan penandatanganan dokumen. Pilih sertifikat lain.
+cert-key-unsupported = Jenis atau ukuran kunci sertifikat ini tidak didukung. Pilih sertifikat lain.
+
+cert-issued-for = Diterbitkan untuk: { $purposes }
+cert-use-sign-in = Masuk
+cert-use-smart-card = Masuk dengan kartu pintar
+cert-use-email = Email
+cert-use-website = Situs web
+cert-use-software = Perangkat lunak
+cert-use-timestamp = Stempel waktu
+cert-use-status = Status sertifikat
+
+cert-unlock-again = Buka kunci sertifikat lagi untuk menggunakan pengaturan baru.
+cert-none-found = Tidak ditemukan sertifikat dengan kunci privat. Pilih file atau token lain.

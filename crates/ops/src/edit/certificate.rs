@@ -8,7 +8,8 @@ use crate::pdf::{Dict, Obj, Ref, durable};
 use crate::util::{encode_text, invalid};
 use reader_core::{Error, ErrorKind, Result};
 pub use reader_sign::{
-    Algorithm, CertificateInfo, Identity, NoIdentities, Source, TimestampServer, Token, Trust, Verification, create_local, csc, eutl, tokens,
+    Algorithm, Candidate, CertificateInfo, CertPurpose, Identity, IneligibleCertificate, IneligibleReason, NoIdentities, Source,
+    TimestampServer, Token, Trust, UsagePolicy, Verification, create_local, csc, eutl, tokens,
 };
 use std::{
     collections::{HashMap, HashSet},

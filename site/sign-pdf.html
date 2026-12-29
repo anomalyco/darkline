@@ -202,6 +202,7 @@ pre .c{color:var(--soft);}
         <div><dt>PAdES</dt><dd>Signatures follow PAdES at the baseline levels B, T, LT and LTA. B signs offline. T adds a trusted timestamp from a server you choose. LT and LTA also embed revocation data from CRL and OCSP files you provide, so the signature can still be checked years later.</dd></div>
         <div><dt>Certifying</dt><dd>From the CLI, the first signer can certify a document and say what may change after: nothing, form filling and signing, or annotations as well.</dd></div>
         <div><dt>In the browser</dt><dd>The browser app signs with a PKCS#12 file, inside the tab. It shows parsed qcStatements and checks signatures offline against a root you choose. It does not use cloud certificate signing or download trusted lists.</dd></div>
+        <div><dt>Eligible certificates</dt><dd>Certificates not eligible for document signing stay visible with the reason instead of being hidden. Sign-in, smart-card logon and email certificates with signing key usage can be allowed in <code>Settings &gt; Signatures</code> (off by default) or with <code>--allow-non-document-cert</code> in the CLI; verification stays strict, and expired, encryption-only, server, code-signing, timestamp, OCSP and website-authentication certificates stay blocked.</dd></div>
         <div><dt>On phones</dt><dd>iOS and Android inspect and verify cryptographic signatures and view eIDAS qualification details, including parsed qcStatements.</dd></div>
       </dl>
     </section>

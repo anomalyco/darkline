@@ -36,7 +36,7 @@ mod token {
     pub fn tokens(_: &std::path::Path) -> Result<Vec<Token>> {
         Err("PKCS#11 requires a desktop device".into())
     }
-    pub fn open(_: &std::path::Path, _: Option<(&str, &str)>) -> Result<Vec<Identity>> {
+    pub fn open(_: &std::path::Path, _: Option<(&str, &str)>, _: UsagePolicy) -> Result<Vec<Candidate>> {
         Err("PKCS#11 requires a desktop device".into())
     }
 }
@@ -48,7 +48,7 @@ use signature::hazmat::PrehashVerifier;
 use std::{path::PathBuf, time::SystemTime};
 use x509_cert::{
     Certificate,
-    ext::pkix::{CertificatePolicies, ExtendedKeyUsage, KeyUsage},
+    ext::pkix::{BasicConstraints, CertificatePolicies, ExtendedKeyUsage, KeyUsage},
 };
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -67,6 +67,243 @@ impl std::error::Error for NoIdentities {}
 pub struct Token {
     pub name: String,
     pub needs_pin: bool,
+}
+
+/// Whether a certificate may sign only documents or also an explicit
+/// non-document opt-in purpose.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum UsagePolicy {
+    #[default]
+    Strict,
+    AllowNonDocumentSigning,
+}
+
+/// A signing purpose declared by a certificate.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum CertPurpose {
+    ClientAuth,
+    SmartCardLogon,
+    EmailProtection,
+    ServerAuth,
+    CodeSigning,
+    TimeStamping,
+    OcspSigning,
+    WebsiteAuth,
+}
+
+impl CertPurpose {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::ClientAuth => "client_auth",
+            Self::SmartCardLogon => "smart_card_logon",
+            Self::EmailProtection => "email_protection",
+            Self::ServerAuth => "server_auth",
+            Self::CodeSigning => "code_signing",
+            Self::TimeStamping => "time_stamping",
+            Self::OcspSigning => "ocsp_signing",
+            Self::WebsiteAuth => "website_auth",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ClientAuth => "client authentication",
+            Self::SmartCardLogon => "smart-card logon",
+            Self::EmailProtection => "email protection",
+            Self::ServerAuth => "server authentication",
+            Self::CodeSigning => "code signing",
+            Self::TimeStamping => "time stamping",
+            Self::OcspSigning => "OCSP signing",
+            Self::WebsiteAuth => "website authentication",
+        }
+    }
+}
+
+/// Why a certificate cannot sign under a usage policy.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum IneligibleReason {
+    Expired,
+    NotYetValid,
+    KeyUsageExcludesSigning,
+    EkuExcludesDocumentSigning,
+    EkuExcludedByPolicy,
+    IncompatiblePurpose,
+    UnsupportedKey,
+}
+
+impl IneligibleReason {
+    pub fn opt_in_eligible(self) -> bool {
+        matches!(self, Self::EkuExcludesDocumentSigning)
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Expired => "expired",
+            Self::NotYetValid => "not_yet_valid",
+            Self::KeyUsageExcludesSigning => "key_usage_excludes_signing",
+            Self::EkuExcludesDocumentSigning => "eku_excludes_document_signing",
+            Self::EkuExcludedByPolicy => "eku_excluded_by_policy",
+            Self::IncompatiblePurpose => "incompatible_purpose",
+            Self::UnsupportedKey => "unsupported_key",
+        }
+    }
+
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Expired => "certificate has expired",
+            Self::NotYetValid => "certificate is not yet valid",
+            Self::KeyUsageExcludesSigning => "certificate key usage excludes signing",
+            Self::EkuExcludesDocumentSigning => "extended key usage excludes document signing",
+            Self::EkuExcludedByPolicy => "signing purpose is disabled by store or certificate policy",
+            Self::IncompatiblePurpose => "certificate purpose is incompatible with document signing",
+            Self::UnsupportedKey => "unsupported certificate key",
+        }
+    }
+}
+
+/// Public metadata for a certificate that cannot be selected. Never carries
+/// private key material or a PIN.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IneligibleCertificate {
+    pub subject: String,
+    pub issuer: String,
+    pub display_name: String,
+    pub issuer_name: String,
+    pub fingerprint: String,
+    pub expires: String,
+    pub not_before: String,
+    pub token: Option<String>,
+    pub reason: IneligibleReason,
+    pub opt_in_eligible: bool,
+    pub purposes: Vec<CertPurpose>,
+}
+
+#[allow(clippy::large_enum_variant)] // Discovered once per picker/list call; keeps the public enum unboxed.
+pub enum Candidate {
+    Eligible(Identity),
+    Ineligible(IneligibleCertificate),
+}
+
+impl Candidate {
+    pub fn fingerprint(&self) -> &str {
+        match self {
+            Self::Eligible(identity) => &identity.fingerprint,
+            Self::Ineligible(ineligible) => &ineligible.fingerprint,
+        }
+    }
+
+    pub fn is_eligible(&self) -> bool {
+        matches!(self, Self::Eligible(_))
+    }
+
+    pub(crate) fn new(der: &[u8], key: impl Key + 'static, policy: UsagePolicy) -> Result<Self> {
+        let cert = Certificate::from_der(der)?;
+        let purposes = best_effort_purposes(&cert);
+        let tbs = cert.tbs_certificate();
+        if let Some(reason) = validity_reason(&cert)? {
+            return Ok(Self::Ineligible(IneligibleCertificate::from_cert(der, &cert, reason, purposes)));
+        }
+        let algorithm = match certificate_algorithm(&cert, &key) {
+            Ok(algorithm) => algorithm,
+            Err(_) => {
+                return Ok(Self::Ineligible(IneligibleCertificate::from_cert(der, &cert, IneligibleReason::UnsupportedKey, purposes)));
+            }
+        };
+        let store = match key.store_usage() {
+            Ok(store) => store,
+            Err(_) => {
+                return Ok(Self::Ineligible(IneligibleCertificate::from_cert(der, &cert, IneligibleReason::EkuExcludedByPolicy, purposes)));
+            }
+        };
+        let subject = tbs.subject().to_string();
+        let issuer = tbs.issuer().to_string();
+        let fingerprint = hex::encode(Sha256::digest(der));
+        let expires = tbs.validity().not_after.to_date_time().to_string();
+        match evaluate_usage(&cert, store.as_ref(), policy) {
+            Ok(UsageOutcome::Allowed { non_document_signing, purposes, .. }) => Ok(Self::Eligible(Identity {
+                subject,
+                issuer,
+                fingerprint,
+                expires,
+                token: None,
+                needs_pin: false,
+                cert,
+                chain: vec![],
+                algorithm,
+                key: Box::new(key),
+                policy,
+                non_document_signing,
+                purposes,
+            })),
+            Ok(UsageOutcome::Denied { reason, purposes }) => {
+                Ok(Self::Ineligible(IneligibleCertificate::from_cert(der, &cert, reason, purposes)))
+            }
+            Err(_) => Ok(Self::Ineligible(IneligibleCertificate::from_cert(
+                der,
+                &cert,
+                IneligibleReason::IncompatiblePurpose,
+                best_effort_purposes(&cert),
+            ))),
+        }
+    }
+
+    pub(crate) fn unsupported_key(der: &[u8], cert: &Certificate) -> Result<Self> {
+        let reason = validity_reason(cert)?.unwrap_or(IneligibleReason::UnsupportedKey);
+        Ok(Self::Ineligible(IneligibleCertificate::from_cert(der, cert, reason, best_effort_purposes(cert))))
+    }
+
+    pub(crate) fn sort_rank(&self) -> u8 {
+        match self {
+            Self::Eligible(identity) if !identity.is_non_document_signing() => 0,
+            Self::Eligible(_) => 1,
+            Self::Ineligible(ineligible) if ineligible.opt_in_eligible => 2,
+            Self::Ineligible(_) => 3,
+        }
+    }
+}
+
+impl IneligibleCertificate {
+    fn from_cert(der: &[u8], cert: &Certificate, reason: IneligibleReason, purposes: Vec<CertPurpose>) -> Self {
+        let tbs = cert.tbs_certificate();
+        let subject = tbs.subject().to_string();
+        let issuer = tbs.issuer().to_string();
+        Self {
+            subject: subject.clone(),
+            issuer: issuer.clone(),
+            display_name: tbs.subject().common_name().ok().flatten().map(String::from).unwrap_or(subject),
+            issuer_name: tbs.issuer().common_name().ok().flatten().map(String::from).unwrap_or(issuer),
+            fingerprint: hex::encode(Sha256::digest(der)),
+            expires: tbs.validity().not_after.to_date_time().to_string(),
+            not_before: tbs.validity().not_before.to_date_time().to_string(),
+            token: None,
+            reason,
+            opt_in_eligible: reason.opt_in_eligible(),
+            purposes,
+        }
+    }
+}
+
+pub(crate) fn sort_candidates(candidates: &mut [Candidate]) {
+    candidates.sort_by_key(Candidate::sort_rank);
+}
+
+pub(crate) fn is_ca_cert(der: &[u8]) -> bool {
+    let Ok(cert) = Certificate::from_der(der) else { return false };
+    let Ok(extension) = cert.tbs_certificate().get_extension::<BasicConstraints>() else { return false };
+    extension.is_some_and(|(_, constraints)| constraints.ca)
+}
+
+pub(crate) fn eligible_only(candidates: Vec<Candidate>) -> Result<Vec<Identity>> {
+    let mut identities = Vec::new();
+    for candidate in candidates {
+        if let Candidate::Eligible(identity) = candidate {
+            identities.push(identity);
+        }
+    }
+    if identities.is_empty() {
+        return Err(NoIdentities.into());
+    }
+    Ok(identities)
 }
 
 /// List tokens that can be opened for private certificate discovery, without logging in.
@@ -93,20 +330,27 @@ pub enum Source {
 }
 
 impl Source {
+    /// Returns eligible and ineligible certificates ordered for selection.
+    pub fn candidates(&self, password: &str, policy: UsagePolicy) -> Result<Vec<Candidate>> {
+        let mut candidates = match self {
+            Self::Pkcs12(path) => file::open(path, password, policy)?,
+            Self::Pem { certificates, key } => file::pem(certificates, key.as_deref(), password, policy)?,
+            Self::Pkcs11(path) => token::open(path, None, policy)?,
+            Self::Pkcs11Login { module, token } => token::open(module, Some((token, password)), policy)?,
+            #[cfg(any(windows, target_os = "macos"))]
+            Self::System => system::open(policy)?,
+        };
+        sort_candidates(&mut candidates);
+        Ok(candidates)
+    }
+
+    pub fn identities_with_policy(&self, password: &str, policy: UsagePolicy) -> Result<Vec<Identity>> {
+        eligible_only(self.candidates(password, policy)?)
+    }
+
     /// The PIN is requested only for the selected token, never sprayed across slots.
     pub fn identities(&self, password: &str) -> Result<Vec<Identity>> {
-        let ids = match self {
-            Self::Pkcs12(path) => file::open(path, password)?,
-            Self::Pem { certificates, key } => file::pem(certificates, key.as_deref(), password)?,
-            Self::Pkcs11(path) => token::open(path, None)?,
-            Self::Pkcs11Login { module, token } => token::open(module, Some((token, password)))?,
-            #[cfg(any(windows, target_os = "macos"))]
-            Self::System => system::open()?,
-        };
-        if ids.is_empty() {
-            return Err(NoIdentities.into());
-        }
-        Ok(ids)
+        self.identities_with_policy(password, UsagePolicy::Strict)
     }
 }
 
@@ -121,9 +365,12 @@ pub struct Identity {
     chain: Vec<Certificate>,
     algorithm: Algorithm,
     key: Box<dyn Key>,
+    policy: UsagePolicy,
+    non_document_signing: bool,
+    purposes: Vec<CertPurpose>,
 }
 
-trait Key: Send {
+pub(crate) trait Key: Send {
     // A cached system-store entry may have been removed or restricted since selection.
     fn refresh(&self) -> Result<Option<Box<dyn Key>>> {
         Ok(None)
@@ -142,13 +389,26 @@ trait Key: Send {
     fn sign(&self, algorithm: Algorithm, input: &[u8], pin: Option<&str>) -> Result<Vec<u8>>;
 }
 
-fn check_eligibility(cert: &Certificate, key: &dyn Key) -> Result<()> {
-    let tbs = cert.tbs_certificate();
+fn validity_reason(cert: &Certificate) -> Result<Option<IneligibleReason>> {
+    let validity = cert.tbs_certificate().validity();
     let now = now().duration_since(SystemTime::UNIX_EPOCH)?;
-    if now < tbs.validity().not_before.to_unix_duration() || now > tbs.validity().not_after.to_unix_duration() {
+    if now < validity.not_before.to_unix_duration() {
+        return Ok(Some(IneligibleReason::NotYetValid));
+    }
+    if now > validity.not_after.to_unix_duration() {
+        return Ok(Some(IneligibleReason::Expired));
+    }
+    Ok(None)
+}
+
+fn check_eligibility(cert: &Certificate, key: &dyn Key, policy: UsagePolicy) -> Result<(bool, Vec<CertPurpose>)> {
+    if validity_reason(cert)?.is_some() {
         return Err("the certificate is outside its validity period".into());
     }
-    check_usage(cert, key.store_usage()?).map(drop)
+    match evaluate_usage(cert, key.store_usage()?.as_ref(), policy)? {
+        UsageOutcome::Allowed { non_document_signing, purposes, .. } => Ok((non_document_signing, purposes)),
+        UsageOutcome::Denied { reason, .. } => Err(usage_error(reason)),
+    }
 }
 
 const ANY_EXTENDED_KEY_USAGE: Oid = Oid::new_unwrap("2.5.29.37.0");
@@ -160,24 +420,121 @@ const DOCUMENT_SIGNING: [Oid; 4] = [
 ];
 const EMAIL_PROTECTION: Oid = Oid::new_unwrap("1.3.6.1.5.5.7.3.4");
 const CLIENT_AUTH: Oid = Oid::new_unwrap("1.3.6.1.5.5.7.3.2");
+const SMART_CARD_LOGON: Oid = Oid::new_unwrap("1.3.6.1.4.1.311.20.2.2");
+const SERVER_AUTH: Oid = Oid::new_unwrap("1.3.6.1.5.5.7.3.1");
+const CODE_SIGNING: Oid = Oid::new_unwrap("1.3.6.1.5.5.7.3.3");
+const TIME_STAMPING: Oid = Oid::new_unwrap("1.3.6.1.5.5.7.3.8");
+const OCSP_SIGNING: Oid = Oid::new_unwrap("1.3.6.1.5.5.7.3.9");
+// AD CS can restrict a certificate even without EKU. MS-WCCE §2.2.2.7.7.3
+// encodes Application Policies as CertificatePolicies under a different OID.
+const APPLICATION_POLICIES: Oid = Oid::new_unwrap("1.3.6.1.4.1.311.21.10");
+const ANY_APPLICATION: Oid = Oid::new_unwrap("1.3.6.1.4.1.311.10.12.1");
+const OPT_IN_EKUS: [Oid; 3] = [EMAIL_PROTECTION, CLIENT_AUTH, SMART_CARD_LOGON];
+const INCOMPATIBLE_EKUS: [Oid; 4] = [SERVER_AUTH, CODE_SIGNING, TIME_STAMPING, OCSP_SIGNING];
 
-fn check_usage(cert: &Certificate, store: Option<ExtendedKeyUsage>) -> Result<impl Iterator<Item = &'static Oid>> {
+enum UsageOutcome {
+    Allowed {
+        #[cfg_attr(not(any(feature = "timestamp", test)), allow(dead_code))]
+        oids: Vec<&'static Oid>,
+        non_document_signing: bool,
+        purposes: Vec<CertPurpose>,
+    },
+    Denied { reason: IneligibleReason, purposes: Vec<CertPurpose> },
+}
+
+fn usage_error(reason: IneligibleReason) -> Box<dyn std::error::Error + Send + Sync> {
+    if reason == IneligibleReason::KeyUsageExcludesSigning {
+        "certificate key usage excludes signing".into()
+    } else {
+        "extended key usage excludes document signing".into()
+    }
+}
+
+fn purpose_for_oid(oid: &Oid) -> Option<CertPurpose> {
+    if *oid == CLIENT_AUTH {
+        Some(CertPurpose::ClientAuth)
+    } else if *oid == SMART_CARD_LOGON {
+        Some(CertPurpose::SmartCardLogon)
+    } else if *oid == EMAIL_PROTECTION {
+        Some(CertPurpose::EmailProtection)
+    } else if *oid == SERVER_AUTH {
+        Some(CertPurpose::ServerAuth)
+    } else if *oid == CODE_SIGNING {
+        Some(CertPurpose::CodeSigning)
+    } else if *oid == TIME_STAMPING {
+        Some(CertPurpose::TimeStamping)
+    } else if *oid == OCSP_SIGNING {
+        Some(CertPurpose::OcspSigning)
+    } else {
+        None
+    }
+}
+
+fn extract_purposes(
+    extension: Option<&ExtendedKeyUsage>,
+    applications: Option<&CertificatePolicies>,
+    is_qc_web: bool,
+) -> Vec<CertPurpose> {
+    let mut purposes = Vec::new();
+    let mut push = |purpose: CertPurpose| {
+        if !purposes.contains(&purpose) {
+            purposes.push(purpose);
+        }
+    };
+    if let Some(usage) = extension {
+        for oid in &usage.0 {
+            if let Some(purpose) = purpose_for_oid(oid) {
+                push(purpose);
+            }
+        }
+    } else if let Some(policies) = applications {
+        for policy in &policies.0 {
+            if let Some(purpose) = purpose_for_oid(&policy.policy_identifier) {
+                push(purpose);
+            }
+        }
+    }
+    if is_qc_web {
+        push(CertPurpose::WebsiteAuth);
+    }
+    purposes
+}
+
+fn best_effort_purposes(cert: &Certificate) -> Vec<CertPurpose> {
+    let tbs = cert.tbs_certificate();
+    let extension = tbs.get_extension::<ExtendedKeyUsage>().ok().flatten().map(|(_, usage)| usage);
+    let applications = tbs
+        .extensions()
+        .into_iter()
+        .flatten()
+        .find(|e| e.extn_id == APPLICATION_POLICIES)
+        .and_then(|e| CertificatePolicies::from_der(e.extn_value.as_bytes()).ok());
+    let is_qc_web = tbs
+        .extensions()
+        .into_iter()
+        .flatten()
+        .find(|e| e.extn_id == qc::ID_PE_QC_STATEMENTS)
+        .and_then(|e| qc::parse_qc_statements(e.extn_value.as_bytes()).ok())
+        .is_some_and(|q| q.qc_types.contains(&qc::QcType::Web));
+    extract_purposes(extension.as_ref(), applications.as_ref(), is_qc_web)
+}
+
+fn evaluate_usage(cert: &Certificate, store: Option<&ExtendedKeyUsage>, policy: UsagePolicy) -> Result<UsageOutcome> {
     let tbs = cert.tbs_certificate();
     let key_usage = tbs.get_extension::<KeyUsage>()?.map(|(_, usage)| usage);
     if let Some(usage) = key_usage
         && !usage.digital_signature()
         && !usage.non_repudiation()
     {
-        return Err("certificate key usage excludes signing".into());
+        return Ok(UsageOutcome::Denied {
+            reason: IneligibleReason::KeyUsageExcludesSigning,
+            purposes: best_effort_purposes(cert),
+        });
     }
 
     // A digitalSignature bit alone also occurs on TLS and device identities. If a
     // purpose is restricted, the same signing purpose must be allowed by each list.
     let extension = tbs.get_extension::<ExtendedKeyUsage>()?.map(|(_, usage)| usage);
-    // AD CS can restrict a certificate even without EKU. MS-WCCE §2.2.2.7.7.3
-    // encodes Application Policies as CertificatePolicies under a different OID.
-    const APPLICATION_POLICIES: Oid = Oid::new_unwrap("1.3.6.1.4.1.311.21.10");
-    const ANY_APPLICATION: Oid = Oid::new_unwrap("1.3.6.1.4.1.311.10.12.1");
     let mut policies = tbs.extensions().into_iter().flatten().filter(|e| e.extn_id == APPLICATION_POLICIES);
     let applications = policies.next().map(|e| CertificatePolicies::from_der(e.extn_value.as_bytes())).transpose()?;
     if policies.next().is_some() {
@@ -207,24 +564,108 @@ fn check_usage(cert: &Certificate, store: Option<ExtendedKeyUsage>) -> Result<im
         });
     let allow_email_protection = is_eidas_signing || (has_non_repudiation && !is_qc_web);
     let allow_client_auth = is_eidas_signing;
+    let purposes = extract_purposes(extension.as_ref(), applications.as_ref(), is_qc_web);
 
-    let mut allowed = DOCUMENT_SIGNING
-        .iter()
-        .chain(allow_email_protection.then_some(&EMAIL_PROTECTION))
-        .chain(allow_client_auth.then_some(&CLIENT_AUTH))
-        .filter(move |&oid| {
-            (!is_qc_web || (*oid != ANY_EXTENDED_KEY_USAGE && extension.is_some()))
-                && extension.as_ref().is_none_or(|u| u.0.contains(oid))
-                && store.as_ref().is_none_or(|u| u.0.contains(oid))
-                && applications
-                    .as_ref()
-                    .is_none_or(|a| a.0.iter().any(|p| p.policy_identifier == *oid || p.policy_identifier == ANY_APPLICATION))
-        })
-        .peekable();
-    if allowed.peek().is_none() {
-        return Err("extended key usage excludes document signing".into());
+    let matches_lists = |oid: &Oid,
+                         ext: Option<&ExtendedKeyUsage>,
+                         st: Option<&ExtendedKeyUsage>,
+                         apps: Option<&CertificatePolicies>| {
+        (!is_qc_web || (*oid != ANY_EXTENDED_KEY_USAGE && ext.is_some()))
+            && ext.is_none_or(|u| u.0.contains(oid))
+            && st.is_none_or(|u| u.0.contains(oid))
+            && apps.is_none_or(|a| {
+                a.0.iter().any(|p| p.policy_identifier == *oid || p.policy_identifier == ANY_APPLICATION)
+            })
+    };
+
+    let mut strict_candidates: Vec<&'static Oid> = DOCUMENT_SIGNING.iter().collect();
+    if allow_email_protection {
+        strict_candidates.push(&EMAIL_PROTECTION);
     }
-    Ok(allowed)
+    if allow_client_auth {
+        strict_candidates.push(&CLIENT_AUTH);
+    }
+    let strict_allowed: Vec<&'static Oid> = strict_candidates
+        .iter()
+        .copied()
+        .filter(|&oid| matches_lists(oid, extension.as_ref(), store, applications.as_ref()))
+        .collect();
+    if !strict_allowed.is_empty() {
+        return Ok(UsageOutcome::Allowed { oids: strict_allowed, non_document_signing: false, purposes });
+    }
+
+    if is_qc_web {
+        return Ok(UsageOutcome::Denied { reason: IneligibleReason::IncompatiblePurpose, purposes });
+    }
+    if store.is_some()
+        && strict_candidates
+            .iter()
+            .copied()
+            .any(|oid| matches_lists(oid, extension.as_ref(), None, applications.as_ref()))
+    {
+        return Ok(UsageOutcome::Denied { reason: IneligibleReason::EkuExcludedByPolicy, purposes });
+    }
+    if extension.is_some()
+        && applications.is_some()
+        && strict_candidates.iter().copied().any(|oid| matches_lists(oid, extension.as_ref(), store, None))
+    {
+        return Ok(UsageOutcome::Denied { reason: IneligibleReason::EkuExcludedByPolicy, purposes });
+    }
+    let incompatible = extension.as_ref().is_some_and(|u| u.0.iter().any(|oid| INCOMPATIBLE_EKUS.contains(oid)))
+        || applications.as_ref().is_some_and(|a| a.0.iter().any(|p| INCOMPATIBLE_EKUS.contains(&p.policy_identifier)));
+    if incompatible {
+        return Ok(UsageOutcome::Denied { reason: IneligibleReason::IncompatiblePurpose, purposes });
+    }
+
+    let opt_in_no_store: Vec<&'static Oid> = OPT_IN_EKUS
+        .iter()
+        .filter(|&oid| matches_lists(oid, extension.as_ref(), None, applications.as_ref()))
+        .collect();
+    let opt_in_no_apps: Vec<&'static Oid> = if extension.is_some() && applications.is_some() {
+        OPT_IN_EKUS
+            .iter()
+            .filter(|&oid| matches_lists(oid, extension.as_ref(), None, None))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let opt_in_allowed: Vec<&'static Oid> = OPT_IN_EKUS
+        .iter()
+        .filter(|&oid| matches_lists(oid, extension.as_ref(), store, applications.as_ref()))
+        .collect();
+    if !opt_in_allowed.is_empty() {
+        if !has_signing_ku {
+            return Ok(UsageOutcome::Denied { reason: IneligibleReason::KeyUsageExcludesSigning, purposes });
+        }
+        if policy == UsagePolicy::AllowNonDocumentSigning {
+            return Ok(UsageOutcome::Allowed { oids: opt_in_allowed, non_document_signing: true, purposes });
+        }
+        return Ok(UsageOutcome::Denied { reason: IneligibleReason::EkuExcludesDocumentSigning, purposes });
+    }
+    if store.is_some() && !opt_in_no_store.is_empty() {
+        return Ok(UsageOutcome::Denied { reason: IneligibleReason::EkuExcludedByPolicy, purposes });
+    }
+    if extension.is_some() && applications.is_some() && !opt_in_no_apps.is_empty() {
+        return Ok(UsageOutcome::Denied { reason: IneligibleReason::EkuExcludedByPolicy, purposes });
+    }
+    Ok(UsageOutcome::Denied { reason: IneligibleReason::IncompatiblePurpose, purposes })
+}
+
+#[cfg(any(feature = "timestamp", test))]
+fn check_usage_with_policy(
+    cert: &Certificate,
+    store: Option<ExtendedKeyUsage>,
+    policy: UsagePolicy,
+) -> Result<std::vec::IntoIter<&'static Oid>> {
+    match evaluate_usage(cert, store.as_ref(), policy)? {
+        UsageOutcome::Allowed { oids, .. } => Ok(oids.into_iter()),
+        UsageOutcome::Denied { reason, .. } => Err(usage_error(reason)),
+    }
+}
+
+#[cfg(any(feature = "timestamp", test))]
+fn check_usage(cert: &Certificate, store: Option<ExtendedKeyUsage>) -> Result<impl Iterator<Item = &'static Oid>> {
+    check_usage_with_policy(cert, store, UsagePolicy::Strict)
 }
 
 /// Input to a signing provider. Return the signature octets, using DER for ECDSA.
@@ -342,6 +783,34 @@ fn issued_by(child: &Certificate, candidate: &Certificate) -> Result<bool> {
     }
 }
 
+fn certificate_algorithm(cert: &Certificate, key: &dyn Key) -> Result<Algorithm> {
+    let tbs = cert.tbs_certificate();
+    let spki = tbs.subject_public_key_info().to_der()?;
+    let algorithm = if tbs.subject_public_key_info().algorithm.oid == detached::RSA_PSS {
+        detached::pss_key(&spki, detached::SHA256_OID, 32)?;
+        Algorithm::RsaPss
+    } else if let Ok(public) = rsa::PublicKey::from_public_key_der(&spki) {
+        if public.n().bit_width() < 2048 {
+            return Err("RSA signing needs at least 2048 bits".into());
+        }
+        Algorithm::Rsa
+    } else if p256::ecdsa::VerifyingKey::from_public_key_der(&spki).is_ok() {
+        Algorithm::P256
+    } else if p384::ecdsa::VerifyingKey::from_public_key_der(&spki).is_ok() {
+        Algorithm::P384
+    } else if p521::ecdsa::VerifyingKey::from_public_key_der(&spki).is_ok() {
+        Algorithm::P521
+    } else if ed25519_dalek::VerifyingKey::from_public_key_der(&spki).is_ok() {
+        Algorithm::Ed25519
+    } else {
+        return Err("unsupported certificate key".into());
+    };
+    if !key.supports(algorithm) {
+        return Err("unsupported provider algorithm".into());
+    }
+    Ok(algorithm)
+}
+
 struct External<F>(F);
 
 impl<F: Fn(Algorithm, &[u8]) -> Result<Vec<u8>> + Send> Key for External<F> {
@@ -365,7 +834,18 @@ impl Identity {
         issuers: &[&[u8]],
         sign: impl Fn(Algorithm, &[u8]) -> Result<Vec<u8>> + Send + 'static,
     ) -> Result<Self> {
-        let mut identity = Self::new(leaf, External(sign))?;
+        Self::external_with_policy(leaf, issuers, UsagePolicy::Strict, sign)
+    }
+
+    /// Like [Self::external], allowing certificates that name only non-document
+    /// signing purposes when the caller explicitly selects that policy.
+    pub fn external_with_policy(
+        leaf: &[u8],
+        issuers: &[&[u8]],
+        policy: UsagePolicy,
+        sign: impl Fn(Algorithm, &[u8]) -> Result<Vec<u8>> + Send + 'static,
+    ) -> Result<Self> {
+        let mut identity = Self::new_with_policy(leaf, External(sign), policy)?;
         for issuer in issuers {
             if !identity.add_issuer(issuer) {
                 return Err("invalid or out-of-order signing certificate chain".into());
@@ -374,33 +854,27 @@ impl Identity {
         Ok(identity)
     }
 
-    fn new(der: &[u8], key: impl Key + 'static) -> Result<Self> {
+    pub fn usage_policy(&self) -> UsagePolicy {
+        self.policy
+    }
+
+    pub fn is_non_document_signing(&self) -> bool {
+        self.non_document_signing
+    }
+
+    pub fn purposes(&self) -> &[CertPurpose] {
+        &self.purposes
+    }
+
+    pub fn not_before(&self) -> String {
+        self.cert.tbs_certificate().validity().not_before.to_date_time().to_string()
+    }
+
+    fn new_with_policy(der: &[u8], key: impl Key + 'static, policy: UsagePolicy) -> Result<Self> {
         let cert = Certificate::from_der(der)?;
-        check_eligibility(&cert, &key)?;
+        let (non_document_signing, purposes) = check_eligibility(&cert, &key, policy)?;
+        let algorithm = certificate_algorithm(&cert, &key)?;
         let tbs = cert.tbs_certificate();
-        let spki = tbs.subject_public_key_info().to_der()?;
-        let algorithm = if tbs.subject_public_key_info().algorithm.oid == detached::RSA_PSS {
-            detached::pss_key(&spki, detached::SHA256_OID, 32)?;
-            Algorithm::RsaPss
-        } else if let Ok(public) = rsa::PublicKey::from_public_key_der(&spki) {
-            if public.n().bit_width() < 2048 {
-                return Err("RSA signing needs at least 2048 bits".into());
-            }
-            Algorithm::Rsa
-        } else if p256::ecdsa::VerifyingKey::from_public_key_der(&spki).is_ok() {
-            Algorithm::P256
-        } else if p384::ecdsa::VerifyingKey::from_public_key_der(&spki).is_ok() {
-            Algorithm::P384
-        } else if p521::ecdsa::VerifyingKey::from_public_key_der(&spki).is_ok() {
-            Algorithm::P521
-        } else if ed25519_dalek::VerifyingKey::from_public_key_der(&spki).is_ok() {
-            Algorithm::Ed25519
-        } else {
-            return Err("unsupported certificate key".into());
-        };
-        if !key.supports(algorithm) {
-            return Err("unsupported provider algorithm".into());
-        }
         Ok(Self {
             subject: tbs.subject().to_string(),
             issuer: tbs.issuer().to_string(),
@@ -412,6 +886,9 @@ impl Identity {
             chain: vec![],
             algorithm,
             key: Box::new(key),
+            policy,
+            non_document_signing,
+            purposes,
         })
     }
 
@@ -453,7 +930,7 @@ impl Identity {
         // The picker may have been open past expiry or a change to the store policy.
         let fresh = self.key.refresh()?;
         let key = fresh.as_deref().unwrap_or(self.key.as_ref());
-        check_eligibility(&self.cert, key)?;
+        check_eligibility(&self.cert, key, self.policy)?;
         let spki = self.cert.tbs_certificate().subject_public_key_info().to_der()?;
         // RFC 8419: SHA-512 covers the content, but Ed25519 signs the SET itself (not Ed25519ph).
         let digest;
@@ -480,7 +957,7 @@ pub use timestamp::TimestampServer;
 #[cfg(feature = "timestamp")]
 pub use timestamp::{document_timestamp, verify_document_timestamp};
 #[cfg(feature = "timestamp")]
-pub use validation::{check_evidence, validation_certs, vri_key};
+pub use validation::{check_evidence, validation_certs, validation_certs_with_policy, vri_key};
 #[cfg(feature = "timestamp")]
 mod cms_ber;
 #[cfg(feature = "timestamp")]
@@ -516,12 +993,6 @@ mod tests {
         spki::{SubjectPublicKeyInfo, SubjectPublicKeyInfoRef},
         time::Validity,
     };
-
-    const SERVER_AUTH: Oid = Oid::new_unwrap("1.3.6.1.5.5.7.3.1");
-    const CODE_SIGNING: Oid = Oid::new_unwrap("1.3.6.1.5.5.7.3.3");
-    const TIME_STAMPING: Oid = Oid::new_unwrap("1.3.6.1.5.5.7.3.8");
-    const OCSP_SIGNING: Oid = Oid::new_unwrap("1.3.6.1.5.5.7.3.9");
-    const APPLICATION_POLICIES: Oid = Oid::new_unwrap("1.3.6.1.4.1.311.21.10");
 
     struct Plain(Name, Name, Vec<Extension>);
 
@@ -599,18 +1070,16 @@ mod tests {
         }
     }
 
-    fn build_leaf(
+    fn build_leaf_with_validity(
         ku: Option<der::flagset::FlagSet<KeyUsages>>,
         ekus: Option<&[Oid]>,
         extra: Vec<Extension>,
+        not_before: std::time::SystemTime,
+        not_after: std::time::SystemTime,
     ) -> (SigningKey, Certificate, Vec<u8>) {
         let key = SigningKey::from_slice(&[7; 32]).unwrap();
         let name: Name = "CN=Usage Test Signer".parse().unwrap();
-        let now = now();
-        let validity = Validity::new(
-            (now - Duration::from_secs(86_400)).try_into().unwrap(),
-            (now + Duration::from_secs(86_400 * 365)).try_into().unwrap(),
-        );
+        let validity = Validity::new(not_before.try_into().unwrap(), not_after.try_into().unwrap());
         let public = SubjectPublicKeyInfo::from_key(key.verifying_key()).unwrap();
         let mut builder = CertificateBuilder::new(
             Plain(name.clone(), name, extra),
@@ -629,6 +1098,53 @@ mod tests {
         let cert = builder.build::<_, DerSignature>(&key).unwrap();
         let der = cert.to_der().unwrap();
         (key, cert, der)
+    }
+
+    fn build_leaf(
+        ku: Option<der::flagset::FlagSet<KeyUsages>>,
+        ekus: Option<&[Oid]>,
+        extra: Vec<Extension>,
+    ) -> (SigningKey, Certificate, Vec<u8>) {
+        let now = now();
+        build_leaf_with_validity(
+            ku,
+            ekus,
+            extra,
+            now - Duration::from_secs(86_400),
+            now + Duration::from_secs(86_400 * 365),
+        )
+    }
+
+    fn candidate_from(der: &[u8], policy: UsagePolicy) -> Candidate {
+        let key = SigningKey::from_slice(&[7; 32]).unwrap();
+        Candidate::new(
+            der,
+            External(move |alg: Algorithm, digest: &[u8]| {
+                assert_eq!(alg, Algorithm::P256);
+                let sig: DerSignature = key.sign_prehash(digest)?;
+                Ok(sig.to_bytes().to_vec())
+            }),
+            policy,
+        )
+        .unwrap()
+    }
+
+    fn denied_reason(cert: &Certificate, store: Option<&ExtendedKeyUsage>, policy: UsagePolicy) -> IneligibleReason {
+        match evaluate_usage(cert, store, policy).unwrap() {
+            UsageOutcome::Denied { reason, .. } => reason,
+            UsageOutcome::Allowed { .. } => panic!("expected denial"),
+        }
+    }
+
+    fn allowed_parts(
+        cert: &Certificate,
+        store: Option<&ExtendedKeyUsage>,
+        policy: UsagePolicy,
+    ) -> (Vec<&'static Oid>, bool, Vec<CertPurpose>) {
+        match evaluate_usage(cert, store, policy).unwrap() {
+            UsageOutcome::Allowed { oids, non_document_signing, purposes } => (oids, non_document_signing, purposes),
+            UsageOutcome::Denied { reason, .. } => panic!("expected allowance, denied with {reason:?}"),
+        }
     }
 
     #[test]
@@ -860,5 +1376,248 @@ mod tests {
             ],
         );
         assert!(check_usage(&dup_qc, None).is_err());
+    }
+
+    #[test]
+    fn non_document_signing_certificates_require_opt_in_and_sign() {
+        let (key, _, der) = build_leaf(
+            Some(KeyUsages::DigitalSignature.into()),
+            Some(&[CLIENT_AUTH, SMART_CARD_LOGON]),
+            vec![],
+        );
+        match candidate_from(&der, UsagePolicy::Strict) {
+            Candidate::Ineligible(ineligible) => {
+                assert_eq!(ineligible.reason, IneligibleReason::EkuExcludesDocumentSigning);
+                assert!(ineligible.opt_in_eligible);
+                assert_eq!(ineligible.purposes, vec![CertPurpose::ClientAuth, CertPurpose::SmartCardLogon]);
+                assert!(ineligible.token.is_none());
+            }
+            Candidate::Eligible(_) => panic!("strict policy must reject clientAuth and smart-card logon"),
+        }
+        match candidate_from(&der, UsagePolicy::AllowNonDocumentSigning) {
+            Candidate::Eligible(identity) => {
+                assert_eq!(identity.usage_policy(), UsagePolicy::AllowNonDocumentSigning);
+                assert!(identity.is_non_document_signing());
+                assert_eq!(identity.purposes(), &[CertPurpose::ClientAuth, CertPurpose::SmartCardLogon]);
+            }
+            Candidate::Ineligible(_) => panic!("opt-in policy must allow clientAuth and smart-card logon"),
+        }
+
+        let identity = Identity::external_with_policy(&der, &[], UsagePolicy::AllowNonDocumentSigning, move |alg, digest| {
+            assert_eq!(alg, Algorithm::P256);
+            let sig: DerSignature = key.sign_prehash(digest)?;
+            Ok(sig.to_bytes().to_vec())
+        })
+        .unwrap();
+        let consumed = |_: &[u8]| {};
+        let cms = identity.detached(&[b"hello", b"world"], None, None, &consumed).unwrap();
+        assert!(!cms.is_empty());
+    }
+
+    #[test]
+    fn opt_in_eku_variants_are_blocked_by_strict_and_allowed_by_policy() {
+        let cases: &[&[Oid]] = &[
+            &[SMART_CARD_LOGON],
+            &[CLIENT_AUTH],
+            &[EMAIL_PROTECTION],
+            &[SMART_CARD_LOGON, CLIENT_AUTH, EMAIL_PROTECTION],
+        ];
+        for &ekus in cases {
+            let (_, cert, der) = build_leaf(Some(KeyUsages::DigitalSignature.into()), Some(ekus), vec![]);
+            assert_eq!(denied_reason(&cert, None, UsagePolicy::Strict), IneligibleReason::EkuExcludesDocumentSigning);
+            let (_, non_document, _) = allowed_parts(&cert, None, UsagePolicy::AllowNonDocumentSigning);
+            assert!(non_document);
+            match candidate_from(&der, UsagePolicy::Strict) {
+                Candidate::Ineligible(ineligible) => {
+                    assert_eq!(ineligible.reason, IneligibleReason::EkuExcludesDocumentSigning);
+                    assert!(ineligible.opt_in_eligible);
+                }
+                Candidate::Eligible(_) => panic!("strict must reject opt-in EKU"),
+            }
+            match candidate_from(&der, UsagePolicy::AllowNonDocumentSigning) {
+                Candidate::Eligible(identity) => assert!(identity.is_non_document_signing()),
+                Candidate::Ineligible(_) => panic!("opt-in must allow opt-in EKU"),
+            }
+        }
+    }
+
+    #[test]
+    fn hard_denials_do_not_become_opt_in_eligible() {
+        let denied = |ku: Option<der::flagset::FlagSet<KeyUsages>>, ekus: Option<&[Oid]>, extra: Vec<Extension>| -> IneligibleReason {
+            let (_, cert, _) = build_leaf(ku, ekus, extra);
+            denied_reason(&cert, None, UsagePolicy::AllowNonDocumentSigning)
+        };
+        let ku = || -> Option<der::flagset::FlagSet<KeyUsages>> { Some(KeyUsages::DigitalSignature.into()) };
+        assert_eq!(denied(ku(), Some(&[SERVER_AUTH]), vec![]), IneligibleReason::IncompatiblePurpose);
+        assert_eq!(denied(ku(), Some(&[CLIENT_AUTH, SERVER_AUTH]), vec![]), IneligibleReason::IncompatiblePurpose);
+        assert_eq!(denied(ku(), Some(&[CODE_SIGNING]), vec![]), IneligibleReason::IncompatiblePurpose);
+        assert_eq!(denied(ku(), Some(&[CLIENT_AUTH, CODE_SIGNING]), vec![]), IneligibleReason::IncompatiblePurpose);
+        assert_eq!(denied(ku(), Some(&[TIME_STAMPING]), vec![]), IneligibleReason::IncompatiblePurpose);
+        assert_eq!(denied(ku(), Some(&[OCSP_SIGNING]), vec![]), IneligibleReason::IncompatiblePurpose);
+        assert_eq!(
+            denied(ku(), Some(&[CLIENT_AUTH]), vec![qc_ext(true, &["0.4.0.1862.1.6.3"])]),
+            IneligibleReason::IncompatiblePurpose
+        );
+        assert_eq!(
+            denied(
+                Some(KeyUsages::DigitalSignature | KeyUsages::NonRepudiation),
+                Some(&[CLIENT_AUTH, EMAIL_PROTECTION]),
+                vec![qc_ext(true, &["0.4.0.1862.1.6.1", "0.4.0.1862.1.6.3"])],
+            ),
+            IneligibleReason::IncompatiblePurpose
+        );
+        assert_eq!(
+            denied(ku(), Some(&[Oid::new_unwrap("2.16.840.1.101.3.6.7")]), vec![]),
+            IneligibleReason::IncompatiblePurpose
+        );
+        assert_eq!(denied(ku(), Some(&[] as &[Oid]), vec![]), IneligibleReason::IncompatiblePurpose);
+        assert_eq!(
+            denied(Some(KeyUsages::KeyEncipherment.into()), Some(&[CLIENT_AUTH, SMART_CARD_LOGON]), vec![]),
+            IneligibleReason::KeyUsageExcludesSigning
+        );
+        assert_eq!(denied(None, Some(&[CLIENT_AUTH]), vec![]), IneligibleReason::KeyUsageExcludesSigning);
+
+        let now = now();
+        let (_, _, expired_der) = build_leaf_with_validity(
+            ku(),
+            Some(&[CLIENT_AUTH, SMART_CARD_LOGON]),
+            vec![],
+            now - Duration::from_secs(86_400 * 2),
+            now - Duration::from_secs(86_400),
+        );
+        match candidate_from(&expired_der, UsagePolicy::AllowNonDocumentSigning) {
+            Candidate::Ineligible(ineligible) => {
+                assert_eq!(ineligible.reason, IneligibleReason::Expired);
+                assert!(!ineligible.opt_in_eligible);
+            }
+            Candidate::Eligible(_) => panic!("expired certificate must be ineligible"),
+        }
+        let (_, _, future_der) = build_leaf_with_validity(
+            ku(),
+            Some(&[CLIENT_AUTH, SMART_CARD_LOGON]),
+            vec![],
+            now + Duration::from_secs(86_400),
+            now + Duration::from_secs(86_400 * 2),
+        );
+        match candidate_from(&future_der, UsagePolicy::AllowNonDocumentSigning) {
+            Candidate::Ineligible(ineligible) => {
+                assert_eq!(ineligible.reason, IneligibleReason::NotYetValid);
+                assert!(!ineligible.opt_in_eligible);
+            }
+            Candidate::Eligible(_) => panic!("not-yet-valid certificate must be ineligible"),
+        }
+
+        struct UnsupportedKey;
+        impl Key for UnsupportedKey {
+            fn supports(&self, _: Algorithm) -> bool {
+                false
+            }
+            fn sign(&self, _: Algorithm, _: &[u8], _: Option<&str>) -> Result<Vec<u8>> {
+                Err("unsupported".into())
+            }
+        }
+        let (_, _, card_der) = build_leaf(
+            Some(KeyUsages::DigitalSignature.into()),
+            Some(&[CLIENT_AUTH, SMART_CARD_LOGON]),
+            vec![],
+        );
+        match Candidate::new(&card_der, UnsupportedKey, UsagePolicy::AllowNonDocumentSigning).unwrap() {
+            Candidate::Ineligible(ineligible) => {
+                assert_eq!(ineligible.reason, IneligibleReason::UnsupportedKey);
+                assert!(!ineligible.opt_in_eligible);
+            }
+            Candidate::Eligible(_) => panic!("unsupported provider must be ineligible"),
+        }
+    }
+
+    #[test]
+    fn store_and_application_policies_and_opt_in_precedence() {
+        let (_, card, _) = build_leaf(Some(KeyUsages::DigitalSignature.into()), Some(&[CLIENT_AUTH, SMART_CARD_LOGON]), vec![]);
+        assert_eq!(
+            denied_reason(&card, Some(&ExtendedKeyUsage(vec![])), UsagePolicy::AllowNonDocumentSigning),
+            IneligibleReason::EkuExcludedByPolicy
+        );
+        assert_eq!(
+            denied_reason(&card, Some(&ExtendedKeyUsage(vec![SERVER_AUTH])), UsagePolicy::AllowNonDocumentSigning),
+            IneligibleReason::EkuExcludedByPolicy
+        );
+        let (oids, non_document, _) = allowed_parts(&card, Some(&ExtendedKeyUsage(vec![CLIENT_AUTH])), UsagePolicy::AllowNonDocumentSigning);
+        assert_eq!(oids, vec![&CLIENT_AUTH]);
+        assert!(non_document);
+
+        let (_, document_and_client, _) = build_leaf(
+            Some(KeyUsages::DigitalSignature | KeyUsages::NonRepudiation),
+            Some(&[DOCUMENT_SIGNING[0], CLIENT_AUTH]),
+            vec![],
+        );
+        assert_eq!(
+            denied_reason(&document_and_client, Some(&ExtendedKeyUsage(vec![CLIENT_AUTH])), UsagePolicy::AllowNonDocumentSigning),
+            IneligibleReason::EkuExcludedByPolicy
+        );
+        let (_, document_only, _) = build_leaf(
+            Some(KeyUsages::DigitalSignature | KeyUsages::NonRepudiation),
+            Some(&[DOCUMENT_SIGNING[0]]),
+            vec![],
+        );
+        assert_eq!(
+            denied_reason(&document_only, Some(&ExtendedKeyUsage(vec![SERVER_AUTH])), UsagePolicy::AllowNonDocumentSigning),
+            IneligibleReason::EkuExcludedByPolicy
+        );
+
+        let (_, app_blocked, _) = build_leaf(
+            Some(KeyUsages::DigitalSignature.into()),
+            Some(&[CLIENT_AUTH]),
+            vec![app_policies_ext(&[SERVER_AUTH])],
+        );
+        assert_eq!(
+            denied_reason(&app_blocked, None, UsagePolicy::AllowNonDocumentSigning),
+            IneligibleReason::IncompatiblePurpose
+        );
+
+        let (_, app_opt_in, _) = build_leaf(
+            Some(KeyUsages::DigitalSignature.into()),
+            None,
+            vec![app_policies_ext(&[CLIENT_AUTH, SMART_CARD_LOGON])],
+        );
+        let (oids, non_document, purposes) = allowed_parts(&app_opt_in, None, UsagePolicy::AllowNonDocumentSigning);
+        assert_eq!(oids, vec![&CLIENT_AUTH, &SMART_CARD_LOGON]);
+        assert!(non_document);
+        assert_eq!(purposes, vec![CertPurpose::ClientAuth, CertPurpose::SmartCardLogon]);
+        assert_eq!(denied_reason(&app_opt_in, None, UsagePolicy::Strict), IneligibleReason::EkuExcludesDocumentSigning);
+    }
+
+    #[test]
+    fn candidates_sort_standard_then_opted_in_then_ineligible_tiers() {
+        let (_, _, standard) = build_leaf(
+            Some(KeyUsages::DigitalSignature | KeyUsages::NonRepudiation),
+            Some(&[DOCUMENT_SIGNING[0]]),
+            vec![],
+        );
+        let (_, _, opt_in_cert) = build_leaf(
+            Some(KeyUsages::DigitalSignature.into()),
+            Some(&[CLIENT_AUTH, SMART_CARD_LOGON]),
+            vec![],
+        );
+        let (_, _, blocked) = build_leaf(Some(KeyUsages::DigitalSignature.into()), Some(&[SERVER_AUTH]), vec![]);
+        let opted = candidate_from(&opt_in_cert, UsagePolicy::AllowNonDocumentSigning);
+        let strict_ineligible = candidate_from(&opt_in_cert, UsagePolicy::Strict);
+        let standard = candidate_from(&standard, UsagePolicy::Strict);
+        let blocked = candidate_from(&blocked, UsagePolicy::AllowNonDocumentSigning);
+        let expected = [
+            standard.fingerprint().to_owned(),
+            opted.fingerprint().to_owned(),
+            strict_ineligible.fingerprint().to_owned(),
+            blocked.fingerprint().to_owned(),
+        ];
+        let mut candidates = vec![blocked, strict_ineligible, opted, standard];
+        sort_candidates(&mut candidates);
+        assert_eq!(candidates.iter().map(Candidate::sort_rank).collect::<Vec<_>>(), vec![0, 1, 2, 3]);
+        for (candidate, fingerprint) in candidates.iter().zip(expected) {
+            assert_eq!(candidate.fingerprint(), fingerprint);
+        }
+        assert!(candidates[0].is_eligible());
+        assert!(candidates[1].is_eligible());
+        assert!(!candidates[2].is_eligible());
+        assert!(!candidates[3].is_eligible());
     }
 }

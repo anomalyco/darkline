@@ -26,6 +26,8 @@ const BUG: &str = "desktop-ui-signed-copy-in-background";
 const BUG_PREVIEW_MISSING: &str = "desktop-ui-cert-preview-missing";
 const BUG_PREVIEW_BOUNDS: &str = "desktop-ui-cert-preview-bounds";
 const BUG_EUTL_BADGE_WHEN_OFF: &str = "desktop-ui-eutl-badge-when-off";
+const BUG_HIDES_INELIGIBLE: &str = "desktop-ui-hides-ineligible-cert";
+const BUG_ALLOWS_UNMARKED_OFF: &str = "desktop-ui-allows-unmarked-cert-off";
 const ORIGINAL: &str = "approval.pdf";
 const FILLED: &str = "filled.pdf";
 const COPY: &str = "approved.pdf";
@@ -77,6 +79,8 @@ pub(super) enum Action {
     // Fixed checks for Cloud provider validation and the Signature Inspector's EU Trusted List.
     CloudCertificate,
     EutlInspector,
+    // Non-document signing opt-in: visible, locked while off, reloads on opt-in, sorts mixed bundles.
+    NonDocumentCert,
     // A randomized certificate placement preview scenario from the initial document screen.
     PreviewPlacement(PreviewCase),
 }
@@ -247,7 +251,10 @@ impl Test for Signatures {
             }
         }
         if m.screen == Screen::Document && !m.saved && !m.rewritten && !m.failed {
-            choices.extend([RetryAfterPlacing, EncryptedRefused, InvalidDetailsError, CloudCertificate, EutlInspector].map(Choice::exact));
+            choices.extend(
+                [RetryAfterPlacing, EncryptedRefused, InvalidDetailsError, CloudCertificate, EutlInspector, NonDocumentCert]
+                    .map(Choice::exact),
+            );
             choices.push(
                 Choice::generated(
                     "preview-placement",
@@ -309,7 +316,7 @@ impl Test for Signatures {
             ClearRoot | Close | HideSignatures => m.root = false,
             ViewVersion => m.second_page = false,
             TurnPage => m.second_page = !m.second_page,
-            RetryAfterPlacing | EncryptedRefused | InvalidDetailsError | CloudCertificate | EutlInspector | PreviewPlacement(_) => m.scenario = Some(action),
+            RetryAfterPlacing | EncryptedRefused | InvalidDetailsError | CloudCertificate | EutlInspector | NonDocumentCert | PreviewPlacement(_) => m.scenario = Some(action),
             _ => {}
         }
         m.screen = match action {
@@ -323,7 +330,7 @@ impl Test for Signatures {
             ViewVersion | TurnPage => Screen::Version,
             Back if m.screen == Screen::Details => Screen::List,
             Back => Screen::Details,
-            RetryAfterPlacing | EncryptedRefused | InvalidDetailsError | CloudCertificate | EutlInspector | PreviewPlacement(_) => Screen::Document,
+            RetryAfterPlacing | EncryptedRefused | InvalidDetailsError | CloudCertificate | EutlInspector | NonDocumentCert | PreviewPlacement(_) => Screen::Document,
         };
         w.send(HOST, (action, *w.state));
         Ok(())
@@ -375,24 +382,31 @@ impl Host for Signatures {
         let preview_missing = ctx.bug.as_deref() == Some(BUG_PREVIEW_MISSING);
         let preview_bounds = ctx.bug.as_deref() == Some(BUG_PREVIEW_BOUNDS);
         let eutl_badge_when_off = ctx.bug.as_deref() == Some(BUG_EUTL_BADGE_WHEN_OFF);
+        let hides_ineligible = ctx.bug.as_deref() == Some(BUG_HIDES_INELIGIBLE);
+        let allows_unmarked_off = ctx.bug.as_deref() == Some(BUG_ALLOWS_UNMARKED_OFF);
         let fail_label = match action {
             Action::PreviewPlacement(_) => format!("{HOST}/PreviewPlacement"),
             _ => format!("{HOST}/{action:?}"),
         };
         app.run(move |rt| {
-            match action {
-                Action::RetryAfterPlacing => retry_after_placing(rt, &dir)?,
-                Action::EncryptedRefused => encrypted_refused(rt, &dir)?,
-                Action::InvalidDetailsError => invalid_details_error(rt, &dir)?,
-                Action::PreviewPlacement(case) => preview_placement(rt, &dir, case, preview_missing, preview_bounds)?,
-                Action::CloudCertificate => cloud_certificate(rt, &dir)?,
-                Action::EutlInspector => eutl_inspector(rt, &dir, eutl_badge_when_off)?,
-                _ => perform(rt, action, &dir, empty_pane)?,
-            }
-            if planted && matches!(action, Action::SaveCopy) {
-                // The copy opened, but the user is still looking at the unsigned original.
-                rt.state.activate(0);
-                settle(rt);
+            if hides_ineligible || allows_unmarked_off {
+                non_document_cert(rt, &dir, hides_ineligible, allows_unmarked_off)?;
+            } else {
+                match action {
+                    Action::RetryAfterPlacing => retry_after_placing(rt, &dir)?,
+                    Action::EncryptedRefused => encrypted_refused(rt, &dir)?,
+                    Action::InvalidDetailsError => invalid_details_error(rt, &dir)?,
+                    Action::PreviewPlacement(case) => preview_placement(rt, &dir, case, preview_missing, preview_bounds)?,
+                    Action::CloudCertificate => cloud_certificate(rt, &dir)?,
+                    Action::EutlInspector => eutl_inspector(rt, &dir, eutl_badge_when_off)?,
+                    Action::NonDocumentCert => non_document_cert(rt, &dir, false, false)?,
+                    _ => perform(rt, action, &dir, empty_pane)?,
+                }
+                if planted && matches!(action, Action::SaveCopy) {
+                    // The copy opened, but the user is still looking at the unsigned original.
+                    rt.state.activate(0);
+                    settle(rt);
+                }
             }
             check(rt, &dir, action, m)?;
             Ok(Snap::default())
@@ -635,7 +649,7 @@ fn perform(rt: &mut Rt, a: Action, dir: &Path, planted: bool) -> Result<(), Stri
         Back if rt.find("signature-split").is_some() => click(rt, "signature-version-tools/signature-back"),
         Back => click(rt, "signature-back"),
         Close => click(rt, "signature-close"),
-        RetryAfterPlacing | EncryptedRefused | InvalidDetailsError | CloudCertificate | EutlInspector | PreviewPlacement(_) => Err("a scenario runs on its own".into()),
+        RetryAfterPlacing | EncryptedRefused | InvalidDetailsError | CloudCertificate | EutlInspector | NonDocumentCert | PreviewPlacement(_) => Err("a scenario runs on its own".into()),
     }
 }
 
@@ -647,6 +661,7 @@ fn check(rt: &Rt, dir: &Path, action: Action, m: Model) -> Result<(), String> {
         Some(Action::InvalidDetailsError) => return check_invalid_details(rt, dir),
         Some(Action::CloudCertificate) => return check_cloud_certificate(rt, dir),
         Some(Action::EutlInspector) => return check_eutl_inspector(rt, dir),
+        Some(Action::NonDocumentCert) => return check_non_document_cert(rt, dir),
         Some(Action::PreviewPlacement(case)) => return check_preview_clean(rt, dir, case),
         _ => {}
     }
@@ -1842,6 +1857,388 @@ fn check_encrypted(rt: &Rt, dir: &Path) -> Result<(), String> {
         return Err("the encrypted document was signed or its dialog left open".into());
     }
     Ok(())
+}
+
+// ---- Non-document certificate opt-in ---------------------------------------------------------
+
+static NON_DOC_CAPTURED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn non_doc_capture_enabled() -> bool {
+    std::env::var_os("READER_CAPTURE_SIG_SHOTS").is_some()
+        && !NON_DOC_CAPTURED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+struct NonDocRestore<'a> {
+    rt: &'a mut Rt,
+}
+
+impl Drop for NonDocRestore<'_> {
+    fn drop(&mut self) {
+        reader_desktop::config::set("signatures.allow-non-document-certs", None::<bool>);
+        reader_desktop::config::set("language", None::<&str>);
+        reader_desktop::i18n::reread();
+        self.rt.invalidate();
+        self.rt.set_system_dark(false);
+        settle(self.rt);
+    }
+}
+
+fn set_language(rt: &mut Rt, tag: Option<&str>) {
+    reader_desktop::config::set("language", tag);
+    reader_desktop::i18n::reread();
+    rt.invalidate();
+    settle(rt);
+}
+
+fn capture_variants(
+    rt: &mut Rt,
+    dir: &Path,
+    shots: &[(&str, &str)],
+    dark: bool,
+    languages: bool,
+    geo_label: Option<&str>,
+    capture: bool,
+) -> Result<(), String> {
+    for &(key, name) in shots {
+        if capture {
+            capture_shot(rt, dir, key, &format!("{name}-light"));
+        }
+    }
+    if dark && capture {
+        rt.set_system_dark(true);
+        settle(rt);
+        for &(key, name) in shots {
+            capture_shot(rt, dir, key, &format!("{name}-dark"));
+        }
+        rt.set_system_dark(false);
+        settle(rt);
+    }
+    if languages || geo_label.is_some() {
+        for (tag, suffix) in [("de", "de"), ("ar", "ar")] {
+            set_language(rt, Some(tag));
+            if let Some(label) = geo_label {
+                require_preview_geometry(rt, &format!("{label}/{suffix}"))?;
+            }
+            if capture {
+                for &(key, name) in shots {
+                    capture_shot(rt, dir, key, &format!("{name}-{suffix}"));
+                }
+            }
+        }
+        set_language(rt, Some("en"));
+    }
+    Ok(())
+}
+
+fn open_pem(rt: &mut Rt, path: &Path) -> Result<(), String> {
+    command(rt, "sign-with-a-certificate")?;
+    click(rt, "cert-ok")?;
+    choose(rt, FileDialogKind::Open, "pem", Some(path.to_path_buf()))?;
+    click(rt, "cert-ok")?;
+    until(rt, |rt| rt.find("cert-holder").is_some() || rt.find("cert-error").is_some())?;
+    Ok(())
+}
+
+fn non_document_cert(rt: &mut Rt, dir: &Path, hides_ineligible: bool, allows_unmarked_off: bool) -> Result<(), String> {
+    reader_desktop::config::set("signatures.allow-non-document-certs", None::<bool>);
+    settle(rt);
+    let restore = NonDocRestore { rt };
+    let rt = &mut *restore.rt;
+    set_language(rt, Some("en"));
+    let capture = non_doc_capture_enabled();
+    let fx = crate::signatures::non_doc_eku::write_fixture_pems(dir)?;
+
+    // 1. A smart-card certificate alone, with the opt-in off: visible, explained, and locked.
+    if allows_unmarked_off {
+        // Simulate the opt-in defaulting on so the real dialog renders the signing action.
+        reader_desktop::config::set("signatures.allow-non-document-certs", Some(true));
+    }
+    open_pem(rt, &fx.smart_card)?;
+    if hides_ineligible {
+        // Simulate the pre-fix picker returning to the source step when no eligible cert exists.
+        click(rt, "cert-back")?;
+    }
+    if rt.find("cert-holder").is_none() {
+        return Err("the smart-card certificate is hidden while non-document signing is off".into());
+    }
+    if rt.find("cert-error").is_some() {
+        let words = texts_in(rt, "cert-error").join(" ");
+        return Err(format!("opening the smart-card certificate failed: {words}"));
+    }
+    require_visible(rt, "cert-status-badge", "smart-card status badge")?;
+    require_visible(rt, "cert-status-notice", "smart-card status notice")?;
+    require_visible(rt, "cert-issued-for", "smart-card issued-for line")?;
+    if rt.find("cert-ok").is_some() {
+        return Err("an unmarked certificate offers Save while non-document signing is off".into());
+    }
+    require_clickable(rt, "cert-open-settings", "Open settings for non-document signing")?;
+    require_visible(rt, "cert-cancel", "certificate Cancel button")?;
+    if rt.find("cert-reason").is_some() || rt.find("cert-add-time").is_some() {
+        return Err("signing fields are shown for an unmarked certificate while off".into());
+    }
+    require_preview_geometry(rt, "non-doc/sc-off")?;
+    capture_variants(rt, dir, &[("certificate-dialog", "cert-sc-off")], true, true, Some("non-doc/sc-off"), capture)?;
+    let focused_before = rt.elements().into_iter().find(|e| e.focused).map(|e| e.path);
+    rt.key(KeyEvent { key: Key::Enter, mods: Mods::default() });
+    settle(rt);
+    if rt.file_dialog().is_some() {
+        return Err("Return opened a save dialog for an unmarked certificate".into());
+    }
+    if rt.find("settings-screen").is_some() {
+        return Err(format!("Return triggered Open settings (focused: {focused_before:?})"));
+    }
+    if rt.find("cert-id-content").is_some() {
+        // Pressing Return on the focused certificate picker opens its menu; close it.
+        rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        settle(rt);
+    }
+    if rt.find("certificate-dialog").is_none() {
+        // Pressing Return while Cancel holds focus closes the dialog cleanly without signing.
+        open_pem(rt, &fx.smart_card)?;
+    }
+    if rt.find("cert-open-settings").is_none() {
+        return Err(format!("Return dismissed cert-open-settings (focused: {focused_before:?})"));
+    }
+
+    // 2. Open Settings from the notice, then Escape with no change.
+    click(rt, "cert-open-settings")?;
+    require_visible(rt, "settings-screen", "Settings opened from the certificate dialog")?;
+    if rt.find("certificate-dialog").is_some() {
+        return Err("the certificate dialog stayed visible behind Settings".into());
+    }
+    require_visible(rt, "settings-non-doc-certs-toggle", "non-document certificates switch")?;
+    if reader_desktop::config::switch("signatures.allow-non-document-certs").is_some() {
+        return Err("non-document certificates were already saved before toggling".into());
+    }
+    ui_geometry::require_clean(rt, "non-doc/settings-off")?;
+    capture_variants(rt, dir, &[("settings-screen", "settings-sig-off")], true, true, Some("non-doc/settings-off"), capture)?;
+    rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+    settle(rt);
+    if rt.find("settings-screen").is_some() {
+        return Err("Escape did not close Settings".into());
+    }
+    require_visible(rt, "certificate-dialog", "certificate dialog after closing Settings")?;
+    require_visible(rt, "cert-open-settings", "Open settings button after closing Settings")?;
+    if rt.find("cert-ok").is_some() {
+        return Err("Escape from Settings made the unmarked certificate signable".into());
+    }
+
+    // 3. Open Settings from the notice, enable non-document signing, and sign with the same cert.
+    click(rt, "cert-open-settings")?;
+    require_visible(rt, "settings-screen", "Settings reopened for the switch")?;
+    require_clickable(rt, "settings-non-doc-certs-toggle", "non-document certificates switch")?;
+    click(rt, "settings-non-doc-certs-toggle")?;
+    if reader_desktop::config::switch("signatures.allow-non-document-certs") != Some(true) {
+        return Err(format!(
+            "the switch did not save Some(true), got {:?}",
+            reader_desktop::config::switch("signatures.allow-non-document-certs")
+        ));
+    }
+    capture_variants(rt, dir, &[("settings-screen", "settings-sig-on")], true, false, None, capture)?;
+    rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+    settle(rt);
+    let start = Instant::now();
+    while rt.find("cert-ok").is_none() {
+        if let Some(e) = &rt.state.edit.error {
+            return Err(e.clone());
+        }
+        if rt.find("cert-error").is_some() {
+            let words = texts_in(rt, "cert-error").join(" ");
+            return Err(format!("reloading the certificate after opting in failed: {words}"));
+        }
+        if start.elapsed() > Duration::from_secs(5) {
+            return Err("the certificate dialog did not reload after enabling non-document signing".into());
+        }
+        std::thread::yield_now();
+        rt.frame(FRAME);
+    }
+    settle(rt);
+    require_visible(rt, "cert-status-badge", "allowed smart-card status badge")?;
+    require_visible(rt, "cert-status-notice", "allowed smart-card status notice")?;
+    require_visible(rt, "cert-issued-for", "allowed smart-card issued-for line")?;
+    if rt.find("cert-open-settings").is_some() {
+        return Err("Open settings stayed visible after enabling non-document signing".into());
+    }
+    require_visible(rt, "cert-reason", "signer details for the allowed smart-card certificate")?;
+    require_clickable(rt, "cert-ok", "Save button for the allowed smart-card certificate")?;
+    require_preview_geometry(rt, "non-doc/sc-on")?;
+    capture_variants(rt, dir, &[("certificate-dialog", "cert-sc-on")], true, true, Some("non-doc/sc-on"), capture)?;
+    click(rt, "cert-ok")?;
+    let sc_signed = dir.join("sc-signed.pdf");
+    let _ = std::fs::remove_file(&sc_signed);
+    choose(rt, FileDialogKind::Save, "pdf", Some(sc_signed.clone()))?;
+    let start = Instant::now();
+    while rt.file_dialog().is_some() || !sc_signed.is_file() || rt.state.tabs.len() != 2 {
+        if let Some(e) = &rt.state.edit.error {
+            return Err(e.clone());
+        }
+        if rt.find("cert-error").is_some() {
+            let words = texts_in(rt, "cert-error").join(" ");
+            return Err(format!("signing with the allowed smart-card certificate failed: {words}"));
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            return Err("the smart-card signed copy did not appear".into());
+        }
+        std::thread::yield_now();
+        rt.frame(FRAME);
+    }
+    settle(rt);
+    let trust = certificate::Trust::new(Some(&fx.root_der), None).map_err(|e| format!("trust root: {e}"))?;
+    let bytes = Bytes::open(&sc_signed).map_err(|e| e.to_string())?;
+    let reports = certificate::verify_bytes(Arc::new(bytes), None, &trust).map_err(|e| e.to_string())?;
+    let [report] = reports.as_slice() else {
+        return Err(format!("expected one signature in sc-signed.pdf, got {}", reports.len()));
+    };
+    if report.verification.integrity != "valid"
+        || report.verification.certificate_usage != Some(false)
+        || report.verification.trust != "untrusted"
+        || report.verification.trust_reason.as_deref() != Some("invalid_usage")
+        || report.valid()
+    {
+        return Err(format!(
+            "smart-card signature verification changed: integrity {}, usage {:?}, trust {}, reason {:?}, valid {}",
+            report.verification.integrity,
+            report.verification.certificate_usage,
+            report.verification.trust,
+            report.verification.trust_reason,
+            report.valid()
+        ));
+    }
+    rt.state.activate(0);
+    settle(rt);
+
+    // 4. Hard-ineligible certificates stay locked even with the opt-in on.
+    let cases: [(&str, &PathBuf, &str, bool); 3] = [
+        ("expired", &fx.expired, "cert-expired", true),
+        ("server", &fx.server_auth, "cert-server", true),
+        ("qwac", &fx.qwac, "cert-qwac", false),
+    ];
+    for (label, path, shot, dark) in cases {
+        open_pem(rt, path)?;
+        require_visible(rt, "cert-holder", &format!("{label} certificate card"))?;
+        require_visible(rt, "cert-status-badge", &format!("{label} status badge"))?;
+        require_visible(rt, "cert-status-notice", &format!("{label} status notice"))?;
+        if rt.find("cert-open-settings").is_some() {
+            return Err(format!("{label} certificate offers Open settings despite being ineligible"));
+        }
+        if rt.find("cert-ok").is_some() {
+            return Err(format!("{label} certificate offers Save despite being ineligible"));
+        }
+        if rt.find("cert-reason").is_some() {
+            return Err(format!("{label} certificate shows signing fields"));
+        }
+        ui_geometry::require_clean(rt, &format!("non-doc/{label}"))?;
+        capture_variants(rt, dir, &[("certificate-dialog", shot)], dark, false, None, capture)?;
+        click(rt, "cert-cancel")?;
+        if rt.find("certificate-dialog").is_some() || rt.find("cert-cancel").is_some() {
+            return Err(format!("{label} certificate dialog did not close"));
+        }
+    }
+
+    // 5. Turning the switch off writes nothing, and a mixed bundle sorts and groups correctly.
+    rt.update(reader_desktop::settings::open);
+    settle(rt);
+    click(rt, "settings-nav-signatures")?;
+    require_visible(rt, "settings-screen", "Settings for turning non-document signing off")?;
+    require_clickable(rt, "settings-non-doc-certs-toggle", "non-document certificates switch on")?;
+    click(rt, "settings-non-doc-certs-toggle")?;
+    if reader_desktop::config::switch("signatures.allow-non-document-certs").is_some() {
+        return Err("turning non-document signing off kept a saved value".into());
+    }
+    if reader_desktop::config::export().contains("allow-non-document-certs") {
+        return Err("signatures.allow-non-document-certs was kept in settings.toml at its default".into());
+    }
+    rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+    settle(rt);
+    if rt.find("settings-screen").is_some() {
+        return Err("Escape did not close Settings after turning the switch off".into());
+    }
+    open_pem(rt, &fx.mixed)?;
+    require_clickable(rt, "cert-ok", "Save button after choosing the eligible working certificate")?;
+    if rt.find("cert-status-badge").is_some() {
+        return Err("the eligible document-signing certificate shows a status badge".into());
+    }
+    if rt.find("cert-open-settings").is_some() {
+        return Err("the eligible document-signing certificate offers Open settings".into());
+    }
+    click(rt, "cert-id-trigger")?;
+    require_visible(rt, "cert-id-content", "certificate identity menu")?;
+    for index in 0..4 {
+        require_visible(rt, &format!("cert-id-option-{index}"), &format!("certificate identity option {index}"))?;
+    }
+    let menu_texts = texts_in(rt, "cert-id-content");
+    for heading in ["Ready to sign", "Not marked for signing", "Can’t sign"] {
+        if !menu_texts.iter().any(|line| line.as_str() == heading) {
+            return Err(format!("certificate identity menu is missing group heading {heading:?}: {menu_texts:?}"));
+        }
+    }
+    capture_variants(
+        rt,
+        dir,
+        &[("certificate-dialog", "cert-mixed-dialog"), ("cert-id-content", "cert-mixed-menu")],
+        true,
+        capture,
+        None,
+        capture,
+    )?;
+    if rt.find("cert-id-option-1").is_none() {
+        click(rt, "cert-id-trigger")?;
+    }
+    click(rt, "cert-id-option-1")?;
+    if rt.find("cert-ok").is_some() {
+        return Err("the unmarked smart-card certificate became signable while the setting is off".into());
+    }
+    require_clickable(rt, "cert-open-settings", "Open settings after choosing the unmarked smart-card certificate")?;
+    require_visible(rt, "cert-status-badge", "unmarked smart-card certificate status badge")?;
+    require_visible(rt, "cert-status-notice", "unmarked smart-card certificate status notice")?;
+    click(rt, "cert-id-trigger")?;
+    click(rt, "cert-id-option-2")?;
+    if rt.find("cert-ok").is_some() {
+        return Err("a hard-ineligible certificate became signable in the mixed bundle".into());
+    }
+    if rt.find("cert-open-settings").is_some() {
+        return Err("a hard-ineligible certificate in the mixed bundle offers Open settings".into());
+    }
+    require_visible(rt, "cert-status-badge", "hard-ineligible certificate status badge")?;
+    if rt.find("cert-id-content").is_some() {
+        return Err("the certificate identity menu stayed open after choosing an option".into());
+    }
+    click(rt, "cert-cancel")?;
+    if rt.find("certificate-dialog").is_some() || rt.find("cert-cancel").is_some() {
+        return Err("the mixed bundle dialog did not close".into());
+    }
+    if capture {
+        NON_DOC_CAPTURED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    Ok(())
+}
+
+fn check_non_document_cert(rt: &Rt, dir: &Path) -> Result<(), String> {
+    if rt.find("certificate-dialog").is_some() || rt.find("cert-cancel").is_some() || rt.find("cert-ok").is_some() {
+        return Err("the certificate dialog stayed open after the non-document check".into());
+    }
+    if rt.find("settings-screen").is_some() {
+        return Err("Settings stayed open after the non-document check".into());
+    }
+    if reader_desktop::config::switch("signatures.allow-non-document-certs").is_some() {
+        return Err("the non-document certificates switch stayed saved after the check".into());
+    }
+    if reader_desktop::config::string("language").is_some() {
+        return Err("the interface language stayed switched after the non-document check".into());
+    }
+    if rt.state.system_dark {
+        return Err("dark mode stayed on after the non-document check".into());
+    }
+    if !dir.join("sc-signed.pdf").is_file() {
+        return Err("the smart-card signed copy is missing after the check".into());
+    }
+    if rt.file_dialog().is_some() || rt.state.edit.error.is_some() {
+        return Err(format!("unexpected picker or action failure: {:?}", rt.state.edit.error));
+    }
+    if rt.state.edit.sg.placing.is_some() {
+        return Err("the non-document check left placement armed".into());
+    }
+    check_tabs(rt, dir, &[ORIGINAL, "sc-signed.pdf"], 0)
 }
 
 // ---- Certificate Signing Cloud and Signature Inspector EUTL checks ----------------------------

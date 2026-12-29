@@ -3340,6 +3340,47 @@ cert-encrypted = No se puede firmar un PDF protegido con contraseña. Elimina su
 cert-about-field = Firma el campo «{ $field }» en una copia de «{ $name }».
 cert-time-privacy = El servidor recibe un resumen de la firma y, para un sello de archivo, otro del documento. El PDF se queda en este dispositivo.
 
+# Certificate picker, heading over certificates that can sign.
+cert-group-ready = Listos para firmar
+# Badge and picker heading. Keep it short.
+cert-status-unmarked = Sin marcar para firmar
+# Badge and picker heading. Keep it short.
+cert-status-cant-sign = No puede firmar
+# Badge. Keep it short.
+cert-status-future = Aún no válido
+# Badge. Keep it short.
+cert-status-blocked = Bloqueado
+# Badge: the certificate was issued for something else. Keep it short.
+cert-status-other-use = Para otros usos
+# Badge. Keep it short.
+cert-status-key = Clave no compatible
+
+# Notice while the setting is off; an Open settings button follows.
+cert-unmarked-off = Este certificado no está marcado para firmar documentos. Puedes permitirlo en Ajustes.
+# Notice while the setting is on.
+cert-unmarked-on = Permitido en Ajustes. Las firmas hechas con este certificado pueden aparecer como no confiables.
+# $date is the first day the certificate is valid.
+cert-future = Este certificado no será válido hasta el { $date }. Elige otro certificado.
+cert-cant-sign = Este certificado no permite firmas digitales. Elige otro certificado.
+cert-blocked = Tu sistema o tu organización no permiten firmar con este certificado. Elige otro certificado.
+cert-other-use = Este certificado es para otros usos, no para firmar documentos. Elige otro certificado.
+cert-key-unsupported = El tipo o tamaño de clave de este certificado no es compatible. Elige otro certificado.
+
+# $purposes is a list of the uses below, separated by “ · ”.
+cert-issued-for = Emitido para: { $purposes }
+cert-use-sign-in = Inicio de sesión
+cert-use-smart-card = Inicio de sesión con tarjeta inteligente
+cert-use-email = Correo electrónico
+cert-use-website = Sitios web
+cert-use-software = Software
+cert-use-timestamp = Sellos de tiempo
+cert-use-status = Estado del certificado
+
+# Above the PIN or password after the setting was turned on.
+cert-unlock-again = Desbloquea el certificado de nuevo para usar el nuevo ajuste.
+# The chosen file or token has no usable certificate and key pair.
+cert-none-found = No se encontraron certificados con clave privada. Elige otro archivo o token.
+
 signatures-title = Firmas
 signature-details = Detalles de la firma
 signature-view-cert = Ver certificado
@@ -3875,6 +3916,13 @@ sig-eutl-partial = { $ok } de { $total } listas disponibles
 sig-eutl-failed = No se pudo descargar la Lista de Confianza de la UE. Comprueba tu conexión e inténtalo de nuevo.
 sig-eutl-failed-cached = No se pudo actualizar la Lista de Confianza de la UE. Se usa la copia guardada.
 sig-eutl-try-again = Volver a intentarlo
+# Settings section heading for signing with certificates.
+settings-signing = Firma
+# Settings switch: allow certificates without a document-signing purpose.
+settings-non-doc-certs = Permitir certificados no marcados para firmar
+# The description under that switch.
+settings-non-doc-certs-about = Incluye certificados de inicio de sesión y de correo, como los de tarjetas inteligentes de empresa. Las firmas hechas con ellos pueden aparecer como no confiables.
+
 settings-signatures = Firmas
 settings-cloud-providers = Proveedores de firma en la nube
 settings-cloud-remove = Quitar
