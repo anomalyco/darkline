@@ -1,7 +1,13 @@
 //! Qualified certificate profile inspection for trust-list signers.
+#![forbid(unsafe_code)]
+
 use der::asn1::{Ia5String, ObjectIdentifier as Oid, PrintableString};
-use der::{AnyRef, Decode, Encode};
+use der::{AnyRef, Decode};
+#[cfg(feature = "timestamp")]
+use der::Encode;
+#[cfg(feature = "timestamp")]
 use sha2::{Digest, Sha256};
+#[cfg(feature = "timestamp")]
 use x509_cert::ext::pkix::{CertificatePolicies, ExtendedKeyUsage, KeyUsage};
 
 const MAX_QC_EXT_LEN: usize = 64 * 1024;
@@ -11,11 +17,13 @@ const MAX_PDS_LOCATIONS: usize = 16;
 const MAX_PDS_URL_LEN: usize = 512;
 const MAX_PDS_LANGUAGE_LEN: usize = 8;
 const MAX_CC_LEGISLATION: usize = 16;
+#[cfg(feature = "timestamp")]
 const MAX_POLICIES: usize = 32;
+#[cfg(feature = "timestamp")]
 const MAX_EXT_KEY_USAGES: usize = 32;
 const MAX_RETENTION_YEARS: i64 = 10_000;
 
-const ID_PE_QC_STATEMENTS: Oid = Oid::new_unwrap("1.3.6.1.5.5.7.1.3");
+pub(crate) const ID_PE_QC_STATEMENTS: Oid = Oid::new_unwrap("1.3.6.1.5.5.7.1.3");
 const QC_COMPLIANCE: Oid = Oid::new_unwrap("0.4.0.1862.1.1");
 const QC_RETENTION_PERIOD: Oid = Oid::new_unwrap("0.4.0.1862.1.3");
 const QC_SSCD: Oid = Oid::new_unwrap("0.4.0.1862.1.4");
@@ -25,18 +33,30 @@ const QC_TYPE_ESIGN: Oid = Oid::new_unwrap("0.4.0.1862.1.6.1");
 const QC_TYPE_ESEAL: Oid = Oid::new_unwrap("0.4.0.1862.1.6.2");
 const QC_TYPE_WEB: Oid = Oid::new_unwrap("0.4.0.1862.1.6.3");
 const QC_CCLEGISLATION: Oid = Oid::new_unwrap("0.4.0.1862.1.7");
+#[cfg(feature = "timestamp")]
 const CERTIFICATE_POLICIES: Oid = Oid::new_unwrap("2.5.29.32");
+#[cfg(feature = "timestamp")]
 const KEY_USAGE: Oid = Oid::new_unwrap("2.5.29.15");
+#[cfg(feature = "timestamp")]
 const EXT_KEY_USAGE: Oid = Oid::new_unwrap("2.5.29.37");
 
+#[cfg(feature = "timestamp")]
 pub const KU_DIGITAL_SIGNATURE: u16 = 1 << 0;
+#[cfg(feature = "timestamp")]
 pub const KU_NON_REPUDIATION: u16 = 1 << 1;
+#[cfg(feature = "timestamp")]
 pub const KU_KEY_ENCIPHERMENT: u16 = 1 << 2;
+#[cfg(feature = "timestamp")]
 pub const KU_DATA_ENCIPHERMENT: u16 = 1 << 3;
+#[cfg(feature = "timestamp")]
 pub const KU_KEY_AGREEMENT: u16 = 1 << 4;
+#[cfg(feature = "timestamp")]
 pub const KU_KEY_CERT_SIGN: u16 = 1 << 5;
+#[cfg(feature = "timestamp")]
 pub const KU_CRL_SIGN: u16 = 1 << 6;
+#[cfg(feature = "timestamp")]
 pub const KU_ENCIPHER_ONLY: u16 = 1 << 7;
+#[cfg(feature = "timestamp")]
 pub const KU_DECIPHER_ONLY: u16 = 1 << 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,6 +67,7 @@ pub enum QcType {
     Unknown,
 }
 
+#[cfg(feature = "timestamp")]
 impl QcType {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -58,12 +79,14 @@ impl QcType {
     }
 }
 
+#[cfg_attr(not(feature = "timestamp"), allow(dead_code))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PdsLocation {
     pub url: String,
     pub language: String,
 }
 
+#[cfg_attr(not(feature = "timestamp"), allow(dead_code))]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct QcStatements {
     pub present: bool,
@@ -75,6 +98,7 @@ pub struct QcStatements {
     pub cc_legislation: Vec<String>,
 }
 
+#[cfg(feature = "timestamp")]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CertProfile {
     pub qc: QcStatements,
@@ -177,6 +201,7 @@ pub fn parse_qc_statements(ext_value_der: &[u8]) -> Result<QcStatements, String>
     Ok(result)
 }
 
+#[cfg(feature = "timestamp")]
 fn key_usage_mask(usage: &KeyUsage) -> u16 {
     let mut mask = 0u16;
     if usage.digital_signature() {
@@ -209,6 +234,7 @@ fn key_usage_mask(usage: &KeyUsage) -> u16 {
     mask
 }
 
+#[cfg(feature = "timestamp")]
 fn sha256_parts(parts: &[&[u8]]) -> [u8; 32] {
     let mut hasher = Sha256::new();
     for part in parts {
@@ -220,6 +246,7 @@ fn sha256_parts(parts: &[&[u8]]) -> [u8; 32] {
     out
 }
 
+#[cfg(feature = "timestamp")]
 pub fn inspect_cert(cert: &x509_cert::Certificate, cert_der: &[u8]) -> Result<CertProfile, String> {
     let tbs = cert.tbs_certificate();
     let mut profile = CertProfile::default();
@@ -269,22 +296,26 @@ pub fn inspect_cert(cert: &x509_cert::Certificate, cert_der: &[u8]) -> Result<Ce
     Ok(profile)
 }
 
+#[cfg(feature = "timestamp")]
 pub fn cert_time_to_unix(t: &x509_cert::time::Time) -> i64 {
     let seconds = t.to_unix_duration().as_secs();
     i64::try_from(seconds).unwrap_or(i64::MAX)
 }
 
+#[cfg(feature = "timestamp")]
 pub fn name_sha256(name: &x509_cert::name::Name) -> Result<[u8; 32], String> {
     let der = name.to_der().map_err(|e| format!("invalid distinguished name: {e}"))?;
     Ok(sha256_parts(&[&der]))
 }
 
+#[cfg(feature = "timestamp")]
 pub fn has_qc_statements_ext(cert: &x509_cert::Certificate) -> bool {
     cert.tbs_certificate()
         .extensions()
         .is_some_and(|extensions| extensions.iter().any(|extension| extension.extn_id == ID_PE_QC_STATEMENTS))
 }
 
+#[cfg(feature = "timestamp")]
 pub fn parse_rfc3339_unix(s: &str) -> Result<i64, String> {
     time::OffsetDateTime::parse(s.trim(), &time::format_description::well_known::Rfc3339)
         .map(|value| value.unix_timestamp())

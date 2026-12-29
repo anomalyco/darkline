@@ -2,7 +2,9 @@
 
 pub mod c14n;
 pub mod parse;
-pub mod qc;
+pub mod qc {
+    pub use crate::qc::*;
+}
 pub mod qualify;
 pub mod store;
 pub mod xmldsig;

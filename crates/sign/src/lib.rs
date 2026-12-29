@@ -5,6 +5,8 @@
 
 mod detached;
 mod local;
+#[path = "eutl/qc.rs"]
+pub(crate) mod qc;
 pub use local::create_local;
 
 fn now() -> std::time::SystemTime {
@@ -149,16 +151,20 @@ fn check_eligibility(cert: &Certificate, key: &dyn Key) -> Result<()> {
     check_usage(cert, key.store_usage()?).map(drop)
 }
 
+const ANY_EXTENDED_KEY_USAGE: Oid = Oid::new_unwrap("2.5.29.37.0");
 const DOCUMENT_SIGNING: [Oid; 4] = [
     Oid::new_unwrap("1.3.6.1.5.5.7.3.36"),      // RFC 9336
     Oid::new_unwrap("1.3.6.1.4.1.311.10.3.12"), // Microsoft document signing
     Oid::new_unwrap("1.2.840.113583.1.1.5"),    // PDF signing
-    Oid::new_unwrap("2.5.29.37.0"),             // anyExtendedKeyUsage
+    ANY_EXTENDED_KEY_USAGE,                     // anyExtendedKeyUsage
 ];
+const EMAIL_PROTECTION: Oid = Oid::new_unwrap("1.3.6.1.5.5.7.3.4");
+const CLIENT_AUTH: Oid = Oid::new_unwrap("1.3.6.1.5.5.7.3.2");
 
 fn check_usage(cert: &Certificate, store: Option<ExtendedKeyUsage>) -> Result<impl Iterator<Item = &'static Oid>> {
     let tbs = cert.tbs_certificate();
-    if let Some((_, usage)) = tbs.get_extension::<KeyUsage>()?
+    let key_usage = tbs.get_extension::<KeyUsage>()?.map(|(_, usage)| usage);
+    if let Some(usage) = key_usage
         && !usage.digital_signature()
         && !usage.non_repudiation()
     {
@@ -177,10 +183,38 @@ fn check_usage(cert: &Certificate, store: Option<ExtendedKeyUsage>) -> Result<im
     if policies.next().is_some() {
         return Err("duplicate application policies extension".into());
     }
+
+    let mut qc_exts = tbs.extensions().into_iter().flatten().filter(|e| e.extn_id == qc::ID_PE_QC_STATEMENTS);
+    let qc_first = qc_exts.next();
+    if qc_exts.next().is_some() {
+        return Err("duplicate qcStatements extension".into());
+    }
+    let qc = qc_first.map(|e| qc::parse_qc_statements(e.extn_value.as_bytes())).transpose()?;
+
+    let has_signing_ku = key_usage.is_some_and(|u| u.digital_signature() || u.non_repudiation());
+    let has_non_repudiation = key_usage.is_some_and(|u| u.non_repudiation());
+    let is_qc_web = qc.as_ref().is_some_and(|q| q.qc_types.contains(&qc::QcType::Web));
+    // EU eIDAS qualified signing/seal certificates (such as Spanish ACA/FNMT) often carry
+    // only clientAuth and/or emailProtection in EKU alongside QcCompliance + QcType eSign/eSeal.
+    // Standard S/MIME-backed PAdES certificates pair emailProtection with nonRepudiation.
+    // Never relax EKU (or permit omitted/wildcard EKU) for website authentication (QWAC) certs.
+    let is_eidas_signing = has_signing_ku
+        && qc.as_ref().is_some_and(|q| {
+            q.compliance
+                && q.cc_legislation.is_empty()
+                && matches!(q.qc_types.first(), Some(qc::QcType::ESign | qc::QcType::ESeal))
+                && q.qc_types.iter().all(|kind| Some(kind) == q.qc_types.first())
+        });
+    let allow_email_protection = is_eidas_signing || (has_non_repudiation && !is_qc_web);
+    let allow_client_auth = is_eidas_signing;
+
     let mut allowed = DOCUMENT_SIGNING
         .iter()
+        .chain(allow_email_protection.then_some(&EMAIL_PROTECTION))
+        .chain(allow_client_auth.then_some(&CLIENT_AUTH))
         .filter(move |&oid| {
-            extension.as_ref().is_none_or(|u| u.0.contains(oid))
+            (!is_qc_web || (*oid != ANY_EXTENDED_KEY_USAGE && extension.is_some()))
+                && extension.as_ref().is_none_or(|u| u.0.contains(oid))
                 && store.as_ref().is_none_or(|u| u.0.contains(oid))
                 && applications
                     .as_ref()
@@ -461,4 +495,370 @@ pub use verify::{CertificateInfo, DocumentHashes, Trust, Verification, verify};
 /// Fetch and authenticate a signature timestamp. The authority receives only an imprint.
 pub trait Timestamp {
     fn token(&self, imprint: &[u8]) -> Result<cms::content_info::ContentInfo>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use der::asn1::OctetString;
+    use p256::ecdsa::{DerSignature, SigningKey};
+    use signature::hazmat::PrehashSigner;
+    use std::time::Duration;
+    use x509_cert::{
+        TbsCertificate,
+        builder::{Builder, CertificateBuilder, Result as BuildResult, profile::BuilderProfile},
+        ext::{
+            Extension,
+            pkix::{BasicConstraints, KeyUsages, certpolicy::PolicyInformation},
+        },
+        name::Name,
+        serial_number::SerialNumber,
+        spki::{SubjectPublicKeyInfo, SubjectPublicKeyInfoRef},
+        time::Validity,
+    };
+
+    const SERVER_AUTH: Oid = Oid::new_unwrap("1.3.6.1.5.5.7.3.1");
+    const CODE_SIGNING: Oid = Oid::new_unwrap("1.3.6.1.5.5.7.3.3");
+    const TIME_STAMPING: Oid = Oid::new_unwrap("1.3.6.1.5.5.7.3.8");
+    const OCSP_SIGNING: Oid = Oid::new_unwrap("1.3.6.1.5.5.7.3.9");
+    const APPLICATION_POLICIES: Oid = Oid::new_unwrap("1.3.6.1.4.1.311.21.10");
+
+    struct Plain(Name, Name, Vec<Extension>);
+
+    impl BuilderProfile for Plain {
+        fn get_issuer(&self, _: &Name) -> Name {
+            self.0.clone()
+        }
+
+        fn get_subject(&self) -> Name {
+            self.1.clone()
+        }
+
+        fn build_extensions(
+            &self,
+            _: SubjectPublicKeyInfoRef<'_>,
+            _: SubjectPublicKeyInfoRef<'_>,
+            _: &TbsCertificate,
+        ) -> BuildResult<Vec<Extension>> {
+            Ok(self.2.clone())
+        }
+    }
+
+    fn der_tlv(tag: u8, body: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        if body.len() < 0x80 {
+            out.push(body.len() as u8);
+        } else {
+            let bytes = body.len().to_be_bytes();
+            let start = bytes.iter().position(|&b| b != 0).unwrap();
+            out.push(0x80 | (bytes.len() - start) as u8);
+            out.extend_from_slice(&bytes[start..]);
+        }
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn der_seq(items: &[Vec<u8>]) -> Vec<u8> {
+        let mut body = Vec::new();
+        for item in items {
+            body.extend_from_slice(item);
+        }
+        der_tlv(0x30, &body)
+    }
+
+    fn der_oid(oid: &str) -> Vec<u8> {
+        Oid::new_unwrap(oid).to_der().unwrap()
+    }
+
+    fn qc_ext(compliance: bool, types: &[&str]) -> Extension {
+        let mut stmts = Vec::new();
+        if compliance {
+            stmts.push(der_seq(&[der_oid("0.4.0.1862.1.1")]));
+        }
+        if !types.is_empty() {
+            let type_oids: Vec<Vec<u8>> = types.iter().map(|oid| der_oid(oid)).collect();
+            stmts.push(der_seq(&[der_oid("0.4.0.1862.1.6"), der_seq(&type_oids)]));
+        }
+        Extension {
+            extn_id: qc::ID_PE_QC_STATEMENTS,
+            critical: false,
+            extn_value: OctetString::new(der_seq(&stmts)).unwrap(),
+        }
+    }
+
+    fn app_policies_ext(oids: &[Oid]) -> Extension {
+        let policies = CertificatePolicies(
+            oids.iter()
+                .map(|oid| PolicyInformation { policy_identifier: *oid, policy_qualifiers: None })
+                .collect(),
+        );
+        Extension {
+            extn_id: APPLICATION_POLICIES,
+            critical: false,
+            extn_value: OctetString::new(policies.to_der().unwrap()).unwrap(),
+        }
+    }
+
+    fn build_leaf(
+        ku: Option<der::flagset::FlagSet<KeyUsages>>,
+        ekus: Option<&[Oid]>,
+        extra: Vec<Extension>,
+    ) -> (SigningKey, Certificate, Vec<u8>) {
+        let key = SigningKey::from_slice(&[7; 32]).unwrap();
+        let name: Name = "CN=Usage Test Signer".parse().unwrap();
+        let now = now();
+        let validity = Validity::new(
+            (now - Duration::from_secs(86_400)).try_into().unwrap(),
+            (now + Duration::from_secs(86_400 * 365)).try_into().unwrap(),
+        );
+        let public = SubjectPublicKeyInfo::from_key(key.verifying_key()).unwrap();
+        let mut builder = CertificateBuilder::new(
+            Plain(name.clone(), name, extra),
+            SerialNumber::new(&[1]).unwrap(),
+            validity,
+            public,
+        )
+        .unwrap();
+        builder.add_extension(&BasicConstraints { ca: false, path_len_constraint: None }).unwrap();
+        if let Some(usage) = ku {
+            builder.add_extension(&KeyUsage(usage)).unwrap();
+        }
+        if let Some(oids) = ekus {
+            builder.add_extension(&ExtendedKeyUsage(oids.to_vec())).unwrap();
+        }
+        let cert = builder.build::<_, DerSignature>(&key).unwrap();
+        let der = cert.to_der().unwrap();
+        (key, cert, der)
+    }
+
+    #[test]
+    fn aca_eidas_esign_client_auth_and_email_protection_is_accepted() {
+        let (key, cert, der) = build_leaf(
+            Some(KeyUsages::DigitalSignature | KeyUsages::NonRepudiation | KeyUsages::KeyEncipherment),
+            Some(&[CLIENT_AUTH, EMAIL_PROTECTION]),
+            vec![qc_ext(true, &["0.4.0.1862.1.6.1"])],
+        );
+        let allowed: Vec<_> = check_usage(&cert, None).unwrap().copied().collect();
+        assert_eq!(allowed, vec![EMAIL_PROTECTION, CLIENT_AUTH]);
+
+        let identity = Identity::external(&der, &[], move |alg, digest| {
+            assert_eq!(alg, Algorithm::P256);
+            let sig: DerSignature = key.sign_prehash(digest)?;
+            Ok(sig.to_bytes().to_vec())
+        })
+        .unwrap();
+        let consumed = |_: &[u8]| {};
+        let cms = identity.detached(&[b"hello", b"world"], None, None, &consumed).unwrap();
+        assert!(!cms.is_empty());
+    }
+
+    #[test]
+    fn eidas_eseal_and_client_auth_only_are_accepted() {
+        let (_, eseal, _) = build_leaf(
+            Some(KeyUsages::DigitalSignature | KeyUsages::NonRepudiation),
+            Some(&[CLIENT_AUTH, EMAIL_PROTECTION]),
+            vec![qc_ext(true, &["0.4.0.1862.1.6.2"])],
+        );
+        let allowed: Vec<_> = check_usage(&eseal, None).unwrap().copied().collect();
+        assert_eq!(allowed, vec![EMAIL_PROTECTION, CLIENT_AUTH]);
+
+        let (_, client_only_qes, _) = build_leaf(
+            Some(KeyUsages::DigitalSignature.into()),
+            Some(&[CLIENT_AUTH]),
+            vec![qc_ext(true, &["0.4.0.1862.1.6.1"])],
+        );
+        let allowed: Vec<_> = check_usage(&client_only_qes, None).unwrap().copied().collect();
+        assert_eq!(allowed, vec![CLIENT_AUTH]);
+    }
+
+    #[test]
+    fn email_protection_with_non_repudiation_is_accepted() {
+        let (_, smime_pades, _) = build_leaf(
+            Some(KeyUsages::DigitalSignature | KeyUsages::NonRepudiation),
+            Some(&[EMAIL_PROTECTION]),
+            vec![],
+        );
+        let allowed: Vec<_> = check_usage(&smime_pades, None).unwrap().copied().collect();
+        assert_eq!(allowed, vec![EMAIL_PROTECTION]);
+
+        let (_, both_ekus, _) = build_leaf(
+            Some(KeyUsages::NonRepudiation.into()),
+            Some(&[CLIENT_AUTH, EMAIL_PROTECTION]),
+            vec![],
+        );
+        let allowed: Vec<_> = check_usage(&both_ekus, None).unwrap().copied().collect();
+        assert_eq!(allowed, vec![EMAIL_PROTECTION]);
+    }
+
+    #[test]
+    fn non_signing_ekus_and_qwac_remain_rejected() {
+        let cases = [
+            (
+                "serverAuth only",
+                Some(KeyUsages::DigitalSignature | KeyUsages::NonRepudiation),
+                Some(&[SERVER_AUTH][..]),
+                vec![],
+            ),
+            (
+                "serverAuth only even with eIDAS eSign",
+                Some(KeyUsages::DigitalSignature | KeyUsages::NonRepudiation),
+                Some(&[SERVER_AUTH][..]),
+                vec![qc_ext(true, &["0.4.0.1862.1.6.1"])],
+            ),
+            (
+                "clientAuth only without qcStatements",
+                Some(KeyUsages::DigitalSignature | KeyUsages::NonRepudiation),
+                Some(&[CLIENT_AUTH][..]),
+                vec![],
+            ),
+            (
+                "codeSigning only",
+                Some(KeyUsages::DigitalSignature | KeyUsages::NonRepudiation),
+                Some(&[CODE_SIGNING][..]),
+                vec![],
+            ),
+            (
+                "timeStamping only",
+                Some(KeyUsages::DigitalSignature | KeyUsages::NonRepudiation),
+                Some(&[TIME_STAMPING][..]),
+                vec![],
+            ),
+            (
+                "OCSPSigning only",
+                Some(KeyUsages::DigitalSignature | KeyUsages::NonRepudiation),
+                Some(&[OCSP_SIGNING][..]),
+                vec![],
+            ),
+            (
+                "QWAC with serverAuth",
+                Some(KeyUsages::DigitalSignature | KeyUsages::NonRepudiation),
+                Some(&[SERVER_AUTH][..]),
+                vec![qc_ext(true, &["0.4.0.1862.1.6.3"])],
+            ),
+            (
+                "QWAC with clientAuth and emailProtection",
+                Some(KeyUsages::DigitalSignature | KeyUsages::NonRepudiation),
+                Some(&[CLIENT_AUTH, EMAIL_PROTECTION][..]),
+                vec![qc_ext(true, &["0.4.0.1862.1.6.3"])],
+            ),
+            (
+                "mixed eSign and Web qcType",
+                Some(KeyUsages::DigitalSignature | KeyUsages::NonRepudiation),
+                Some(&[CLIENT_AUTH, EMAIL_PROTECTION][..]),
+                vec![qc_ext(true, &["0.4.0.1862.1.6.1", "0.4.0.1862.1.6.3"])],
+            ),
+            (
+                "emailProtection without nonRepudiation or qcStatements",
+                Some(KeyUsages::DigitalSignature.into()),
+                Some(&[EMAIL_PROTECTION][..]),
+                vec![],
+            ),
+            (
+                "keyEncipherment only even with eIDAS eSign",
+                Some(KeyUsages::KeyEncipherment.into()),
+                Some(&[CLIENT_AUTH, EMAIL_PROTECTION][..]),
+                vec![qc_ext(true, &["0.4.0.1862.1.6.1"])],
+            ),
+            (
+                "QcType eSign without QcCompliance on clientAuth only",
+                Some(KeyUsages::DigitalSignature | KeyUsages::NonRepudiation),
+                Some(&[CLIENT_AUTH][..]),
+                vec![qc_ext(false, &["0.4.0.1862.1.6.1"])],
+            ),
+            (
+                "unknown QcType on clientAuth only",
+                Some(KeyUsages::DigitalSignature | KeyUsages::NonRepudiation),
+                Some(&[CLIENT_AUTH][..]),
+                vec![qc_ext(true, &["0.4.0.1862.1.6.99"])],
+            ),
+            (
+                "QWAC with omitted EKU",
+                Some(KeyUsages::DigitalSignature | KeyUsages::NonRepudiation),
+                None,
+                vec![qc_ext(true, &["0.4.0.1862.1.6.3"])],
+            ),
+            (
+                "QWAC with anyExtendedKeyUsage",
+                Some(KeyUsages::DigitalSignature | KeyUsages::NonRepudiation),
+                Some(&[ANY_EXTENDED_KEY_USAGE][..]),
+                vec![qc_ext(true, &["0.4.0.1862.1.6.3"])],
+            ),
+            (
+                "non-EU QcCClegislation on clientAuth only",
+                Some(KeyUsages::DigitalSignature.into()),
+                Some(&[CLIENT_AUTH][..]),
+                vec![Extension {
+                    extn_id: qc::ID_PE_QC_STATEMENTS,
+                    critical: false,
+                    extn_value: OctetString::new(der_seq(&[
+                        der_seq(&[der_oid("0.4.0.1862.1.1")]),
+                        der_seq(&[der_oid("0.4.0.1862.1.6"), der_seq(&[der_oid("0.4.0.1862.1.6.1")])]),
+                        der_seq(&[der_oid("0.4.0.1862.1.7"), der_seq(&[der_tlv(0x13, b"US")])]),
+                    ]))
+                    .unwrap(),
+                }],
+            ),
+            (
+                "malformed qcStatements with emailProtection and nonRepudiation",
+                Some(KeyUsages::DigitalSignature | KeyUsages::NonRepudiation),
+                Some(&[EMAIL_PROTECTION][..]),
+                vec![Extension {
+                    extn_id: qc::ID_PE_QC_STATEMENTS,
+                    critical: false,
+                    extn_value: OctetString::new(vec![0x30, 0x03, 0x05, 0x00, 0xff]).unwrap(),
+                }],
+            ),
+        ];
+        for (name, ku, ekus, extra) in cases {
+            let (_, cert, _) = build_leaf(ku, ekus, extra);
+            assert!(check_usage(&cert, None).is_err(), "{name} should have been rejected");
+        }
+    }
+
+    #[test]
+    fn store_usage_and_application_policies_still_restrict_eidas_certs() {
+        let (_, aca, _) = build_leaf(
+            Some(KeyUsages::DigitalSignature | KeyUsages::NonRepudiation),
+            Some(&[CLIENT_AUTH, EMAIL_PROTECTION]),
+            vec![qc_ext(true, &["0.4.0.1862.1.6.1"])],
+        );
+        assert!(check_usage(&aca, Some(ExtendedKeyUsage(vec![SERVER_AUTH]))).is_err());
+        let narrowed: Vec<_> = check_usage(&aca, Some(ExtendedKeyUsage(vec![EMAIL_PROTECTION])))
+            .unwrap()
+            .copied()
+            .collect();
+        assert_eq!(narrowed, vec![EMAIL_PROTECTION]);
+
+        let (_, client_only_qes, _) = build_leaf(
+            Some(KeyUsages::DigitalSignature | KeyUsages::NonRepudiation),
+            Some(&[CLIENT_AUTH]),
+            vec![qc_ext(true, &["0.4.0.1862.1.6.1"])],
+        );
+        assert!(check_usage(&client_only_qes, Some(ExtendedKeyUsage(vec![EMAIL_PROTECTION]))).is_err());
+
+        let (_, blocked_policy, _) = build_leaf(
+            Some(KeyUsages::DigitalSignature | KeyUsages::NonRepudiation),
+            Some(&[CLIENT_AUTH, EMAIL_PROTECTION]),
+            vec![qc_ext(true, &["0.4.0.1862.1.6.1"]), app_policies_ext(&[SERVER_AUTH])],
+        );
+        assert!(check_usage(&blocked_policy, None).is_err());
+
+        let (_, narrowed_policy, _) = build_leaf(
+            Some(KeyUsages::DigitalSignature | KeyUsages::NonRepudiation),
+            Some(&[CLIENT_AUTH, EMAIL_PROTECTION]),
+            vec![qc_ext(true, &["0.4.0.1862.1.6.1"]), app_policies_ext(&[EMAIL_PROTECTION])],
+        );
+        let allowed: Vec<_> = check_usage(&narrowed_policy, None).unwrap().copied().collect();
+        assert_eq!(allowed, vec![EMAIL_PROTECTION]);
+
+        let (_, dup_qc, _) = build_leaf(
+            Some(KeyUsages::DigitalSignature | KeyUsages::NonRepudiation),
+            Some(&[CLIENT_AUTH, EMAIL_PROTECTION]),
+            vec![
+                qc_ext(true, &["0.4.0.1862.1.6.1"]),
+                qc_ext(true, &["0.4.0.1862.1.6.1"]),
+            ],
+        );
+        assert!(check_usage(&dup_qc, None).is_err());
+    }
 }
