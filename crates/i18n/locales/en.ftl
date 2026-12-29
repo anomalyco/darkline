@@ -532,6 +532,10 @@ discard-generated-outline = Discard generated outline
 show-next-tab = Show next tab
 # Window menu item.
 show-previous-tab = Show previous tab
+# Window menu item: moves the tab in front one place along the strip (up, when tabs run down the side).
+move-tab-left = Move tab left
+# Window menu item: the other way (down, when tabs run down the side).
+move-tab-right = Move tab right
 # File menu item in the ≡ menu (Windows): closes the app.
 exit = Exit
 # File menu item in the ≡ menu (Linux): closes the app.
