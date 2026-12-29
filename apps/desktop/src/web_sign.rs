@@ -38,6 +38,13 @@ pub(crate) struct Viewer {
     form: Form,
 }
 
+impl Viewer {
+    /// The certificate form's secret, reason or location field holds an input method's composition.
+    pub(crate) fn composing(&self) -> bool {
+        self.form.composing()
+    }
+}
+
 struct State {
     tab: u64,
     revision: u64,
@@ -77,6 +84,13 @@ struct Form {
     location: TextEdit,
     menu: Option<Menu>,
     error: Option<String>,
+}
+
+impl Form {
+    /// A certificate form field holds an input method's composition.
+    fn composing(&self) -> bool {
+        self.secret.is_composing() || self.reason.is_composing() || self.location.is_composing()
+    }
 }
 
 impl Drop for Form {

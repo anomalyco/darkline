@@ -101,6 +101,8 @@ pic-scale = { version = "0.7.12", default-features = false }
 base64 = { version = "0.22", optional = true }
 # Passwords wiped from memory when dropped (edit/document.rs).
 zeroize = "1"
+# SHA-256 integrity checks: OCR model files and plugin consent grants (plugins/store.rs).
+sha2 = "0.11"
 # Updates (src/updater): the release service's protocol, its HTTPS through the system's curl, the
 # release key's signature, and the CLI kept at the app's version on macOS.
 reader-release = { path = "../../crates/release", optional = true }
@@ -160,7 +162,6 @@ windows-core = "0.62"
 # reader-ocr reads them (`default_models_dir`).
 windows-registry = "0.6"
 reader-ocr = { path = "../../crates/ocr" }
-sha2 = "0.11"
 windows-future = "0.3"
 # The DXC the app carries (src/portable.rs), as the setup carries its payload (apps/setup).
 zstd = { version = "0.13", default-features = false }
@@ -185,7 +186,6 @@ objc2-core-graphics = { version = "0.3", features = ["std", "CGColorSpace", "CGC
 # Text recognition's models (src/ocr_models.rs), as on Windows: checked against their SHA-256, and
 # put where reader-ocr reads them (`default_models_dir`).
 reader-ocr = { path = "../../crates/ocr" }
-sha2 = "0.11"
 zbus = { version = "6.9", default-features = false, features = ["default-rt", "proxy"] }
 wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system", "dlopen"] }

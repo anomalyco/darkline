@@ -36,6 +36,11 @@ pub struct State {
 }
 
 impl State {
+    /// The replace field holds an input method's composition.
+    pub(super) fn composing(&self) -> bool {
+        self.with.is_composing()
+    }
+
     /// Whether a replace is still running on its worker.
     pub(super) fn is_running(&self) -> bool {
         self.running.is_some()

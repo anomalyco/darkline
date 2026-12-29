@@ -51,6 +51,19 @@ pub struct State {
 /// Generating: the tab, where the result arrives, and the source asked for.
 type Job = (u64, Receiver<Result<Generated, String>>, GenerateFrom);
 
+impl State {
+    /// Whether this state holds an input method composition.
+    pub(super) fn composing(&self) -> bool {
+        let State {
+            reorder: _, selected: _, selected_at: _, last_revealed: _,
+            picks: _, anchor: _, pick_tab: _, renaming: _,
+            name, preview: _, job: _, alt: _,
+            applied: _, filter, filter_tab: _,
+        } = self;
+        name.is_composing() || filter.is_composing()
+    }
+}
+
 impl Default for State {
     fn default() -> Self {
         State {

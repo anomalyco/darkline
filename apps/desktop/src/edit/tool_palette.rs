@@ -93,6 +93,13 @@ pub struct State {
     pub error: Option<String>,
 }
 
+impl State {
+    /// The palette dialog's field holds an input method's composition.
+    pub(super) fn composing(&self) -> bool {
+        self.input.is_composing()
+    }
+}
+
 // ---- Lifetime ----
 
 pub fn load(s: &mut App) {

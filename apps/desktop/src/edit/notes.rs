@@ -47,6 +47,14 @@ pub struct State {
     list: Arc<Mutex<Listed>>,
 }
 
+impl State {
+    /// A note's search or inline edit field holds an input method's composition.
+    pub(super) fn composing(&self) -> bool {
+        let State { open: _, query, hover: _, editing: _, text, focus: _, list: _ } = self;
+        query.is_composing() || text.is_composing()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Focus {
     List,
@@ -575,6 +583,8 @@ pub fn toggle(s: &mut App) {
     // Opened, the keys go to the list: its picked row, else its first.
     if s.edit.nt.open {
         s.edit.nt.focus = Some(Focus::List);
+    } else {
+        close(s);
     }
     s.mark_dirty();
     crate::tiles::sync(s);
@@ -655,6 +665,39 @@ fn start_edit(s: &mut App, page: usize, index: usize) {
     s.edit.nt.text = TextEdit::new(words);
     s.edit.nt.editing = Some((page, index));
     s.edit.nt.focus = Some(Focus::Field);
+}
+
+/// Whether a listed note's row is being edited inline.
+pub fn is_editing(s: &App) -> bool {
+    shown(s) && s.edit.nt.editing.is_some()
+}
+
+/// Close the notes sidebar, dropping an open row edit and the search focus, as the markups
+/// list does on close.
+pub(crate) fn close(s: &mut App) {
+    s.edit.nt.open = false;
+    cancel_edit(s);
+    s.edit.nt.query.focused = false;
+}
+
+/// Close the inline row edit without changing the note.
+pub fn cancel_edit(s: &mut App) {
+    s.edit.nt.editing = None;
+    s.edit.nt.text = TextEdit::default();
+    if matches!(s.edit.nt.focus, Some(Focus::Field)) {
+        s.edit.nt.focus = None;
+    }
+}
+
+/// Whether the notes search field has the keys.
+pub fn searching(s: &App, tx: &Tx) -> bool {
+    shown(s) && tx.focus_within("notes-search")
+}
+
+/// Esc in the notes search leaves it, keeping the filter as typed; the keys return to the page.
+pub fn leave_search(s: &mut App, tx: &mut Tx) {
+    s.edit.nt.query.focused = false;
+    tx.blur();
 }
 
 /// The list's edit, kept: the note's words (an emptied one too, as the bubble keeps it).
@@ -754,6 +797,14 @@ fn row_el(s: &App, n: &Note, selected: bool, k: &Kit) -> El {
             .color(c.text_base)
             .caret(c.text_base, k.selection())
             .on_edit(|s: &mut App| &mut s.edit.nt.text)
+            .on_key(|s: &mut App, ev: &KeyEvent, tx: &mut Tx| match &ev.key {
+                Key::Escape if ev.mods.is_empty() => {
+                    cancel_edit(s);
+                    tx.blur();
+                    true
+                }
+                _ => false,
+            })
             .on_focus_change(|s: &mut App, on: bool, _tx: &mut Tx| {
                 if !on {
                     commit_edit(s);

@@ -129,6 +129,17 @@ pub struct State {
     file_note: Option<String>,
 }
 
+impl State {
+    /// A stamp's words, label or library name field holds an input method's composition.
+    pub(super) fn composing(&self) -> bool {
+        let State {
+            lib: _, loaded_gen: _, cells: _, menu_open: _, placing: _, create: _, words, label, name,
+            turn: _, free: _, opacity_open: _, opacity: _, said: _, file_note: _,
+        } = self;
+        words.is_composing() || label.is_composing() || name.is_composing()
+    }
+}
+
 // ---- The library ----
 
 /// Refreshes the loaded library when asynchronous browser storage finishes preloading.

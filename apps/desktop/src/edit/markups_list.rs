@@ -211,6 +211,17 @@ impl Default for State {
     }
 }
 
+impl State {
+    /// The markups search or inline edit field holds an input method's composition.
+    pub(crate) fn composing(&self) -> bool {
+        let State {
+            open: _, height: _, query, page: _, kind: _, status: _, sort: _, desc: _, editing: _, text,
+            cache: _, hint: _, error: _, editor_failed_tab: _, editor_failed_rev: _,
+        } = self;
+        query.is_composing() || text.is_composing()
+    }
+}
+
 /// The drawer is shown: open, on a document that isn't in reading mode or presenting.
 pub fn shown(s: &App) -> bool {
     s.edit.ml.open
@@ -295,13 +306,25 @@ pub fn close(s: &mut App) {
     }
     s.edit.ml.open = false;
     cancel_edit(s);
+    s.edit.ml.query.focused = false;
     s.mark_dirty();
     crate::tiles::sync(s);
 }
 
-/// Whether an inline row edit field is open.
+/// Whether an inline row edit field is open on the active tab.
 pub fn is_editing(s: &App) -> bool {
-    s.edit.ml.editing.is_some()
+    shown(s) && s.edit.ml.editing.as_ref().is_some_and(|e| s.tab().is_some_and(|t| t.id == e.tab))
+}
+
+/// Whether the markups search field has the keys.
+pub fn searching(s: &App, tx: &Tx) -> bool {
+    shown(s) && tx.focus_within("markups-search")
+}
+
+/// Esc in the markups search leaves it, keeping the filter as typed; the keys return to the page.
+pub fn leave_search(s: &mut App, tx: &mut Tx) {
+    s.edit.ml.query.focused = false;
+    tx.blur();
 }
 
 /// Close the inline row edit without changing the annotation.

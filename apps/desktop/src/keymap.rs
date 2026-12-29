@@ -222,7 +222,7 @@ impl Layer {
             Find => &["find-bar"],
             GoTo => &["goto"],
             OutlineFilter => &["outline-filter"],
-            TextEdit => &["text-edit", "text-box-edit", "markups-edit", "table-cell-edit"],
+            TextEdit => &["text-edit", "text-box-edit", "markups-edit", "table-cell-edit", "note-row-text", "notes-search", "markups-search"],
             Thumbnails => &["thumbs"],
             Outline => &["outline"],
             PagesSelected => &["thumbs", "document"],
@@ -295,8 +295,15 @@ impl Layer {
             Find => s.search_open,
             GoTo => s.goto_open,
             OutlineFilter => crate::outline::filtering(s),
-            TextEdit => crate::edit::elements::typing(s) || crate::edit::text_box::typing(s) || crate::edit::markups_list::is_editing(s),
-            FormField => s.edit.fm.focus.is_some(),
+            TextEdit => {
+                crate::edit::elements::typing(s)
+                    || crate::edit::text_box::typing(s)
+                    || crate::edit::notes::is_editing(s)
+                    || crate::edit::notes::searching(s, tx)
+                    || crate::edit::markups_list::is_editing(s)
+                    || crate::edit::markups_list::searching(s, tx)
+            }
+            FormField => crate::edit::forms::has_focus(s),
             OutlinePreview => crate::edit::bookmarks::preview(s).is_some(),
             Cell => crate::edit::elements::cell_picked(s),
             Picked => crate::edit::markup::picked(s),
@@ -334,6 +341,7 @@ impl Layer {
             // bar), what's there closes instead.
             Scene3D if !crate::scene3d::escape(s, tx) => return Esc::Next,
             Scene3D => {}
+            Find | GoTo | OutlineFilter if !self.focus_in(s, tx) && (TextEdit.focus_in(s, tx) || FormField.focus_in(s, tx)) => return Esc::Next,
             Find => commands::close_search(s),
             GoTo => s.goto_open = false,
             OutlineFilter => crate::outline::filter_close(s, tx),
@@ -341,6 +349,12 @@ impl Layer {
             // as it was when what was typed can't be kept; a line of the page's goes back to what
             // it was. Esc during style sampling from an open text box cancels only sampling.
             TextEdit if crate::edit::markup::sampling(s) => crate::edit::markup::cancel_sample(s),
+            TextEdit if crate::edit::notes::searching(s, tx) => crate::edit::notes::leave_search(s, tx),
+            TextEdit if crate::edit::markups_list::searching(s, tx) => crate::edit::markups_list::leave_search(s, tx),
+            TextEdit if crate::edit::notes::is_editing(s) => {
+                crate::edit::notes::cancel_edit(s);
+                tx.blur();
+            }
             TextEdit if crate::edit::markups_list::is_editing(s) => {
                 crate::edit::markups_list::cancel_edit(s);
                 tx.blur();
@@ -359,7 +373,7 @@ impl Layer {
                 crate::edit::text_edit::cancel(s);
                 tx.blur();
             }
-            FormField => crate::edit::forms::cancel(s),
+            FormField => crate::edit::forms::cancel(s, tx),
             OutlinePreview => crate::edit::bookmarks::dismiss(s),
             Picked if crate::edit::markup::sampling(s) => crate::edit::markup::cancel_sample(s),
             Picked => crate::edit::markup::let_go(s),
@@ -912,29 +926,48 @@ pub enum AltCarry {
 }
 
 /// Whether an in-window text field currently holds an open IME composition.
+///
+/// The pinned Rune `Tx` has no `composing()`, and `App::on_ime` receives no `Preedit` or
+/// `Commit` while a `text_input` is focused (the focused field consumes IME events directly), so
+/// every `TextEdit` bound to an input on `App` is checked here.
 fn composing(s: &App, tx: &Tx) -> bool {
     if !tx.text_focused() {
         return false;
     }
-    s.search_edit.is_composing()
+    let handoff = {
+        #[cfg(feature = "agents")]
+        {
+            s.agents.handoff.composing()
+        }
+        #[cfg(not(feature = "agents"))]
+        {
+            false
+        }
+    };
+    let scan = {
+        #[cfg(feature = "scanner")]
+        {
+            s.scan.address.is_composing()
+        }
+        #[cfg(not(feature = "scanner"))]
+        {
+            false
+        }
+    };
+    s.edit.composing()
+        || s.search_edit.is_composing()
         || s.goto_edit.is_composing()
-        || s.edit.tb.text.is_composing()
-        || s.edit.te.text.is_composing()
-        || s.edit.el.composing()
-        || s.edit.fm.text.is_composing()
-        || s.edit.mk.note.is_composing()
-        || s.edit.nt.query.is_composing()
-        || s.edit.nt.text.is_composing()
-        || s.edit.ol.filter.is_composing()
-        || s.edit.ol.name.is_composing()
-        || s.edit.rp.with.is_composing()
-        || s.edit.sp.words.is_composing()
-        || s.edit.sp.label.is_composing()
-        || s.edit.sp.name.is_composing()
-        || s.edit.sg.text.is_composing()
-        || s.edit.a11y.title.is_composing()
-        || s.edit.a11y.lang.is_composing()
-        || s.edit.a11y.figure_alts.values().any(|t| t.is_composing())
+        || s.drive_name.as_ref().is_some_and(|t| t.is_composing())
+        || s.settings.composing()
+        || s.palette.composing()
+        || s.js.composing()
+        || s.export.range.is_composing()
+        || s.image_export.range.is_composing()
+        || s.rail.edit.as_ref().is_some_and(|e| e.name.is_composing())
+        || s.synctex.composing()
+        || s.signatures.composing()
+        || handoff
+        || scan
 }
 
 /// A tap of Alt alone opens (or closes) the ≡ menu on Windows and Linux, as F10 does (the menu
@@ -1758,6 +1791,249 @@ mod tests {
             rt.frame(1.0 / 60.0);
             assert_eq!(doc_page(&rt), 3, "Right after exiting Presentation must advance Document page 2 -> 3");
         });
+    }
+
+    fn k_settle(rt: &mut rune::Runtime<App>) {
+        rt.invalidate();
+        rt.frame(1.0 / 60.0);
+        rt.update(|s, tx| {
+            let _ = crate::app::poll(s, 0.0, tx);
+        });
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn k_open_pdf(rt: &mut rune::Runtime<App>, bytes: Vec<u8>) {
+        rt.update(|s, _| {
+            let doc = reader_core::Document::from_bytes(bytes, None).expect("open pdf");
+            let sizes = std::sync::Arc::new(doc.page_sizes_quick(&[]).0);
+            let k = crate::app::sanitize_text_scale(s.text_scale);
+            let mut tab = crate::tab::Tab::new(1, std::path::PathBuf::from("annotated.pdf"));
+            tab.doc = Some(doc);
+            tab.view.layout = crate::layout::Layout::new(sizes, 1.0 / k, s.viewport, s.scale);
+            tab.view.ui_scale = k;
+            tab.view.placed = true;
+            tab.view.viewport = s.viewport;
+            s.tabs = vec![tab];
+            s.active = 0;
+        });
+        for _ in 0..3 {
+            k_settle(rt);
+        }
+    }
+
+    fn k_add_note(rt: &mut rune::Runtime<App>, words: &str) {
+        let words = words.to_string();
+        rt.update(move |s, _| {
+            let (id, date) = reader_ops::edit::annots::stamp();
+            let markup = reader_ops::edit::annots::Markup {
+                shape: reader_ops::edit::annots::Shape::Note([100.0, 100.0]),
+                contents: Some(words),
+                ..Default::default()
+            };
+            crate::edit::apply(s, reader_ops::edit::Op::AddMarkup { page: 0, markup, id, date }).expect("add note");
+        });
+        k_settle(rt);
+    }
+
+    fn k_undone_steps(s: &App) -> usize {
+        s.tab().and_then(|t| t.edit.editor.as_ref()).map_or(0, |e| e.doc.history().len())
+    }
+
+    /// Esc during a note row's inline edit cancels it without committing or adding an undo step,
+    /// clears the editor and blurs Rune focus, while an armed markup tool below stays armed.
+    #[test]
+    fn escape_cancels_note_row_edit_and_keeps_tool_armed() {
+        crate::init_headless_process();
+        let mut rt = crate::build_headless_app((1180.0, 860.0)).headless_runtime((1180.0, 860.0), rune::Env::new(false, 1.0));
+        k_settle(&mut rt);
+        k_open_pdf(&mut rt, make_multipage_pdf(1));
+        k_add_note(&mut rt, "Original note words");
+        rt.update(|s, _| crate::edit::notes::toggle(s));
+        for _ in 0..3 {
+            k_settle(&mut rt);
+        }
+        let row = rt
+            .elements()
+            .into_iter()
+            .find_map(|e| e.key.filter(|k| k.starts_with("n-")))
+            .expect("note row in the sidebar");
+        rt.update(|_, tx| tx.focus(row, false));
+        k_settle(&mut rt);
+        rt.key(KeyEvent { key: Key::Enter, mods: rune::Mods::default() });
+        for _ in 0..3 {
+            k_settle(&mut rt);
+        }
+        assert!(crate::edit::notes::is_editing(&rt.state), "Return on a note row starts its inline edit");
+        assert_eq!(rt.core().focused_key().as_deref(), Some("note-row-text"), "row editor has the keys");
+        let mut text_layer = false;
+        rt.update(|s, tx| text_layer = stack(s, tx).contains(&Layer::TextEdit));
+        assert!(text_layer, "TextEdit layer is active during a note row edit");
+        let before = rt.state.tab().unwrap().doc.as_ref().unwrap().annots(0).iter().find_map(|a| a.contents.clone()).expect("note contents");
+        let steps = k_undone_steps(&rt.state);
+        rt.key(KeyEvent { key: Key::Text(" edited".into()), mods: rune::Mods::default() });
+        for _ in 0..2 {
+            k_settle(&mut rt);
+        }
+        assert_ne!(rt.state.edit.nt.text.text, before, "typing changed the row editor's text");
+        rt.update(|s, _| crate::edit::markup::set_tool(s, crate::edit::markup::Tool::Note));
+        k_settle(&mut rt);
+        assert!(crate::edit::markup::armed(&rt.state));
+        rt.key(KeyEvent { key: Key::Escape, mods: rune::Mods::default() });
+        for _ in 0..2 {
+            k_settle(&mut rt);
+        }
+        assert!(!crate::edit::notes::is_editing(&rt.state), "Esc closes the inline note edit");
+        assert_eq!(rt.core().focused_key(), None, "Esc blurs Rune focus back to the document");
+        assert_eq!(
+            rt.state.tab().unwrap().doc.as_ref().unwrap().annots(0).iter().find_map(|a| a.contents.clone()),
+            Some(before),
+            "Esc did not commit the edited note text"
+        );
+        assert_eq!(k_undone_steps(&rt.state), steps, "Esc added no undo step");
+        assert!(crate::edit::markup::armed(&rt.state), "the armed markup tool stays armed below the TextEdit layer");
+        let mut text_layer = true;
+        rt.update(|s, tx| text_layer = stack(s, tx).contains(&Layer::TextEdit));
+        assert!(!text_layer, "TextEdit layer closes once the edit is cancelled");
+    }
+
+    /// Esc in the notes search blurs Rune focus, keeps the sidebar open and query intact, and is
+    /// handled by the TextEdit layer before an armed markup tool below can swallow it.
+    #[test]
+    fn escape_leaves_notes_search_and_keeps_filter_and_tool() {
+        crate::init_headless_process();
+        let mut rt = crate::build_headless_app((1180.0, 860.0)).headless_runtime((1180.0, 860.0), rune::Env::new(false, 1.0));
+        k_settle(&mut rt);
+        k_open_pdf(&mut rt, make_multipage_pdf(1));
+        let mut text_layer = true;
+        rt.update(|s, tx| text_layer = stack(s, tx).contains(&Layer::TextEdit));
+        assert!(!text_layer, "TextEdit layer is inactive with no inline edit or search focus");
+        k_add_note(&mut rt, "Original note words");
+        rt.update(|s, _| crate::edit::notes::toggle(s));
+        for _ in 0..3 {
+            k_settle(&mut rt);
+        }
+        rt.update(|s, _| s.edit.nt.query = rune::TextEdit::new("Original"));
+        k_settle(&mut rt);
+        rt.update(|_, tx| tx.focus("notes-search", false));
+        for _ in 0..2 {
+            k_settle(&mut rt);
+        }
+        assert_eq!(rt.core().focused_key().as_deref(), Some("notes-search"), "notes search has the keys");
+        let mut searching = false;
+        let mut text_layer = false;
+        rt.update(|s, tx| {
+            searching = crate::edit::notes::searching(s, tx);
+            text_layer = stack(s, tx).contains(&Layer::TextEdit);
+        });
+        assert!(searching, "notes::searching sees focus inside notes-search");
+        assert!(text_layer, "TextEdit layer is active during notes search focus");
+        rt.update(|s, _| crate::edit::markup::set_tool(s, crate::edit::markup::Tool::Note));
+        rt.update(|s, _| s.search_open = true);
+        k_settle(&mut rt);
+        assert!(crate::edit::markup::armed(&rt.state));
+        rt.key(KeyEvent { key: Key::Escape, mods: rune::Mods::default() });
+        for _ in 0..2 {
+            k_settle(&mut rt);
+        }
+        assert_eq!(rt.core().focused_key(), None, "Esc blurs notes search back to the document");
+        assert!(rt.state.search_open, "Esc in notes search leaves an unfocused Find bar open");
+        assert!(rt.state.edit.nt.open, "Esc keeps the notes sidebar open");
+        assert_eq!(rt.state.edit.nt.query.text, "Original", "Esc keeps the typed search query");
+        assert!(crate::edit::markup::armed(&rt.state), "the armed markup tool below was not reached by Esc");
+    }
+
+    /// Esc in the markups list search does the same for its drawer.
+    #[test]
+    fn escape_leaves_markups_search_and_keeps_filter_and_tool() {
+        crate::init_headless_process();
+        let mut rt = crate::build_headless_app((1180.0, 860.0)).headless_runtime((1180.0, 860.0), rune::Env::new(false, 1.0));
+        k_settle(&mut rt);
+        k_open_pdf(&mut rt, make_multipage_pdf(1));
+        rt.update(|s, _| crate::edit::markups_list::open(s));
+        for _ in 0..3 {
+            k_settle(&mut rt);
+        }
+        rt.update(|s, _| s.edit.ml.query = rune::TextEdit::new("subject"));
+        k_settle(&mut rt);
+        rt.update(|_, tx| tx.focus("markups-search", false));
+        for _ in 0..2 {
+            k_settle(&mut rt);
+        }
+        assert_eq!(rt.core().focused_key().as_deref(), Some("markups-search"), "markups search has the keys");
+        let mut searching = false;
+        let mut text_layer = false;
+        rt.update(|s, tx| {
+            searching = crate::edit::markups_list::searching(s, tx);
+            text_layer = stack(s, tx).contains(&Layer::TextEdit);
+        });
+        assert!(searching, "markups_list::searching sees focus inside markups-search");
+        assert!(text_layer, "TextEdit layer is active during markups search focus");
+        rt.update(|s, _| crate::edit::markup::set_tool(s, crate::edit::markup::Tool::Note));
+        k_settle(&mut rt);
+        assert!(crate::edit::markup::armed(&rt.state));
+        rt.key(KeyEvent { key: Key::Escape, mods: rune::Mods::default() });
+        for _ in 0..2 {
+            k_settle(&mut rt);
+        }
+        assert_eq!(rt.core().focused_key(), None, "Esc blurs markups search back to the document");
+        assert!(rt.state.edit.ml.open, "Esc keeps the markups drawer open");
+        assert_eq!(rt.state.edit.ml.query.text, "subject", "Esc keeps the typed filter");
+        assert!(crate::edit::markup::armed(&rt.state), "the armed markup tool below was not reached by Esc");
+    }
+
+    /// composing() sees an IME preedit in fields that the old hand-written list missed.
+    #[test]
+    fn composing_sees_preedit_in_markups_search_and_crop_range() {
+        crate::init_headless_process();
+        let mut rt = crate::build_headless_app((1180.0, 860.0)).headless_runtime((1180.0, 860.0), rune::Env::new(false, 1.0));
+        k_settle(&mut rt);
+        k_open_pdf(&mut rt, make_multipage_pdf(1));
+        rt.update(|s, _| crate::edit::markups_list::open(s));
+        for _ in 0..3 {
+            k_settle(&mut rt);
+        }
+        rt.update(|_, tx| tx.focus("markups-search", false));
+        for _ in 0..2 {
+            k_settle(&mut rt);
+        }
+        assert_eq!(rt.core().focused_key().as_deref(), Some("markups-search"));
+        let mut composed = true;
+        rt.update(|s, tx| composed = composing(s, tx));
+        assert!(!composed, "no composition before the preedit");
+        rt.ime(rune::Ime::Preedit("ka".into(), Some((2, 2)), Vec::new()));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.edit.ml.query.is_composing(), "markups search holds the preedit");
+        rt.update(|s, tx| composed = composing(s, tx));
+        assert!(composed, "composing() sees a preedit in the markups search field");
+        rt.ime(rune::Ime::Preedit(String::new(), None, Vec::new()));
+        rt.frame(1.0 / 60.0);
+        rt.update(|s, tx| composed = composing(s, tx));
+        assert!(!composed, "composing() clears after the preedit ends");
+
+        let mut rt = crate::build_headless_app((1180.0, 860.0)).headless_runtime((1180.0, 860.0), rune::Env::new(false, 1.0));
+        k_settle(&mut rt);
+        k_open_pdf(&mut rt, make_multipage_pdf(1));
+        rt.update(crate::edit::crop::open);
+        for _ in 0..2 {
+            k_settle(&mut rt);
+        }
+        rt.update(|s, _| s.edit.cr.scope = crate::edit::crop::Scope::Range);
+        for _ in 0..2 {
+            k_settle(&mut rt);
+        }
+        rt.update(|_, tx| tx.focus("crop-range", false));
+        for _ in 0..2 {
+            k_settle(&mut rt);
+        }
+        let mut in_crop_range = false;
+        rt.update(|_, tx| in_crop_range = tx.focus_within("crop-range"));
+        assert!(in_crop_range, "crop range field has the keys (focused: {:?})", rt.core().focused_key());
+        rt.ime(rune::Ime::Preedit("12".into(), Some((2, 2)), Vec::new()));
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.edit.cr.range.is_composing(), "crop range holds the preedit");
+        let mut composed = false;
+        rt.update(|s, tx| composed = composing(s, tx));
+        assert!(composed, "composing() sees a preedit in the crop range field");
     }
 
 }

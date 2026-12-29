@@ -228,7 +228,7 @@ pub struct State {
 impl State {
     /// A cell's field holds an input method's composition.
     pub(crate) fn composing(&self) -> bool {
-        self.cells.text.is_composing()
+        self.cells.composing()
     }
 }
 

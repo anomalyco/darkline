@@ -74,6 +74,27 @@ pub(in crate::edit) struct State {
     preferred_choice: Option<(String, Option<String>)>,
 }
 
+impl State {
+    /// Whether this state holds an input method composition.
+    pub(super) fn composing(&self) -> bool {
+        let State {
+            tab: _, revision: _, target: _, source: _,
+            store: _, file: _, key_file: _, local_name,
+            secret, tokens: _, token: _, choices: _,
+            identity: _, can_certify: _, certify: _, fields: _,
+            field: _, artwork: _, show_details: _, preview_details: _,
+            reason, location, placing: _, placed: _,
+            url, timestamp: _, custom: _, root: _,
+            crls: _, archive: _, menu: _, error: _,
+            refused: _, missing_pin: _, bad_password: _, invalid_url: _,
+            details_error: _, job: _, cloud, paused_for_settings: _,
+            policy_at_pause: _, loaded_with_secret: _, reloading: _, unlock_again: _,
+            preferred_choice: _,
+        } = self;
+        local_name.is_composing() || secret.is_composing() || reason.is_composing() || location.is_composing() || url.is_composing() || cloud.composing()
+    }
+}
+
 /// A signer-details problem shown under the fields it belongs to, not as a failed save.
 struct DetailsError {
     message: String,

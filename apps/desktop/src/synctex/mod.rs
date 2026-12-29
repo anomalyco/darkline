@@ -73,6 +73,13 @@ pub struct State {
     approved: HashSet<PathBuf>,
 }
 
+impl State {
+    /// SyncTeX's program or arguments field holds an input method's composition.
+    pub(crate) fn composing(&self) -> bool {
+        self.program_edit.is_composing() || self.args_edit.is_composing()
+    }
+}
+
 #[derive(Default)]
 pub struct TabState {
     pub has_index: bool,

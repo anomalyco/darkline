@@ -19,6 +19,13 @@ pub struct Handoff {
     notice: Option<Notice>,
 }
 
+impl Handoff {
+    /// The handoff prompt field holds an input method's composition.
+    pub(crate) fn composing(&self) -> bool {
+        self.draft.as_ref().is_some_and(|d| d.input.is_composing())
+    }
+}
+
 enum Notice {
     Copied(Instant),
     Paste,

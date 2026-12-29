@@ -516,6 +516,7 @@ pub fn apply_config(s: &mut App, agents: [bool; 2]) {
     crate::edit::tool_palette::load(s);
     crate::keymap::reread();
     crate::synctex::reread(s);
+    crate::plugins::reread(s);
     let [opencode, local] = agents_prefs();
     if opencode != agents[0] {
         crate::agents::set_opencode(opencode);
@@ -1862,6 +1863,8 @@ impl App {
             // The pointer is over no widget of the tab now showing: whatever the old one had
             // hovered gets no Mouse Exit for a page it isn't on.
             self.edit.fm.hover = None;
+            // Inline note-row edits are indexed by (page, annot) on the tab that opened them.
+            crate::edit::notes::cancel_edit(self);
             crate::default_app::acted(self);
             if was {
                 crate::split::left(self);

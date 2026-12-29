@@ -70,6 +70,13 @@ pub struct State {
     pub clip: Option<Clip>,
 }
 
+impl State {
+    /// The text box field holds an input method's composition.
+    pub(super) fn composing(&self) -> bool {
+        self.text.is_composing()
+    }
+}
+
 /// A text box copied: what it is, and where it was (a paste on its page goes beside it).
 #[derive(Clone, Debug)]
 pub struct Clip {

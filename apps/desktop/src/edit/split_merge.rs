@@ -93,6 +93,18 @@ pub struct SplitState {
     pressed: bool,
 }
 
+impl SplitState {
+    /// Whether this state holds an input method composition.
+    pub(super) fn composing(&self) -> bool {
+        let SplitState {
+            open: _, mode: _, every, at,
+            outline_starts: _, error: _, confirm_replace: _, running: _,
+            pending: _, web_target: _, pressed: _,
+        } = self;
+        every.is_composing() || at.is_composing()
+    }
+}
+
 impl Default for SplitState {
     fn default() -> Self {
         Self {
@@ -117,6 +129,21 @@ pub struct State {
     pub merge: MergeState,
     pub done: Option<(String, Option<PathBuf>, Instant)>,
     pub failed: Option<String>,
+}
+
+impl State {
+    /// Whether this state holds an input method composition.
+    pub(super) fn composing(&self) -> bool {
+        let State {
+            split, merge: _, done: _, failed: _,
+        } = self;
+        split.composing()
+    }
+}
+
+/// Any dialog field here holds an input method composition.
+pub(super) fn composing() -> bool {
+    with_state(|st| st.composing())
 }
 
 thread_local! {

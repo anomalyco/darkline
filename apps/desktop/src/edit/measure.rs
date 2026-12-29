@@ -126,6 +126,21 @@ pub struct State {
     pub error: Option<String>,
 }
 
+impl State {
+    /// Whether this state holds an input method composition.
+    pub(super) fn composing(&self) -> bool {
+        let State {
+            on: _, kind: _, color: _, subject: _,
+            label: _, depth_val: _, depth_text, depth_invalid: _,
+            unit: _, scale_open: _, color_open: _, scope_all: _,
+            calib: _, calib_text, calib_invalid: _, draft_page: _,
+            draft_pts: _, length_drag: _, hover: _, hint: _,
+            error: _,
+        } = self;
+        depth_text.is_composing() || calib_text.is_composing()
+    }
+}
+
 impl Default for State {
     fn default() -> Self {
         Self {

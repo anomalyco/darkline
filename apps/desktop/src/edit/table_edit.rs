@@ -98,6 +98,18 @@ pub struct State {
     found: RefCell<Option<Found>>,
 }
 
+impl State {
+    /// Whether this state holds an input method composition.
+    pub(super) fn composing(&self) -> bool {
+        let State {
+            tables: _, asked: _, told: _, drawn_told: _,
+            known: _, typing: _, text, held,
+            found: _,
+        } = self;
+        text.is_composing() || held.iter().any(|(_, t, _)| t.is_composing())
+    }
+}
+
 // ---- Which tables a page has ----
 
 fn geom(g: reader_export::TableGeom) -> TableGeomIn {

@@ -19,13 +19,33 @@ pub(super) const PAGE: Page = Page { id: "shortcuts", title: t::shortcuts_title,
 /// On macOS the pop-up's own items (Undo, Redo, Copy, Select All, Quit) are AppKit's standard
 /// Edit and app menu items, with their chords there; and a command the system runs by a chord of
 /// its own (Quit's ⌘Q, Exit's Alt+F4) shows it. Both show but don't change.
+fn locked_on(c: &Command, platform: rune::KeyPlatform) -> bool {
+    (platform == rune::KeyPlatform::Mac && c.is_popup_only()) || keymap::system_owned(c.id())
+}
+
 fn locked(c: &Command) -> bool {
-    (cfg!(target_os = "macos") && c.is_popup_only()) || keymap::system_owned(c.id())
+    locked_on(c, rune::KeyPlatform::current())
 }
 
 /// Who sets a locked row's chord, for its tooltip.
+fn set_by_on(platform: rune::KeyPlatform) -> &'static str {
+    match platform {
+        rune::KeyPlatform::Mac => t::shortcuts_set_by_macos(),
+        rune::KeyPlatform::Windows => t::shortcuts_set_by_windows(),
+        rune::KeyPlatform::Linux => "",
+    }
+}
+
 fn set_by() -> &'static str {
-    if cfg!(target_os = "macos") { t::shortcuts_set_by_macos() } else if cfg!(windows) { t::shortcuts_set_by_windows() } else { "" }
+    set_by_on(rune::KeyPlatform::current())
+}
+
+/// What ⌫ is called while recording a chord.
+fn clear_keycap_on(platform: rune::KeyPlatform) -> &'static str {
+    match platform {
+        rune::KeyPlatform::Mac => "⌫",
+        rune::KeyPlatform::Windows | rune::KeyPlatform::Linux => crate::i18n::keycap("Backspace"),
+    }
 }
 
 /// Swap (a notice's default, Return): command `id` takes `sc` from `other`, which takes `id`'s.
@@ -205,7 +225,7 @@ fn shortcut_row(s: &App, k: &Kit, e: &'static Command) -> El {
         None if recording => col()
             .w_full()
             .child(line)
-            .child(text(t::shortcuts_hint(crate::i18n::keycap("Esc"), if cfg!(target_os = "macos") { "⌫" } else { crate::i18n::keycap("Backspace") })).font(k.ty.small).color(c.text_faint).pb(6.0).key(format!("sc-hint-{id}"))),
+            .child(text(t::shortcuts_hint(crate::i18n::keycap("Esc"), clear_keycap_on(rune::KeyPlatform::current()))).font(k.ty.small).color(c.text_faint).pb(6.0).key(format!("sc-hint-{id}"))),
         None => col().w_full().child(line),
         Some(n) => {
             let mut note = row().key(format!("sc-note-{id}")).w_full().gap(8.0).pb(6.0).center_y().child(text(n.text.clone()).font(k.ty.small).color(c.text_muted).grow(1.0).wrap());
@@ -224,6 +244,10 @@ fn shortcut_row(s: &App, k: &Kit, e: &'static Command) -> El {
 /// cancels, ⌫ clears, anything else is the chord, taken unless the system, a key that moves
 /// around, or another command that can hear it at the same time has it.
 pub(super) fn record(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    record_on(s, ev, tx, rune::KeyPlatform::current())
+}
+
+fn record_on(s: &mut App, ev: &KeyEvent, tx: &mut Tx, platform: rune::KeyPlatform) -> bool {
     let Some(id) = s.settings.recording else { return false };
     let Some(cmd) = crate::commands::by_id(id) else { return false };
     let bare = !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.shift);
@@ -241,9 +265,9 @@ pub(super) fn record(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         _ => {}
     }
     let notice = |text: String, swap| Some(Notice { id, text, swap });
-    let mac = cfg!(target_os = "macos");
+    let mac = platform == rune::KeyPlatform::Mac;
     let held = ev.mods.cmd || ev.mods.ctrl || ev.mods.alt;
-    let typing = |sc: &rune::Chord| keymap::types_instead(sc, rune::KeyPlatform::current());
+    let typing = |sc: &rune::Chord| keymap::types_instead(sc, platform);
     match keymap::chord_of(ev, tx) {
         None => s.settings.notice = notice(t::shortcuts_bad_key().into(), None),
         // Ctrl+Alt (AltGr) on Windows, Option alone on macOS: it would type, not run.
@@ -270,4 +294,87 @@ pub(super) fn record(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         },
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn notice_text(s: &App) -> Option<&str> {
+        s.settings.notice.as_ref().map(|n| n.text.as_str())
+    }
+
+    fn bare_key(c: char) -> KeyEvent {
+        KeyEvent { key: Key::Text(c.to_string()), mods: rune::Mods::default() }
+    }
+
+    #[test]
+    fn platform_helpers_follow_runtime_platform() {
+        crate::init_headless_process();
+        let undo = crate::commands::by_id("undo").expect("undo");
+        let open = crate::commands::by_id("open").expect("open");
+        for p in [rune::KeyPlatform::Mac, rune::KeyPlatform::Windows, rune::KeyPlatform::Linux] {
+            assert_eq!(locked_on(undo, p), p == rune::KeyPlatform::Mac, "popup-only undo locked only on macOS: {p:?}");
+            assert!(!locked_on(open, p), "open is never locked: {p:?}");
+        }
+        assert_eq!(set_by_on(rune::KeyPlatform::Mac), t::shortcuts_set_by_macos());
+        assert_eq!(set_by_on(rune::KeyPlatform::Windows), t::shortcuts_set_by_windows());
+        assert_eq!(set_by_on(rune::KeyPlatform::Linux), "");
+        assert_eq!(clear_keycap_on(rune::KeyPlatform::Mac), "⌫");
+        assert_eq!(clear_keycap_on(rune::KeyPlatform::Windows), crate::i18n::keycap("Backspace"));
+        assert_eq!(clear_keycap_on(rune::KeyPlatform::Linux), crate::i18n::keycap("Backspace"));
+    }
+
+    #[test]
+    fn record_on_adds_modifiers_for_bare_global_keys_by_platform() {
+        crate::init_headless_process();
+        let id = "keep-image-colours";
+        let cmd = crate::commands::by_id(id).expect("global command");
+        assert_eq!(cmd.layer(), Layer::Global, "test command is in the Global layer");
+        for p in [rune::KeyPlatform::Mac, rune::KeyPlatform::Windows, rune::KeyPlatform::Linux] {
+            let mut s = crate::app::init_headless();
+            s.settings.recording = Some(id);
+            let mut tx = rune::Tx::default();
+            assert!(record_on(&mut s, &bare_key('k'), &mut tx, p), "bare key recorded/refused: {p:?}");
+            let want = if p == rune::KeyPlatform::Mac {
+                t::shortcuts_add_mods_mac().to_owned()
+            } else {
+                t::shortcuts_add_mods(crate::i18n::keycap("Ctrl"), crate::i18n::keycap("Alt"))
+            };
+            assert_eq!(notice_text(&s), Some(want.as_str()), "bare Global key notice on {p:?}");
+            assert_eq!(s.settings.recording, Some(id), "refused bare Global key keeps recording on {p:?}");
+        }
+    }
+
+    #[test]
+    fn record_on_refuses_typing_chords_on_mac_and_windows() {
+        crate::init_headless_process();
+        let id = "keep-image-colours";
+        let option_char = KeyEvent { key: Key::Text("j".into()), mods: rune::Mods { alt: true, ..Default::default() } };
+        let ctrl_alt_char = KeyEvent { key: Key::Text("j".into()), mods: rune::Mods { cmd: true, alt: true, ..Default::default() } };
+        {
+            let mut s = crate::app::init_headless();
+            s.settings.recording = Some(id);
+            let mut tx = rune::Tx::default();
+            assert!(record_on(&mut s, &option_char, &mut tx, rune::KeyPlatform::Mac));
+            assert_eq!(notice_text(&s), Some(t::shortcuts_option_types()), "Option+char types instead on macOS");
+        }
+        {
+            let mut s = crate::app::init_headless();
+            s.settings.recording = Some(id);
+            let mut tx = rune::Tx::default();
+            assert!(record_on(&mut s, &ctrl_alt_char, &mut tx, rune::KeyPlatform::Windows));
+            assert_eq!(notice_text(&s), Some(t::shortcuts_altgr()), "Ctrl+Alt+char types instead on Windows");
+        }
+        // The same chords are not typing chords on the other platforms.
+        let tx = rune::Tx::default();
+        let option_chord = keymap::chord_of(&option_char, &tx).expect("Option+J chord");
+        let ctrl_alt_chord = keymap::chord_of(&ctrl_alt_char, &tx).expect("Ctrl+Alt+J chord");
+        assert!(keymap::types_instead(&option_chord, rune::KeyPlatform::Mac).is_some());
+        assert!(keymap::types_instead(&option_chord, rune::KeyPlatform::Windows).is_none());
+        assert!(keymap::types_instead(&option_chord, rune::KeyPlatform::Linux).is_none());
+        assert!(keymap::types_instead(&ctrl_alt_chord, rune::KeyPlatform::Windows).is_some());
+        assert!(keymap::types_instead(&ctrl_alt_chord, rune::KeyPlatform::Mac).is_none());
+        assert!(keymap::types_instead(&ctrl_alt_chord, rune::KeyPlatform::Linux).is_none());
+    }
 }

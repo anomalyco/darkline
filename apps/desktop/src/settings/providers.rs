@@ -24,6 +24,13 @@ pub(super) struct Draft {
     job: Option<mpsc::Receiver<Result<SavedProvider, CscErrorKind>>>,
 }
 
+impl Draft {
+    /// The provider URL or client-id field holds an input method's composition.
+    pub(super) fn composing(&self) -> bool {
+        self.url.is_composing() || self.client.is_composing()
+    }
+}
+
 fn draft(s: &mut App) -> &mut Draft {
     s.settings
         .provider

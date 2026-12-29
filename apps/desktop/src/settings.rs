@@ -80,6 +80,23 @@ struct Notice {
 }
 
 impl Settings {
+    /// A Settings field, including the provider draft's, holds an input method's composition.
+    pub(crate) fn composing(&self) -> bool {
+        self.search.is_composing()
+            || self.paper_hex.is_composing()
+            || self.ink_hex.is_composing()
+            || {
+                #[cfg(feature = "fs")]
+                {
+                    self.provider.as_ref().is_some_and(|p| p.composing())
+                }
+                #[cfg(not(feature = "fs"))]
+                {
+                    false
+                }
+            }
+    }
+
     /// The page to remember (`Session::settings_page`).
     pub fn page_id(&self) -> String {
         self.page.unwrap_or_default().to_string()

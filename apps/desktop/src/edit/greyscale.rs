@@ -61,6 +61,23 @@ pub struct State {
     failed: Option<String>,
 }
 
+impl State {
+    /// Whether this state holds an input method composition.
+    pub(super) fn composing(&self) -> bool {
+        let State {
+            open: _, scope: _, selected: _, range,
+            include_markup: _, images: _, spaces: _, running: _,
+            error: _, done: _, failed: _,
+        } = self;
+        range.is_composing()
+    }
+}
+
+/// Any dialog field here holds an input method composition.
+pub(super) fn composing() -> bool {
+    with_state(|st| st.composing())
+}
+
 impl Default for State {
     fn default() -> Self {
         State {

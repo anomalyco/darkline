@@ -245,6 +245,11 @@ pub struct State {
 }
 
 impl State {
+    /// The picked annotation's note field holds an input method's composition.
+    pub(super) fn composing(&self) -> bool {
+        self.note.is_composing()
+    }
+
     fn color_of(&self, tool: Tool) -> usize {
         match tool {
             Tool::Underline => self.underline,

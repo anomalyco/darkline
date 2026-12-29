@@ -218,6 +218,35 @@ pub struct State {
     asked: Option<u64>,
 }
 
+impl State {
+    /// Whether this state holds an input method composition.
+    pub(super) fn composing(&self) -> bool {
+        let State {
+            open: _, level: _, linearize: _, target: _,
+            other, other_bad: _, signed: _, job: _,
+            cancel: _, rx: _, result: _, pw,
+            pw2, fields, before: _, fields_backup: _,
+            strip_metadata: _, meta: _, error: _, props_tab: _,
+            props_scroll: _, props_scroll_frames: _, inspector: _, summary: _,
+            security: _, sec_open_password: _, fonts: _, attachments: _,
+            page_facts: _, stats_job: _, stats_cancel: _, stats_rx: _,
+            word_stats: _, size_now: _, size_copy: _, size_state: _,
+            size_copy_state: _, size_highlight: _, size_job: _, size_cancel: _,
+            size_rx: _, size_copy_job: _, size_copy_cancel: _, size_copy_rx: _,
+            props_job: _, props_cancel: _, props_rx: _, color_inventory: _,
+            annotation_counts: _, hidden_job: _, hidden_cancel: _, hidden_rx: _,
+            hidden_state: _, hidden_rows: _, hidden_total: _, boxes_page: _,
+            boxes_edit, boxes_unit: _, attach_removed: _, attach_error: _,
+            hint: _, enc_mode: _, enc_restrict: _, owner_pw,
+            owner_pw2, enc_print: _, enc_print_hq: _, enc_copy: _,
+            enc_modify: _, enc_annotate: _, enc_fill_forms: _, enc_assemble: _,
+            enc_accessibility: _, enc_metadata: _, ask, reveal: _,
+            tried: _, asked: _,
+        } = self;
+        other.is_composing() || pw.is_composing() || pw2.is_composing() || fields.iter().any(|t| t.is_composing()) || boxes_edit.is_composing() || owner_pw.is_composing() || owner_pw2.is_composing() || ask.is_composing()
+    }
+}
+
 // ---- Passwords ----
 
 /// The passwords files were opened with this session, in memory only.

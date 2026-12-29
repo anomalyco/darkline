@@ -81,6 +81,25 @@ pub struct State {
     pub pressed: bool,
 }
 
+impl State {
+    /// Whether this state holds an input method composition.
+    pub(super) fn composing(&self) -> bool {
+        let State {
+            open: _, text, watermark: _, from_image: _,
+            image: _, image_error: _, image_scale: _, image_rotate: _,
+            image_under: _, anchor: _, size: _, color: _,
+            opacity: _, selected_only: _, bates: _, format: _,
+            format_open: _, start, prefix, digits,
+            hf_slots, hf_active: _, hf_font: _, hf_custom_font: _,
+            hf_size, hf_date_style: _, hf_margin, hf_skip_first: _,
+            hf_done: _, hf_font_open: _, hf_date_open: _, job: _,
+            jobs: _, rx: _, preview: _, error: _,
+            pressed: _,
+        } = self;
+        text.is_composing() || start.is_composing() || prefix.is_composing() || digits.is_composing() || hf_slots.iter().any(|t| t.is_composing()) || hf_size.is_composing() || hf_margin.is_composing()
+    }
+}
+
 impl Default for State {
     fn default() -> Self {
         State {

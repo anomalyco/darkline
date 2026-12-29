@@ -179,6 +179,23 @@ pub struct State {
     grab: Option<Grab>,
 }
 
+impl State {
+    /// A signature or certificate field holds an input method's composition.
+    pub(super) fn composing(&self) -> bool {
+        self.text.is_composing()
+            || {
+                #[cfg(feature = "fs")]
+                {
+                    self.cert.composing()
+                }
+                #[cfg(not(feature = "fs"))]
+                {
+                    false
+                }
+            }
+    }
+}
+
 pub fn ink_color(i: usize) -> Color {
     let [r, g, b] = INKS[i % INKS.len()].1;
     Color { r: rune::color::srgb_decode(r), g: rune::color::srgb_decode(g), b: rune::color::srgb_decode(b), a: 1.0 }

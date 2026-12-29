@@ -60,6 +60,13 @@ pub struct Js {
     submit: Option<(u64, std::sync::mpsc::Receiver<SubmitOutcome>)>,
 }
 
+impl Js {
+    /// The script question's answer field holds an input method's composition.
+    pub(crate) fn composing(&self) -> bool {
+        self.answer.is_composing()
+    }
+}
+
 /// A tab's scripts.
 #[derive(Default)]
 pub struct Scripts {

@@ -30,7 +30,7 @@
 use reader_i18n::t;
 use std::path::PathBuf;
 use std::sync::{OnceLock, RwLock};
-use toml_edit::{DocumentMut, Item, Table, Value};
+use toml_edit::{DocumentMut, InlineTable, Item, Table, Value};
 
 pub const FILE: &str = "settings.toml";
 const VERSION: i64 = 1;
@@ -232,6 +232,36 @@ pub fn set_format_enabled(id: reader_core::FormatId, settings_id: &str, enabled:
     reader_core::FormatRegistry::global().set_enabled(id, enabled);
 }
 
+/// Whether a bundled (first-party) plugin is switched on; off unless set to `true`.
+pub fn plugin_enabled(id: &str) -> bool {
+    !id.contains('.') && reader_plugins::is_bundled(id) && switch(&format!("plugins.enabled.{id}")).unwrap_or(false)
+}
+
+/// Whether any bundled plugin is switched on, without parsing a dotted key per plugin.
+pub fn any_bundled_plugin_enabled() -> bool {
+    with(|c| {
+        c.doc
+            .get("plugins")
+            .and_then(|it| it.get("enabled"))
+            .and_then(Item::as_table_like)
+            .is_some_and(|table| {
+                table.iter().any(|(k, v)| {
+                    !k.contains('.')
+                        && reader_plugins::is_bundled(k)
+                        && v.as_value().and_then(Value::as_bool) == Some(true)
+                })
+            })
+    })
+}
+
+/// Switch a bundled plugin on or off, saved at once under `[plugins.enabled]`.
+pub fn set_plugin_enabled(id: &str, enabled: bool) {
+    if id.contains('.') || !reader_plugins::is_bundled(id) {
+        return;
+    }
+    set(&format!("plugins.enabled.{id}"), enabled.then_some(true));
+}
+
 pub fn string(key: &str) -> Option<String> {
     value(key, |v| v.as_str().map(str::to_owned))
 }
@@ -298,17 +328,24 @@ fn apply_set(doc: &mut DocumentMut, key: &str, v: Option<Value>) {
     let Some((leaf, tables)) = parts.split_last() else { return };
     match v {
         Some(v) => {
-            let mut at: &mut Table = doc.as_table_mut();
+            let mut at: &mut dyn toml_edit::TableLike = doc.as_table_mut();
+            let mut inline = false;
             for part in tables {
                 let entry = at.entry(part).or_insert_with(|| {
-                    let mut t = Table::new();
-                    t.set_implicit(true);
-                    Item::Table(t)
+                    if inline {
+                        Item::Value(Value::InlineTable(InlineTable::new()))
+                    } else {
+                        let mut t = Table::new();
+                        t.set_implicit(true);
+                        Item::Table(t)
+                    }
                 });
-                let Some(t) = entry.as_table_mut() else {
+                let is_inline = !entry.is_table();
+                let Some(t) = entry.as_table_like_mut() else {
                     tracing::warn!("can't set {key}: {part} in {FILE} isn't a table");
                     return;
                 };
+                inline = is_inline;
                 at = t;
             }
             at.insert(leaf, Item::Value(v));
@@ -318,14 +355,14 @@ fn apply_set(doc: &mut DocumentMut, key: &str, v: Option<Value>) {
 }
 
 /// Removes the entry at `parts`, then each table that leaves empty.
-fn remove(t: &mut Table, parts: &[&str]) {
+fn remove(t: &mut dyn toml_edit::TableLike, parts: &[&str]) {
     match parts {
         [] => {}
         [leaf] => {
             t.remove(leaf);
         }
         [head, rest @ ..] => {
-            if let Some(inner) = t.get_mut(head).and_then(Item::as_table_mut) {
+            if let Some(inner) = t.get_mut(head).and_then(Item::as_table_like_mut) {
                 remove(inner, rest);
                 if inner.is_empty() {
                     t.remove(head);
@@ -416,7 +453,8 @@ pub fn problems() -> Vec<String> {
             }
             let Some(kind) = known_kind(&key) else {
                 // A table of known settings ("reading") is looked into, not reported.
-                if !(it.is_table_like() && KNOWN.iter().any(|(k, _)| k.starts_with(&format!("{key}.")))) {
+                let parent = (key == "plugins" || key == "plugins.enabled") && it.is_table_like();
+                if !parent && !(it.is_table_like() && KNOWN.iter().any(|(k, _)| k.starts_with(&format!("{key}.")))) {
                     out.push(t::settings_file_unknown(key.as_str()));
                 }
                 return;
@@ -441,21 +479,25 @@ pub fn problems() -> Vec<String> {
     })
 }
 
-/// The value a key holds: a fixed entry in `KNOWN`, or a registered format plugin's switch.
+/// The value a key holds: a fixed entry in `KNOWN`, a registered format plugin's switch, or
+/// a bundled plugin's enabled switch.
 fn known_kind(key: &str) -> Option<Kind> {
     if let Some(&(_, kind)) = KNOWN.iter().find(|(k, _)| *k == key) {
         return Some(kind);
+    }
+    if let Some(id) = key.strip_prefix("plugins.enabled.") {
+        return (!id.contains('.') && reader_plugins::is_bundled(id)).then_some(Kind::Switch);
     }
     let id = key.strip_prefix("formats.")?;
     (!id.contains('.') && reader_core::FormatRegistry::global().find_by_settings_id(id).is_some()).then_some(Kind::Switch)
 }
 
 /// Every entry under `t` by dotted key, a table before what's in it.
-fn visit(t: &Table, prefix: &str, f: &mut impl FnMut(String, &Item)) {
+fn visit(t: &dyn toml_edit::TableLike, prefix: &str, f: &mut impl FnMut(String, &Item)) {
     for (k, it) in t.iter() {
         let key = if prefix.is_empty() { k.to_string() } else { format!("{prefix}.{k}") };
         f(key.clone(), it);
-        if let Some(inner) = it.as_table() {
+        if let Some(inner) = it.as_table_like() {
             visit(inner, &key, f);
         }
     }

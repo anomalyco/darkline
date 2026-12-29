@@ -114,6 +114,22 @@ pub struct State {
     pub trim_error: Option<String>,
 }
 
+impl State {
+    /// Whether this state holds an input method composition.
+    pub(super) fn composing(&self) -> bool {
+        let State {
+            on: _, page: _, rect: _, grab: _,
+            scope: _, selected: _, range, size_open: _,
+            size_mode: _, paper: _, width, height,
+            unit: _, fit: _, error: _, m_top,
+            m_right, m_bottom, m_left, m_link: _,
+            m_centre: _, m_pressed: _, m_error: _, trim_done: _,
+            trim_error: _,
+        } = self;
+        range.is_composing() || width.is_composing() || height.is_composing() || m_top.is_composing() || m_right.is_composing() || m_bottom.is_composing() || m_left.is_composing()
+    }
+}
+
 impl Default for State {
     fn default() -> Self {
         State {

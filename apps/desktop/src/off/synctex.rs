@@ -11,6 +11,13 @@ pub struct State;
 #[derive(Default)]
 pub struct TabState;
 
+impl State {
+    /// No SyncTeX fields without `fs`.
+    pub(crate) fn composing(&self) -> bool {
+        false
+    }
+}
+
 pub fn start() {}
 pub fn stop() {}
 pub fn reread(_: &mut App) {}

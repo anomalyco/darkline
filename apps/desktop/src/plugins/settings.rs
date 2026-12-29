@@ -188,6 +188,13 @@ fn plugin_card(s: &App, i: usize, k: &Kit) -> El {
             k,
         ));
         has_body = true;
+    } else if entry.consent_revoked {
+        body = body.child(crate::chrome::inline_error(
+            &format!("plugins-consent-{plugin_id}"),
+            t::plugins_fault().to_owned(),
+            k,
+        ));
+        has_body = true;
     }
 
     if !manifest.capabilities.is_empty() {

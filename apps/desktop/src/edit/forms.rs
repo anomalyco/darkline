@@ -41,6 +41,13 @@ pub struct State {
     pub hover: Option<(u64, usize, usize)>,
 }
 
+impl State {
+    /// The focused form text field holds an input method's composition.
+    pub(super) fn composing(&self) -> bool {
+        self.text.is_composing()
+    }
+}
+
 /// While a field of a certified document is being filled: that filling may invalidate the
 /// certification (at level 1, it does).
 ///
@@ -105,6 +112,11 @@ fn interactive(s: &App, fi: usize, wi: usize) -> bool {
 
 fn focused(s: &App) -> Option<(usize, usize)> {
     in_view(s, s.edit.fm.focus)
+}
+
+/// Whether the active tab has a focused form field.
+pub fn has_focus(s: &App) -> bool {
+    focused(s).is_some()
 }
 
 /// Field `f`'s field and widget, if it's one of the document in view's.
@@ -282,10 +294,12 @@ pub fn overlay(s: &App, i: usize, z: f32, paper: &Kit, mut e: El) -> El {
             };
             #[cfg(not(feature = "fs"))]
             let mut b = b.label(label);
-            // A text field's focus is its editor's, which takes this one's place.
+            // A text field's focus is its editor's, which takes this one's place. Other widgets
+            // are only focusable while active in the form (Tab moves via forms::step), so closing
+            // a combo/list modal menu on Esc cannot restore Rune focus onto a cancelled widget.
             if role != "textbox" {
                 b = b
-                    .focusable(true)
+                    .focusable(focus == Some((fi, wi)))
                     .tab_index(-1)
                     .focus_ring(2.0, 1.0, paper.c.border_focus)
                     .on_focus_change(move |s: &mut App, on, _tx: &mut Tx| {
@@ -394,14 +408,17 @@ fn press(s: &mut App, fi: usize, wi: usize, tx: &mut Tx) {
     let name = f.name.clone();
     let toggle = matches!(f.kind, Kind::Check | Kind::Radio);
     let signing = f.kind == Kind::Signature;
+    let choice = matches!(f.kind, Kind::Combo { .. } | Kind::List { .. });
     // Inspecting signed content is a reader action. Do not let a field's
     // own scripts redirect inspection or change the document before it.
     let inspect = f.widgets.get(wi).is_some_and(|w| w.signed);
     if !inspect {
         crate::js::pressed(s, &name, true);
     }
-    // A click on a signature sends the keys straight to the dialog.
-    focus(s, fi, wi, (!signing).then_some(tx));
+    // A click on a signature sends the keys straight to the dialog; a click on a combo or list
+    // opens its modal options menu, so queuing focus_when_shown on the widget behind it would
+    // stay owed and re-focus the widget after Esc blurs and closes the menu.
+    focus(s, fi, wi, (!signing && !choice).then_some(tx));
     // A check box or radio button lets its toggle run the widget's `/A` (else `/AA /U`) after the
     // new value is in: a Mouse Up here would run it before the value changed, or twice.
     if !toggle && !inspect {
@@ -671,13 +688,15 @@ fn commit_with(s: &mut App, key: i64) -> bool {
 /// Leave the focused field as a click away does, what's typed in it committed: for Undo and Redo,
 /// whose toolbar buttons keep the focus where it is. False when its script refuses the value.
 pub fn leave_focused(s: &mut App) -> bool {
-    if s.edit.fm.focus.is_none() {
+    if focused(s).is_none() {
         return true;
     }
     if !leave(s, 1) {
         return false;
     }
     s.edit.fm.focus = None;
+    s.edit.fm.choosing = false;
+    s.edit.fm.text.focused = false;
     true
 }
 
@@ -697,14 +716,20 @@ fn blurred(s: &mut App, fi: usize) {
 }
 
 /// Esc: the typing is dropped (the field keeps its value), and with it a refusal said under it.
-pub fn cancel(s: &mut App) {
-    if let Some((fi, _)) = focused(s) {
+pub fn cancel(s: &mut App, tx: &mut Tx) {
+    let active = focused(s);
+    // Clear the editor's state before blurring so the field's on_focus_change sees no focus and
+    // neither commits the dropped typing nor fires the blur script a second time.
+    s.edit.fm.focus = None;
+    s.edit.fm.choosing = false;
+    s.edit.fm.text.focused = false;
+    if let Some((fi, _)) = active {
         if let Some(t) = s.tab_mut() {
             t.js.error = None;
         }
         blurred(s, fi);
     }
-    s.edit.fm.focus = None;
+    tx.blur();
 }
 
 /// Tab or ⇧Tab: the next field in the form's order (wrapping), scrolled into view. From the
@@ -791,7 +816,8 @@ mod tests {
     fn app_with(bytes: Vec<u8>) -> App {
         let doc = reader_core::Document::from_bytes(bytes, None).expect("open");
         let sizes = Arc::new(doc.page_sizes_quick(&[]).0);
-        let mut app = crate::app::init();
+        let mut app = crate::app::init_headless();
+        app.headless = true;
         app.viewport = [600.0, 400.0];
         app.canvas = [600.0, 400.0];
         app.scale = 1.0;
@@ -803,6 +829,9 @@ mod tests {
         tab.view.placed = true;
         app.tabs = vec![tab];
         app.active = 0;
+        // Drop any launch arguments init opened as tabs, so the test tab is the only one left.
+        while app.opened_rx.try_recv().is_ok() {}
+        app.deferred.clear();
         let _ = crate::edit::editor_at(&mut app, 0);
         if let Some(ed) = app.tabs[0].edit.editor.as_ref() {
             app.tabs[0].edit.fields = forms::fields(&ed.doc);
@@ -1013,5 +1042,89 @@ mod tests {
             page0.rect
         );
         assert!(page0.rect[1] < 200.0, "page-0 kept a mid-flight offset spring after jump: {:?}", page0.rect);
+    }
+
+    fn form_fields_pdf() -> Vec<u8> {
+        pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] /DA (/Helv 10 Tf 0 g) >> >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 400] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >>".to_vec(),
+            b"<< /FT /Tx /T (name) /V () /Type /Annot /Subtype /Widget /Rect [40 300 240 330] /P 3 0 R >>".to_vec(),
+            b"<< /FT /Ch /T (colour) /Opt [(Red) (Blue)] /V (Red) /Type /Annot /Subtype /Widget /Rect [40 240 240 270] /P 3 0 R >>".to_vec(),
+        ])
+    }
+
+    fn settle(rt: &mut rune::Runtime<App>) {
+        rt.invalidate();
+        rt.frame(1.0 / 60.0);
+        rt.update(|s, tx| {
+            let _ = crate::app::poll(s, 0.0, tx);
+        });
+        rt.frame(1.0 / 60.0);
+    }
+
+    /// Esc while typing in a form text field drops the uncommitted typing, clears the field's
+    /// state and refusal, and blurs Rune focus back to the document.
+    #[test]
+    fn escape_while_filling_a_text_field_drops_typing_and_blurs() {
+        crate::config::with_test("version = 1\nscripts = true\n", || {
+            crate::init_headless_process();
+            let mut app = app_with(form_fields_pdf());
+            let id = app.tabs[0].id;
+            app.tabs[0].js.error = Some(crate::js::FieldError { field: "name".into(), words: "refused".into() });
+            app.edit.fm.focus = Some((id, 0, 0));
+            app.edit.fm.text = TextEdit::new("Alice");
+            app.edit.fm.text.focused = true;
+            app.edit.fm.typed = "Alice".into();
+            let mut rt = crate::build_headless_app((600.0, 400.0)).headless_runtime((600.0, 400.0), rune::Env::new(false, 1.0));
+            rt.state = app;
+            assert_eq!(rt.state.tabs.len(), 1, "the test document is the only tab");
+            assert_eq!(rt.state.active, 0, "the test tab is active");
+            assert!(rt.state.headless, "the test runs headless");
+            settle(&mut rt);
+            assert_eq!(rt.state.tabs.len(), 1, "settling does not open a command-line argument as a tab");
+            assert_eq!(rt.state.active, 0, "settling keeps the test tab active");
+            rt.update(|_, tx| tx.focus("form-text-0-0", false));
+            settle(&mut rt);
+            assert_eq!(rt.core().focused_key().as_deref(), Some("form-text-0-0"), "form editor has the keys");
+            let before = rt.state.edit.fm.text.text.clone();
+            rt.key(rune::KeyEvent { key: rune::Key::Text("X".into()), mods: rune::Mods::default() });
+            settle(&mut rt);
+            assert_ne!(rt.state.edit.fm.text.text, before, "typing reaches the form editor");
+            rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+            settle(&mut rt);
+            assert_eq!(rt.state.edit.fm.focus, None, "Esc leaves the field unfocused");
+            assert!(!rt.state.edit.fm.text.focused, "Esc clears the editor's focused flag");
+            assert!(!rt.state.edit.fm.choosing, "Esc clears any choice menu");
+            assert!(rt.state.tabs[0].js.error.is_none(), "Esc clears the refused-value error");
+            assert_eq!(rt.core().focused_key(), None, "Esc blurs Rune focus back to the document");
+            assert_eq!(value(&rt.state, "name"), Some(Value::Text(String::new())), "uncommitted typing was not committed");
+        });
+    }
+
+    /// Esc while a combo field's options are open clears both the menu and the field focus and
+    /// blurs Rune focus in one step, including after a real click opened the options menu.
+    #[test]
+    fn escape_while_choosing_a_combo_option_closes_and_blurs() {
+        crate::config::with_test("version = 1\nscripts = true\n", || {
+            crate::init_headless_process();
+            let app = app_with(form_fields_pdf());
+            let id = app.tabs[0].id;
+            let mut rt = crate::build_headless_app((600.0, 400.0)).headless_runtime((600.0, 400.0), rune::Env::new(false, 1.0));
+            rt.state = app;
+            assert_eq!(rt.state.tabs.len(), 1, "the test document is the only tab");
+            assert_eq!(rt.state.active, 0, "the test tab is active");
+            assert!(rt.state.headless, "the test runs headless");
+            settle(&mut rt);
+            rt.try_click("form-1-0").expect("combo field is clickable");
+            settle(&mut rt);
+            assert!(rt.state.edit.fm.choosing, "the click opened the option menu");
+            assert_eq!(rt.state.edit.fm.focus, Some((id, 1, 0)), "the combo field took focus");
+            rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+            settle(&mut rt);
+            assert!(!rt.state.edit.fm.choosing, "Esc closes the option menu");
+            assert_eq!(rt.state.edit.fm.focus, None, "Esc leaves the combo field unfocused");
+            assert_eq!(rt.core().focused_key(), None, "Esc blurs Rune focus back to the document");
+        });
     }
 }

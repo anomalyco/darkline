@@ -7,6 +7,12 @@
 //!
 //! --plant-bug (plugins-retain-authority) grants an omitted permission and skips revocation on
 //! disable. Both the API and the app must detect the retained authority.
+//!
+//! The persistence suite relaunches the real app to check bundled switches, package and grant
+//! survival, tamper refusal and zero-overhead startup (--bug-name plugins-persistence-drop-enabled /
+//! plugins-persistence-eager-start).
+
+mod persistence;
 
 use crate::common;
 use reader_desktop::app::App;
@@ -4143,5 +4149,5 @@ impl Test for PluginsFlow {
 }
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(Plugins), Box::new(PluginsFlow)]
+    vec![Box::new(Plugins), Box::new(PluginsFlow), Box::new(persistence::PluginsPersistence)]
 }

@@ -88,6 +88,27 @@ pub struct State {
     pub failed: Option<String>,
 }
 
+impl State {
+    /// Whether this state holds an input method composition.
+    pub(super) fn composing(&self) -> bool {
+        let State {
+            open: _, mode: _, per_sheet_idx: _, binding_rtl: _,
+            sheet_idx: _, landscape: _, orient_user_set: _, order_idx: _,
+            gutter, margin, unit: _, auto_rotate: _,
+            scope: _, range, preview_sheet: _, preview: _,
+            total_sheets: _, order_open: _, job: _, jobs: _,
+            rx: _, error: _, pressed: _, done: _,
+            failed: _,
+        } = self;
+        gutter.is_composing() || margin.is_composing() || range.is_composing()
+    }
+}
+
+/// Any dialog field here holds an input method composition.
+pub(super) fn composing() -> bool {
+    with_state(|st| st.composing())
+}
+
 impl Default for State {
     fn default() -> Self {
         State {

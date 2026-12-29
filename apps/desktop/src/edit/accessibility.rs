@@ -422,6 +422,25 @@ pub struct State {
     checking_pages: usize,
 }
 
+impl State {
+    /// Whether this state holds an input method composition.
+    pub(super) fn composing(&self) -> bool {
+        let State {
+            open: _, pane: _, cached: _, rx: _,
+            job: _, cancel: _, job_key: _, expanded: _,
+            show_all: _, findings_rows: _, report_ver: _, findings_ver: _,
+            repaired_key: _, before_fails: _, fixed_ids: _, undone_banner: _,
+            pending_repair: _, auto_fix: _, what_changes_open: _, title,
+            lang, figure_alts, figure_decorative: _, crops: _,
+            plans: _, plans_key: _, crop_job: _, crop_rx: _,
+            crop_seq: _, visible_figures: _, crops_synced_key: _, figures_list_gen: _,
+            error: _, done_pill: _, jump_pill: _, draft_tab: _,
+            check_failed: _, checking_pages: _,
+        } = self;
+        title.is_composing() || lang.is_composing() || figure_alts.values().any(|t| t.is_composing())
+    }
+}
+
 impl Default for State {
     fn default() -> Self {
         Self {

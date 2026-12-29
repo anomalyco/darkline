@@ -55,6 +55,13 @@ pub(crate) struct Viewer {
     eutl: EutlState,
 }
 
+impl Viewer {
+    /// The native signature panel has no text field of its own.
+    pub(crate) fn composing(&self) -> bool {
+        false
+    }
+}
+
 struct State {
     tab: u64,
     revision: u64,

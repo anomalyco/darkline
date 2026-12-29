@@ -20,6 +20,13 @@ pub struct Palette {
     at: usize,
 }
 
+impl Palette {
+    /// The palette's query field holds an input method's composition.
+    pub(crate) fn composing(&self) -> bool {
+        self.query.is_composing()
+    }
+}
+
 /// All commands…, its shortcut and ⌘K: opens the palette, or closes it.
 pub fn open(s: &mut App, tx: &mut Tx) {
     if s.palette.open {

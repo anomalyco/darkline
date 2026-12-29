@@ -267,6 +267,24 @@ pub struct Edit {
     pub a11y: accessibility::State,
 }
 
+impl Edit {
+    /// Any field in the editor or its dialogs holds an input method's composition.
+    pub(crate) fn composing(&self) -> bool {
+        let Edit {
+            autosave: _, panel: _, preferred_panel: _, panel_override_tab: _, page_menu: _,
+            gap: _, gap_menu: _, inserting: _, thumbs: _, rows: _,
+            press: _, drag: _, drop_at: _, drop_row: _, closing: _,
+            signed_save: _, after_signing: _, discarding: _, error: _, mk,
+            ml, ms, nt, tp, rd: _,
+            fm, dc, st, sg, sp,
+            el, placement: _, te, tb, pi: _,
+            ol, cr, rp, fl: _, rpg: _,
+            wm: _, pa: _, pages_focused: _, a11y,
+        } = self;
+        mk.composing() || ml.composing() || ms.composing() || nt.composing() || tp.composing() || fm.composing() || dc.composing() || st.composing() || sg.composing() || sp.composing() || el.composing() || te.composing() || tb.composing() || ol.composing() || cr.composing() || rp.composing() || a11y.composing() || impose::composing() || greyscale::composing() || split_merge::composing()
+    }
+}
+
 /// Work finished off the main thread (a compressed copy, a stamp's preview, the fonts a text edit
 /// can use). True when the view changed.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
@@ -343,7 +361,7 @@ pub fn toggle_sidebar(s: &mut App) {
     s.sidebar = !s.sidebar;
     // A narrow window has room for one sidebar.
     if s.sidebar && notes::cramped_for(s, crate::chrome::clamp_sidebar_w(s.sidebar_w)) {
-        s.edit.nt.open = false;
+        notes::close(s);
     }
     s.mark_dirty();
     crate::tiles::sync(s);
@@ -377,7 +395,7 @@ pub fn show_panel_transient(s: &mut App, panel: Panel) {
 fn show_panel_only(s: &mut App, panel: Panel) {
     s.edit.panel = panel;
     if !s.sidebar && notes::cramped_for(s, crate::chrome::clamp_sidebar_w(s.sidebar_w)) {
-        s.edit.nt.open = false;
+        notes::close(s);
     }
     s.sidebar = true;
     s.mark_dirty();

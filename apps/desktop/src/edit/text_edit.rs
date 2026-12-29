@@ -140,6 +140,13 @@ pub struct State {
     pub overlaps: Vec<(u64, usize, [f64; 4], usize)>,
 }
 
+impl State {
+    /// The line being edited holds an input method's composition.
+    pub(super) fn composing(&self) -> bool {
+        self.text.is_composing()
+    }
+}
+
 struct Linger {
     tab: u64,
     page: usize,

@@ -159,6 +159,25 @@ pub(super) struct State {
     resume_credential: Option<String>,
 }
 
+impl State {
+    /// Whether this state holds an input method composition.
+    pub(super) fn composing(&self) -> bool {
+        let State {
+            step: _, saved: _, provider: _, url,
+            ca_path: _, ca_open: _, config: _, info: _,
+            endpoints: _, endpoints_error: _, host: _, client_id,
+            client_secret, sign_secret: _, token_input, method: _,
+            access_token: _, refresh_token: _, choices: _, selected: _,
+            url_error: _, client_id_error: _, client_secret_error: _, token_error: _,
+            cred_error: _, footer_error: _, pending_save_path: _, pin,
+            otp, pin_error: _, otp_error: _, otp_sent: _,
+            cancel: _, link_rx: _, pending_url: _, copied: _,
+            busy: _, resume_credential: _,
+        } = self;
+        url.is_composing() || client_id.is_composing() || client_secret.is_composing() || token_input.is_composing() || pin.is_composing() || otp.is_composing()
+    }
+}
+
 impl Drop for State {
     fn drop(&mut self) {
         self.client_secret.text.zeroize();
