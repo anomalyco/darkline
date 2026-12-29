@@ -26,6 +26,7 @@ pub enum PageSize {
 struct Decoded {
     w: u32,
     h: u32,
+    orientation: u16,
     dpi: Option<f64>,
     /// The vertical resolution, when the file records one apart from `dpi`.
     dpi_y: Option<f64>,
@@ -38,23 +39,62 @@ struct Decoded {
 // large scans and photos, while also bounding the copies needed to split off an alpha mask.
 const PNG_MAX_DECODED_BYTES: usize = 256 << 20;
 
+// Only the main image's Orientation (one inline SHORT in IFD0). Offsets are relative to
+// the TIFF header, never to the JPEG, and the thumbnail can have its own orientation.
+fn exif_orientation(seg: &[u8]) -> Option<u16> {
+    let tiff = seg.strip_prefix(b"Exif\0\0")?;
+    let little = match tiff.get(..4)? {
+        b"II*\0" => true,
+        b"MM\0*" => false,
+        _ => return None,
+    };
+    let short = |b: &[u8]| {
+        let n = *b.first_chunk()?;
+        Some(if little { u16::from_le_bytes(n) } else { u16::from_be_bytes(n) })
+    };
+    let long = |b: &[u8]| {
+        let n = *b.first_chunk()?;
+        Some(if little { u32::from_le_bytes(n) } else { u32::from_be_bytes(n) })
+    };
+    let offset = long(&tiff[4..])? as usize;
+    if offset < 8 {
+        return None;
+    }
+    let dir = tiff.get(offset..)?;
+    let count = short(dir)? as usize;
+    let entries = dir[2..].as_chunks::<12>().0;
+    for entry in entries.get(..count)? {
+        if short(entry)? == 0x0112 && short(&entry[2..])? == 3 && long(&entry[4..])? == 1 {
+            let value = short(&entry[8..])?;
+            return (1..=8).contains(&value).then_some(value);
+        }
+    }
+    None
+}
+
 fn jpeg(b: &[u8]) -> Option<Decoded> {
     if !b.starts_with(&[0xFF, 0xD8]) {
         return None;
     }
     let (mut i, mut dpi, mut adobe) = (2usize, None, false);
+    let mut orientation = 1;
+    // APP1 can follow the frame header. Read markers up to the first scan.
+    let mut frame = None;
     while i + 4 <= b.len() {
         if b[i] != 0xFF {
             i += 1;
             continue;
         }
         let m = b[i + 1];
+        if matches!(m, 0xDA | 0xD9) {
+            break;
+        }
         if m == 0xD8 || (0xD0..=0xD7).contains(&m) || m == 0x01 || m == 0xFF {
             i += if m == 0xFF { 1 } else { 2 };
             continue;
         }
         let len = u16::from_be_bytes([b[i + 2], b[i + 3]]) as usize;
-        let seg = b.get(i + 4..i + 2 + len)?;
+        let Some(seg) = b.get(i + 4..i + 2 + len) else { break };
         match m {
             0xE0 if seg.starts_with(b"JFIF\0") && seg.len() >= 12 => {
                 let (unit, x) = (seg[7], u16::from_be_bytes([seg[8], seg[9]]) as f64);
@@ -64,31 +104,30 @@ fn jpeg(b: &[u8]) -> Option<Decoded> {
                     _ => dpi,
                 };
             }
+            0xE1 => orientation = exif_orientation(seg).unwrap_or(orientation),
             0xEE if seg.starts_with(b"Adobe") => adobe = true,
-            0xC0..=0xCF if !matches!(m, 0xC4 | 0xC8 | 0xCC) && seg.len() >= 6 => {
-                let h = u16::from_be_bytes([seg[1], seg[2]]) as u32;
-                let w = u16::from_be_bytes([seg[3], seg[4]]) as u32;
-                let comps = seg[5];
-                let mut d = Dict::new();
-                d.set("ColorSpace", Obj::Name(match comps {
-                    1 => b"DeviceGray".to_vec(),
-                    4 => b"DeviceCMYK".to_vec(),
-                    _ => b"DeviceRGB".to_vec(),
-                }));
-                if comps == 4 && adobe {
-                    // Adobe CMYK JPEGs store inverted values.
-                    d.set("Decode", Obj::Array([1, 0, 1, 0, 1, 0, 1, 0].iter().map(|v| Obj::Int(*v)).collect()));
-                }
-                d.set("BitsPerComponent", Obj::Int(8));
-                d.set("Filter", Obj::Name(b"DCTDecode".to_vec()));
-                return Some(Decoded { w, h, dpi, dpi_y: None, dict: d, data: b.to_vec(), smask: None });
-            }
-            0xDA => break,
+            0xC0..=0xCF if !matches!(m, 0xC4 | 0xC8 | 0xCC) && seg.len() >= 6 && frame.is_none() => frame = Some(seg),
             _ => {}
         }
         i += 2 + len;
     }
-    None
+    let seg = frame?;
+    let h = u16::from_be_bytes([seg[1], seg[2]]) as u32;
+    let w = u16::from_be_bytes([seg[3], seg[4]]) as u32;
+    let comps = seg[5];
+    let mut d = Dict::new();
+    d.set("ColorSpace", Obj::Name(match comps {
+        1 => b"DeviceGray".to_vec(),
+        4 => b"DeviceCMYK".to_vec(),
+        _ => b"DeviceRGB".to_vec(),
+    }));
+    if comps == 4 && adobe {
+        // Adobe CMYK JPEGs store inverted values.
+        d.set("Decode", Obj::Array([1, 0, 1, 0, 1, 0, 1, 0].iter().map(|v| Obj::Int(*v)).collect()));
+    }
+    d.set("BitsPerComponent", Obj::Int(8));
+    d.set("Filter", Obj::Name(b"DCTDecode".to_vec()));
+    Some(Decoded { w, h, orientation, dpi, dpi_y: None, dict: d, data: b.to_vec(), smask: None })
 }
 
 fn png(b: &[u8]) -> Option<std::result::Result<Decoded, String>> {
@@ -117,7 +156,7 @@ fn png(b: &[u8]) -> Option<std::result::Result<Decoded, String>> {
         let mut d = Dict::new();
         d.set("ColorSpace", Obj::Name(if gray { b"DeviceGray".to_vec() } else { b"DeviceRGB".to_vec() }));
         d.set("BitsPerComponent", Obj::Int(8));
-        Ok(Decoded { w, h, dpi, dpi_y, dict: d, data, smask })
+        Ok(Decoded { w, h, orientation: 1, dpi, dpi_y, dict: d, data, smask })
     })())
 }
 
@@ -137,24 +176,38 @@ pub fn natural_page(w: u32, h: u32, dpi: Option<f64>) -> (f64, f64) {
 /// inherit from a document's tree changes it.
 fn image_page(doc: &mut EditDoc, name: &str, bytes: &[u8], size: PageSize, parent: crate::pdf::Ref) -> Result<crate::pdf::Ref> {
     let (im, dec) = image_object(doc, name, bytes)?;
+    // Size the page for the upright image. The XObject keeps the original pixels and dimensions.
+    let (iw, ih) = if dec.orientation >= 5 { (dec.h, dec.w) } else { (dec.w, dec.h) };
     let (pw, ph, x, y, dw, dh) = match size {
         PageSize::Fit { dpi } => {
             let dpi = dpi.or(dec.dpi).unwrap_or(96.0);
-            let (w, h) = (dec.w as f64 * 72.0 / dpi, dec.h as f64 * 72.0 / dpi);
+            let (w, h) = (iw as f64 * 72.0 / dpi, ih as f64 * 72.0 / dpi);
             (w, h, 0.0, 0.0, w, h)
         }
         PageSize::Natural => {
-            let (w, h) = natural_page(dec.w, dec.h, dec.dpi);
+            let (w, h) = natural_page(iw, ih, dec.dpi);
             (w, h, 0.0, 0.0, w, h)
         }
         PageSize::Fixed { w, h, margin } => {
             let (aw, ah) = ((w - 2.0 * margin).max(1.0), (h - 2.0 * margin).max(1.0));
-            let k = (aw / dec.w as f64).min(ah / dec.h as f64);
-            let (dw, dh) = (dec.w as f64 * k, dec.h as f64 * k);
+            let k = (aw / iw as f64).min(ah / ih as f64);
+            let (dw, dh) = (iw as f64 * k, ih as f64 * k);
             (w, h, (w - dw) / 2.0, (h - dh) / 2.0, dw, dh)
         }
     };
-    let content = format!("q {} 0 0 {} {} {} cm /Im0 Do Q\n", fmt(dw), fmt(dh), fmt(x), fmt(y));
+    // Map the image's unit square into the fitted rectangle in PDF's bottom-up coordinates.
+    let matrix = match dec.orientation {
+        2 => [-dw, 0.0, 0.0, dh, x + dw, y],
+        3 => [-dw, 0.0, 0.0, -dh, x + dw, y + dh],
+        4 => [dw, 0.0, 0.0, -dh, x, y + dh],
+        5 => [0.0, -dh, -dw, 0.0, x + dw, y + dh],
+        6 => [0.0, -dh, dw, 0.0, x, y + dh],
+        7 => [0.0, dh, dw, 0.0, x, y],
+        8 => [0.0, dh, -dw, 0.0, x + dw, y],
+        _ => [dw, 0.0, 0.0, dh, x, y],
+    };
+    let [a, b, c, d, e, f] = matrix.map(fmt);
+    let content = format!("q {a} {b} {c} {d} {e} {f} cm /Im0 Do Q\n");
     let contents = super::stamp::new_stream(doc, content.as_bytes());
     let mut xo = Dict::new();
     xo.set("Im0", im);
@@ -275,6 +328,7 @@ pub(crate) fn fmt(v: f64) -> String {
 pub(crate) struct ImageMade {
     pub(crate) w: u32,
     pub(crate) h: u32,
+    orientation: u16,
     pub(crate) dpi: Option<f64>,
     pub(crate) dpi_y: Option<f64>,
 }
@@ -317,5 +371,5 @@ pub(crate) fn image_object(doc: &mut EditDoc, name: &str, bytes: &[u8]) -> Resul
         crate::pdf::write::deflate(&dec.data, 6)
     };
     let im = doc.add(Obj::Stream(Box::new(StreamObj { dict, data: Data::Bytes(data.into()) })));
-    Ok((im, ImageMade { w: dec.w, h: dec.h, dpi: dec.dpi, dpi_y: dec.dpi_y }))
+    Ok((im, ImageMade { w: dec.w, h: dec.h, orientation: dec.orientation, dpi: dec.dpi, dpi_y: dec.dpi_y }))
 }
