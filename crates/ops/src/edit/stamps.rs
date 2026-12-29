@@ -805,8 +805,8 @@ pub fn preview(look: &Look, theme: reader_core::PageTheme, height: impl FnOnce([
 const MAX_SIDE: f32 = 1200.0;
 
 /// An image stamp from `bytes`: a PNG or JPEG, or a PDF's first page. `paper_out`: the paper taken
-/// out (a photo or scan of a seal on paper), as signatures' images; else the image as it is (a
-/// PNG's own transparency kept). Cropped to what's drawn.
+/// out for opaque images (a photo or scan of a seal on paper), while PNGs that already carry
+/// transparency keep their own alpha; else the image as it is. Cropped to what's drawn.
 pub fn image_design(name: &str, bytes: &[u8], paper_out: bool, opacity: f32) -> Result<Design> {
     if bytes.len() > 40 << 20 {
         return Err(invalid("that image is too large for a stamp"));

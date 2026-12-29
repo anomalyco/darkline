@@ -417,7 +417,7 @@ fn a_whole_three_page_document_is_authored_with_the_cli() {
     let boxed = annot(&ann, "FreeText", Some("Café note"));
     assert_eq!(boxed["appearance"], true, "{boxed}");
     assert!(json(&["fonts", s(&at)])["fonts"].as_array().unwrap().iter().filter(|f| f["type"] == "Type0").count() >= 3, "{ann}");
-    assert!(ann["annotations"].as_array().unwrap().iter().any(|a| a["subtype"] == "Stamp" && a["contents"] == "Signature"), "{ann}");
+    assert!(ann["annotations"].as_array().unwrap().iter().any(|a| a["subtype"] == "Stamp" && a["subject"] == "Signature" && a["contents"].is_null()), "{ann}");
 
     // Forms: every kind, the second widget, the tab order and the values.
     let forms = json(&["forms", s(&at)]);

@@ -130,7 +130,7 @@ pub struct Create {
     /// 0 draw, 1 type, 2 image.
     pub mode: usize,
     pub strokes: Vec<Vec<[f32; 2]>>,
-    image: Option<Signature>,
+    pub image: Option<Signature>,
     paste: Option<Paste>,
     pub ink: usize,
     anim: graph::Animation,
@@ -2027,5 +2027,34 @@ mod tests {
 
         rt.update(|s, _| s.edit.sg.create.as_mut().unwrap().mode = 2);
         assert!(cmd.is_enabled(&rt.state), "enabled in Image mode");
+    }
+
+    #[cfg(feature = "fs")]
+    #[test]
+    fn placed_signature_does_not_create_a_note_in_desktop() {
+        crate::init_headless_process();
+        let dir = std::env::temp_dir().join(format!("reader-sig-note-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("sig-note-check.pdf");
+        std::fs::write(&path, reader_ops::edit::blank_pdf(400.0, 300.0)).unwrap();
+
+        let mut rt = crate::build_headless_app((1180.0, 860.0)).headless_runtime((1180.0, 860.0), rune::Env::new(true, 1.0));
+        rt.update(|s, _| s.open_path(path.clone()));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(crate::edit::notes::count(&rt.state), 0);
+
+        let sig = engine::drawn(&[vec![[0.0, 10.0], [80.0, 10.0]]], 3.0, [0.0, 0.0, 0.0]).unwrap();
+        let (id, date) = annots::stamp();
+        let mut applied = false;
+        rt.update(|s, _| {
+            applied = crate::edit::apply(s, Op::AddSignature { page: 0, rect: [40.0, 80.0, 200.0, 120.0], sig, id, date }).is_some();
+        });
+        assert!(applied, "AddSignature must apply to the document");
+        rt.frame(1.0 / 60.0);
+        let doc = rt.state.tab().unwrap().doc.as_ref().unwrap();
+        assert!(doc.annots(0).iter().any(|a| a.subtype == "Stamp"), "placed signature Stamp must be present on page 0");
+        assert_eq!(crate::edit::notes::count(&rt.state), 0, "visual signature must not be counted as a note");
+        assert!(crate::edit::notes::placed(doc, 0, 1.0, 100.0).is_empty(), "visual signature must not place a comment marker");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
