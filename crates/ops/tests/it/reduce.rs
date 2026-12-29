@@ -332,6 +332,25 @@ fn lossy_levels_scale_down_only_images_finer_than_their_resolution() {
     }
 }
 
+#[test]
+fn a_thumbnail_does_not_set_the_resolution_of_a_shared_image() {
+    let original = pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 144 144] /Resources << /XObject << /Im 7 0 R >> >> >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>".to_vec(),
+        stream("", b"q 36 0 0 36 0 0 cm /Im Do Q"),
+        stream("", b"q 144 0 0 144 0 0 cm /Im Do Q"),
+        image(400, "DeviceGray", "", &vec![128; 400 * 400]),
+    ]);
+    let out = compress::reduce_to_bytes(&open(original, None), Level::Balanced, &go()).unwrap().0;
+    let drawn = images(&out);
+    // At 150 dpi the two-inch drawing needs 300 pixels, even though the thumbnail needs only 75.
+    assert_eq!(drawn.len(), 2);
+    assert_eq!(drawn[1].1, (300, 300));
+    assert_eq!(drawn[1].3, 150.0);
+}
+
 /// `side` x `side` RGB pixels with grain: gradients under a fixed pseudo-random noise, so how
 /// finely a JPEG of them was saved shows in its size.
 fn grain(side: u32) -> Vec<u8> {

@@ -476,8 +476,12 @@ pub fn recompress_images(insp: &Inspector, bytes: &Bytes, doc: &mut EditDoc, max
         for (&page, r) in chunk.iter().zip(par_map(chunk, threads, |&p| insp.page_images(p, None, &none))) {
             let r = r?;
             for pl in r.placements {
-                let d = dpi.entry(pl.image.clone()).or_insert(0.0);
-                *d = d.max(pl.dpi[0].max(pl.dpi[1]));
+                // One replacement serves every drawing of the image. The largest drawing
+                // (lowest effective dpi) needs the most pixels, even if a thumbnail came first.
+                let drawn = pl.dpi[0].max(pl.dpi[1]);
+                if drawn > 0.0 && drawn.is_finite() {
+                    dpi.entry(pl.image.clone()).and_modify(|d| *d = d.min(drawn)).or_insert(drawn);
+                }
                 first.entry(pl.image).or_insert(page);
             }
             for i in r.images {
