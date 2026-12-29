@@ -2247,7 +2247,17 @@ pub fn redacting(s: &App) -> bool {
 
 /// A strip's button: its icon and words, or in the danger colour.
 pub fn strip_button(k: &Kit, glyph: Option<&'static Icon>, label: &str, danger: bool) -> Button {
-    let b = Button::new(label.to_string()).variant(ButtonVariant::GhostMuted).control_size(ControlSize::Large);
+    sized_button(k, glyph, label, danger, ControlSize::Large)
+}
+
+/// A floating capsule's item (DESIGN.md: bars and pills): ExtraLarge, so in a 44 pt pill with a
+/// 4 pt inset it fills the inner height and `capsule_kit` makes it a concentric capsule.
+pub(super) fn pill_button(k: &Kit, glyph: Option<&'static Icon>, label: &str, danger: bool) -> Button {
+    sized_button(k, glyph, label, danger, ControlSize::ExtraLarge)
+}
+
+fn sized_button(k: &Kit, glyph: Option<&'static Icon>, label: &str, danger: bool, size: ControlSize) -> Button {
+    let b = Button::new(label.to_string()).variant(ButtonVariant::GhostMuted).control_size(size);
     let b = match glyph {
         Some(g) => b.icon(g),
         None => b,
@@ -2276,13 +2286,15 @@ pub fn strip_rule(k: &Kit) -> El {
 fn colours(s: &App, k: &Kit, ink: bool) -> Popover {
     let (i, light) = strip_color(s, ink);
     let (open, key) = if ink { (s.edit.mk.ink_open, "pill-colours") } else { (s.edit.mk.color_open, "strip-colours") };
-    let trigger = strip_button(k, None, t::colour(), false)
+    // The drawing pill's Colour sits in the capsule, so it takes the capsule kit and ExtraLarge.
+    let trigger_k = if ink { crate::chrome::capsule_kit(k.dark) } else { k };
+    let trigger = if ink { pill_button(trigger_k, None, t::colour(), false) } else { strip_button(k, None, t::colour(), false) }
         .label_with(move |font, ink_| row().gap(6.0).center_y().child(swatch(color(i, light), 14.0, crate::chrome::kit(false))).child(text(t::colour()).font(font).color(ink_)))
         .on_press(move |s: &mut App| {
             let mk = &mut s.edit.mk;
             if ink { mk.ink_open = !mk.ink_open } else { mk.color_open = !mk.color_open }
         })
-        .build(k)
+        .build(trigger_k)
         .key(format!("{key}-button"))
         .preserve_focus_on_press(true);
     let placement = if ink { Placement::Top } else { Placement::BottomStart };
@@ -2300,10 +2312,11 @@ fn colours(s: &App, k: &Kit, ink: bool) -> Popover {
 /// Draw's Fill over its pill, with Rectangle: none (the outline alone) or a colour inside.
 fn fills(s: &App, k: &Kit) -> Popover {
     let now = s.edit.mk.fill;
-    let trigger = strip_button(k, None, t::markup_fill(), false)
+    let ck = crate::chrome::capsule_kit(k.dark);
+    let trigger = pill_button(ck, None, t::markup_fill(), false)
         .label_with(move |font, ink| row().gap(6.0).center_y().child(fill_swatch(now, 14.0, crate::chrome::kit(false))).child(text(t::markup_fill()).font(font).color(ink)))
         .on_press(|s: &mut App| s.edit.mk.fill_open = !s.edit.mk.fill_open)
-        .build(k)
+        .build(ck)
         .key("pill-fills-button")
         .preserve_focus_on_press(true);
     Popover::new("pill-fills").label(t::markup_fill()).trigger(trigger).open(s.edit.mk.fill_open).placement(Placement::Top).on_close(|s: &mut App| s.edit.mk.fill_open = false)
@@ -2650,12 +2663,15 @@ pub fn menu_from_keys(s: &mut App) {
 }
 
 /// Drawing's, Format painter's, style eyedropper's or redaction's pill at the foot of the pages.
+/// A 44 pt capsule, its items 4 in and ExtraLarge, every shape inside concentric (DESIGN.md:
+/// bars and pills): outer radius 22, inner 18.
 pub fn pill(s: &App, k: &Kit) -> Option<El> {
     let mk = &s.edit.mk;
+    let ck = crate::chrome::capsule_kit(k.dark);
     let tool_b = |t_: Tool, glyph: &'static Icon, label: &'static str| {
-        strip_button(k, Some(glyph), label, false).pressed(mk.tool == t_).on_press(move |s: &mut App| set_tool(s, t_)).build(k).key(format!("pill-{label}")).preserve_focus_on_press(true)
+        pill_button(ck, Some(glyph), label, false).pressed(mk.tool == t_).on_press(move |s: &mut App| set_tool(s, t_)).build(ck).key(format!("pill-{label}")).preserve_focus_on_press(true)
     };
-    let done = Button::new(t::done()).variant(ButtonVariant::Submit).control_size(ControlSize::Large).on_press(|s: &mut App| set_tool(s, Tool::Select)).build(k).key("pill-done").preserve_focus_on_press(true);
+    let done = Button::new(t::done()).variant(ButtonVariant::Submit).control_size(ControlSize::ExtraLarge).on_press(|s: &mut App| set_tool(s, Tool::Select)).build(ck).key("pill-done").preserve_focus_on_press(true);
     let items = if mk.tool == Tool::SampleStyle {
         let info = match mk.sample_hover.as_ref().filter(|(tab_id, _, _)| s.tab().is_some_and(|t| t.id == *tab_id)) {
             Some((_, _, span)) => {
@@ -2679,12 +2695,10 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
                 .child(rune::icon(&EYEDROPPER, 16.0).color(k.c.icon_base))
                 .child(text(t::markup_sample_prompt()).font(k.ty.ui).color(k.c.text_muted)),
         };
-        let ck = crate::chrome::capsule_kit(k.dark);
-        let finish = Button::new(t::done()).variant(ButtonVariant::Submit).control_size(ControlSize::Large).on_press(cancel_sample).build(ck).key("pill-done").preserve_focus_on_press(true);
+        let finish = Button::new(t::done()).variant(ButtonVariant::Submit).control_size(ControlSize::ExtraLarge).on_press(cancel_sample).build(ck).key("pill-done").preserve_focus_on_press(true);
         vec![info, el().w(4.0), finish]
     } else if mk.tool == Tool::FormatPainter {
-        let ck = crate::chrome::capsule_kit(k.dark);
-        let finish = Button::new(t::done()).variant(ButtonVariant::Submit).control_size(ControlSize::Large).on_press(|s: &mut App| set_tool(s, Tool::Select)).build(ck).key("pill-done").preserve_focus_on_press(true);
+        let finish = Button::new(t::done()).variant(ButtonVariant::Submit).control_size(ControlSize::ExtraLarge).on_press(|s: &mut App| set_tool(s, Tool::Select)).build(ck).key("pill-done").preserve_focus_on_press(true);
         match &mk.painter {
             Some(style) => {
                 let lead = match style.color {
@@ -2704,7 +2718,7 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
                         .child(text(style_summary(style)).font(k.ty.ui.features(crate::chrome::TNUM)).color(k.c.text_base).truncate().shrink().min_w(0.0))
                         .child(text(t::markup_painter_apply_prompt()).font(k.ty.ui).color(k.c.text_muted).wrap().shrink().min_w(0.0)),
                     strip_rule(k),
-                    strip_button(ck, Some(&EYEDROPPER), t::markup_painter_pick_another(), false)
+                    pill_button(ck, Some(&EYEDROPPER), t::markup_painter_pick_another(), false)
                         .on_press(|s: &mut App| {
                             s.edit.mk.painter = None;
                             s.edit.mk.painter_error = None;
@@ -2715,7 +2729,7 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
                         .preserve_focus_on_press(true),
                 ];
                 if super::can_undo(s) {
-                    items.push(strip_button(ck, Some(&UNDO), t::undo(), false).shortcut(crate::keymap::label("undo")).on_press(super::undo).build(ck).key("pill-undo").preserve_focus_on_press(true));
+                    items.push(pill_button(ck, Some(&UNDO), t::undo(), false).shortcut(crate::keymap::label("undo")).on_press(super::undo).build(ck).key("pill-undo").preserve_focus_on_press(true));
                 }
                 items.extend([el().w(4.0), finish]);
                 items
@@ -2766,17 +2780,32 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
         }
         items.extend([
             strip_rule(k),
-            strip_button(k, Some(&UNDO), t::undo(), false).shortcut(crate::keymap::label("undo")).on_press(super::undo).build(k).key("pill-undo").preserve_focus_on_press(true),
+            pill_button(ck, Some(&UNDO), t::undo(), false).shortcut(crate::keymap::label("undo")).on_press(super::undo).build(ck).key("pill-undo").preserve_focus_on_press(true),
             el().w(4.0),
             done,
         ]);
         items
     } else {
         let redact = mk.tool == Tool::Redact;
-        let controls = super::redact::controls(s, k, redact)?;
+        let controls = super::redact::controls(s, ck, redact)?;
         vec![controls].into_iter().chain(redact.then_some(done)).collect()
     };
-    Some(row().key("pill-bar").pin(Some(crate::chrome::INSET), None, Some(crate::chrome::INSET), Some(20.0)).justify_center().child(strip("markup-pill", k, items).min_h(44.0).radius(22.0).px(6.0)))
+    // Same capsule as the measure pill: 44 high, items 4 in, radius half the height.
+    let bar = row()
+        .key("markup-pill")
+        .min_h(44.0)
+        .padding(4.0)
+        .gaps(4.0, 2.0)
+        .center_y()
+        .flex_wrap()
+        .shrink()
+        .min_w(0.0)
+        .radius(22.0)
+        .fill(k.c.bg_base)
+        .border(1.0, k.c.border_base)
+        .hit()
+        .children(items);
+    Some(row().key("pill-bar").pin(Some(crate::chrome::INSET), None, Some(crate::chrome::INSET), Some(20.0)).justify_center().child(k.elevate(bar, &k.elevation.floating)))
 }
 
 /// Format painter's last failure (a blocked or uneditable target), in a dismissible error pill so

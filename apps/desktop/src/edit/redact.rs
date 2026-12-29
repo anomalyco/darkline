@@ -113,7 +113,8 @@ pub fn overlay(s: &App, i: usize, z: f32, paper: &Kit, mut e: El) -> El {
     e
 }
 
-/// The row's redaction controls, with the Redact tool or while anything is marked.
+/// The row's redaction controls, with the Redact tool or while anything is marked. Shown in the
+/// markup capsule, so its buttons are ExtraLarge capsules (`markup::pill`).
 pub fn controls(s: &App, k: &Kit, tool: bool) -> Option<El> {
     let n = marks(s).len();
     if !tool && n == 0 {
@@ -128,15 +129,15 @@ pub fn controls(s: &App, k: &Kit, tool: bool) -> Option<El> {
     let mut r = row().key("redact-controls").gaps(4.0, 2.0).center_y().flex_wrap().shrink().min_w(0.0).child(text(label).font(k.ty.small).color(k.c.text_muted).px(6.0));
     if hits > 0 {
         if current {
-            r = r.child(Button::new(t::redact_mark_hit()).variant(ButtonVariant::GhostMuted).control_size(ControlSize::Large).help(t::redact_mark_hit_help()).on_press(mark_hit).build(k).key("redact-hit").preserve_focus_on_press(true));
+            r = r.child(Button::new(t::redact_mark_hit()).variant(ButtonVariant::GhostMuted).control_size(ControlSize::ExtraLarge).help(t::redact_mark_hit_help()).on_press(mark_hit).build(k).key("redact-hit").preserve_focus_on_press(true));
         }
         // Busy while the search still counts its hits.
-        r = r.child(crate::chrome::busy_button(&t::redact_mark_all(hits), !done, ButtonVariant::GhostMuted, k).control_size(ControlSize::Large).help(t::redact_mark_all_help()).on_press(mark_all).build(k).key("redact-all").preserve_focus_on_press(true));
+        r = r.child(crate::chrome::busy_button(&t::redact_mark_all(hits), !done, ButtonVariant::GhostMuted, k).control_size(ControlSize::ExtraLarge).help(t::redact_mark_all_help()).on_press(mark_all).build(k).key("redact-all").preserve_focus_on_press(true));
     }
     if n > 0 {
         r = r
-            .child(Button::new(t::clear()).variant(ButtonVariant::GhostMuted).control_size(ControlSize::Large).on_press(|s: &mut App| s.edit.rd.marks.clear()).build(k).key("redact-clear").preserve_focus_on_press(true))
-            .child(Button::new(t::redact_apply_ellipsis()).variant(ButtonVariant::Danger).control_size(ControlSize::Large).on_press(ask).build(k).key("redact-apply").preserve_focus_on_press(true));
+            .child(Button::new(t::clear()).variant(ButtonVariant::GhostMuted).control_size(ControlSize::ExtraLarge).on_press(|s: &mut App| s.edit.rd.marks.clear()).build(k).key("redact-clear").preserve_focus_on_press(true))
+            .child(Button::new(t::redact_apply_ellipsis()).variant(ButtonVariant::Danger).control_size(ControlSize::ExtraLarge).on_press(ask).build(k).key("redact-apply").preserve_focus_on_press(true));
     }
     Some(r)
 }

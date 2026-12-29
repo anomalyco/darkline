@@ -913,7 +913,7 @@ fn scale_trigger(s: &App, k: &Kit, wide: bool) -> El {
         let shown = scale.as_ref().map_or_else(|| t::measure_set_scale().to_string(), |sc| ltr_isolate(&sc.display_label()));
         Button::new(accessible)
             .variant(ButtonVariant::GhostMuted)
-            .control_size(ControlSize::Large)
+            .control_size(ControlSize::ExtraLarge)
             .label_with(move |font, ink| text(shown.clone()).font(font.features(chrome::TNUM)).color(ink))
             .help(t::measure_scale_title())
             .on_press(|s: &mut App| {
@@ -930,7 +930,7 @@ fn scale_trigger(s: &App, k: &Kit, wide: bool) -> El {
     } else {
         IconButton::new(&SCALE_ICON)
             .variant(IconButtonVariant::GhostMuted)
-            .control_size(ControlSize::Large)
+            .control_size(ControlSize::ExtraLarge)
             .label(t::measure_set_scale())
             .help(t::measure_set_scale())
             .expanded(open_now)
@@ -971,7 +971,7 @@ fn colour_popover(s: &App, k: &Kit) -> Popover {
     let i = s.edit.ms.color;
     let trigger = Button::new(t::colour())
         .variant(ButtonVariant::GhostMuted)
-        .control_size(ControlSize::Large)
+        .control_size(ControlSize::ExtraLarge)
         .label_with(move |font, ink| {
             row()
                 .gap(6.0)
@@ -1143,7 +1143,8 @@ fn besides_calibrating(s: &App) -> bool {
     matches!(s.edit.ms.calib, CalibState::First | CalibState::Second { .. })
 }
 
-/// The floating bottom capsule while measuring.
+/// The floating bottom capsule while measuring (DESIGN.md: bars and pills): 44 pt, items 4 in
+/// and ExtraLarge, every shape inside concentric (outer radius 22, inner 18).
 pub fn pill(s: &App, k: &Kit) -> Option<El> {
     let ms = &s.edit.ms;
     if !ms.on && !popover_open(s) {
@@ -1155,13 +1156,13 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
         vec![
             row()
                 .key("measure-calib-prompt")
-                .min_h(28.0)
+                .min_h(36.0)
                 .px(8.0)
                 .center_y()
                 .child(text(words).font(ck.ty.small_medium).color(ck.c.text_muted)),
             Button::new(t::cancel())
                 .variant(ButtonVariant::GhostMuted)
-                .control_size(ControlSize::Large)
+                .control_size(ControlSize::ExtraLarge)
                 .on_press(cancel_calibration)
                 .build(ck)
                 .key("measure-calib-cancel")
@@ -1173,7 +1174,7 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
             items.push(
                 IconButton::new(kind_icon(kind))
                     .variant(IconButtonVariant::GhostMuted)
-                    .control_size(ControlSize::Large)
+                    .control_size(ControlSize::ExtraLarge)
                     .label(kind_label(kind))
                     .help(kind_label(kind))
                     .pressed(ms.kind == kind)
@@ -1187,7 +1188,7 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
         items.push(scale_popover(s, ck, true).build(ck, &mut Vec::new()));
         items.push(colour_popover(s, ck).build(ck, &mut Vec::new()));
         items.push(
-            super::markup::strip_button(ck, Some(&super::markup::UNDO), t::undo(), false)
+            super::markup::pill_button(ck, Some(&super::markup::UNDO), t::undo(), false)
                 .shortcut(crate::keymap::label("undo"))
                 .on_press(super::undo)
                 .build(ck)
@@ -1197,7 +1198,7 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
         items.push(
             Button::new(t::done())
                 .variant(ButtonVariant::Submit)
-                .control_size(ControlSize::Large)
+                .control_size(ControlSize::ExtraLarge)
                 .on_press(done)
                 .build(ck)
                 .key("measure-done")
@@ -1208,7 +1209,7 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
         let label = kind_label(ms.kind);
         let tool = Button::new(label)
             .variant(ButtonVariant::GhostMuted)
-            .control_size(ControlSize::Large)
+            .control_size(ControlSize::ExtraLarge)
             .label_with(move |font, ink| {
                 row()
                     .gap(4.0)
@@ -1224,7 +1225,7 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
         let scale = scale_popover(s, ck, false).build(ck, &mut Vec::new());
         let more = IconButton::new(&ic::OUTLINE_DOTS)
             .variant(IconButtonVariant::GhostMuted)
-            .control_size(ControlSize::Large)
+            .control_size(ControlSize::ExtraLarge)
             .label(t::measure_more_tools())
             .help(t::measure_more_tools())
             .on_press(open_more_menu)
@@ -1233,7 +1234,7 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
             .preserve_focus_on_press(true);
         let done_btn = Button::new(t::done())
             .variant(ButtonVariant::Submit)
-            .control_size(ControlSize::Large)
+            .control_size(ControlSize::ExtraLarge)
             .on_press(done)
             .build(ck)
             .key("measure-done")
@@ -1243,7 +1244,7 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
     let capsule = row()
         .key("measure-pill")
         .min_h(44.0)
-        .px(6.0)
+        .padding(4.0)
         .gaps(4.0, 2.0)
         .center_y()
         .shrink()
