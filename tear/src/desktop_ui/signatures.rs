@@ -8,16 +8,25 @@
 //! By --bug-name, desktop-ui-cert-preview-missing simulates the pre-fix crosshair-only placement
 //! (no preview), desktop-ui-cert-preview-bounds shifts the preview rect from the click rect, and
 //! desktop-ui-eutl-badge-when-off keeps the QES badge visible while the EU Trusted List is off.
-use super::{Desktop, FRAME, Pdf, Rt, Snap, field_index, page, page_text, settle, stream};
+//! The Cloud keychain scenario drives opt-in session storage through the real Rune dialog and the
+//! in-memory keychain: default OFF keeps tokens in memory and out of plaintext files, opt-in stores
+//! only the refresh token (or access token), restores and rotates it, disconnect and provider
+//! removal delete it, transient errors keep it, revoked tokens purge it, and an unavailable
+//! keychain still signs in with a calm non-blocking notice. By --bug-name,
+//! csc-keychain-persists-when-unchecked writes a session even with the checkbox off,
+//! csc-keychain-survives-disconnect keeps the entry after Disconnect, and
+//! csc-keychain-drops-rotated-refresh fails to store a refreshed rotating token.
+use super::{Desktop, FRAME, Pdf, Rt, Snap, WINDOW, field_index, page, page_text, settle, stream};
 use crate::common;
 use crate::ui_geometry;
 use reader_core::{PagePreset, PageTheme};
-use reader_desktop::rune::{Cursor, FileDialogKind, Key, KeyEvent, Mods, Tx};
+use reader_desktop::rune::{Cursor, Env, FileDialogKind, Key, KeyEvent, Mods, Tx};
 use reader_ops::Bytes;
 use reader_ops::edit::{self, annots, certificate, forms};
 use serde::{Deserialize, Serialize};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use std::time::{Duration, Instant};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World, g};
 
@@ -28,6 +37,10 @@ const BUG_PREVIEW_BOUNDS: &str = "desktop-ui-cert-preview-bounds";
 const BUG_EUTL_BADGE_WHEN_OFF: &str = "desktop-ui-eutl-badge-when-off";
 const BUG_HIDES_INELIGIBLE: &str = "desktop-ui-hides-ineligible-cert";
 const BUG_ALLOWS_UNMARKED_OFF: &str = "desktop-ui-allows-unmarked-cert-off";
+const BUG_KEYCHAIN_UNCHECKED: &str = "csc-keychain-persists-when-unchecked";
+const BUG_KEYCHAIN_DISCONNECT: &str = "csc-keychain-survives-disconnect";
+const BUG_KEYCHAIN_ROTATE: &str = "csc-keychain-drops-rotated-refresh";
+static CAPTURED_KEYCHAIN_SHOTS: AtomicBool = AtomicBool::new(false);
 const ORIGINAL: &str = "approval.pdf";
 const FILLED: &str = "filled.pdf";
 const COPY: &str = "approved.pdf";
@@ -76,8 +89,10 @@ pub(super) enum Action {
     RetryAfterPlacing,
     EncryptedRefused,
     InvalidDetailsError,
-    // Fixed checks for Cloud provider validation and the Signature Inspector's EU Trusted List.
+    // Fixed checks for Cloud provider validation, the keychain session lifecycle and the
+    // Signature Inspector's EU Trusted List.
     CloudCertificate,
+    CloudKeychain,
     EutlInspector,
     // Non-document signing opt-in: visible, locked while off, reloads on opt-in, sorts mixed bundles.
     NonDocumentCert,
@@ -255,6 +270,7 @@ impl Test for Signatures {
                 [RetryAfterPlacing, EncryptedRefused, InvalidDetailsError, CloudCertificate, EutlInspector, NonDocumentCert]
                     .map(Choice::exact),
             );
+            choices.push(Choice::exact(CloudKeychain).weight(6));
             choices.push(
                 Choice::generated(
                     "preview-placement",
@@ -316,7 +332,7 @@ impl Test for Signatures {
             ClearRoot | Close | HideSignatures => m.root = false,
             ViewVersion => m.second_page = false,
             TurnPage => m.second_page = !m.second_page,
-            RetryAfterPlacing | EncryptedRefused | InvalidDetailsError | CloudCertificate | EutlInspector | NonDocumentCert | PreviewPlacement(_) => m.scenario = Some(action),
+            RetryAfterPlacing | EncryptedRefused | InvalidDetailsError | CloudCertificate | CloudKeychain | EutlInspector | NonDocumentCert | PreviewPlacement(_) => m.scenario = Some(action),
             _ => {}
         }
         m.screen = match action {
@@ -330,7 +346,7 @@ impl Test for Signatures {
             ViewVersion | TurnPage => Screen::Version,
             Back if m.screen == Screen::Details => Screen::List,
             Back => Screen::Details,
-            RetryAfterPlacing | EncryptedRefused | InvalidDetailsError | CloudCertificate | EutlInspector | NonDocumentCert | PreviewPlacement(_) => Screen::Document,
+            RetryAfterPlacing | EncryptedRefused | InvalidDetailsError | CloudCertificate | CloudKeychain | EutlInspector | NonDocumentCert | PreviewPlacement(_) => Screen::Document,
         };
         w.send(HOST, (action, *w.state));
         Ok(())
@@ -360,6 +376,7 @@ impl Host for Signatures {
     type Snap = ();
 
     fn open(&self, ctx: &HostCtx) -> Result<Desktop, Failure> {
+        reader_desktop::test_keychain::reset_memory();
         let dir = common::trial_dir(ctx, HOST)?;
         let path = dir.join(ORIGINAL);
         common::ok(HOST, std::fs::write(&path, approval()))?;
@@ -384,6 +401,11 @@ impl Host for Signatures {
         let eutl_badge_when_off = ctx.bug.as_deref() == Some(BUG_EUTL_BADGE_WHEN_OFF);
         let hides_ineligible = ctx.bug.as_deref() == Some(BUG_HIDES_INELIGIBLE);
         let allows_unmarked_off = ctx.bug.as_deref() == Some(BUG_ALLOWS_UNMARKED_OFF);
+        let keychain_bugs = KeychainBugs {
+            unchecked: ctx.bug.as_deref() == Some(BUG_KEYCHAIN_UNCHECKED),
+            disconnect: ctx.bug.as_deref() == Some(BUG_KEYCHAIN_DISCONNECT),
+            rotate: ctx.bug.as_deref() == Some(BUG_KEYCHAIN_ROTATE),
+        };
         let fail_label = match action {
             Action::PreviewPlacement(_) => format!("{HOST}/PreviewPlacement"),
             _ => format!("{HOST}/{action:?}"),
@@ -398,6 +420,7 @@ impl Host for Signatures {
                     Action::InvalidDetailsError => invalid_details_error(rt, &dir)?,
                     Action::PreviewPlacement(case) => preview_placement(rt, &dir, case, preview_missing, preview_bounds)?,
                     Action::CloudCertificate => cloud_certificate(rt, &dir)?,
+                    Action::CloudKeychain => cloud_keychain(rt, &dir, keychain_bugs)?,
                     Action::EutlInspector => eutl_inspector(rt, &dir, eutl_badge_when_off)?,
                     Action::NonDocumentCert => non_document_cert(rt, &dir, false, false)?,
                     _ => perform(rt, action, &dir, empty_pane)?,
@@ -649,7 +672,7 @@ fn perform(rt: &mut Rt, a: Action, dir: &Path, planted: bool) -> Result<(), Stri
         Back if rt.find("signature-split").is_some() => click(rt, "signature-version-tools/signature-back"),
         Back => click(rt, "signature-back"),
         Close => click(rt, "signature-close"),
-        RetryAfterPlacing | EncryptedRefused | InvalidDetailsError | CloudCertificate | EutlInspector | NonDocumentCert | PreviewPlacement(_) => Err("a scenario runs on its own".into()),
+        RetryAfterPlacing | EncryptedRefused | InvalidDetailsError | CloudCertificate | CloudKeychain | EutlInspector | NonDocumentCert | PreviewPlacement(_) => Err("a scenario runs on its own".into()),
     }
 }
 
@@ -659,7 +682,7 @@ fn check(rt: &Rt, dir: &Path, action: Action, m: Model) -> Result<(), String> {
         Some(Action::RetryAfterPlacing) => return check_retry(rt, dir),
         Some(Action::EncryptedRefused) => return check_encrypted(rt, dir),
         Some(Action::InvalidDetailsError) => return check_invalid_details(rt, dir),
-        Some(Action::CloudCertificate) => return check_cloud_certificate(rt, dir),
+        Some(Action::CloudCertificate) | Some(Action::CloudKeychain) => return check_cloud_certificate(rt, dir),
         Some(Action::EutlInspector) => return check_eutl_inspector(rt, dir),
         Some(Action::NonDocumentCert) => return check_non_document_cert(rt, dir),
         Some(Action::PreviewPlacement(case)) => return check_preview_clean(rt, dir, case),
@@ -2645,6 +2668,774 @@ fn check_cloud_certificate(rt: &Rt, dir: &Path) -> Result<(), String> {
         return Err("Cloud signing left placement armed".into());
     }
     check_tabs(rt, dir, &[ORIGINAL], 0)?;
+    Ok(())
+}
+
+#[derive(Clone, Copy, Default)]
+struct KeychainBugs {
+    unchecked: bool,
+    disconnect: bool,
+    rotate: bool,
+}
+
+fn is_under(elems: &[reader_desktop::rune::ElementInfo], mut parent: Option<usize>, root: usize) -> bool {
+    while let Some(i) = parent {
+        if i == root {
+            return true;
+        }
+        parent = elems.get(i).and_then(|e| e.parent);
+    }
+    false
+}
+
+fn checkbox_checked(rt: &mut Rt, key: &str) -> Result<bool, String> {
+    let mut stable: Option<bool> = None;
+    for _ in 0..120 {
+        let elems = rt.elements();
+        let root = elems
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .ok_or_else(|| format!("checkbox {key} is missing"))?;
+        if elems[root].role != "checkbox" {
+            return Err(format!("{key} has role {:?}, not checkbox", elems[root].role));
+        }
+        let mark = elems
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some("mark") && is_under(&elems, e.parent, root))
+            .ok_or_else(|| format!("checkbox {key} has no check mark"))?;
+        let opacity = elems[mark].opacity * elems[mark].layer_opacity;
+        let on = opacity > 0.5;
+        let settled = if on { opacity > 0.95 } else { opacity < 0.05 };
+        if settled && stable == Some(on) {
+            return Ok(on);
+        }
+        stable = settled.then_some(on);
+        rt.frame(FRAME);
+    }
+    let elems = rt.elements();
+    let root = elems
+        .iter()
+        .position(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .ok_or_else(|| format!("checkbox {key} is missing"))?;
+    let mark = elems
+        .iter()
+        .position(|e| !e.exiting && e.key.as_deref() == Some("mark") && is_under(&elems, e.parent, root))
+        .ok_or_else(|| format!("checkbox {key} has no check mark"))?;
+    Ok(elems[mark].opacity * elems[mark].layer_opacity > 0.5)
+}
+
+fn walk_regular_files(dir: &Path, visit: &mut impl FnMut(&Path)) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            walk_regular_files(&entry.path(), visit)?;
+        } else if kind.is_file() {
+            visit(&entry.path());
+        }
+    }
+    Ok(())
+}
+
+fn assert_no_plaintext_token(root: &Path, needles: &[&str]) -> Result<(), String> {
+    let dir = root.join("dirs");
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    let mut hit: Option<(PathBuf, &str)> = None;
+    let mut visit = |path: &Path| {
+        if hit.is_some() {
+            return;
+        }
+        let Ok(bytes) = std::fs::read(path) else {
+            return;
+        };
+        for needle in needles {
+            if !needle.is_empty() && bytes.windows(needle.len()).any(|window| window == needle.as_bytes()) {
+                hit = Some((path.to_path_buf(), *needle));
+                return;
+            }
+        }
+    };
+    walk_regular_files(&dir, &mut visit).map_err(|e| format!("walk {}: {e}", dir.display()))?;
+    if let Some((path, needle)) = hit {
+        return Err(format!("plaintext token {needle:?} found in {}", path.display()));
+    }
+    Ok(())
+}
+
+fn wait_cloud_step(rt: &mut Rt) -> Result<(), String> {
+    until(rt, |rt| {
+        rt.find("cert-cloud-sign-in").is_some()
+            || rt.find("cert-cloud-details").is_some()
+            || rt.find("cert-cloud-approve").is_some()
+            || rt.find("cert-cloud-copy").is_some()
+            || rt.find("cert-cloud-url-error").is_some()
+            || rt.find("cert-cloud-error").is_some()
+    })
+}
+
+fn wait_cloud_signed_in(rt: &mut Rt) -> Result<(), String> {
+    until(rt, |rt| {
+        rt.find("cert-cloud-details").is_some()
+            || rt.find("cert-cloud-approve").is_some()
+            || rt.find("cert-cloud-error").is_some()
+    })
+}
+
+fn open_cloud_connect(rt: &mut Rt, url: Option<&str>, ca: Option<&Path>) -> Result<(), String> {
+    command(rt, "sign-with-a-certificate")?;
+    require_visible(rt, "cert-source", "certificate source screen")?;
+    click(rt, "cert-cloud")?;
+    if let Some(url) = url {
+        require_visible(rt, "cert-cloud-url", "Cloud server address input")?;
+        set_ui_text(rt, "cert-cloud-url", url)?;
+        if let Some(ca) = ca {
+            if rt.find("cert-cloud-ca").is_none() {
+                click(rt, "cert-cloud-ca-open")?;
+            }
+            click(rt, "cert-cloud-ca")?;
+            choose(rt, FileDialogKind::Open, "der", Some(ca.to_path_buf()))?;
+        }
+    }
+    click(rt, "cert-ok")?;
+    wait_cloud_step(rt)
+}
+
+fn close_cloud(rt: &mut Rt) -> Result<(), String> {
+    click(rt, "cert-cancel")?;
+    if rt.find("cert-cancel").is_some() || rt.find("cert-source").is_some() {
+        return Err("the Cloud dialog stayed open after Cancel".into());
+    }
+    Ok(())
+}
+
+fn hex_digit(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'%' if i + 2 < bytes.len() => {
+                if let (Some(hi), Some(lo)) = (hex_digit(bytes[i + 1]), hex_digit(bytes[i + 2])) {
+                    out.push(hi * 16 + lo);
+                    i += 3;
+                    continue;
+                }
+                out.push(bytes[i]);
+                i += 1;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn percent_encode_component(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn query_param(url: &str, name: &str) -> Option<String> {
+    let query = url.split_once('?')?.1.split('#').next().unwrap_or("");
+    for pair in query.split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
+        if percent_decode(key) == name {
+            return Some(percent_decode(value));
+        }
+    }
+    None
+}
+
+fn send_loopback_callback(redirect_uri: &str, code: &str, state: &str) -> Result<(), String> {
+    let rest = redirect_uri
+        .strip_prefix("http://")
+        .ok_or_else(|| format!("callback redirect is not http: {redirect_uri}"))?;
+    let (authority, path) = match rest.split_once('/') {
+        Some((authority, path)) => (authority, format!("/{path}")),
+        None => (rest, "/".to_string()),
+    };
+    let target = format!(
+        "{path}?code={}&state={}",
+        percent_encode_component(code),
+        percent_encode_component(state),
+    );
+    let mut stream = std::net::TcpStream::connect(authority)
+        .map_err(|e| format!("connect to callback {authority}: {e}"))?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let request = format!(
+        "GET {target} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).map_err(|e| format!("write callback: {e}"))?;
+    let mut buf = [0u8; 1024];
+    let _ = stream.read(&mut buf);
+    Ok(())
+}
+
+fn cloud_keychain(rt: &mut Rt, dir: &Path, bugs: KeychainBugs) -> Result<(), String> {
+    let (_server, url, ca, ctrl) = crate::signatures::csc_eutl::desktop_keychain_provider(dir)?;
+    let kc = reader_desktop::test_keychain::reset_memory();
+    let needles = [
+        "access-123",
+        "refresh-123",
+        "refresh-rot-1",
+        "refresh-rot-2",
+        "access-rot-1",
+        "access-rot-2",
+        "654321",
+        "client-secret",
+    ];
+
+    // Case 1: default OFF keeps the token in memory only, in no keychain entry or plaintext file.
+    open_cloud_connect(rt, Some(&url), Some(&ca))?;
+    require_visible(rt, "cert-cloud-sign-in", "keychain: sign-in step")?;
+    require_visible(rt, "cert-cloud-keep-signed-in-row", "keychain: keep signed in row")?;
+    require_visible(rt, "cert-cloud-keep-signed-in", "keychain: keep signed in checkbox")?;
+    require_clickable(rt, "cert-cloud-keep-signed-in", "keychain: keep signed in checkbox")?;
+    if checkbox_checked(rt, "cert-cloud-keep-signed-in")? {
+        return Err("keychain: keep signed in starts checked".into());
+    }
+    require_preview_geometry(rt, "certificate-cloud-signin")?;
+
+    click(rt, "cert-cloud-auth-trigger")?;
+    click(rt, "cert-cloud-auth-option-2")?;
+    require_visible(rt, "cert-cloud-token", "keychain: bearer token input")?;
+    set_ui_text(rt, "cert-cloud-token", "access-123")?;
+    click(rt, "cert-ok")?;
+    wait_cloud_signed_in(rt)?;
+    require_visible(rt, "cert-cloud-details", "keychain: default-off token sign-in")?;
+    if bugs.unchecked {
+        kc.seed_token(&url, "access-123");
+    }
+    if !kc.is_empty() {
+        return Err(format!("keychain: default-off sign-in stored {} keychain entries", kc.len()));
+    }
+    assert_no_plaintext_token(dir, &needles)?;
+
+    close_cloud(rt)?;
+    open_cloud_connect(rt, None, None)?;
+    if rt.find("cert-cloud-details").is_some() {
+        return Err("keychain: default-off session was restored after reopening".into());
+    }
+    require_visible(rt, "cert-cloud-sign-in", "keychain: reopened default-off sign-in")?;
+    if checkbox_checked(rt, "cert-cloud-keep-signed-in")? {
+        return Err("keychain: keep signed in did not reset to unchecked after reopening".into());
+    }
+
+    // Case 2: opt-in stores the access token, restores it, and Disconnect removes it.
+    click(rt, "cert-cloud-auth-trigger")?;
+    click(rt, "cert-cloud-auth-option-2")?;
+    require_visible(rt, "cert-cloud-token", "keychain: bearer token input")?;
+    set_ui_text(rt, "cert-cloud-token", "access-123")?;
+    click(rt, "cert-cloud-keep-signed-in")?;
+    if !checkbox_checked(rt, "cert-cloud-keep-signed-in")? {
+        return Err("keychain: keep signed in did not toggle on".into());
+    }
+    click(rt, "cert-ok")?;
+    wait_cloud_signed_in(rt)?;
+    require_visible(rt, "cert-cloud-details", "keychain: opt-in token sign-in")?;
+    if !kc.contains_url(&url) {
+        return Err("keychain: opt-in sign-in stored no session".into());
+    }
+    let stored = kc.get_json(&url).ok_or("keychain: stored session is unreadable")?;
+    if !stored.contains("access-123") {
+        return Err(format!("keychain: stored token session lacks access-123: {stored}"));
+    }
+    for forbidden in ["client_secret", "pin", "otp", "sad"] {
+        if stored.contains(forbidden) {
+            return Err(format!("keychain: stored session contains {forbidden:?}: {stored}"));
+        }
+    }
+    assert_no_plaintext_token(dir, &needles)?;
+
+    close_cloud(rt)?;
+    open_cloud_connect(rt, None, None)?;
+    if rt.find("cert-cloud-sign-in").is_some() {
+        return Err("keychain: opt-in session did not restore straight to details".into());
+    }
+    require_visible(rt, "cert-cloud-details", "keychain: restored token session")?;
+    require_visible(rt, "cert-holder", "keychain: restored credential card")?;
+    require_visible(rt, "cert-cloud-cred-trigger", "keychain: restored credential picker")?;
+
+    if bugs.disconnect {
+        kc.set_ignore_delete(true);
+    }
+    click(rt, "cert-cloud-disconnect")?;
+    require_visible(rt, "cert-cloud-url", "keychain: connect step after disconnect")?;
+    if kc.contains_url(&url) || !kc.is_empty() {
+        kc.set_ignore_delete(false);
+        return Err("keychain: disconnect left the stored session in the keychain".into());
+    }
+    kc.set_ignore_delete(false);
+
+    click(rt, "cert-ok")?;
+    wait_cloud_step(rt)?;
+    if rt.find("cert-cloud-details").is_some() {
+        return Err("keychain: session remained after disconnect".into());
+    }
+    require_visible(rt, "cert-cloud-sign-in", "keychain: sign-in after disconnect")?;
+
+    // Case 3: browser PKCE stores only the refresh token, restores, rotates it twice, then signs.
+    ctrl.reset_tokens();
+    ctrl.set_rotate_refresh(true);
+    click(rt, "cert-cloud-auth-trigger")?;
+    click(rt, "cert-cloud-auth-option-0")?;
+    require_visible(rt, "cert-cloud-client-id", "keychain: browser client id")?;
+    set_ui_text(rt, "cert-cloud-client-id", "client-id")?;
+    click(rt, "cert-cloud-keep-signed-in")?;
+    if !checkbox_checked(rt, "cert-cloud-keep-signed-in")? {
+        return Err("keychain: keep signed in did not toggle on for browser sign-in".into());
+    }
+    click(rt, "cert-ok")?;
+    until(rt, |rt| {
+        rt.find("cert-cloud-copy").is_some()
+            || rt.find("cert-cloud-error").is_some()
+            || rt.find("cert-cloud-client-id-error").is_some()
+    })?;
+    if rt.find("cert-cloud-copy").is_none() {
+        let err = texts_in(rt, "cert-cloud-error").join(" ");
+        return Err(format!("keychain: browser sign-in did not offer the authorize link: {err}"));
+    }
+    click(rt, "cert-cloud-copy")?;
+    let write = rt.take_copy_request().ok_or("keychain: Copy link wrote nothing to the clipboard")?;
+    let authorize = write.content().text().to_owned();
+    let redirect_uri = query_param(&authorize, "redirect_uri").ok_or("keychain: authorize URL lacks redirect_uri")?;
+    let state = query_param(&authorize, "state").ok_or("keychain: authorize URL lacks state")?;
+    let challenge = query_param(&authorize, "code_challenge").ok_or("keychain: authorize URL lacks code_challenge")?;
+    if query_param(&authorize, "client_id").as_deref() != Some("client-id") {
+        return Err(format!("keychain: authorize URL does not name client-id: {authorize}"));
+    }
+    ctrl.register_code("auth-code-1", &challenge, &redirect_uri);
+    send_loopback_callback(&redirect_uri, "auth-code-1", &state)?;
+    until(rt, |rt| {
+        rt.find("cert-cloud-details").is_some()
+            || rt.find("cert-cloud-error").is_some()
+            || rt.find("cert-cloud-token-error").is_some()
+    })?;
+    require_visible(rt, "cert-cloud-details", "keychain: browser sign-in details")?;
+
+    let stored = kc.get_json(&url).ok_or("keychain: browser sign-in stored no session")?;
+    if !stored.contains("refresh-123") {
+        return Err(format!("keychain: browser session lacks refresh-123: {stored}"));
+    }
+    if stored.contains("access-123") {
+        return Err(format!("keychain: browser session also stored access-123: {stored}"));
+    }
+    close_cloud(rt)?;
+
+    if bugs.rotate {
+        kc.set_ignore_update(true);
+    }
+    open_cloud_connect(rt, None, None)?;
+    require_visible(rt, "cert-cloud-details", "keychain: first browser restore")?;
+    if ctrl.refresh_count() != 1 {
+        kc.set_ignore_update(false);
+        return Err(format!("keychain: first restore refreshed {} times, expected 1", ctrl.refresh_count()));
+    }
+    if ctrl.active_refresh_token().as_deref() != Some("refresh-rot-1") {
+        kc.set_ignore_update(false);
+        return Err(format!("keychain: first restore active refresh token {:?}", ctrl.active_refresh_token()));
+    }
+    let stored = kc.get_json(&url).ok_or("keychain: first restore lost the keychain entry")?;
+    if !stored.contains("refresh-rot-1") || stored.contains("refresh-123") {
+        kc.set_ignore_update(false);
+        return Err(format!("keychain: first restore did not save rotated refresh token: {stored}"));
+    }
+    kc.set_ignore_update(false);
+
+    close_cloud(rt)?;
+    open_cloud_connect(rt, None, None)?;
+    require_visible(rt, "cert-cloud-details", "keychain: second browser restore")?;
+    if ctrl.refresh_count() != 2 {
+        return Err(format!("keychain: second restore refreshed {} times, expected 2", ctrl.refresh_count()));
+    }
+    let stored = kc.get_json(&url).ok_or("keychain: second restore lost the keychain entry")?;
+    if !stored.contains("refresh-rot-2") {
+        return Err(format!("keychain: second restore did not save refresh-rot-2: {stored}"));
+    }
+
+    let out = dir.join("cloud-keychain-signed.pdf");
+    let _ = std::fs::remove_file(&out);
+    click(rt, "cert-ok")?;
+    choose(rt, FileDialogKind::Save, "pdf", Some(out.clone()))?;
+    until(rt, |rt| rt.find("cert-cloud-approve").is_some() || rt.find("cert-cloud-error").is_some())?;
+    require_visible(rt, "cert-cloud-approve", "keychain: approve step from restored session")?;
+    require_visible(rt, "cert-cloud-otp-row", "keychain: OTP row")?;
+    set_ui_text(rt, "cert-cloud-otp", "654321")?;
+    click(rt, "cert-ok")?;
+    until(rt, |rt| {
+        (rt.state.tabs.len() == 2 && out.exists())
+            || rt.find("cert-cloud-otp-error").is_some()
+            || rt.find("cert-cloud-error").is_some()
+    })?;
+    if rt.state.tabs.len() != 2 || !out.exists() {
+        return Err(format!(
+            "keychain: restored session did not sign the PDF (tabs={}, err={:?})",
+            rt.state.tabs.len(),
+            rt.state.edit.error
+        ));
+    }
+    let pdf = std::fs::read(&out).map_err(|e| e.to_string())?;
+    if pdf.is_empty() || !pdf.starts_with(b"%PDF-") {
+        return Err("keychain: signed copy is not a valid PDF".into());
+    }
+    rt.state.close_tab(1);
+    settle(rt);
+    let _ = std::fs::remove_file(&out);
+
+    let stored = kc.get_json(&url).ok_or("keychain: signing dropped the stored session")?;
+    if stored.contains("654321") || stored.contains("sad") {
+        return Err(format!("keychain: stored session contains OTP or SAD: {stored}"));
+    }
+    assert_no_plaintext_token(dir, &needles)?;
+
+    // Case 4: a transient failure keeps the saved session and Step 2 Back keeps it too.
+    ctrl.set_transient_failure(1);
+    open_cloud_connect(rt, None, None)?;
+    require_visible(rt, "cert-cloud-sign-in", "keychain: sign-in after transient failure")?;
+    if live_element(rt, "cert-cloud-session-expired").is_some() {
+        return Err("keychain: transient failure showed the session-expired notice".into());
+    }
+    require_visible(rt, "cert-cloud-error", "keychain: transient failure inline error")?;
+    let stored = kc.get_json(&url).ok_or("keychain: transient failure deleted the saved session")?;
+    if !stored.contains("refresh-rot-2") {
+        return Err(format!("keychain: transient failure changed the saved session: {stored}"));
+    }
+    click(rt, "cert-back")?;
+    require_visible(rt, "cert-cloud-url", "keychain: connect step after Step 2 Back")?;
+    if !kc.contains_url(&url) {
+        return Err("keychain: Step 2 Back deleted the saved session".into());
+    }
+
+    // Case 5: revoked tokens purge the stale keychain session with a calm inline notice.
+    ctrl.revoke_tokens();
+    click(rt, "cert-ok")?;
+    wait_cloud_step(rt)?;
+    if rt.find("cert-cloud-details").is_some() {
+        return Err("keychain: revoked session restored to details".into());
+    }
+    require_visible(rt, "cert-cloud-sign-in", "keychain: sign-in after revocation")?;
+    if kc.contains_url(&url) {
+        return Err("keychain: revoked session was not purged".into());
+    }
+    require_visible(rt, "cert-cloud-session-expired", "keychain: expired session notice")?;
+    if checkbox_checked(rt, "cert-cloud-keep-signed-in")? {
+        return Err("keychain: keep signed in is checked after expired restore".into());
+    }
+    require_preview_geometry(rt, "certificate-cloud-expired")?;
+
+    // Case 5b: a saved refresh token is never sent to a different token endpoint.
+    ctrl.reset_tokens();
+    let before = ctrl.refresh_count();
+    kc.seed_browser_refresh(
+        &url,
+        "client-id",
+        "https://other.example/csc/v2/oauth2/token",
+        "refresh-123",
+    );
+    click(rt, "cert-back")?;
+    require_visible(rt, "cert-cloud-url", "keychain: connect step before token endpoint pinning check")?;
+    click(rt, "cert-ok")?;
+    until(rt, |rt| {
+        rt.find("cert-cloud-sign-in").is_some()
+            || rt.find("cert-cloud-details").is_some()
+            || rt.find("cert-cloud-error").is_some()
+    })?;
+    require_visible(rt, "cert-cloud-sign-in", "keychain: mismatched token endpoint stays at sign-in")?;
+    if ctrl.refresh_count() != before {
+        return Err(format!(
+            "keychain: mismatched token endpoint refreshed {} times, expected {before}",
+            ctrl.refresh_count()
+        ));
+    }
+    if rt.find("cert-cloud-details").is_some() {
+        return Err("keychain: mismatched token endpoint restored the session".into());
+    }
+    kc.clear();
+
+    // Case 6: removing the provider in Settings deletes its keychain session.
+    ctrl.reset_tokens();
+    click(rt, "cert-cloud-auth-trigger")?;
+    click(rt, "cert-cloud-auth-option-2")?;
+    require_visible(rt, "cert-cloud-token", "keychain: token input for provider removal")?;
+    set_ui_text(rt, "cert-cloud-token", "access-123")?;
+    click(rt, "cert-cloud-keep-signed-in")?;
+    if !checkbox_checked(rt, "cert-cloud-keep-signed-in")? {
+        return Err("keychain: keep signed in did not toggle on before removal".into());
+    }
+    click(rt, "cert-ok")?;
+    wait_cloud_signed_in(rt)?;
+    require_visible(rt, "cert-cloud-details", "keychain: details before provider removal")?;
+    if !kc.contains_url(&url) {
+        return Err("keychain: sign-in did not store a session before removal".into());
+    }
+
+    // Signing in again with "Keep me signed in" off clears the prior saved session.
+    click(rt, "cert-back")?;
+    require_visible(rt, "cert-cloud-sign-in", "keychain: sign-in before clearing saved session")?;
+    click(rt, "cert-cloud-auth-trigger")?;
+    click(rt, "cert-cloud-auth-option-2")?;
+    require_visible(rt, "cert-cloud-token", "keychain: token input for clearing saved session")?;
+    set_ui_text(rt, "cert-cloud-token", "access-123")?;
+    if checkbox_checked(rt, "cert-cloud-keep-signed-in")? {
+        return Err("keychain: keep signed in did not reset to unchecked after sign-in".into());
+    }
+    click(rt, "cert-ok")?;
+    wait_cloud_signed_in(rt)?;
+    require_visible(rt, "cert-cloud-details", "keychain: details after re-sign-in without keep")?;
+    if kc.contains_url(&url) {
+        return Err("keychain: re-sign-in without keep signed in left the saved session".into());
+    }
+
+    // Restore a saved session so Settings removal has something to delete.
+    click(rt, "cert-back")?;
+    require_visible(rt, "cert-cloud-sign-in", "keychain: sign-in before final token sign-in")?;
+    click(rt, "cert-cloud-auth-trigger")?;
+    click(rt, "cert-cloud-auth-option-2")?;
+    require_visible(rt, "cert-cloud-token", "keychain: token input for final sign-in")?;
+    set_ui_text(rt, "cert-cloud-token", "access-123")?;
+    click(rt, "cert-cloud-keep-signed-in")?;
+    if !checkbox_checked(rt, "cert-cloud-keep-signed-in")? {
+        return Err("keychain: keep signed in did not toggle on for final sign-in".into());
+    }
+    click(rt, "cert-ok")?;
+    wait_cloud_signed_in(rt)?;
+    require_visible(rt, "cert-cloud-details", "keychain: details before provider removal")?;
+    if !kc.contains_url(&url) {
+        return Err("keychain: sign-in did not store a session before removal".into());
+    }
+    close_cloud(rt)?;
+    rt.update(reader_desktop::settings::open);
+    settle(rt);
+    click(rt, "settings-nav-signatures")?;
+    require_clickable(rt, "settings-cloud-remove-0", "keychain: saved provider remove button")?;
+    click(rt, "settings-cloud-remove-0")?;
+    if kc.contains_url(&url) || !kc.is_empty() {
+        return Err("keychain: removing the provider left its stored session".into());
+    }
+    click(rt, "settings-back")?;
+
+    // Case 7: an unavailable keychain still signs in for this run with an honest notice.
+    kc.set_unavailable(true);
+    open_cloud_connect(rt, Some(&url), Some(&ca))?;
+    require_visible(rt, "cert-cloud-sign-in", "keychain: sign-in with unavailable keychain")?;
+    click(rt, "cert-cloud-auth-trigger")?;
+    click(rt, "cert-cloud-auth-option-2")?;
+    require_visible(rt, "cert-cloud-token", "keychain: token input with unavailable keychain")?;
+    set_ui_text(rt, "cert-cloud-token", "access-123")?;
+    click(rt, "cert-cloud-keep-signed-in")?;
+    if !checkbox_checked(rt, "cert-cloud-keep-signed-in")? {
+        return Err("keychain: keep signed in did not toggle on with unavailable keychain".into());
+    }
+    click(rt, "cert-ok")?;
+    wait_cloud_signed_in(rt)?;
+    require_visible(rt, "cert-cloud-details", "keychain: details with unavailable keychain")?;
+    require_visible(rt, "cert-cloud-keychain-unavailable", "keychain: unavailable notice")?;
+    require_preview_geometry(rt, "certificate-cloud-unavailable")?;
+    kc.set_unavailable(false);
+    if !kc.is_empty() {
+        return Err("keychain: unavailable keychain unexpectedly stored an entry".into());
+    }
+    assert_no_plaintext_token(dir, &needles)?;
+
+    close_cloud(rt)?;
+    rt.update(reader_desktop::settings::open);
+    settle(rt);
+    click(rt, "settings-nav-signatures")?;
+    require_clickable(rt, "settings-cloud-remove-0", "keychain: remove provider after unavailable sign-in")?;
+    click(rt, "settings-cloud-remove-0")?;
+    click(rt, "settings-back")?;
+
+    // Case 8: optional 2x captures across languages and themes.
+    if std::env::var_os("READER_CAPTURE_SIG_SHOTS").is_some()
+        && !CAPTURED_KEYCHAIN_SHOTS.swap(true, Ordering::SeqCst)
+    {
+        capture_keychain_shots_2x(dir, &url, &ca, &ctrl, &kc)?;
+    }
+    Ok(())
+}
+
+fn capture_keychain_state(rt: &mut Rt, dir: &Path, state: &str) -> Result<(), String> {
+    let setting = std::env::var_os("READER_CAPTURE_SIG_SHOTS")
+        .ok_or("keychain capture requested without READER_CAPTURE_SIG_SHOTS")?;
+    let base = {
+        let value = setting.to_string_lossy();
+        if value.is_empty() || value == "1" {
+            dir.join("signature-shots")
+        } else {
+            PathBuf::from(value.as_ref())
+        }
+    };
+    std::fs::create_dir_all(&base)
+        .map_err(|e| format!("create screenshot folder {}: {e}", base.display()))?;
+    for (lang, dark) in [("en", false), ("en", true), ("de", false), ("ar", false), ("ar", true)] {
+        reader_desktop::config::set("language", if lang == "en" { None::<&str> } else { Some(lang) });
+        reader_desktop::i18n::reread();
+        reader_desktop::config::set("appearance", Some(if dark { "dark" } else { "light" }));
+        reader_desktop::appearance::reread();
+        rt.set_system_dark(dark);
+        rt.invalidate();
+        settle(rt);
+        for _ in 0..6 {
+            rt.frame(FRAME);
+        }
+        let theme = if dark { "dark" } else { "light" };
+        let name = format!("keychain-{state}-{lang}-{theme}");
+        let px = rt
+            .capture_subtree_pixels("certificate-dialog")
+            .map_err(|e| format!("capture certificate-dialog for {name}: {e}"))?;
+        let (w, h, rgba) = px
+            .to_rgba()
+            .ok_or_else(|| format!("certificate-dialog pixels unavailable for {name}"))?;
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, w, h);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .and_then(|mut writer| writer.write_image_data(&rgba))
+            .map_err(|e| format!("encode screenshot {name}: {e}"))?;
+        let path = base.join(format!("{name}.png"));
+        std::fs::write(&path, png)
+            .map_err(|e| format!("write screenshot {}: {e}", path.display()))?;
+        if !path.is_file() {
+            return Err(format!("screenshot {} was not written", path.display()));
+        }
+    }
+    reader_desktop::config::set("language", None::<&str>);
+    reader_desktop::i18n::reread();
+    reader_desktop::config::set("appearance", None::<&str>);
+    reader_desktop::appearance::reread();
+    rt.set_system_dark(false);
+    rt.invalidate();
+    settle(rt);
+    Ok(())
+}
+
+fn capture_keychain_shots_2x(
+    dir: &Path,
+    url: &str,
+    ca: &Path,
+    ctrl: &crate::signatures::csc_eutl::DesktopCscControl,
+    kc: &Arc<reader_desktop::test_keychain::MemoryKeychain>,
+) -> Result<(), String> {
+    struct KeychainCleanup(Arc<reader_desktop::test_keychain::MemoryKeychain>);
+    impl Drop for KeychainCleanup {
+        fn drop(&mut self) {
+            self.0.set_unavailable(false);
+            self.0.set_ignore_delete(false);
+            self.0.set_ignore_update(false);
+            self.0.clear();
+        }
+    }
+    struct AppearanceCleanup;
+    impl Drop for AppearanceCleanup {
+        fn drop(&mut self) {
+            reader_desktop::config::set("language", None::<&str>);
+            reader_desktop::i18n::reread();
+            reader_desktop::config::set("appearance", None::<&str>);
+            reader_desktop::appearance::reread();
+        }
+    }
+    let _appearance = AppearanceCleanup;
+    let _cleanup = KeychainCleanup(kc.clone());
+
+    kc.set_unavailable(false);
+    kc.set_ignore_delete(false);
+    kc.set_ignore_update(false);
+    kc.clear();
+    ctrl.reset_tokens();
+    ctrl.set_rotate_refresh(false);
+
+    let app = reader_desktop::build_headless_app(WINDOW);
+    let mut rt2 = app.headless_runtime(WINDOW, Env::new(false, 2.0));
+    rt2.frame(FRAME);
+    open_tab(&mut rt2, &dir.join(ORIGINAL))?;
+
+    open_cloud_connect(&mut rt2, Some(url), Some(ca))?;
+    require_visible(&rt2, "cert-cloud-sign-in", "keychain shots: sign-in step")?;
+    capture_keychain_state(&mut rt2, dir, "step2-unchecked")?;
+
+    click(&mut rt2, "cert-cloud-keep-signed-in")?;
+    if !checkbox_checked(&mut rt2, "cert-cloud-keep-signed-in")? {
+        return Err("keychain shots: checkbox did not check".into());
+    }
+    capture_keychain_state(&mut rt2, dir, "step2-checked")?;
+
+    click(&mut rt2, "cert-back")?;
+    require_visible(&rt2, "cert-cloud-url", "keychain shots: connect step")?;
+    kc.seed_browser_refresh(url, "client-id", &format!("{url}/csc/v2/oauth2/token"), "refresh-123");
+    ctrl.revoke_tokens();
+    click(&mut rt2, "cert-ok")?;
+    wait_cloud_step(&mut rt2)?;
+    require_visible(&rt2, "cert-cloud-sign-in", "keychain shots: expired sign-in")?;
+    require_visible(&rt2, "cert-cloud-session-expired", "keychain shots: expired notice")?;
+    capture_keychain_state(&mut rt2, dir, "step2-expired")?;
+
+    click(&mut rt2, "cert-back")?;
+    require_visible(&rt2, "cert-cloud-url", "keychain shots: connect step before restore")?;
+    ctrl.reset_tokens();
+    ctrl.set_rotate_refresh(false);
+    kc.seed_browser_refresh(url, "client-id", &format!("{url}/csc/v2/oauth2/token"), "refresh-123");
+    click(&mut rt2, "cert-ok")?;
+    wait_cloud_step(&mut rt2)?;
+    require_visible(&rt2, "cert-cloud-details", "keychain shots: restored details")?;
+    capture_keychain_state(&mut rt2, dir, "step3-restored")?;
+
+    close_cloud(&mut rt2)?;
+    kc.clear();
+    kc.set_unavailable(true);
+    open_cloud_connect(&mut rt2, Some(url), Some(ca))?;
+    require_visible(&rt2, "cert-cloud-sign-in", "keychain shots: unavailable sign-in")?;
+    click(&mut rt2, "cert-cloud-auth-trigger")?;
+    click(&mut rt2, "cert-cloud-auth-option-2")?;
+    require_visible(&rt2, "cert-cloud-token", "keychain shots: token input")?;
+    set_ui_text(&mut rt2, "cert-cloud-token", "access-123")?;
+    click(&mut rt2, "cert-cloud-keep-signed-in")?;
+    if !checkbox_checked(&mut rt2, "cert-cloud-keep-signed-in")? {
+        return Err("keychain shots: checkbox did not check for unavailable sign-in".into());
+    }
+    click(&mut rt2, "cert-ok")?;
+    wait_cloud_signed_in(&mut rt2)?;
+    require_visible(&rt2, "cert-cloud-details", "keychain shots: unavailable details")?;
+    require_visible(&rt2, "cert-cloud-keychain-unavailable", "keychain shots: unavailable notice")?;
+    capture_keychain_state(&mut rt2, dir, "step3-unavailable")?;
+
+    kc.set_unavailable(false);
+    kc.clear();
+    close_cloud(&mut rt2)?;
+    rt2.update(reader_desktop::settings::open);
+    settle(&mut rt2);
+    click(&mut rt2, "settings-nav-signatures")?;
+    if rt2.find("settings-cloud-remove-0").is_some() {
+        click(&mut rt2, "settings-cloud-remove-0")?;
+    }
+    click(&mut rt2, "settings-back")?;
     Ok(())
 }
 

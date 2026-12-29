@@ -1,10 +1,14 @@
 //! Cloud signing (CSC API v2): connect, sign in, pick a certificate and approve the signature.
-//! Tokens and secrets live only in this dialog's memory and are zeroized on disconnect or close.
+//! Tokens and secrets stay in this dialog's memory by default and are zeroized on disconnect or
+//! close. When the user opts in to "Keep me signed in", only the session token (the refresh token
+//! when issued, otherwise the service access token) is stored in the OS keychain, never in a plain
+//! file and never PIN, OTP, SAD or client secret.
 use super::{
     Picker, Provider, State as CertState, begin_placement, hint, optional_file, read_crls,
     signing_document, signing_fields,
 };
 use crate::app::App;
+use crate::signatures::keychain::{self, StoredAuthMethod, StoredSession};
 use crate::signatures::{SavedProvider, remember_provider, saved_providers};
 use reader_i18n::t;
 use reader_ops::edit::certificate::{
@@ -16,7 +20,7 @@ use reader_ops::edit::certificate::{
     },
 };
 use rune::{Direction, El, FileDialogOptions, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Field, Kit, TextInput};
+use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Field, Kit, TextInput};
 use rune_theme_opencode::icons as ic;
 use std::path::PathBuf;
 use std::sync::{
@@ -49,6 +53,12 @@ pub(super) enum AuthMethod {
     Browser,
     Client,
     Token,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SessionNotice {
+    Expired,
+    KeychainUnavailable,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -90,12 +100,24 @@ impl FooterError {
     }
 }
 
+pub(super) struct RestoredSession {
+    pub(super) access_token: Zeroizing<String>,
+    pub(super) refresh_token: Option<Zeroizing<String>>,
+    pub(super) client_id: Option<String>,
+    pub(super) choices: Vec<Choice>,
+    pub(super) method: AuthMethod,
+    pub(super) keychain_save_failed: bool,
+}
+
 pub(super) struct Connected {
     pub(super) config: CscConfig,
     pub(super) info: ServiceInfo,
     pub(super) endpoints: Option<OAuth2Endpoints>,
     pub(super) endpoints_error: Option<CscError>,
     pub(super) host: String,
+    pub(super) restored: Option<RestoredSession>,
+    pub(super) session_expired: bool,
+    pub(super) restore_error: Option<CscError>,
 }
 
 pub(super) enum Outcome {
@@ -105,6 +127,7 @@ pub(super) enum Outcome {
         refresh_token: Option<Zeroizing<String>>,
         choices: Vec<Choice>,
         method: AuthMethod,
+        keychain_save_failed: bool,
     },
     Refreshed {
         choices: Vec<Choice>,
@@ -157,6 +180,8 @@ pub(super) struct State {
     copied: bool,
     busy: Option<BusyOp>,
     resume_credential: Option<String>,
+    keep_signed_in: bool,
+    session_notice: Option<SessionNotice>,
 }
 
 impl Drop for State {
@@ -191,7 +216,7 @@ impl State {
 
     pub(super) fn cancel_wait(&mut self) {
         if let Some(cancel) = &self.cancel {
-            cancel.store(true, Ordering::Relaxed);
+            cancel.store(true, Ordering::Release);
         }
     }
 
@@ -255,6 +280,8 @@ impl State {
         self.token_error = None;
         self.cred_error = None;
         self.footer_error = None;
+        self.keep_signed_in = false;
+        self.session_notice = None;
     }
 }
 
@@ -607,8 +634,147 @@ fn selected_choice(cloud: &State) -> Option<&Choice> {
     }
 }
 
-fn disconnect_action(s: &mut App) {
+// classify_error checks description substrings such as "revoked" before the OAuth error code, so
+// checking the code and whether the request was a refresh catches revoked refresh tokens.
+fn is_session_expired(error: &CscError, from_refresh: bool) -> bool {
+    let code = error.code.as_deref().map(str::to_ascii_lowercase);
+    error.http_status == Some(401)
+        || matches!(
+            error.kind,
+            CscErrorKind::Unauthorized
+                | CscErrorKind::InvalidGrant
+                | CscErrorKind::InvalidClient
+                | CscErrorKind::AccessDenied
+        )
+        || (from_refresh && error.kind == CscErrorKind::CredentialRevoked)
+        || matches!(
+            code.as_deref(),
+            Some(
+                "invalid_grant"
+                    | "invalid_token"
+                    | "expired_token"
+                    | "unauthorized"
+                    | "authentication_error"
+                    | "invalid_client"
+                    | "unauthorized_client"
+            )
+        )
+}
+
+fn restore_saved_session(
+    client: &CscClient,
+    base_url: &str,
+    endpoints: Option<&OAuth2Endpoints>,
+    mut epoch: u64,
+    cancel: &AtomicBool,
+) -> (Option<RestoredSession>, bool, Option<CscError>) {
+    if cancel.load(Ordering::Acquire) {
+        return (None, false, None);
+    }
+    let Ok(Some(saved)) = keychain::load_session(base_url) else {
+        return (None, false, None);
+    };
+    if saved.method == StoredAuthMethod::Browser
+        && let Some(refresh) = saved.refresh_token
+    {
+        let (Some(endpoints), Some(client_id)) = (endpoints, saved.client_id) else {
+            return (None, false, None);
+        };
+        // Never send the refresh token to a different token endpoint than the one it was issued by.
+        if saved.token_endpoint.as_deref() != Some(endpoints.token.as_str()) {
+            return (None, false, None);
+        }
+        if cancel.load(Ordering::Acquire) {
+            return (None, false, None);
+        }
+        match client.refresh_token(&endpoints.token, &client_id, None, refresh.as_str()) {
+            Ok(token) => {
+                let mut keychain_save_failed = false;
+                let next_refresh = match token.refresh_token {
+                    Some(rotated)
+                        if !rotated.is_empty() && rotated.as_str() != refresh.as_str() =>
+                    {
+                        match StoredSession::browser(
+                            client_id.clone(),
+                            Some(endpoints.token.as_str().to_owned()),
+                            Some(rotated.clone()),
+                            token.access_token.clone(),
+                        ) {
+                            Some(updated) => {
+                                match keychain::save_session_if(base_url, &updated, epoch, cancel) {
+                                    Ok(Some(new_epoch)) => {
+                                        epoch = new_epoch;
+                                        keychain_save_failed = false;
+                                    }
+                                    Ok(None) => keychain_save_failed = false,
+                                    Err(_) => keychain_save_failed = true,
+                                }
+                            }
+                            None => keychain_save_failed = true,
+                        }
+                        rotated
+                    }
+                    _ => refresh,
+                };
+                match client.list_credentials(token.access_token.as_str()) {
+                    Ok(credentials) => (
+                        Some(RestoredSession {
+                            access_token: token.access_token,
+                            refresh_token: Some(next_refresh),
+                            client_id: Some(client_id),
+                            choices: build_choices(credentials),
+                            method: AuthMethod::Browser,
+                            keychain_save_failed,
+                        }),
+                        false,
+                        None,
+                    ),
+                    Err(error) if is_session_expired(&error, false) => {
+                        keychain::delete_session_if_best_effort(base_url, epoch, cancel);
+                        (None, true, None)
+                    }
+                    Err(error) => (None, false, Some(error)),
+                }
+            }
+            Err(error) if is_session_expired(&error, true) => {
+                keychain::delete_session_if_best_effort(base_url, epoch, cancel);
+                (None, true, None)
+            }
+            Err(error) => (None, false, Some(error)),
+        }
+    } else if let Some(access) = saved.access_token {
+        let method = match saved.method {
+            StoredAuthMethod::Browser => AuthMethod::Browser,
+            StoredAuthMethod::Client => AuthMethod::Client,
+            StoredAuthMethod::Token => AuthMethod::Token,
+        };
+        match client.list_credentials(access.as_str()) {
+            Ok(credentials) => (
+                Some(RestoredSession {
+                    access_token: access,
+                    refresh_token: None,
+                    client_id: saved.client_id,
+                    choices: build_choices(credentials),
+                    method,
+                    keychain_save_failed: false,
+                }),
+                false,
+                None,
+            ),
+            Err(error) if is_session_expired(&error, false) => {
+                keychain::delete_session_if_best_effort(base_url, epoch, cancel);
+                (None, true, None)
+            }
+            Err(error) => (None, false, Some(error)),
+        }
+    } else {
+        (None, false, None)
+    }
+}
+
+fn reset_to_connect(s: &mut App) {
     let st = &mut s.edit.sg.cert;
+    st.job = None;
     st.cloud.leave_session();
     st.menu = None;
     st.error = None;
@@ -616,6 +782,21 @@ fn disconnect_action(s: &mut App) {
     st.details_error = None;
     st.fields.clear();
     st.can_certify = false;
+}
+
+fn disconnect_action(s: &mut App) {
+    let url = {
+        let cloud = &s.edit.sg.cert.cloud;
+        cloud
+            .config
+            .as_ref()
+            .map(|config| config.base_url.clone())
+            .unwrap_or_else(|| cloud.url.text.trim().to_owned())
+    };
+    reset_to_connect(s);
+    if !url.is_empty() {
+        keychain::delete_session_async(&url);
+    }
 }
 
 fn back_details(s: &mut App) {
@@ -648,8 +829,12 @@ fn connect_action(s: &mut App, tx: &mut Tx) {
     let ca = st.cloud.ca_path.clone();
     st.cloud.url_error = None;
     st.cloud.footer_error = None;
+    st.cloud.session_notice = None;
     st.cloud.busy = Some(BusyOp::Connect);
     st.error = None;
+    let cancel = Arc::new(AtomicBool::new(false));
+    st.cloud.cancel = Some(cancel.clone());
+    let epoch = keychain::session_epoch(&raw);
     let job = move || -> Result<super::Outcome, String> {
         match (|| -> Result<Outcome, CscError> {
             let (client, config, info) = crate::signatures::discover_provider(raw, ca)?;
@@ -661,12 +846,22 @@ fn connect_action(s: &mut App, tx: &mut Tx) {
                 Ok(endpoints) => (Some(endpoints), None),
                 Err(error) => (None, Some(error)),
             };
+            let (restored, session_expired, restore_error) = restore_saved_session(
+                &client,
+                &config.base_url,
+                endpoints.as_ref(),
+                epoch,
+                &cancel,
+            );
             Ok(Outcome::Connected(Box::new(Connected {
                 config,
                 info,
                 endpoints,
                 endpoints_error,
                 host,
+                restored,
+                session_expired,
+                restore_error,
             })))
         })() {
             Ok(outcome) => Ok(super::Outcome::Cloud(outcome)),
@@ -676,9 +871,28 @@ fn connect_action(s: &mut App, tx: &mut Tx) {
     st.work(job);
     if st.job.is_none() {
         st.cloud.busy = None;
+        st.cloud.cancel = None;
         if let Some(error) = st.error.take() {
             st.cloud.footer_error = Some(FooterError::plain(error));
         }
+    }
+}
+
+fn persist_after_sign_in(
+    base_url: &str,
+    keep_signed_in: bool,
+    session: Option<StoredSession>,
+    epoch: u64,
+    cancel: &AtomicBool,
+) -> bool {
+    if keep_signed_in {
+        match session {
+            Some(session) => keychain::save_session_if(base_url, &session, epoch, cancel).is_err(),
+            None => true,
+        }
+    } else {
+        keychain::delete_session_if_best_effort(base_url, epoch, cancel);
+        false
     }
 }
 
@@ -691,6 +905,9 @@ fn sign_in_action(s: &mut App, tx: &mut Tx) {
     let Some(config) = st.cloud.config.clone() else {
         return;
     };
+    let keep_signed_in = st.cloud.keep_signed_in;
+    let base_url = config.base_url.clone();
+    let epoch = keychain::session_epoch(&base_url);
     let method = current_method(&st.cloud);
     let client_id = st.cloud.client_id.text.trim().to_owned();
     let client_secret_text = Zeroizing::new(st.cloud.client_secret.text.clone());
@@ -698,6 +915,7 @@ fn sign_in_action(s: &mut App, tx: &mut Tx) {
     st.cloud.client_secret_error = None;
     st.cloud.token_error = None;
     st.cloud.footer_error = None;
+    st.cloud.session_notice = None;
     st.error = None;
     match method {
         AuthMethod::Browser => {
@@ -762,11 +980,29 @@ fn sign_in_action(s: &mut App, tx: &mut Tx) {
                     )?;
                     let credentials = client.list_credentials(token.access_token.as_str())?;
                     let choices = build_choices(credentials);
+                    let session = keep_signed_in
+                        .then(|| {
+                            // Never persist client_secret; when one was supplied, store only the
+                            // access token so reconnect does not fail refresh with invalid_client.
+                            StoredSession::browser(
+                                client_id.clone(),
+                                Some(token_url.as_str().to_owned()),
+                                client_secret
+                                    .is_none()
+                                    .then(|| token.refresh_token.clone())
+                                    .flatten(),
+                                token.access_token.clone(),
+                            )
+                        })
+                        .flatten();
+                    let keychain_save_failed =
+                        persist_after_sign_in(&base_url, keep_signed_in, session, epoch, &cancel);
                     Ok(Outcome::SignedIn {
                         access_token: token.access_token,
                         refresh_token: token.refresh_token,
                         choices,
                         method: AuthMethod::Browser,
+                        keychain_save_failed,
                     })
                 })() {
                     Ok(outcome) => Ok(super::Outcome::Cloud(outcome)),
@@ -805,6 +1041,8 @@ fn sign_in_action(s: &mut App, tx: &mut Tx) {
                 return;
             };
             st.cloud.busy = Some(BusyOp::SignIn);
+            let cancel = Arc::new(AtomicBool::new(false));
+            st.cloud.cancel = Some(cancel.clone());
             let token_url = endpoints.token.clone();
             let job = move || -> Result<super::Outcome, String> {
                 match (|| -> Result<Outcome, CscError> {
@@ -817,11 +1055,17 @@ fn sign_in_action(s: &mut App, tx: &mut Tx) {
                     )?;
                     let credentials = client.list_credentials(token.access_token.as_str())?;
                     let choices = build_choices(credentials);
+                    let session = keep_signed_in
+                        .then(|| StoredSession::client(client_id.clone(), token.access_token.clone()))
+                        .flatten();
+                    let keychain_save_failed =
+                        persist_after_sign_in(&base_url, keep_signed_in, session, epoch, &cancel);
                     Ok(Outcome::SignedIn {
                         access_token: token.access_token,
                         refresh_token: token.refresh_token,
                         choices,
                         method: AuthMethod::Client,
+                        keychain_save_failed,
                     })
                 })() {
                     Ok(outcome) => Ok(super::Outcome::Cloud(outcome)),
@@ -831,6 +1075,7 @@ fn sign_in_action(s: &mut App, tx: &mut Tx) {
             st.work(job);
             if st.job.is_none() {
                 st.cloud.busy = None;
+                st.cloud.cancel = None;
                 if let Some(error) = st.error.take() {
                     st.cloud.footer_error = Some(FooterError::plain(error));
                 }
@@ -846,16 +1091,24 @@ fn sign_in_action(s: &mut App, tx: &mut Tx) {
             st.cloud.token_input.text.zeroize();
             st.cloud.token_input = TextEdit::default();
             st.cloud.busy = Some(BusyOp::SignIn);
+            let cancel = Arc::new(AtomicBool::new(false));
+            st.cloud.cancel = Some(cancel.clone());
             let job = move || -> Result<super::Outcome, String> {
                 match (|| -> Result<Outcome, CscError> {
                     let client = CscClient::new(config)?;
                     let credentials = client.list_credentials(token.as_str())?;
                     let choices = build_choices(credentials);
+                    let session = keep_signed_in
+                        .then(|| StoredSession::token(token.clone()))
+                        .flatten();
+                    let keychain_save_failed =
+                        persist_after_sign_in(&base_url, keep_signed_in, session, epoch, &cancel);
                     Ok(Outcome::SignedIn {
                         access_token: token,
                         refresh_token: None,
                         choices,
                         method: AuthMethod::Token,
+                        keychain_save_failed,
                     })
                 })() {
                     Ok(outcome) => Ok(super::Outcome::Cloud(outcome)),
@@ -865,6 +1118,7 @@ fn sign_in_action(s: &mut App, tx: &mut Tx) {
             st.work(job);
             if st.job.is_none() {
                 st.cloud.busy = None;
+                st.cloud.cancel = None;
                 if let Some(error) = st.error.take() {
                     st.cloud.footer_error = Some(FooterError::plain(error));
                 }
@@ -1201,7 +1455,7 @@ fn sign_action(s: &mut App, tx: &mut Tx) {
             }
             crate::boot::wake();
             let code = listener.wait_for_code(&pkce.state, timeout, &callback_cancel)?;
-            if callback_cancel.load(Ordering::Relaxed) {
+            if callback_cancel.load(Ordering::Acquire) {
                 return Err(CscError::new(CscErrorKind::Cancelled, ""));
             }
             let client = CscClient::new(callback_config.clone())?;
@@ -1213,7 +1467,7 @@ fn sign_action(s: &mut App, tx: &mut Tx) {
                 &redirect_uri,
                 &pkce.verifier,
             )?;
-            if callback_cancel.load(Ordering::Relaxed) {
+            if callback_cancel.load(Ordering::Acquire) {
                 return Err(CscError::new(CscErrorKind::Cancelled, ""));
             }
             Ok(token.access_token)
@@ -1395,6 +1649,8 @@ fn sign_in_again_action(s: &mut App) {
     cloud.link_rx = None;
     cloud.cancel = None;
     cloud.busy = None;
+    cloud.keep_signed_in = false;
+    cloud.session_notice = None;
     st.details_error = None;
     st.error = None;
 }
@@ -1465,36 +1721,77 @@ pub(super) fn on_outcome(s: &mut App, outcome: Outcome, tab: Option<u64>) {
                 endpoints,
                 endpoints_error,
                 host,
+                restored,
+                session_expired,
+                restore_error,
             } = *connected;
-            let st = &mut s.edit.sg.cert;
-            let cloud = &mut st.cloud;
-            cloud.config = Some(config);
-            cloud.info = Some(info);
-            cloud.endpoints = endpoints;
-            cloud.endpoints_error = endpoints_error;
-            cloud.host = host;
-            cloud.step = Step::SignIn;
-            cloud.method = 0;
-            cloud.access_token = None;
-            cloud.refresh_token = None;
-            cloud.sign_secret = None;
-            cloud.choices.clear();
-            cloud.selected = 0;
-            cloud.resume_credential = None;
-            cloud.pending_save_path = None;
-            cloud.client_id_error = None;
-            cloud.client_secret_error = None;
-            cloud.token_error = None;
-            cloud.cred_error = None;
-            cloud.footer_error = None;
-            cloud.clear_approval();
-            st.error = None;
+            let restored = {
+                let st = &mut s.edit.sg.cert;
+                let cloud = &mut st.cloud;
+                cloud.config = Some(config);
+                cloud.info = Some(info);
+                cloud.endpoints = endpoints;
+                cloud.endpoints_error = endpoints_error;
+                cloud.host = host;
+                cloud.method = 0;
+                cloud.access_token = None;
+                cloud.refresh_token = None;
+                cloud.sign_secret = None;
+                cloud.choices.clear();
+                cloud.selected = 0;
+                cloud.keep_signed_in = false;
+                cloud.resume_credential = None;
+                cloud.pending_save_path = None;
+                cloud.client_id_error = None;
+                cloud.client_secret_error = None;
+                cloud.token_error = None;
+                cloud.cred_error = None;
+                cloud.footer_error = None;
+                cloud.clear_approval();
+                cloud.session_notice = None;
+                st.error = None;
+                if let Some(restored) = restored {
+                    let methods = cloud
+                        .info
+                        .as_ref()
+                        .map(auth_methods)
+                        .unwrap_or_default();
+                    cloud.method = methods
+                        .iter()
+                        .position(|method| *method == restored.method)
+                        .unwrap_or(0);
+                    if let Some(cid) = restored.client_id {
+                        cloud.client_id = TextEdit::new(cid);
+                    }
+                    let (choices, selected) = sort_select(restored.choices, None);
+                    cloud.access_token = Some(restored.access_token);
+                    cloud.refresh_token = restored.refresh_token;
+                    cloud.sign_secret = None;
+                    cloud.choices = choices;
+                    cloud.selected = selected;
+                    cloud.step = Step::Details;
+                    cloud.footer_error = None;
+                    cloud.session_notice = restored
+                        .keychain_save_failed
+                        .then_some(SessionNotice::KeychainUnavailable);
+                    true
+                } else {
+                    cloud.step = Step::SignIn;
+                    cloud.session_notice = session_expired.then_some(SessionNotice::Expired);
+                    cloud.footer_error = restore_error.map(FooterError::csc);
+                    false
+                }
+            };
+            if restored {
+                apply_document_fields(s);
+            }
         }
         Outcome::SignedIn {
             access_token,
             refresh_token,
             choices,
             method,
+            keychain_save_failed,
         } => {
             let prefer = { s.edit.sg.cert.cloud.resume_credential.take() };
             let (choices, selected) = sort_select(choices, prefer.as_deref());
@@ -1506,6 +1803,9 @@ pub(super) fn on_outcome(s: &mut App, outcome: Outcome, tab: Option<u64>) {
                 cloud.choices = choices;
                 cloud.selected = selected;
                 cloud.footer_error = None;
+                cloud.keep_signed_in = false;
+                cloud.session_notice = keychain_save_failed
+                    .then_some(SessionNotice::KeychainUnavailable);
                 cloud.client_id_error = None;
                 cloud.client_secret_error = None;
                 cloud.token_error = None;
@@ -1821,6 +2121,26 @@ pub(super) fn source_body(s: &App, k: &Kit, layer: &mut Vec<El>, outer: El) -> E
         .child(privacy(k))
 }
 
+fn session_notice(key: &str, words: &str, k: &Kit) -> El {
+    row()
+        .key(key)
+        .role("status")
+        .w_full()
+        .gap(6.0)
+        .items_start()
+        .child(rune::icon(&ic::CIRCLE_EXCLAMATION, 14.0).color(k.c.icon_muted))
+        .child(
+            text(words.to_owned())
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .mt(1.0),
+        )
+}
+
 fn sign_in_body(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let st = &s.edit.sg.cert;
     let cloud = &st.cloud;
@@ -1842,6 +2162,13 @@ fn sign_in_body(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .copied()
         .unwrap_or(AuthMethod::Token);
     let mut body = super::card(k).key("cert-cloud-sign-in");
+    if cloud.session_notice == Some(SessionNotice::Expired) {
+        body = body.child(session_notice(
+            "cert-cloud-session-expired",
+            t::cert_cloud_session_expired(),
+            k,
+        ));
+    }
     if methods.len() > 1 {
         let labels: Vec<String> = methods
             .iter()
@@ -1951,6 +2278,28 @@ fn sign_in_body(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             }
         }
     }
+    // Checkbox box width plus its gap, so the hint starts under the checkbox label.
+    let keep_offset = k.metrics.checkbox.map_or(16.0, |colors| colors.size)
+        + k.metrics.checkbox_metrics.map_or(12.0, |metrics| metrics.gap);
+    body = body.child(
+        col()
+            .key("cert-cloud-keep-signed-in-row")
+            .w_full()
+            .gap(4.0)
+            .child(
+                Checkbox::new(cloud.keep_signed_in)
+                    .label(t::cert_cloud_keep_signed_in())
+                    .description(t::cert_cloud_keep_signed_in_hint())
+                    .hide_description()
+                    .on_toggle(|s: &mut App| {
+                        let cloud = &mut s.edit.sg.cert.cloud;
+                        cloud.keep_signed_in = !cloud.keep_signed_in;
+                    })
+                    .build(k)
+                    .key("cert-cloud-keep-signed-in"),
+            )
+            .child(hint(t::cert_cloud_keep_signed_in_hint(), k).pl(keep_offset)),
+    );
     col()
         .w_full()
         .gap(12.0)
@@ -1996,6 +2345,13 @@ fn details_body(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .w_full()
         .gap(12.0)
         .child(account_row(cloud, k));
+    if cloud.session_notice == Some(SessionNotice::KeychainUnavailable) {
+        body = body.child(session_notice(
+            "cert-cloud-keychain-unavailable",
+            t::cert_cloud_keychain_unavailable(),
+            k,
+        ));
+    }
     if cloud.choices.is_empty() {
         return body.child(empty_cloud(cloud, k));
     }
@@ -2171,11 +2527,18 @@ fn approve_body(s: &App, k: &Kit) -> El {
             }
         }
     }
-    col()
+    let mut outer = col()
         .w_full()
         .gap(12.0)
-        .child(account_row(cloud, k))
-        .child(body)
+        .child(account_row(cloud, k));
+    if cloud.session_notice == Some(SessionNotice::KeychainUnavailable) {
+        outer = outer.child(session_notice(
+            "cert-cloud-keychain-unavailable",
+            t::cert_cloud_keychain_unavailable(),
+            k,
+        ));
+    }
+    outer.child(body)
 }
 
 fn normal_footer(st: &CertState, k: &Kit, busy: bool) -> El {
@@ -2183,7 +2546,7 @@ fn normal_footer(st: &CertState, k: &Kit, busy: bool) -> El {
     let mut actions = row().w_full().gap(8.0).center_y();
     let back: Option<fn(&mut App)> = match cloud.step {
         Step::Connect => None,
-        Step::SignIn => Some(disconnect_action),
+        Step::SignIn => Some(reset_to_connect),
         Step::Details => Some(sign_in_again_action),
         Step::Approve => Some(back_details),
     };

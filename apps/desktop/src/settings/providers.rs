@@ -91,7 +91,7 @@ pub(crate) fn poll_provider(s: &mut App) -> bool {
     d.job = None;
     match result {
         Ok(provider) => {
-            if signatures::remember_provider(s.dirs.as_ref(), provider) {
+            if signatures::remember_provider_from_settings(s.dirs.as_ref(), provider) {
                 s.settings.provider = None;
             } else {
                 d.error = Some(t::settings_cloud_save_failed().into());

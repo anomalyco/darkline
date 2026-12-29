@@ -33,7 +33,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256, Sha384};
 use signature::{Keypair, SignatureEncoding, Signer, hazmat::{PrehashSigner, PrehashVerifier}};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt::Write as _,
     fs,
     io::{Read, Write},
@@ -988,7 +988,7 @@ fn write_http_response(stream: &mut impl Write, response: &HttpResponse) -> std:
 trait Transport: Read + Write {}
 impl<S: Read + Write> Transport for S {}
 
-struct MockHttp {
+pub(crate) struct MockHttp {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
     join: Option<JoinHandle<()>>,
@@ -1133,6 +1133,51 @@ enum CscFault {
     CorruptedSignature,
 }
 
+struct CscTokenState {
+    strict: bool,
+    rotate_refresh: bool,
+    allowed_access: HashSet<String>,
+    active_access: Option<String>,
+    active_refresh: Option<String>,
+    refresh_count: usize,
+    transient_failures: usize,
+    next_refresh: usize,
+    next_access: usize,
+}
+
+impl CscTokenState {
+    fn new(strict: bool) -> Self {
+        let mut allowed_access = HashSet::new();
+        allowed_access.insert("access-123".into());
+        Self {
+            strict,
+            rotate_refresh: false,
+            allowed_access,
+            active_access: Some("access-123".into()),
+            active_refresh: Some("refresh-123".into()),
+            refresh_count: 0,
+            transient_failures: 0,
+            next_refresh: 0,
+            next_access: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.allowed_access.clear();
+        self.allowed_access.insert("access-123".into());
+        self.active_access = Some("access-123".into());
+        self.active_refresh = Some("refresh-123".into());
+        self.next_refresh = 0;
+        self.next_access = 0;
+    }
+
+    fn revoke(&mut self) {
+        self.allowed_access.clear();
+        self.active_access = None;
+        self.active_refresh = None;
+    }
+}
+
 struct CscState {
     base: String,
     fault: CscFault,
@@ -1141,6 +1186,7 @@ struct CscState {
     codes: HashMap<String, (String, String)>,
     pending: HashMap<String, String>,
     creds: Vec<CscCredDef>,
+    tokens: CscTokenState,
 }
 
 struct MockCsc {
@@ -1156,18 +1202,20 @@ fn csc_error(status: u16, code: &str, description: &str) -> HttpResponse {
     )
 }
 
-fn require_bearer(_st: &CscState, req: &HttpReq) -> Option<HttpResponse> {
+fn require_bearer(st: &CscState, req: &HttpReq) -> Option<HttpResponse> {
     let auth = req
         .headers
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
         .map(|(_, value)| value.as_str())
         .unwrap_or("");
-    if auth.starts_with("Bearer ") && auth.len() > "Bearer ".len() {
-        None
-    } else {
-        Some(csc_error(401, "unauthorized", "Missing bearer token"))
+    let Some(token) = auth.strip_prefix("Bearer ").filter(|token| !token.is_empty()) else {
+        return Some(csc_error(401, "unauthorized", "Missing bearer token"));
+    };
+    if st.tokens.strict && !st.tokens.allowed_access.contains(token) {
+        return Some(csc_error(401, "invalid_token", "token expired"));
     }
+    None
 }
 
 fn credential_json(fx: &Fixture, cred: &CscCredDef) -> Value {
@@ -1307,6 +1355,13 @@ fn handle_csc_info(st: &mut CscState) -> HttpResponse {
 fn handle_csc_token(st: &mut CscState, req: &HttpReq) -> HttpResponse {
     let form = parse_form(&req.body);
     let grant = form.get("grant_type").map(String::as_str).unwrap_or("");
+    if grant == "refresh_token" {
+        st.tokens.refresh_count += 1;
+    }
+    if st.tokens.transient_failures > 0 {
+        st.tokens.transient_failures -= 1;
+        return HttpResponse::json(503, json!({"error": "temporarily_unavailable"}));
+    }
     match grant {
         "authorization_code" => {
             let code = form.get("code").map(String::as_str).unwrap_or("");
@@ -1327,6 +1382,7 @@ fn handle_csc_token(st: &mut CscState, req: &HttpReq) -> HttpResponse {
                     "PKCE code_verifier does not match code_challenge",
                 );
             }
+            st.tokens.reset();
             HttpResponse::json(
                 200,
                 json!({
@@ -1341,6 +1397,7 @@ fn handle_csc_token(st: &mut CscState, req: &HttpReq) -> HttpResponse {
             if form.get("client_id").map(String::as_str) == Some("client-id")
                 && form.get("client_secret").map(String::as_str) == Some("client-secret")
             {
+                st.tokens.reset();
                 HttpResponse::json(
                     200,
                     json!({
@@ -1355,20 +1412,54 @@ fn handle_csc_token(st: &mut CscState, req: &HttpReq) -> HttpResponse {
             }
         }
         "refresh_token" => {
-            if form.get("client_id").map(String::as_str) == Some("client-id")
-                && form.get("refresh_token").map(String::as_str) == Some("refresh-123")
-            {
+            if form.get("client_id").map(String::as_str) != Some("client-id") {
+                return csc_error(400, "invalid_grant", "Refresh token rejected");
+            }
+            let presented = form.get("refresh_token").map(String::as_str).unwrap_or("");
+            let Some(active_refresh) = st.tokens.active_refresh.clone() else {
+                return csc_error(400, "invalid_grant", "refresh token revoked");
+            };
+            if presented != active_refresh {
+                let description = if st.tokens.strict || st.tokens.rotate_refresh {
+                    "refresh token revoked"
+                } else {
+                    "Refresh token rejected"
+                };
+                return csc_error(400, "invalid_grant", description);
+            }
+            if st.tokens.rotate_refresh {
+                st.tokens.next_refresh += 1;
+                st.tokens.next_access += 1;
+                let refresh = format!("refresh-rot-{}", st.tokens.next_refresh);
+                let access = format!("access-rot-{}", st.tokens.next_access);
+                st.tokens.active_refresh = Some(refresh.clone());
+                st.tokens.active_access = Some(access.clone());
+                st.tokens.allowed_access.insert(access.clone());
                 HttpResponse::json(
                     200,
                     json!({
-                        "access_token": "access-123",
+                        "access_token": access,
                         "token_type": "Bearer",
                         "expires_in": 3600,
-                        "refresh_token": "refresh-123"
+                        "refresh_token": refresh
                     }),
                 )
             } else {
-                csc_error(400, "invalid_grant", "Refresh token rejected")
+                let access = st
+                    .tokens
+                    .active_access
+                    .clone()
+                    .unwrap_or_else(|| "access-123".into());
+                st.tokens.allowed_access.insert(access.clone());
+                HttpResponse::json(
+                    200,
+                    json!({
+                        "access_token": access,
+                        "token_type": "Bearer",
+                        "expires_in": 3600,
+                        "refresh_token": active_refresh
+                    }),
+                )
             }
         }
         _ => csc_error(400, "unsupported_grant_type", "Unsupported grant type"),
@@ -1376,6 +1467,10 @@ fn handle_csc_token(st: &mut CscState, req: &HttpReq) -> HttpResponse {
 }
 
 fn handle_csc_list(_fx: &Fixture, st: &mut CscState, req: &HttpReq) -> HttpResponse {
+    if st.tokens.transient_failures > 0 {
+        st.tokens.transient_failures -= 1;
+        return HttpResponse::json(503, json!({"error": "temporarily_unavailable"}));
+    }
     if let Some(error) = require_bearer(st, req) {
         return error;
     }
@@ -1706,7 +1801,51 @@ fn handle_csc(fx: &Fixture, state: &Arc<Mutex<CscState>>, req: &HttpReq) -> Http
 
 // The desktop never permits cleartext, even for loopback. Give the trial its own CA
 // and serve the same CSC endpoints through TLS, with the app's normal validation.
-fn desktop_provider_for(dir: &Path, cred_id: &str) -> Result<(impl Drop, String, std::path::PathBuf), String> {
+pub(crate) struct DesktopCscControl {
+    state: Arc<Mutex<CscState>>,
+}
+
+impl DesktopCscControl {
+    fn lock(&self) -> std::sync::MutexGuard<'_, CscState> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(crate) fn register_code(&self, code: &str, challenge: &str, redirect_uri: &str) {
+        self.lock()
+            .codes
+            .insert(code.to_string(), (challenge.to_string(), redirect_uri.to_string()));
+    }
+
+    pub(crate) fn set_rotate_refresh(&self, on: bool) {
+        self.lock().tokens.rotate_refresh = on;
+    }
+
+    pub(crate) fn revoke_tokens(&self) {
+        self.lock().tokens.revoke();
+    }
+
+    pub(crate) fn set_transient_failure(&self, count: usize) {
+        self.lock().tokens.transient_failures = count;
+    }
+
+    pub(crate) fn reset_tokens(&self) {
+        self.lock().tokens.reset();
+    }
+
+    pub(crate) fn refresh_count(&self) -> usize {
+        self.lock().tokens.refresh_count
+    }
+
+    pub(crate) fn active_refresh_token(&self) -> Option<String> {
+        self.lock().tokens.active_refresh.clone()
+    }
+}
+
+fn desktop_provider_with(
+    dir: &Path,
+    cred_id: &str,
+    strict_tokens: bool,
+) -> Result<(MockHttp, String, std::path::PathBuf, DesktopCscControl), String> {
     use p256::pkcs8::EncodePrivateKey;
     use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
     let ca = make_ca(80, "RO", "Test signing service CA", 82)?;
@@ -1732,13 +1871,20 @@ fn desktop_provider_for(dir: &Path, cred_id: &str) -> Result<(impl Drop, String,
     let state = Arc::new(Mutex::new(CscState {
         base: String::new(), fault: CscFault::Normal, ecdsa_raw: false, async_authorize: false,
         codes: HashMap::new(), pending: HashMap::new(), creds: vec![cred],
+        tokens: CscTokenState::new(strict_tokens),
     }));
     let shared = state.clone();
     let http = MockHttp::serve(move |req| handle_csc(fx, &shared, req),Some(Arc::new(config)))
         .map_err(|e|e.to_string())?;
     let url = format!("https://{}",http.addr());
     state.lock().unwrap_or_else(|p|p.into_inner()).base = url.clone();
-    Ok((http,url,ca_path))
+    let control = DesktopCscControl { state };
+    Ok((http, url, ca_path, control))
+}
+
+fn desktop_provider_for(dir: &Path, cred_id: &str) -> Result<(impl Drop, String, std::path::PathBuf), String> {
+    let (http, url, ca_path, _control) = desktop_provider_with(dir, cred_id, false)?;
+    Ok((http, url, ca_path))
 }
 
 pub(crate) fn desktop_provider(dir: &Path) -> Result<(impl Drop, String, std::path::PathBuf), String> {
@@ -1747,6 +1893,12 @@ pub(crate) fn desktop_provider(dir: &Path) -> Result<(impl Drop, String, std::pa
 
 pub(crate) fn desktop_otp_only_provider(dir: &Path) -> Result<(impl Drop, String, std::path::PathBuf), String> {
     desktop_provider_for(dir, "cred-otp-password")
+}
+
+pub(crate) fn desktop_keychain_provider(
+    dir: &Path,
+) -> Result<(MockHttp, String, std::path::PathBuf, DesktopCscControl), String> {
+    desktop_provider_with(dir, "cred-otp-password", true)
 }
 
 impl MockCsc {
@@ -1759,6 +1911,7 @@ impl MockCsc {
             codes: HashMap::new(),
             pending: HashMap::new(),
             creds: fx.csc_creds.clone(),
+            tokens: CscTokenState::new(false),
         }));
         let http = ok(
             "csc-server",

@@ -47,6 +47,8 @@ scanner = ["dep:reader-scan"]
 agents = ["dep:reader-mcp", "dep:base64", "scanner", "fs"]
 # Updates from Anomaly's release service (src/updater): its own thread, files on disk.
 updates = ["threads", "fs", "dep:reader-release"]
+# In-memory keychain override for headless tear tests; never enabled in shipped builds.
+test-keychain = []
 
 [dependencies]
 reader-ink = { path = "../../crates/ink" }
@@ -114,6 +116,9 @@ reader-plugins = { path = "../../crates/plugins", features = ["engine"] }
 # SVG artwork placed as PDF vectors (reader-ops): off in the browser, where usvg is ~400 KB of
 # app_bg.wasm. The base dependency above keeps every other feature as the wasm build has them.
 reader-ops = { path = "../../crates/ops", default-features = false, features = ["svg", "http-submit"] }
+# SHA-256 for the OCR model checks (src/ocr_models.rs) and cloud provider account ids
+# (src/signatures/keychain.rs).
+sha2 = "0.11"
 # The desktop also decodes compressed audio in Rust: a clip a document carries plays from its
 # bytes through `AudioClipPlayer` on macOS, Windows and Linux (PulseAudio/PipeWire/ALSA) with no
 # temporary file. Native media, spelling, SVG rasterisation and shell integration stay out
@@ -149,7 +154,7 @@ web-sys = { version = "0.3", features = [
 # (src/recovery.rs), whether a process runs (src/print), and agents' same-user checks and pipe
 # (src/agents).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Com", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_Time", "Win32_UI_Controls", "Win32_UI_Controls_Dialogs"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_Com", "Win32_System_Memory", "Win32_System_Threading", "Win32_System_Time", "Win32_UI_Controls", "Win32_UI_Controls_Dialogs"] }
 # The Windows 11 print dialog and its preview (print/windows/modern.rs): WinRT and COM, which
 # windows-sys doesn't have. WinTrust: the app checks the DXC it
 # unpacks is Microsoft's (src/portable.rs).
@@ -160,7 +165,6 @@ windows-core = "0.62"
 # reader-ocr reads them (`default_models_dir`).
 windows-registry = "0.6"
 reader-ocr = { path = "../../crates/ocr" }
-sha2 = "0.11"
 windows-future = "0.3"
 # The DXC the app carries (src/portable.rs), as the setup carries its payload (apps/setup).
 zstd = { version = "0.13", default-features = false }
@@ -178,6 +182,9 @@ objc2-foundation = { version = "0.3", features = ["std", "NSArray", "NSDictionar
 objc2-app-kit = { version = "0.3", features = ["std", "objc2-core-foundation", "objc2-core-graphics", "NSButton", "NSCell", "NSControl", "NSGraphicsContext", "NSLayoutAnchor", "NSLayoutConstraint", "NSPrintInfo", "NSPrintOperation", "NSPrintPanel", "NSPrinter", "NSResponder", "NSStackView", "NSUserInterfaceLayout", "NSView", "NSViewController", "NSWindow", "NSWorkspace"] }
 objc2-core-foundation = { version = "0.3", features = ["std", "CFData", "CFString", "CFURL", "CFCGTypes"] }
 objc2-core-graphics = { version = "0.3", features = ["std", "CGColorSpace", "CGContext", "CGDataProvider", "CGImage", "CGPDFDocument", "CGPDFPage"] }
+# The cloud signing session in the system keychain (src/signatures/keychain.rs).
+core-foundation-sys = "0.8"
+security-framework-sys = "2.17"
 
 # Printing (src/print): the desktop portal's Print over D-Bus, parented on Wayland through
 # xdg-foreign on the window's own connection.
@@ -185,7 +192,6 @@ objc2-core-graphics = { version = "0.3", features = ["std", "CGColorSpace", "CGC
 # Text recognition's models (src/ocr_models.rs), as on Windows: checked against their SHA-256, and
 # put where reader-ocr reads them (`default_models_dir`).
 reader-ocr = { path = "../../crates/ocr" }
-sha2 = "0.11"
 zbus = { version = "6.9", default-features = false, features = ["default-rt", "proxy"] }
 wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system", "dlopen"] }

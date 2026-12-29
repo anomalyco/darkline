@@ -3185,6 +3185,7 @@ name = "reader-desktop"
 version = "1.9.4"
 dependencies = [
  "base64 0.22.1",
+ "core-foundation-sys",
  "embed-resource",
  "js-sys",
  "kurbo",
@@ -3218,6 +3219,7 @@ dependencies = [
  "rune",
  "rune-kit",
  "rune-theme-opencode",
+ "security-framework-sys",
  "serde",
  "serde_json",
  "sha2",

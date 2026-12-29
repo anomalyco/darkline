@@ -3940,6 +3940,10 @@ settings-cloud-save-failed = Não foi possível salvar o provedor. Confira a pas
 cert-cloud-ca-custom = Certificado de AC personalizado
 cert-cloud-digest = O PDF fica neste dispositivo. Só o hash é enviado para assinatura.
 cert-cloud-unverified = Não verificado
+cert-cloud-keep-signed-in = Manter conectado
+cert-cloud-keep-signed-in-hint = Seu login fica salvo no chaveiro do sistema. Cada assinatura ainda precisa da sua aprovação.
+cert-cloud-session-expired = Sua sessão salva expirou. Entre novamente.
+cert-cloud-keychain-unavailable = Você entrou apenas para esta sessão. Não foi possível salvar no chaveiro do sistema.
 cert-options = Opções
 
 ## Signing certificate settings and picker status.

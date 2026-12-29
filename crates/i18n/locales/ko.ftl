@@ -3656,6 +3656,10 @@ settings-cloud-save-failed = 공급자를 저장할 수 없습니다. 설정 폴
 cert-cloud-ca-custom = 사용자 지정 CA 인증서
 cert-cloud-digest = PDF는 이 기기에 남습니다. 서명에는 해시만 전송됩니다.
 cert-cloud-unverified = 미검증
+cert-cloud-keep-signed-in = 로그인 상태 유지
+cert-cloud-keep-signed-in-hint = 로그인 정보를 시스템 키체인에 저장합니다. 서명할 때는 여전히 승인이 필요합니다.
+cert-cloud-session-expired = 저장된 세션이 만료되었습니다. 다시 로그인하세요.
+cert-cloud-keychain-unavailable = 이 세션에서만 로그인되어 있습니다. 시스템 키체인에 저장하지 못했습니다.
 cert-options = 옵션
 
 settings-signing = 서명

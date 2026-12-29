@@ -3655,6 +3655,10 @@ settings-cloud-save-failed = Penyedia tidak dapat disimpan. Periksa folder penga
 cert-cloud-ca-custom = Sertifikat CA khusus
 cert-cloud-digest = PDF tetap di perangkat ini. Hanya hash yang dikirim untuk ditandatangani.
 cert-cloud-unverified = Belum diverifikasi
+cert-cloud-keep-signed-in = Tetap masuk
+cert-cloud-keep-signed-in-hint = Menyimpan data masuk Anda di rantai kunci sistem. Setiap tanda tangan tetap memerlukan persetujuan Anda.
+cert-cloud-session-expired = Sesi tersimpan Anda telah kedaluwarsa. Masuk lagi.
+cert-cloud-keychain-unavailable = Anda masuk hanya untuk sesi ini. Tidak dapat menyimpan ke rantai kunci sistem.
 cert-options = Opsi
 
 settings-signing = Penandatanganan

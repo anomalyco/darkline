@@ -104,6 +104,8 @@ pub mod session;
 pub mod settings;
 #[cfg_attr(not(feature = "fs"), path = "web_sign.rs")]
 pub(crate) mod signatures;
+#[cfg(all(feature = "fs", feature = "test-keychain"))]
+pub use signatures::keychain::testing as test_keychain;
 pub mod snapshot;
 // The agents' sounds (taking and giving back control).
 #[cfg(feature = "agents")]
@@ -388,6 +390,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
 pub fn init_headless_process() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
+        #[cfg(all(feature = "fs", feature = "test-keychain"))]
+        signatures::keychain::testing::ensure_memory();
         i18n::start();
         // The panic hook first, so a panic later in the run is in the log.
         logs::init();

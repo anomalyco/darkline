@@ -21,6 +21,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
+pub(crate) mod keychain;
 mod preview;
 mod view;
 pub(crate) use view::{dialog, panel};
@@ -559,12 +560,31 @@ pub(crate) fn remember_provider(dirs: Option<&rune::dirs::AppDirs>, provider: Sa
     save_providers(&path, list)
 }
 
+pub(crate) fn remember_provider_from_settings(
+    dirs: Option<&rune::dirs::AppDirs>,
+    provider: SavedProvider,
+) -> bool {
+    let key = provider_key(&provider.url);
+    let existing = saved_providers(dirs)
+        .into_iter()
+        .find(|saved| provider_key(&saved.url) == key);
+    let identity_changed = existing.as_ref().is_some_and(|existing| {
+        existing.client_id != provider.client_id || existing.ca_path != provider.ca_path
+    });
+    let saved = remember_provider(dirs, provider.clone());
+    if saved && identity_changed {
+        keychain::delete_session_async(&provider.url);
+    }
+    saved
+}
+
 pub(crate) fn remove_provider(dirs: Option<&rune::dirs::AppDirs>, url: &str) {
-    let Some(path) = providers_path(dirs) else { return };
     let key = provider_key(url);
     if key.is_empty() {
         return;
     }
+    keychain::delete_session_async(url);
+    let Some(path) = providers_path(dirs) else { return };
     let mut list = saved_providers(dirs);
     let before = list.len();
     list.retain(|provider| provider_key(&provider.url) != key);
