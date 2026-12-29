@@ -446,10 +446,12 @@ final class MarkupDriver: NSObject, @preconcurrency UIEditMenuInteractionDelegat
     func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration, suggestedActions: [UIMenuElement]) -> UIMenu? {
         guard let (page, item) = picked else { return nil }
         var items: [UIMenuElement] = []
+        let deleteTitle: String
         let delete: @Sendable (DocumentEdit) throws -> DocumentEdit.Change
         switch item {
         case let .image(i):
             let index = i.index
+            deleteTitle = Strings.editDeleteImage
             delete = { try $0.deleteImage(page: page, index: index) }
         case let .annotation(a):
             let box = a.kind == .textBox
@@ -489,7 +491,7 @@ final class MarkupDriver: NSObject, @preconcurrency UIEditMenuInteractionDelegat
                 items.append(UIMenu(title: Strings.textSize, image: UIImage(systemName: "textformat.size"), children: sizes))
             }
             if a.kind == .note || box {
-                items.append(UIAction(title: Strings.editText, image: UIImage(systemName: "pencil")) { [weak self] _ in
+                items.append(UIAction(title: box ? Strings.editText : Strings.markupEditNote, image: UIImage(systemName: "pencil")) { [weak self] _ in
                     guard let self else { return }
                     if box {
                         self.unpick()
@@ -500,10 +502,11 @@ final class MarkupDriver: NSObject, @preconcurrency UIEditMenuInteractionDelegat
                 })
             }
             let id = a.id
+            deleteTitle = a.kind.removalLabel
             delete = { try $0.delete(page: page, ids: [id]) }
         }
         // Destructive last, in red.
-        items.append(UIMenu(options: .displayInline, children: [UIAction(title: Strings.delete, image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
+        items.append(UIMenu(options: .displayInline, children: [UIAction(title: deleteTitle, image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in
             self?.unpick()
             self?.session.edit(delete)
         }]))
@@ -717,7 +720,7 @@ final class AnnotationFrame: UIView {
             accessibilityLabel = stampName
             accessibilityCustomActions = stampName == nil ? nil : [
                 (Strings.stampsTurnRight, Action.turnRight), (Strings.stampsTurnLeft, .turnLeft), (Strings.moveLeft, .left), (Strings.moveRight, .right),
-                (Strings.stampsMoveUp, .up), (Strings.stampsMoveDown, .down), (Strings.stampsBigger, .bigger), (Strings.stampsSmaller, .smaller), (Strings.delete, .delete),
+                (Strings.stampsMoveUp, .up), (Strings.stampsMoveDown, .down), (Strings.stampsBigger, .bigger), (Strings.stampsSmaller, .smaller), (Strings.stampsDelete, .delete),
             ].map { name, a in UIAccessibilityCustomAction(name: name) { [weak self] _ in self?.onAction?(a) ?? false } }
         }
     }
@@ -836,5 +839,23 @@ final class AnnotationFrame: UIView {
         }
         let t = g.translation(in: superview)
         onDrag?(grip, t, g.state == .ended)
+    }
+}
+
+extension DocumentEdit.Kind {
+    var removalLabel: String {
+        switch self {
+        case .highlight: Strings.markupRemoveHighlight
+        case .underline: Strings.markupRemoveUnderline
+        // The mobile interface groups strike-throughs and wavy underlines together.
+        case .strike: Strings.markupRemoveTextMark
+        case .note: Strings.markupDeleteNote
+        case .ink: Strings.markupDeleteDrawing
+        case .rectangle, .arrow: Strings.markupDeleteShape
+        case .textBox: Strings.markupDeleteTextBox
+        case .signature: Strings.signDelete
+        case .stamp: Strings.stampsDelete
+        case .other: Strings.markupDeleteAnnotation
+        }
     }
 }

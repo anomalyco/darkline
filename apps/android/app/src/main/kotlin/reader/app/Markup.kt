@@ -140,6 +140,21 @@ private fun Modifier.fadedEdges(s: ScrollState) = graphicsLayer { compositingStr
     }
 }
 
+internal fun removalLabel(kind: Int): Int = when (kind) {
+    Edit.HIGHLIGHT -> R.string.markup_remove_highlight
+    Edit.UNDERLINE -> R.string.markup_remove_underline
+    // The mobile interface groups strike-throughs and wavy underlines together.
+    Edit.STRIKE -> R.string.markup_remove_text_mark
+    Edit.NOTE -> R.string.markup_delete_note
+    Edit.INK -> R.string.markup_delete_drawing
+    Edit.SQUARE, Edit.ARROW -> R.string.markup_delete_shape
+    Edit.TEXT_BOX -> R.string.markup_delete_text_box
+    Edit.SIGNATURE -> R.string.delete_signature
+    Edit.STAMP -> R.string.stamps_delete
+    Edit.IMAGE -> R.string.edit_delete_image
+    else -> R.string.markup_delete_annotation
+}
+
 /**
  * A selected annotation's actions: its colours (when it can take another), a text box's size, its
  * words (a note's; a text box is typed in where it is), Delete. [typing]: the text box typed in
@@ -167,7 +182,7 @@ internal fun AnnotBar(
             }
             if (annot.kind == Edit.TEXT_BOX && annot.restylable) TextSize(annot.width, onSize)
             if (annot.kind == Edit.NOTE || (annot.kind == Edit.TEXT_BOX && !typing)) {
-                TextButton(onClick = onEditText, modifier = Modifier.height(48.dp), shape = CAPSULE) { Text(stringResource(R.string.edit_text), color = t.text) }
+                TextButton(onClick = onEditText, modifier = Modifier.height(48.dp), shape = CAPSULE) { Text(stringResource(if (annot.kind == Edit.NOTE) R.string.markup_edit_note else R.string.edit_text), color = t.text) }
             }
             if (annot.turnable) {
                 // A stamp placed here: Turn 90°, Opacity, Save to my stamps (one's own).
@@ -187,7 +202,7 @@ internal fun AnnotBar(
                 if (stamp?.keepable == true) SmallIcon(R.drawable.ic_bookmark_add, stringResource(R.string.stamps_save_mine), onKeep)
                 VerticalDivider(Modifier.height(24.dp).padding(horizontal = 4.dp), color = t.border, thickness = 1.dp)
             }
-            SmallIcon(R.drawable.ic_trash, stringResource(R.string.delete), onDelete)
+            SmallIcon(R.drawable.ic_trash, stringResource(removalLabel(annot.kind)), onDelete)
             SmallIcon(R.drawable.ic_close, stringResource(R.string.done), onClose)
         }
     }

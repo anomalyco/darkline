@@ -3,6 +3,16 @@
 <resources>
     <string name="cancel">Annuler</string>
     <string name="save">Enregistrer</string>
+    <string name="markup_delete_note">Supprimer la note</string>
+    <string name="markup_remove_highlight">Retirer le surlignage</string>
+    <string name="markup_remove_underline">Retirer le soulignement</string>
+    <string name="markup_remove_text_mark">Retirer le marquage du texte</string>
+    <string name="markup_delete_drawing">Supprimer le dessin</string>
+    <string name="markup_delete_shape">Supprimer la forme</string>
+    <string name="markup_delete_text_box">Supprimer la zone de texte</string>
+    <string name="markup_delete_annotation">Supprimer l’annotation</string>
+    <string name="edit_delete_image">Supprimer l’image</string>
+    <string name="markup_edit_note">Modifier la note</string>
     <string name="save_changes">Enregistrer les modifications apportées à « %1$s » ?</string>
     <string name="save_changes_about">Vos modifications seront perdues si vous ne les enregistrez pas.</string>
     <string name="dont_save">Ne pas enregistrer</string>

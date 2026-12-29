@@ -57,7 +57,7 @@ fn listed(s: &App) -> Vec<&'static Command> {
             q.is_empty()
                 || e.name_for(s).to_lowercase().contains(&q)
                 || e.layer().scope().name().to_lowercase().contains(&q)
-                || keymap::chords(e.id()).iter().any(|ch| keymap::caps(ch).to_lowercase().contains(&q))
+                || keymap::chords(e.id()).iter().any(|ch| keymap::caps(ch).to_lowercase().contains(&q) || keymap::spoken(ch).to_lowercase().contains(&q))
         })
         .collect()
 }
@@ -142,7 +142,7 @@ fn shortcut_row(s: &App, k: &Kit, e: &'static Command) -> El {
     } else {
         // Every chord it has (All commands: ⇧⌘P or ⌘K), each left to right in every language, as
         // Windows writes them in Arabic, with "or" between them.
-        let mut chips = row().gap(6.0).center_y();
+        let mut chips = row().gap(6.0).center_y().a11y_hidden();
         for (i, sc) in current.iter().enumerate() {
             if i > 0 {
                 chips = chips.child(text(t::shortcuts_or()).font(k.ty.small).color(c.text_faint));
@@ -151,7 +151,7 @@ fn shortcut_row(s: &App, k: &Kit, e: &'static Command) -> El {
         }
         chips
     };
-    let said = if current.is_empty() { t::shortcuts_none().to_string() } else { current.iter().map(keymap::caps).collect::<Vec<_>>().join(&format!(" {} ", t::shortcuts_or())) };
+    let said = if current.is_empty() { t::shortcuts_none().to_string() } else { current.iter().map(keymap::spoken).collect::<Vec<_>>().join(&format!(" {} ", t::shortcuts_or())) };
     let name = e.name_for(s);
     let mut chord = row()
         .key(format!("sc-{id}"))
@@ -205,7 +205,7 @@ fn shortcut_row(s: &App, k: &Kit, e: &'static Command) -> El {
         None if recording => col()
             .w_full()
             .child(line)
-            .child(text(t::shortcuts_hint(crate::i18n::keycap("Esc"), if cfg!(target_os = "macos") { "⌫" } else { crate::i18n::keycap("Backspace") })).font(k.ty.small).color(c.text_faint).pb(6.0).key(format!("sc-hint-{id}"))),
+            .child(text(t::shortcuts_hint(crate::i18n::keycap("Esc"), if rune::KeyPlatform::current() == rune::KeyPlatform::Mac { "⌫" } else { crate::i18n::keycap("Backspace") })).font(k.ty.small).color(c.text_faint).pb(6.0).key(format!("sc-hint-{id}"))),
         None => col().w_full().child(line),
         Some(n) => {
             let mut note = row().key(format!("sc-note-{id}")).w_full().gap(8.0).pb(6.0).center_y().child(text(n.text.clone()).font(k.ty.small).color(c.text_muted).grow(1.0).wrap());
@@ -270,4 +270,40 @@ pub(super) fn record(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         },
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn find_a11y<'a>(node: &'a rune::rune_json::Value, key: &str) -> Option<&'a rune::rune_json::Value> {
+        if node.get("key").and_then(|v| v.as_str()) == Some(key) {
+            return Some(node);
+        }
+        node.get("children")?.as_array()?.iter().find_map(|c| find_a11y(c, key))
+    }
+
+    #[test]
+    fn backspace_shortcut_search_and_a11y_stay_clean() {
+        crate::init_headless_process();
+        let mut rt = crate::build_headless_app((1180.0, 860.0)).headless_runtime((1180.0, 860.0), rune::Env::new(true, 1.0));
+        rt.update(crate::settings::open);
+        rt.state.settings.page = Some("shortcuts");
+        for q in ["⌫", "backspace"] {
+            rt.state.settings.search.text = q.to_owned();
+            assert!(listed(&rt.state).iter().any(|c| c.id() == "delete-selected"), "query {q:?} missed delete-selected");
+        }
+        rt.state.settings.search.text = "delete".to_owned();
+        rt.invalidate();
+        rt.frame(1.0 / 60.0);
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+        let tree = rt.accessibility_json();
+        let btn = find_a11y(&tree, "sc-delete-selected").expect("missing sc-delete-selected a11y node");
+        let name = btn.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let want = if rune::KeyPlatform::current() == rune::KeyPlatform::Mac { "⌫" } else { crate::i18n::keycap("Backspace") };
+        assert!(name.contains(want), "sc-delete-selected a11y name {name:?} missing {want:?}");
+        let children = btn.get("children").and_then(|v| v.as_array()).map_or(0, |a| a.len());
+        assert_eq!(children, 0, "sc-delete-selected leaked nested a11y children: {btn:?}");
+    }
 }

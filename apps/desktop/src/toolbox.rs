@@ -190,6 +190,6 @@ fn entry(k: &Kit, c: &'static Command, cut: bool) -> El {
         })
         .child(glyph)
         .child(text(name.clone()).font(k.ty.ui).color(k.c.text_base).truncate().grow(1.0).shrink().min_w(0.0).a11y_hidden())
-        .children((!keys.is_empty()).then(|| text(keys).font(k.ty.small).color(k.c.text_faint).a11y_hidden()));
+        .children((!keys.is_empty()).then(|| text(keys).font(k.ty.small).color(k.c.text_faint).dir(rune::Direction::Ltr).a11y_hidden()));
     k.interactive(if cut { r.help(name) } else { r })
 }

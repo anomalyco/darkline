@@ -1085,7 +1085,7 @@ fn current_fill(s: &App) -> Option<usize> {
     (0..FILLS).min_by(|a, b| near(*a).total_cmp(&near(*b)))
 }
 
-fn delete_picked(s: &mut App) {
+pub(super) fn delete_picked(s: &mut App) {
     s.edit.mk.note_open = false;
     let (h, st) = (s.edit.mk.handling.take(), s.edit.mk.stretch.take());
     if h.is_some() || st.is_some() {
@@ -2542,15 +2542,46 @@ pub fn context_menu(s: &mut App, x: f32, y: f32, at: crate::own_menu::At) -> boo
     true
 }
 
-/// The picked annotation's menu (a right-click on it or its marker; the menu keys): its words
-/// (Add note, or Edit text where it has some), its colour, a text box's font and size, Delete.
+/// The note bubble and the Notes list remove the entire annotation too.
+fn removal_label(subtype: &str) -> &'static str {
+    match subtype {
+        "Highlight" => t::markup_remove_highlight(),
+        "Underline" => t::markup_remove_underline(),
+        "StrikeOut" => t::markup_remove_strike(),
+        "Squiggly" => t::markup_remove_squiggly(),
+        "Text" => t::markup_delete_note(),
+        "Ink" => t::markup_delete_drawing(),
+        "Square" | "Circle" | "Line" | "Polygon" | "PolyLine" => t::markup_delete_shape(),
+        "FreeText" => t::markup_delete_text_box(),
+        "Stamp" => t::mobile_stamps_delete(),
+        "Redact" => t::markup_remove_redaction(),
+        _ => t::markup_delete_annotation(),
+    }
+}
+
+pub(super) fn picked_removal_label(s: &App, a: &annots::PageAnnot) -> &'static str {
+    if a.markup.as_ref().is_some_and(|m| m.measure.is_some()) {
+        return t::markup_delete_measurement();
+    }
+    if let Some(ed) = s.tab().and_then(|t| t.edit.editor.as_ref()) {
+        if a.is_signature(&ed.doc) {
+            return t::sign_delete();
+        }
+        if a.subtype == "FreeText" && annots::is_callout(&ed.doc, a.annot) {
+            return t::markup_delete_callout();
+        }
+    }
+    removal_label(&a.subtype)
+}
+
+/// The picked annotation's menu, from a right-click on it or its marker, or the menu keys.
 pub fn open_menu(s: &mut App, at: crate::own_menu::At) {
     use crate::own_menu::{Item, Row, Rows};
     let Some((page, a)) = picked_annot(s) else { return };
+    let label = picked_removal_label(s, &a);
+    let remove = Item::new("delete", label).icon(&ic::TRASH).shortcut_of("delete-selected").danger();
     let Some(m) = a.markup else {
-        // Something without a shape here (a link's box, a field): only Delete.
-        let rows = Rows::new().item(Item::new("delete", t::pages_delete()).icon(&ic::TRASH).shortcut_of("delete-selected").danger()).done();
-        crate::own_menu::open(s, t::pages_delete(), rows, at, |s, _, _| delete_picked(s));
+        crate::own_menu::open(s, label, Rows::new().item(remove).done(), at, |s, _, _| delete_picked(s));
         return;
     };
     let light = matches!(m.shape, Shape::Highlight(_) | Shape::Note(_));
@@ -2560,7 +2591,7 @@ pub fn open_menu(s: &mut App, at: crate::own_menu::At) {
     let target = SampleTarget::Picked(tab_id, page, a.annot);
     let (mut rows, fonts) = if let Shape::FreeText { size, ref font, .. } = m.shape { text_rows(s, Some(page), size, font, now, Some(m.color)) } else { (Rows::new(), Vec::new()) };
     if words {
-        let label = if m.contents.is_some() || matches!(m.shape, Shape::Note(_)) { t::markup_edit_text() } else { t::add_note() };
+        let label = if m.contents.is_some() || matches!(m.shape, Shape::Note(_)) { t::markup_edit_note() } else { t::add_note() };
         rows = rows.item(Item::new("words", label).icon(&super::text_edit::ICON)).group();
     }
     if !matches!(m.shape, Shape::FreeText { .. }) {
@@ -2580,7 +2611,7 @@ pub fn open_menu(s: &mut App, at: crate::own_menu::At) {
         // To paste here or into another document (`text_box::copy`).
         rows = rows.group().item(Item::new("copy", t::copy()).icon(&ic::COPY).shortcut_of("copy-text-box"));
     }
-    let rows = rows.group().item(Item::new("delete", t::pages_delete()).icon(&ic::TRASH).shortcut_of("delete-selected").danger()).done();
+    let rows = rows.group().item(remove).done();
     crate::own_menu::open(s, t::colour(), rows, at, move |s, picked, tx| match picked {
         "words" => open_note(s),
         "copy" => super::text_box::copy(s, tx),
@@ -2606,7 +2637,9 @@ pub fn typing_menu(s: &mut App, at: crate::own_menu::At) {
     let Some(o) = &s.edit.tb.open else { return };
     let tab_id = o.tab;
     let (rows, fonts) = text_rows(s, Some(o.page), o.size, &o.font, current_color(s), Some(o.color));
-    let rows = rows.group().item(Item::new("delete", t::pages_delete()).icon(&ic::TRASH).danger()).done();
+    let callout = o.annot.zip(s.tab().and_then(|t| t.edit.editor.as_ref())).is_some_and(|(r, ed)| annots::is_callout(&ed.doc, r));
+    let label = if callout { t::markup_delete_callout() } else { t::markup_delete_text_box() };
+    let rows = rows.group().item(Item::new("delete", label).icon(&ic::TRASH).danger()).done();
     crate::own_menu::open(s, t::markup_text_box(), rows, at, move |s, picked, _| {
         if picked == "delete" {
             super::text_box::discard(s);
@@ -2916,6 +2949,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 el().key(format!("note-colour-{i}")).role("button").label(COLORS[i].0.text()).help(COLORS[i].0.text()).focusable(true).press_on_return().focus_selected(i == current).padding(2.0).radius(10.0).border(2.0, ring).child(swatch(color(i, true), 14.0, k)).on_press(move |s: &mut App| pick_color(s, i))
             }))
         });
+        let remove = picked.as_ref().map_or_else(t::markup_delete_annotation, |(_, a)| picked_removal_label(s, a));
         let actions = row()
             .w_full()
             .pt(8.0)
@@ -2923,7 +2957,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .center_y()
             .children(swatches)
             .child(el().grow(1.0))
-            .child(IconButton::new(&ic::TRASH).variant(IconButtonVariant::GhostMuted).help(t::markup_delete_note()).on_press(delete_picked).build(k).key("note-delete"))
+            .child(IconButton::new(&ic::TRASH).variant(IconButtonVariant::GhostMuted).help(remove).on_press(delete_picked).build(k).key("note-delete"))
             .child(Button::new(t::done()).variant(ButtonVariant::Submit).control_size(ControlSize::Regular).on_press(close_note).build(k).key("note-done"));
         // A comment's bubble opens under its line, so its words stay in sight; a note's beside it.
         let on_words = picked.as_ref().and_then(|(_, a)| a.markup.as_ref()).is_some_and(|m| matches!(m.shape, Shape::Highlight(_) | Shape::Underline(_) | Shape::StrikeOut(_)));

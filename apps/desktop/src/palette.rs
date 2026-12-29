@@ -229,6 +229,7 @@ pub fn layer(s: &App, k: &Kit, window: Option<[f32; 2]>, layer: &mut Vec<El>) {
                         text(keys)
                             .font(k.ty.small.features(crate::chrome::TNUM))
                             .color(c.text_muted)
+                            .dir(rune::Direction::Ltr)
                             .w(keys_w)
                             .align(rune::Align::End),
                     )

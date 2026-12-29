@@ -706,14 +706,17 @@ pub fn shortcut(chord: &Chord) -> Option<Shortcut> {
 }
 
 /// `chord`'s keycaps as menus draw them on `p`, their names in the interface's language off
-/// macOS (Strg, Umschalt: `i18n::keycap`). Using `KeyPlatform` at runtime rather than
-/// `cfg!(target_os = "macos")` ensures macOS browsers show `⌘S` instead of `Super+S`.
+/// macOS (Strg, Umschalt: `i18n::keycap`). Backspace uses `⌫` on every platform so menu and
+/// shortcut labels stay compact across macOS, Windows, Linux, and browsers. Using `KeyPlatform`
+/// at runtime rather than `cfg!(target_os = "macos")` ensures macOS browsers show `⌘S` instead
+/// of `Super+S`.
 pub(crate) fn keycaps_on(chord: &Chord, p: KeyPlatform) -> Vec<String> {
     chord
         .keycaps_on(p)
         .into_iter()
         .map(|cap| {
             match cap.as_str() {
+                "Backspace" => "⌫",
                 "Enter" => crate::i18n::keycap("Return"),
                 "Insert" => crate::i18n::keycap("Ins"),
                 other => crate::i18n::keycap(other),
@@ -737,6 +740,29 @@ pub(crate) fn caps_on(chord: &Chord, p: KeyPlatform) -> String {
 /// `chord` as menus and tooltips write it here: "⇧⌘G" on macOS, "Ctrl+Shift+G" elsewhere.
 pub fn caps(chord: &Chord) -> String {
     caps_on(chord, KeyPlatform::current())
+}
+
+/// `chord` as screen readers and shortcut search read it on `p`: like `caps_on`, except off
+/// macOS Backspace keeps its localized key name (`i18n::keycap("Backspace")`) rather than `⌫`.
+pub(crate) fn spoken_on(chord: &Chord, p: KeyPlatform) -> String {
+    chord
+        .keycaps_on(p)
+        .into_iter()
+        .map(|cap| {
+            match cap.as_str() {
+                "Enter" => crate::i18n::keycap("Return"),
+                "Insert" => crate::i18n::keycap("Ins"),
+                other => crate::i18n::keycap(other),
+            }
+            .to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join(if p == KeyPlatform::Mac { "" } else { "+" })
+}
+
+/// `chord` as screen readers and shortcut search read it here.
+pub fn spoken(chord: &Chord) -> String {
+    spoken_on(chord, KeyPlatform::current())
 }
 
 /// The chords command `id` shows: its own, else the ones the system runs it by
@@ -1233,6 +1259,28 @@ mod tests {
         assert_eq!(caps_on(&find_prev, KeyPlatform::Mac), "⇧⌘G");
         assert_eq!(caps_on(&find_prev, KeyPlatform::Windows), "Ctrl+Shift+G");
         assert_eq!(caps_on(&find_prev, KeyPlatform::Linux), "Ctrl+Shift+G");
+    }
+
+    #[test]
+    fn backspace_renders_as_symbol_across_all_platforms() {
+        let bs = parse("backspace").unwrap().remove(0);
+        let mod_bs = parse("mod+backspace").unwrap().remove(0);
+        let del_cmd = commands::by_id("delete-selected").unwrap();
+        for p in [KeyPlatform::Mac, KeyPlatform::Windows, KeyPlatform::Linux] {
+            assert_eq!(keycaps_on(&bs, p), vec!["⌫"]);
+            assert_eq!(caps_on(&bs, p), "⌫");
+            assert_eq!(caps_on(&defaults(del_cmd, p)[0], p), "⌫");
+        }
+        assert_eq!(caps_on(&mod_bs, KeyPlatform::Mac), "⌘⌫");
+        assert_eq!(caps_on(&mod_bs, KeyPlatform::Windows), "Ctrl+⌫");
+        assert_eq!(caps_on(&mod_bs, KeyPlatform::Linux), "Ctrl+⌫");
+        assert_eq!(spoken_on(&bs, KeyPlatform::Mac), "⌫");
+        assert_eq!(spoken_on(&bs, KeyPlatform::Windows), crate::i18n::keycap("Backspace"));
+        assert_eq!(spoken_on(&bs, KeyPlatform::Linux), crate::i18n::keycap("Backspace"));
+        assert_eq!(spoken_on(&mod_bs, KeyPlatform::Mac), "⌘⌫");
+        let ctrl_bs = format!("{}+{}", crate::i18n::keycap("Ctrl"), crate::i18n::keycap("Backspace"));
+        assert_eq!(spoken_on(&mod_bs, KeyPlatform::Windows), ctrl_bs);
+        assert_eq!(spoken_on(&mod_bs, KeyPlatform::Linux), ctrl_bs);
     }
 
     /// The command a press with ⌘ (Ctrl off macOS) runs with a document open on `p` by the

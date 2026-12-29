@@ -650,8 +650,32 @@ markup-move-left = Move left
 markup-move-right = Move right
 markup-move-up = Move up
 markup-move-down = Move down
-# Tooltip of the trash button in a note's editor.
+# All apps, the trash button for a sticky note.
 markup-delete-note = Delete note
+# All apps, the selected object’s menu.
+markup-remove-highlight = Remove highlight
+# All apps, the selected object’s menu.
+markup-remove-underline = Remove underline
+markup-remove-strike = Remove strike-through
+markup-remove-squiggly = Remove wavy underline
+# Both apps, a strike-through or a wavy underline (one kind on phones).
+markup-remove-text-mark = Remove text markup
+# All apps, the selected object’s menu.
+markup-delete-drawing = Delete drawing
+# All apps, the selected object’s menu.
+markup-delete-shape = Delete shape
+# All apps, the selected object’s menu.
+markup-delete-text-box = Delete text box
+markup-delete-callout = Delete callout
+markup-delete-measurement = Delete measurement
+markup-remove-redaction = Remove redaction mark
+# All apps, the selected object’s menu.
+markup-delete-annotation = Delete annotation
+# All apps, the selected object’s menu.
+edit-delete-image = Delete image
+edit-delete-text = Delete text
+# All apps, the selected object’s menu.
+markup-edit-note = Edit note
 ## Editing pages: the sidebar's thumbnails, crop mode, Page Size, saving and the errors editing reports.
 ## { $error } is a technical reason in English from the PDF engine; keep it as it is.
 

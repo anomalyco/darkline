@@ -3,6 +3,16 @@
 <resources>
     <string name="cancel">إلغاء</string>
     <string name="save">حفظ</string>
+    <string name="markup_delete_note">حذف الملاحظة</string>
+    <string name="markup_remove_highlight">إزالة التظليل</string>
+    <string name="markup_remove_underline">إزالة التسطير</string>
+    <string name="markup_remove_text_mark">إزالة علامة النص</string>
+    <string name="markup_delete_drawing">حذف الرسم</string>
+    <string name="markup_delete_shape">حذف الشكل</string>
+    <string name="markup_delete_text_box">حذف مربع النص</string>
+    <string name="markup_delete_annotation">حذف التعليق التوضيحي</string>
+    <string name="edit_delete_image">حذف الصورة</string>
+    <string name="markup_edit_note">تحرير الملاحظة</string>
     <string name="save_changes">هل تريد حفظ التغييرات في “⁨%1$s⁩”؟</string>
     <string name="save_changes_about">ستفقد تغييراتك إن لم تحفظها.</string>
     <string name="dont_save">عدم الحفظ</string>

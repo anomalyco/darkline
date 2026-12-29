@@ -5,6 +5,26 @@
     <string name="cancel">Cancel</string>
     <!-- All apps, saves the changes into the file: the desktop's File menu item; the phones' More menu item (iOS: also ⌘S); and the button of the question on closing a document with unsaved changes. -->
     <string name="save">Save</string>
+    <!-- All apps, the trash button for a sticky note. -->
+    <string name="markup_delete_note">Delete note</string>
+    <!-- All apps, the selected object’s menu. -->
+    <string name="markup_remove_highlight">Remove highlight</string>
+    <!-- All apps, the selected object’s menu. -->
+    <string name="markup_remove_underline">Remove underline</string>
+    <!-- Both apps, a strike-through or a wavy underline (one kind on phones). -->
+    <string name="markup_remove_text_mark">Remove text markup</string>
+    <!-- All apps, the selected object’s menu. -->
+    <string name="markup_delete_drawing">Delete drawing</string>
+    <!-- All apps, the selected object’s menu. -->
+    <string name="markup_delete_shape">Delete shape</string>
+    <!-- All apps, the selected object’s menu. -->
+    <string name="markup_delete_text_box">Delete text box</string>
+    <!-- All apps, the selected object’s menu. -->
+    <string name="markup_delete_annotation">Delete annotation</string>
+    <!-- All apps, the selected object’s menu. -->
+    <string name="edit_delete_image">Delete image</string>
+    <!-- All apps, the selected object’s menu. -->
+    <string name="markup_edit_note">Edit note</string>
     <!-- All apps, the question when closing a document with unsaved changes (the phones: Back); $name is its title. -->
     <string name="save_changes">Save changes to “%1$s”?</string>
     <!-- All apps, under that question. -->

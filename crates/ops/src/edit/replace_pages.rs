@@ -517,14 +517,16 @@ pub fn apply_replace_pages_at(doc: &mut EditDoc, source: usize, mappings: &[(usi
             ad.remove(b"Parent");
             ad.set("P", Obj::Ref(cp.new_ref));
             id_seq += 1;
-            let freetext = ad.name(b"Subtype") == Some(b"FreeText");
+            // Preserve the distinction between imported annotations and our editable
+            // text boxes and visual signatures when assigning fresh names.
+            let named = matches!(ad.name(b"Subtype"), Some(b"FreeText" | b"Stamp"));
             let our_nm = matches!(
                 ad.get(b"NM").map(|o| doc.resolve(o)),
                 Some(Obj::Str(s)) if decode_text(&s).starts_with("reader-")
             );
-            let nm = if freetext && !our_nm {
+            let nm = if named && !our_nm {
                 format!("copy-{prefix}-{id_seq}")
-            } else if freetext && !prefix.starts_with("reader-") {
+            } else if named && !prefix.starts_with("reader-") {
                 format!("reader-{prefix}-{id_seq}")
             } else {
                 format!("{prefix}-{id_seq}")

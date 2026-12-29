@@ -753,7 +753,7 @@ struct TextBoxBar: View {
             Button(role: .destructive) { session.surface?.textBox.discard() } label: {
                 Image(systemName: "trash").frame(width: 44, height: 44).contentShape(.rect)
             }
-            .accessibilityLabel(Strings.delete)
+            .accessibilityLabel(Strings.markupDeleteTextBox)
             Spacer(minLength: 0)
             Button(Strings.done) { session.surface?.textBox.end() }
                 .fontWeight(.semibold)

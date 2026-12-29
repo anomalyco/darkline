@@ -3,6 +3,16 @@
 <resources>
     <string name="cancel">İptal</string>
     <string name="save">Kaydet</string>
+    <string name="markup_delete_note">Notu sil</string>
+    <string name="markup_remove_highlight">Vurguyu kaldır</string>
+    <string name="markup_remove_underline">Alt çizgiyi kaldır</string>
+    <string name="markup_remove_text_mark">Metin işaretlemesini kaldır</string>
+    <string name="markup_delete_drawing">Çizimi sil</string>
+    <string name="markup_delete_shape">Şekli sil</string>
+    <string name="markup_delete_text_box">Metin kutusunu sil</string>
+    <string name="markup_delete_annotation">Açıklamayı sil</string>
+    <string name="edit_delete_image">Görüntüyü sil</string>
+    <string name="markup_edit_note">Notu düzenle</string>
     <string name="save_changes">“%1$s” içindeki değişiklikler kaydedilsin mi?</string>
     <string name="save_changes_about">Kaydetmezseniz değişiklikleriniz kaybolur.</string>
     <string name="dont_save">Kaydetme</string>

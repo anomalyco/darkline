@@ -382,7 +382,7 @@ struct NoteBubble: View {
                 }
                 Spacer(minLength: 4)
                 Button(role: .destructive, action: delete) { Image(systemName: "trash").frame(width: 32, height: 32) }
-                    .accessibilityLabel(Strings.delete)
+                    .accessibilityLabel(model.note.kind.removalLabel)
                     .accessibilityIdentifier("note-delete")
             }
         }

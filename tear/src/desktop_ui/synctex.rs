@@ -122,6 +122,9 @@ pub fn record_editor_launch() -> bool {
     let Some(file) = std::env::var_os("READER_SYNCTEX_FILE") else { return false };
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     if let Some(dir) = Path::new(&file).parent() {
+        if std::env::var_os("ELECTRON_RUN_AS_NODE").is_some() {
+            let _ = std::fs::write(dir.join("electron-leaked"), b"1");
+        }
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join(LOG)) {
             let _ = writeln!(f, "{}", args.join("\u{1f}"));
@@ -291,6 +294,9 @@ fn apply(rt: &mut Rt, e: &Expect, dir: &Path, bug: Option<&str>) -> Result<(), S
             }
             if dir.join("pwned").exists() || Path::new("pwned").exists() {
                 return Err("the source's name ran as a command".into());
+            }
+            if dir.join("electron-leaked").exists() {
+                return Err("ELECTRON_RUN_AS_NODE leaked into the editor child process".into());
             }
         }
         Action::Rebuild => {

@@ -15,6 +15,26 @@ enum Strings {
     static var cancel: String { NSLocalizedString("cancel", comment: "") }
     /// All apps, saves the changes into the file: the desktop's File menu item; the phones' More menu item (iOS: also ⌘S); and the button of the question on closing a document with unsaved changes.
     static var save: String { NSLocalizedString("save", comment: "") }
+    /// All apps, the trash button for a sticky note.
+    static var markupDeleteNote: String { NSLocalizedString("markup-delete-note", comment: "") }
+    /// All apps, the selected object’s menu.
+    static var markupRemoveHighlight: String { NSLocalizedString("markup-remove-highlight", comment: "") }
+    /// All apps, the selected object’s menu.
+    static var markupRemoveUnderline: String { NSLocalizedString("markup-remove-underline", comment: "") }
+    /// Both apps, a strike-through or a wavy underline (one kind on phones).
+    static var markupRemoveTextMark: String { NSLocalizedString("markup-remove-text-mark", comment: "") }
+    /// All apps, the selected object’s menu.
+    static var markupDeleteDrawing: String { NSLocalizedString("markup-delete-drawing", comment: "") }
+    /// All apps, the selected object’s menu.
+    static var markupDeleteShape: String { NSLocalizedString("markup-delete-shape", comment: "") }
+    /// All apps, the selected object’s menu.
+    static var markupDeleteTextBox: String { NSLocalizedString("markup-delete-text-box", comment: "") }
+    /// All apps, the selected object’s menu.
+    static var markupDeleteAnnotation: String { NSLocalizedString("markup-delete-annotation", comment: "") }
+    /// All apps, the selected object’s menu.
+    static var editDeleteImage: String { NSLocalizedString("edit-delete-image", comment: "") }
+    /// All apps, the selected object’s menu.
+    static var markupEditNote: String { NSLocalizedString("markup-edit-note", comment: "") }
     /// All apps, the question when closing a document with unsaved changes (the phones: Back); $name is its title.
     static func saveChanges(_ name: String) -> String {
         String(format: NSLocalizedString("save-changes", comment: ""), locale: locale, name)

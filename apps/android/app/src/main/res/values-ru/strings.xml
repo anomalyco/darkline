@@ -3,6 +3,16 @@
 <resources>
     <string name="cancel">Отмена</string>
     <string name="save">Сохранить</string>
+    <string name="markup_delete_note">Удалить примечание</string>
+    <string name="markup_remove_highlight">Убрать выделение</string>
+    <string name="markup_remove_underline">Убрать подчёркивание</string>
+    <string name="markup_remove_text_mark">Убрать разметку текста</string>
+    <string name="markup_delete_drawing">Удалить рисунок</string>
+    <string name="markup_delete_shape">Удалить фигуру</string>
+    <string name="markup_delete_text_box">Удалить текстовое поле</string>
+    <string name="markup_delete_annotation">Удалить аннотацию</string>
+    <string name="edit_delete_image">Удалить изображение</string>
+    <string name="markup_edit_note">Изменить примечание</string>
     <string name="save_changes">Сохранить изменения в «%1$s»?</string>
     <string name="save_changes_about">Если не сохранить изменения, они будут потеряны.</string>
     <string name="dont_save">Не сохранять</string>

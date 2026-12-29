@@ -321,6 +321,20 @@ pub struct PageAnnot {
     pub markup: Option<Markup>,
 }
 
+impl PageAnnot {
+    /// A visual signature placed here is a stamp named by `stamp`, outside the stamp library.
+    pub fn is_signature(&self, d: &EditDoc) -> bool {
+        self.subtype == "Stamp"
+            && super::stamps::placed(d, self.annot).is_none()
+            && d.get_dict(self.annot).is_some_and(|a| matches!(d.dget(&a, b"NM"), Some(Obj::Str(s)) if decode_text(&s).starts_with("reader-")))
+    }
+}
+
+/// A free-text annotation can declare a callout by intent or by its leader line.
+pub fn is_callout(d: &EditDoc, annot: Ref) -> bool {
+    d.get_dict(annot).is_some_and(|a| a.has(b"CL") || d.dget(&a, b"IT").is_some_and(|it| it.as_name() == Some(b"FreeTextCallout")))
+}
+
 /// A note icon's side, in points.
 pub const NOTE: f64 = 20.0;
 

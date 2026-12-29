@@ -3,6 +3,16 @@
 <resources>
     <string name="cancel">取消</string>
     <string name="save">保存</string>
+    <string name="markup_delete_note">删除备注</string>
+    <string name="markup_remove_highlight">移除高亮</string>
+    <string name="markup_remove_underline">移除下划线</string>
+    <string name="markup_remove_text_mark">移除文本标记</string>
+    <string name="markup_delete_drawing">删除墨迹</string>
+    <string name="markup_delete_shape">删除形状</string>
+    <string name="markup_delete_text_box">删除文本框</string>
+    <string name="markup_delete_annotation">删除注释</string>
+    <string name="edit_delete_image">删除图像</string>
+    <string name="markup_edit_note">编辑备注</string>
     <string name="save_changes">要保存对“%1$s”所做的更改吗？</string>
     <string name="save_changes_about">如果不保存，您的更改将丢失。</string>
     <string name="dont_save">不保存</string>
