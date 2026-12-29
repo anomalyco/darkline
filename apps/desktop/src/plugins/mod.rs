@@ -200,6 +200,10 @@ impl Default for State {
 }
 
 pub fn install(s: &mut App, package: Result<Package, Fault>) {
+    // App Store builds ship only the bundled plugins: no external packages are installed.
+    if cfg!(feature = "mas") {
+        return;
+    }
     let state = &mut s.plugins;
     if let Ok(package) = package
         && package.validate().is_ok()
@@ -482,6 +486,9 @@ pub fn signature(s: &App, i: usize) -> Option<Signature> {
 impl State {
     fn restore(&mut self, saved: Vec<(Package, Storage)>) {
         for (package, storage) in saved {
+            if cfg!(feature = "mas") && !reader_plugins::is_bundled(package.manifest.id.as_str()) {
+                continue;
+            }
             if package.validate().is_err() || reader_plugins::validate_storage(&storage).is_err() {
                 continue;
             }
@@ -496,6 +503,9 @@ impl State {
                 }
                 entry
             } else {
+                if cfg!(feature = "mas") {
+                    continue;
+                }
                 if installed(&self.entries) >= MAX_INSTALLED {
                     break;
                 }

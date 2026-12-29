@@ -341,18 +341,21 @@ fn start_if_ready(s: &mut App) {
     let (Some(da), Some(db)) = (ta.doc.clone(), tb.doc.clone()) else { return };
     // Form values are read from the files, only for documents that have fields.
     let (fa, fb) = ((!ta.edit.fields.is_empty()).then(|| ta.path.clone()), (!tb.edit.fields.is_empty()).then(|| tb.path.clone()));
+    let (pa, pb) = (ta.path.clone(), tb.path.clone());
     let view = tb.view.vis.current;
     let (cancel, (tx, rx)) = (CancelToken::new(), channel());
     let (c2, waker, trace) = (cancel.clone(), s.waker.clone(), s.trace);
     let docs = (da.id(), db.id());
     let _ = crate::background::spawn("compare", move || {
+        let _scope_a = crate::files::acquire_scope(&pa);
+        let _scope_b = crate::files::acquire_scope(&pb);
         let wake = || {
             if let Some(w) = &waker {
                 w();
             }
         };
         let data = |p: Option<std::path::PathBuf>| {
-            p.and_then(|p| std::fs::read(p).ok())
+            p.and_then(|p| crate::files::read(&p).ok())
                 .and_then(|b| reader_ops::inspect::Inspector::open(std::sync::Arc::new(reader_ops::Bytes::Owned(b)), None).ok())
                 .map(|i| i.compare_data(false))
                 .unwrap_or_default()

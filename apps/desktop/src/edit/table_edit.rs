@@ -237,7 +237,7 @@ pub(crate) fn typing(s: &App) -> bool {
     s.edit.el.cells.typing.as_ref().is_some_and(|t| s.tab().is_some_and(|tab| tab.id == t.tab))
 }
 
-#[cfg(any(test, feature = "updates"))]
+#[cfg(any(test, all(feature = "updates", not(feature = "mas"))))]
 pub(super) fn has_uncommitted(s: &App) -> bool {
     let c = &s.edit.el.cells;
     !c.held.is_empty() || c.typing.as_ref().is_some_and(|t| t.from != c.text.text)

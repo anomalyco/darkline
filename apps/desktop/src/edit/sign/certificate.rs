@@ -35,7 +35,9 @@ pub(in crate::edit) struct State {
     key_file: Option<PathBuf>,
     local_name: TextEdit,
     secret: TextEdit,
+    #[cfg(not(feature = "mas"))]
     tokens: Vec<certificate::Token>,
+    #[cfg(not(feature = "mas"))]
     token: usize,
     choices: Vec<Choice>,
     identity: usize,
@@ -85,6 +87,7 @@ struct DetailsError {
 enum Provider {
     #[default]
     File,
+    #[cfg(not(feature = "mas"))]
     Card,
     Local,
     Cloud,
@@ -175,6 +178,7 @@ impl Choice {
 }
 
 enum Outcome {
+    #[cfg(not(feature = "mas"))]
     Tokens(Vec<certificate::Token>),
     Loaded {
         choices: Vec<Choice>,
@@ -481,6 +485,7 @@ pub(super) fn poll(s: &mut App) -> super::Poll {
             cloud::on_outcome(s, result, tab);
             return super::Poll::Changed;
         }
+        #[cfg(not(feature = "mas"))]
         Ok(Outcome::Tokens(tokens)) => {
             st.tokens = tokens;
             st.token = 0;
@@ -703,6 +708,7 @@ fn read_crls(paths: &[PathBuf]) -> Result<Vec<Vec<u8>>, String> {
     let mut remaining = 32 << 20;
     let mut lists = Vec::with_capacity(paths.len());
     for path in paths {
+        let _scope = crate::files::acquire_scope(path);
         let mut bytes = Vec::new();
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
         file.take(remaining + 1)
@@ -748,6 +754,7 @@ fn pick_file(s: &mut App, tx: &mut Tx) {
         add_to_recent: false,
         ..Default::default()
     };
+    #[cfg(not(feature = "mas"))]
     let options = if kind == Provider::File {
         options.filter(
             "PKCS#12 / PEM / DER",
@@ -756,6 +763,8 @@ fn pick_file(s: &mut App, tx: &mut Tx) {
     } else {
         options.filter("PKCS#11", &["dll", "so", "dylib"])
     };
+    #[cfg(feature = "mas")]
+    let options = options.filter("PKCS#12 / PEM / DER", &["p12", "pfx", "pem", "crt", "cer", "der"]);
     crate::files::ask_open(tx, options, move |s, paths, tx| {
         let st = &mut s.edit.sg.cert;
         if st.active()
@@ -771,6 +780,7 @@ fn pick_file(s: &mut App, tx: &mut Tx) {
     });
 }
 
+#[cfg(not(feature = "mas"))]
 fn find_tokens(s: &mut App) {
     let st = &mut s.edit.sg.cert;
     let Some(module) = st.file.clone() else {
@@ -805,9 +815,12 @@ fn load(s: &mut App, tx: &mut Tx) {
         return;
     }
     st.reloading = false;
-    st.loaded_with_secret = !st.secret.text.is_empty()
-        || (st.source == Provider::Card
-            && st.tokens.get(st.token).is_some_and(|token| token.needs_pin));
+    st.loaded_with_secret = !st.secret.text.is_empty();
+    #[cfg(not(feature = "mas"))]
+    {
+        st.loaded_with_secret |= st.source == Provider::Card
+            && st.tokens.get(st.token).is_some_and(|token| token.needs_pin);
+    }
     let policy = current_policy();
     let source = match (st.source, st.file.clone()) {
         (Provider::File, Some(path)) if pkcs12(&path) => Some(Source::Pkcs12(path)),
@@ -831,6 +844,7 @@ fn load(s: &mut App, tx: &mut Tx) {
             }
             None
         }
+        #[cfg(not(feature = "mas"))]
         (Provider::Card, Some(module)) if !st.tokens.is_empty() => {
             let token = &st.tokens[st.token];
             if token.needs_pin && st.secret.text.is_empty() {
@@ -843,6 +857,7 @@ fn load(s: &mut App, tx: &mut Tx) {
                 token: token.name.clone(),
             })
         }
+        #[cfg(not(feature = "mas"))]
         (Provider::Card, Some(path)) => Some(Source::Pkcs11(path)),
         #[cfg(any(windows, target_os = "macos"))]
         (Provider::System, _) => Some(Source::System),
@@ -923,7 +938,17 @@ fn outcome_for(
     policy: UsagePolicy,
 ) -> Result<Outcome, String> {
     let loaded = match source {
-        Some(source) => source.candidates(&pw, policy),
+        Some(source) => {
+            let _scopes = match &source {
+                Source::Pkcs12(p) => (Some(crate::files::acquire_scope(p)), None),
+                Source::Pem { certificates, key } => (
+                    Some(crate::files::acquire_scope(certificates)),
+                    key.as_deref().map(crate::files::acquire_scope),
+                ),
+                _ => (None, None),
+            };
+            source.candidates(&pw, policy)
+        }
         None => certificate::create_local(&local_name)
             .and_then(|pem| Identity::from_pem(&pem, None, ""))
             .map(|ids| ids.into_iter().map(Candidate::Eligible).collect()),
@@ -959,6 +984,7 @@ fn reload_without_secret(s: &mut App) {
             certificates,
             key: st.key_file.clone(),
         }),
+        #[cfg(not(feature = "mas"))]
         (Provider::Card, Some(module)) if !st.tokens.is_empty() => {
             let token = &st.tokens[st.token];
             if token.needs_pin {
@@ -970,6 +996,7 @@ fn reload_without_secret(s: &mut App) {
                 token: token.name.clone(),
             })
         }
+        #[cfg(not(feature = "mas"))]
         (Provider::Card, Some(path)) => Some(Source::Pkcs11(path)),
         #[cfg(any(windows, target_os = "macos"))]
         (Provider::System, _) => Some(Source::System),
@@ -989,6 +1016,7 @@ fn reload_without_secret(s: &mut App) {
 fn back(s: &mut App) {
     let st = &mut s.edit.sg.cert;
     st.clear_secret();
+    #[cfg(not(feature = "mas"))]
     st.tokens.clear();
     st.choices.clear();
     st.missing_pin = false;
@@ -1197,6 +1225,8 @@ fn save(s: &mut App, tx: &mut Tx) {
             st.show_details,
         );
         st.work(move || {
+            let _root_scope = root.as_deref().map(crate::files::acquire_scope);
+            let _crl_scopes: Vec<_> = crls.iter().map(|p| crate::files::acquire_scope(p)).collect();
             let timestamp = url
                 .map(|url| TimestampServer::new(&url, root.as_deref()))
                 .transpose()
@@ -1226,7 +1256,9 @@ fn save(s: &mut App, tx: &mut Tx) {
                 contact: "",
                 show_details,
             };
+            let _out_scope = crate::files::acquire_scope(&path);
             certificate::sign_copy(doc, &path, options).map_err(|e| e.to_string())?;
+            crate::files::remember_scope(&path);
             Ok(Outcome::Signed(path))
         });
     });
@@ -1298,6 +1330,7 @@ fn hint(words: impl Into<String>, k: &Kit) -> El {
         .w_full()
 }
 
+#[cfg(not(feature = "mas"))]
 fn unlock(st: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let picker = Picker {
         key: "cert-token",
@@ -1331,7 +1364,14 @@ fn unlock(st: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     body
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "mas"))]
+fn open_store() -> bool {
+    let ws = objc2_app_kit::NSWorkspace::sharedWorkspace();
+    let id = objc2_foundation::NSString::from_str("com.apple.keychainaccess");
+    ws.URLForApplicationWithBundleIdentifier(&id).is_some_and(|url| ws.openURL(&url))
+}
+
+#[cfg(all(target_os = "macos", not(feature = "mas")))]
 fn open_store() -> bool {
     std::process::Command::new("/usr/bin/open")
         .args(["-b", "com.apple.keychainaccess"])
@@ -1398,6 +1438,7 @@ fn empty_store(st: &State, k: &Kit) -> El {
 fn providers() -> Vec<(Provider, &'static str)> {
     vec![
         (Provider::File, t::menu_file()),
+        #[cfg(not(feature = "mas"))]
         (Provider::Card, t::cert_card()),
         (Provider::Local, t::cert_sign_new_local()),
         (Provider::Cloud, t::cert_cloud()),
@@ -1436,6 +1477,8 @@ fn source(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let st = &s.edit.sg.cert;
     let providers = providers();
     let selected = providers.iter().position(|(p, _)| *p == st.source);
+    let local = providers.iter().position(|(p, _)| *p == Provider::Local).unwrap_or(0);
+    let cloud = providers.iter().position(|(p, _)| *p == Provider::Cloud).unwrap_or(0);
     let labels: Vec<String> = providers
         .iter()
         .map(|(_, label)| (*label).to_owned())
@@ -1443,8 +1486,8 @@ fn source(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let seg = SegmentedControl::new(&labels, selected)
         .width(Some(456.0))
         .label(t::cert_source())
-        .segment_key(2, "cert-local")
-        .segment_key(3, "cert-cloud")
+        .segment_key(local, "cert-local")
+        .segment_key(cloud, "cert-cloud")
         .on_pick(pick_source);
     let pick = if seg.labels_fit(k) {
         seg.build(k).key("cert-source")
@@ -1516,9 +1559,14 @@ fn source(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             ),
         );
     }
+    #[cfg(not(feature = "mas"))]
     if st.source == Provider::Card {
         body = body.child(hint(t::cert_module(), k).key("cert-module"));
     } else if st.source == Provider::File && st.file.is_none() {
+        body = body.child(hint(t::cert_sign_new_formats(), k));
+    }
+    #[cfg(feature = "mas")]
+    if st.source == Provider::File && st.file.is_none() {
         body = body.child(hint(t::cert_sign_new_formats(), k));
     }
     if let Some(path) = &st.file {
@@ -1542,7 +1590,9 @@ fn source(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                     body.child(hint(t::cert_unlock_again().to_owned(), k).key("cert-unlock-again"));
             }
             body = body.child(secret(st, k, t::password(), load));
-        } else if st.source == Provider::Card {
+        }
+        #[cfg(not(feature = "mas"))]
+        if st.source == Provider::Card {
             body = body.child(
                 Button::new(t::cert_private())
                     .variant(ButtonVariant::Outline)
@@ -2112,17 +2162,22 @@ pub(super) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     }
     let ready = !st.choices.is_empty();
     let busy = st.job.is_some();
+    #[cfg(not(feature = "mas"))]
     let unlocking = !st.tokens.is_empty();
+    #[cfg(feature = "mas")]
+    let unlocking = false;
     let can_sign = !st.reloading && st.choices.get(st.identity).is_some_and(Choice::is_eligible);
     let mut body = if st.refused {
         col().w_full()
     } else if ready {
         details(s, k, layer)
-    } else if unlocking {
-        unlock(st, k, layer)
     } else {
         source(s, k, layer)
     };
+    #[cfg(not(feature = "mas"))]
+    if !st.refused && !ready && unlocking {
+        body = unlock(st, k, layer);
+    }
     if !ready && let Some(e) = &st.error {
         body = body.child(crate::chrome::inline_error("cert-error", e.clone(), k).w_full());
     }
@@ -2162,7 +2217,10 @@ pub(super) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     } else if st.source == Provider::Local {
         (t::cert_sign_new_generate(), load)
     } else {
+        #[cfg(not(feature = "mas"))]
         let pick = matches!(st.source, Provider::File | Provider::Card) && st.file.is_none();
+        #[cfg(feature = "mas")]
+        let pick = st.source == Provider::File && st.file.is_none();
         (
             if pick {
                 t::stamps_choose_file()
@@ -2231,4 +2289,25 @@ fn frame(
         .child(scroll)
         .child(crate::chrome::dialog_footer(actions, k))
         .build(k, layer);
+}
+
+#[cfg(all(test, feature = "mas"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn providers_exclude_pkcs11_in_mas_builds() {
+        let providers = providers();
+        assert!(providers.iter().any(|(p, _)| *p == Provider::File));
+        assert!(providers.iter().any(|(p, _)| *p == Provider::Local));
+        assert!(providers.iter().any(|(p, _)| *p == Provider::Cloud));
+        #[cfg(any(windows, target_os = "macos"))]
+        assert!(providers.iter().any(|(p, _)| *p == Provider::System));
+        let expected = if cfg!(any(windows, target_os = "macos")) {
+            4
+        } else {
+            3
+        };
+        assert_eq!(providers.len(), expected);
+    }
 }

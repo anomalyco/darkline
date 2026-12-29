@@ -389,3 +389,140 @@ fn saving_over_an_open_mapped_pdf_succeeds() {
     drop(reopened);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Mac App Store sandbox: the real `NSFileManager` item replacement swaps a file without
+/// writing beside it, keeping its permissions and extended attributes; a symlink at the
+/// destination is refused with `PermissionDenied` and orphaned staged temporaries clean up.
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_item_replacement_replaces_atomically_and_preserves_metadata() {
+    use reader_ops::pdf::durable;
+    use std::ffi::CString;
+    use std::io::Write;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    let d = scratch("macos-item-replacement");
+    let dest = d.join("doc.pdf");
+    std::fs::write(&dest, b"before").unwrap();
+    std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let attr = CString::new("user.reader_test").unwrap();
+    let value = b"kept";
+    let c_dest = CString::new(dest.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `c_dest` and `attr` are valid NUL-terminated strings; `value` is valid for its length.
+    #[allow(unsafe_code)]
+    let set = unsafe { libc::setxattr(c_dest.as_ptr(), attr.as_ptr(), value.as_ptr().cast(), value.len(), 0, 0) };
+    assert_eq!(set, 0, "setting the test extended attribute: {}", std::io::Error::last_os_error());
+
+    let (tmp, mut f) = durable::create_in_replacement_dir(&dest, "save").unwrap();
+    assert_ne!(tmp.parent(), dest.parent(), "the temporary file is not beside the destination");
+    assert!(durable::is_staged(&tmp), "the temporary file is tracked as staged");
+    f.write_all(b"after-replacement").unwrap();
+    durable::sync_file(&f).unwrap();
+    drop(f);
+    durable::replace(&tmp, &dest).unwrap();
+
+    assert_eq!(std::fs::read(&dest).unwrap(), b"after-replacement");
+    let mode = std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o640, "permissions preserved");
+    let mut buf = [0u8; 16];
+    // SAFETY: `c_dest` and `attr` are valid NUL-terminated strings; `buf` is valid for its length.
+    #[allow(unsafe_code)]
+    let n = unsafe { libc::getxattr(c_dest.as_ptr(), attr.as_ptr(), buf.as_mut_ptr().cast(), buf.len(), 0, 0) };
+    assert!(n >= 0, "reading the test extended attribute: {}", std::io::Error::last_os_error());
+    assert_eq!(&buf[..n as usize], &value[..]);
+    assert!(!tmp.exists(), "temporary file removed");
+    assert!(tmp.parent().is_some_and(|p| !p.exists()), "staging directory removed");
+    assert!(!durable::is_staged(&tmp), "staged bookkeeping removed");
+
+    let new_dest = d.join("new.pdf");
+    let (tmp, mut f) = durable::create_in_replacement_dir(&new_dest, "save").unwrap();
+    f.write_all(b"fresh").unwrap();
+    durable::sync_file(&f).unwrap();
+    drop(f);
+    durable::replace(&tmp, &new_dest).unwrap();
+    assert_eq!(std::fs::read(&new_dest).unwrap(), b"fresh");
+    assert!(!tmp.exists(), "temporary file removed");
+    assert!(tmp.parent().is_some_and(|p| !p.exists()), "staging directory removed");
+    assert!(!durable::is_staged(&tmp), "staged bookkeeping removed");
+
+    let victim = d.join("victim");
+    std::fs::write(&victim, b"untouched").unwrap();
+    let link = d.join("link.pdf");
+    std::os::unix::fs::symlink(&victim, &link).unwrap();
+    let (tmp, mut f) = durable::create_in_replacement_dir(&link, "save").unwrap();
+    f.write_all(b"replacement").unwrap();
+    durable::sync_file(&f).unwrap();
+    drop(f);
+    let err = durable::replace_with_item_replacement(&tmp, &link).expect_err("a symlink target is refused");
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(std::fs::read(&victim).unwrap(), b"untouched");
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+    assert!(tmp.exists(), "the refused temporary is left for remove_temp");
+    assert!(durable::is_staged(&tmp));
+    durable::remove_temp(&tmp);
+    assert!(!tmp.exists());
+    assert!(tmp.parent().is_some_and(|p| !p.exists()), "staging directory removed");
+    assert!(!durable::is_staged(&tmp), "staged bookkeeping removed");
+
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Mac App Store replacement paths: `publish_new` creates only a new file and refuses an
+/// existing one with `AlreadyExists`; a refused staged temporary cleans up on `remove_temp`; and
+/// `durable::write` keeps its private 0600 mode on both normal and sandbox paths.
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_item_replacement_publishes_new_and_keeps_private_writes() {
+    use reader_ops::pdf::durable;
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    let d = scratch("macos-item-replacement-new");
+
+    let fresh = d.join("fresh.pdf");
+    let (tmp, mut f) = durable::create_in_replacement_dir(&fresh, "save").unwrap();
+    assert!(durable::is_staged(&tmp));
+    f.write_all(b"fresh").unwrap();
+    durable::sync_file(&f).unwrap();
+    drop(f);
+    durable::replace_with_item_replacement(&tmp, &fresh).unwrap();
+    assert_eq!(std::fs::read(&fresh).unwrap(), b"fresh");
+    assert!(!tmp.exists());
+    assert!(tmp.parent().is_some_and(|p| !p.exists()));
+    assert!(!durable::is_staged(&tmp));
+
+    let published = d.join("published.pdf");
+    let (tmp, mut f) = durable::create_in_replacement_dir(&published, "pub").unwrap();
+    assert!(durable::is_staged(&tmp));
+    f.write_all(b"published").unwrap();
+    durable::sync_file(&f).unwrap();
+    drop(f);
+    durable::publish_new(&tmp, &published).unwrap();
+    assert_eq!(std::fs::read(&published).unwrap(), b"published");
+    assert!(!tmp.exists());
+    assert!(tmp.parent().is_some_and(|p| !p.exists()));
+    assert!(!durable::is_staged(&tmp));
+
+    let (tmp, mut f) = durable::create_in_replacement_dir(&published, "pub").unwrap();
+    assert!(durable::is_staged(&tmp));
+    f.write_all(b"again").unwrap();
+    durable::sync_file(&f).unwrap();
+    drop(f);
+    let err = durable::publish_new(&tmp, &published).expect_err("existing destination must not be replaced");
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(std::fs::read(&published).unwrap(), b"published");
+    assert!(tmp.exists(), "the caller removes the unpublished temporary");
+    durable::remove_temp(&tmp);
+    assert!(!tmp.exists());
+    assert!(tmp.parent().is_some_and(|p| !p.exists()), "staging directory removed");
+    assert!(!durable::is_staged(&tmp), "staged bookkeeping removed");
+
+    let private = d.join("private.pdf");
+    durable::write(&private, b"private").unwrap();
+    assert_eq!(std::fs::read(&private).unwrap(), b"private");
+    let mode = std::fs::metadata(&private).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "durable::write keeps the private mode");
+
+    let _ = std::fs::remove_dir_all(&d);
+}

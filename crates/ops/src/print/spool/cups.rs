@@ -370,7 +370,7 @@ pub fn build_lp_args(
     Ok(args)
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(all(any(target_os = "linux", target_os = "macos"), not(feature = "mas")))]
 mod exec {
     use super::*;
     use crate::edit::EditDoc;
@@ -640,5 +640,53 @@ mod exec {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(all(any(target_os = "linux", target_os = "macos"), not(feature = "mas")))]
 pub use exec::{CupsBins, default_printer_with, list_printers_with, submit_document_with};
+
+/// Mac App Store sandbox build: the CUPS API stays in the public surface so parser tests and
+/// callers compile, but no `lp`/`lpstat`/`lpoptions` subprocess is ever compiled or run.
+#[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "mas"))]
+mod sandboxed {
+    use crate::edit::EditDoc;
+    use crate::print::spool::{PrinterInfo, SpoolError, SpoolOptions, SpoolReceipt};
+    use crate::print::{PrintOptions, PrintReport};
+    use std::path::PathBuf;
+
+    /// The CUPS command paths (never executed in sandboxed builds).
+    #[derive(Clone, Debug)]
+    pub struct CupsBins {
+        pub lp: PathBuf,
+        pub lpstat: PathBuf,
+        pub lpoptions: PathBuf,
+    }
+
+    impl CupsBins {
+        pub fn system() -> Self {
+            CupsBins { lp: PathBuf::from("lp"), lpstat: PathBuf::from("lpstat"), lpoptions: PathBuf::from("lpoptions") }
+        }
+    }
+
+    fn unsupported<T>() -> std::result::Result<T, SpoolError> {
+        Err(SpoolError::unsupported("printing to a printer is not supported in this sandboxed build"))
+    }
+
+    pub fn list_printers_with(_: &CupsBins) -> std::result::Result<Vec<PrinterInfo>, SpoolError> {
+        unsupported()
+    }
+
+    pub fn default_printer_with(_: &CupsBins) -> std::result::Result<Option<String>, SpoolError> {
+        unsupported()
+    }
+
+    pub fn submit_document_with(
+        _: &CupsBins,
+        _: &EditDoc,
+        _: &PrintOptions,
+        _: &SpoolOptions,
+    ) -> std::result::Result<(SpoolReceipt, PrintReport), SpoolError> {
+        unsupported()
+    }
+}
+
+#[cfg(all(any(target_os = "linux", target_os = "macos"), feature = "mas"))]
+pub use sandboxed::{CupsBins, default_printer_with, list_printers_with, submit_document_with};

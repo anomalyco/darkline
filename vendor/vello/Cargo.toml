@@ -105,7 +105,7 @@ optional = true
 package = "rune-gpu"
 git = "https://github.com/anomalyco/rune"
 rev = "bbbf8f0dfab3c614bce4313426f2678d84707305"
-features = ["metal-backend"]
+features = ["dx12-backend", "metal-backend"]
 optional = true
 default-features = false
 

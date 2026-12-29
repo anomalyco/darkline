@@ -205,7 +205,7 @@ fn fit(t: &Thumb, max: [f32; 2]) -> [f32; 2] {
 // ---- The library ----
 
 /// The person's saved signatures, by id (an agent's `sign` with one of them).
-#[cfg(feature = "agents")]
+#[cfg(all(feature = "agents", not(feature = "mas")))]
 pub(crate) fn saved(s: &App) -> Vec<(String, Signature)> {
     crate::store::signatures_load(s.dirs.as_ref())
 }
@@ -620,6 +620,7 @@ fn current_image_request(s: &App, request: u64) -> bool {
 }
 
 fn read_image_file(path: &Path) -> std::io::Result<Vec<u8>> {
+    let _scope = crate::files::acquire_scope(path);
     let too_large = || std::io::Error::new(std::io::ErrorKind::FileTooLarge, "image too large");
     #[cfg(feature = "fs")]
     {
@@ -686,6 +687,7 @@ fn choose_image(s: &mut App, tx: &mut Tx) {
 fn apply_clipboard(s: &mut App, content: &rune::ClipboardContent) {
     // When files are copied, the clipboard image can be a file icon.
     if let Some(path) = content.files().iter().find(|p| super::image_pages::is_image(p)) {
+        crate::files::remember_scope(path);
         use_image_file(s, path, read_image_file(path));
     } else if content.files().is_empty()
         && let Some(image) = content.image()

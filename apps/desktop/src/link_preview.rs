@@ -658,9 +658,9 @@ fn caption(label: Option<&str>, page: usize) -> String {
 /// Whether any mode, tool, menu, popover, dialog, or focus state suppresses link hover previews.
 fn blocked(s: &App) -> bool {
     let platform_blocked = {
-        #[cfg(feature = "agents")]
+        #[cfg(all(feature = "agents", not(feature = "mas")))]
         let agents = s.agents.connect.is_some();
-        #[cfg(not(feature = "agents"))]
+        #[cfg(not(all(feature = "agents", not(feature = "mas"))))]
         let agents = false;
         #[cfg(target_arch = "wasm32")]
         let drive = crate::drive::asking(s);

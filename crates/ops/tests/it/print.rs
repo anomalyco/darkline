@@ -580,7 +580,7 @@ fn print_spool_cups_parse_and_args() {
     assert!(build_lp_args("Office\n", Path::new("/tmp/x.pdf"), &plain_opts, None, None, &CupsCaps::default(), false).is_err());
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(all(any(target_os = "linux", target_os = "macos"), not(feature = "mas")))]
 fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let p = dir.join(name);
@@ -591,7 +591,7 @@ fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
     p
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(all(any(target_os = "linux", target_os = "macos"), not(feature = "mas")))]
 #[test]
 fn print_spool_cups_fake_cli() {
     use reader_ops::print::spool::cups::{CupsBins, default_printer_with, list_printers_with, submit_document_with};

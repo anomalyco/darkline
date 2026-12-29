@@ -273,7 +273,7 @@ impl From<SpoolError> for reader_core::Error {
 
 /// Map an error from building or rendering the print-ready PDF into a spool error, keeping the
 /// kinds a front end needs to tell apart (a cancelled job, an incomplete page, a denied print).
-#[cfg_attr(not(any(windows, target_os = "linux", target_os = "macos")), allow(dead_code))]
+#[cfg_attr(not(any(windows, all(any(target_os = "linux", target_os = "macos"), not(feature = "mas")))), allow(dead_code))]
 pub(crate) fn from_reader_error(e: reader_core::Error) -> SpoolError {
     use reader_core::ErrorKind;
     let kind = match e.kind {
@@ -535,7 +535,7 @@ pub fn resolve_paper(requested: &str, papers: &[PaperInfo]) -> std::result::Resu
 }
 
 /// The printer's name as a receipt shows it, if the job named paper.
-#[cfg_attr(not(any(windows, target_os = "linux", target_os = "macos")), allow(dead_code))]
+#[cfg_attr(not(any(windows, all(any(target_os = "linux", target_os = "macos"), not(feature = "mas")))), allow(dead_code))]
 pub(crate) fn paper_label(paper: Option<&ResolvedPaper>) -> Option<String> {
     match paper? {
         ResolvedPaper::Named { name, .. } => Some(name.clone()),
@@ -543,7 +543,7 @@ pub(crate) fn paper_label(paper: Option<&ResolvedPaper>) -> Option<String> {
     }
 }
 
-#[cfg_attr(not(any(windows, target_os = "linux", target_os = "macos")), allow(dead_code))]
+#[cfg_attr(not(any(windows, all(any(target_os = "linux", target_os = "macos"), not(feature = "mas")))), allow(dead_code))]
 fn trim_number(v: f64) -> String {
     let s = format!("{v:.2}");
     s.trim_end_matches('0').trim_end_matches('.').to_string()
@@ -555,11 +555,11 @@ pub fn list_printers() -> std::result::Result<Vec<PrinterInfo>, SpoolError> {
     {
         windows::list_printers()
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(all(any(target_os = "linux", target_os = "macos"), not(feature = "mas")))]
     {
         cups::list_printers_with(&cups::CupsBins::system())
     }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(windows, all(any(target_os = "linux", target_os = "macos"), not(feature = "mas")))))]
     {
         Err(SpoolError::unsupported("listing printers is not supported on this platform"))
     }
@@ -571,11 +571,11 @@ pub fn default_printer() -> std::result::Result<Option<String>, SpoolError> {
     {
         windows::default_printer()
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(all(any(target_os = "linux", target_os = "macos"), not(feature = "mas")))]
     {
         cups::default_printer_with(&cups::CupsBins::system())
     }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(windows, all(any(target_os = "linux", target_os = "macos"), not(feature = "mas")))))]
     {
         Err(SpoolError::unsupported("listing printers is not supported on this platform"))
     }
@@ -588,11 +588,11 @@ pub fn submit_document(doc: &EditDoc, print_opts: &PrintOptions, spool_opts: &Sp
     {
         windows::submit_document(doc, print_opts, spool_opts)
     }
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(all(any(target_os = "linux", target_os = "macos"), not(feature = "mas")))]
     {
         cups::submit_document_with(&cups::CupsBins::system(), doc, print_opts, spool_opts)
     }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(windows, all(any(target_os = "linux", target_os = "macos"), not(feature = "mas")))))]
     {
         let _ = (doc, print_opts, spool_opts);
         Err(SpoolError::unsupported("printing to a printer is not supported on this platform"))

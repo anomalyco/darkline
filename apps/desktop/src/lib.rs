@@ -4,9 +4,9 @@
 //! swapped for one of the same name in src/off that does nothing, so the rest of the app is the
 //! same in every build.
 pub mod about;
-#[cfg(feature = "agents")]
+#[cfg(all(feature = "agents", not(feature = "mas")))]
 pub mod agents;
-#[cfg(not(feature = "agents"))]
+#[cfg(not(all(feature = "agents", not(feature = "mas"))))]
 #[path = "off/agents.rs"]
 pub mod agents;
 pub mod app;
@@ -106,23 +106,23 @@ pub mod settings;
 pub(crate) mod signatures;
 pub mod snapshot;
 // The agents' sounds (taking and giving back control).
-#[cfg(feature = "agents")]
+#[cfg(all(feature = "agents", not(feature = "mas")))]
 pub mod sounds;
 pub mod split;
 pub mod start;
 pub mod store;
-#[cfg(feature = "fs")]
+#[cfg(all(feature = "fs", not(feature = "mas")))]
 pub mod synctex;
-#[cfg(not(feature = "fs"))]
+#[cfg(not(all(feature = "fs", not(feature = "mas"))))]
 #[path = "off/synctex.rs"]
 pub mod synctex;
-#[cfg(feature = "updates")]
+#[cfg(all(feature = "updates", not(feature = "mas")))]
 pub mod updater;
 // The browser's: a new build of the page, through its service worker.
-#[cfg(all(not(feature = "updates"), target_arch = "wasm32"))]
+#[cfg(all(not(all(feature = "updates", not(feature = "mas"))), target_arch = "wasm32"))]
 #[path = "updater/web.rs"]
 pub mod updater;
-#[cfg(all(not(feature = "updates"), not(target_arch = "wasm32")))]
+#[cfg(all(not(all(feature = "updates", not(feature = "mas"))), not(target_arch = "wasm32")))]
 #[path = "off/updater.rs"]
 pub mod updater;
 pub mod tab;
@@ -202,6 +202,9 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         root = root
             .on_drop_files(|s: &mut App, files: &[std::path::PathBuf], tx: &mut Tx| {
                 s.drop_hover = false;
+                for f in files {
+                    files::remember_scope(f);
+                }
                 // A file dropped on a split's chooser with ⌥ (Alt) held is compared (it's old).
                 if tx.mods().alt
                     && let Some(sp) = &mut s.split
@@ -316,7 +319,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     whats_new::dialog(s, k, &mut layer);
     // Connect OpenCode, as it goes (agents/connect.rs).
     agents::connect::dialog(s, k, cx.is_reduced_motion(), &mut layer);
-    #[cfg(feature = "agents")]
+    #[cfg(all(feature = "agents", not(feature = "mas")))]
     agents::handoff::dialog(s, k, &mut layer);
     recovery::dialog(s, k, &mut layer);
     recovery::failed_dialog(s, k, &mut layer);
@@ -441,6 +444,7 @@ pub fn build_headless_app(size: (f32, f32)) -> rune::App<app::App> {
         })
         .on_open_files(|s: &mut App, files: &[std::path::PathBuf], _tx: &mut Tx| {
             for f in files {
+                files::remember_scope(f);
                 s.open_path(f.clone());
             }
         })
@@ -449,6 +453,7 @@ pub fn build_headless_app(size: (f32, f32)) -> rune::App<app::App> {
             recents::flush(s);
             recovery::flush(s);
             quit_session_and_update(s, updater::on_quit);
+            files::flush_scopes();
             gpu::settle();
             reader_log::flush();
         })
@@ -604,6 +609,7 @@ pub fn run() {
     let app = app
         .on_open_files(|s: &mut App, files: &[std::path::PathBuf], _tx: &mut rune::Tx| {
             for f in files {
+                files::remember_scope(f);
                 s.open_path(f.clone());
             }
             // D-Bus Open delivers files without a secondary process's arguments.
@@ -620,6 +626,7 @@ pub fn run() {
             }
             // A staged update goes in now, and Restart to update opens it once this process is gone.
             quit_session_and_update(s, updater::on_quit);
+            files::flush_scopes();
             // The process may end inside Rune's quit (macOS): no GPU build may outlive it.
             gpu::settle();
             reader_log::flush();

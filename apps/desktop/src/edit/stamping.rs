@@ -860,9 +860,15 @@ fn paste(_s: &mut App, tx: &mut Tx) {
             let is_pdf = crate::files::has_pdf_extension(&p.to_string_lossy());
             is_img || is_pdf
         }).cloned();
-        match file.map(|p| (std::fs::read(&p), p)) {
-            Some((Ok(b), p)) => use_image(s, b, p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
-            Some((Err(e), p)) => set_error(s, t::stamps_cant_use(p.display().to_string(), e)),
+        match file {
+            Some(p) => {
+                crate::files::remember_scope(&p);
+                let _scope = crate::files::acquire_scope(&p);
+                match crate::files::read(&p) {
+                    Ok(b) => use_image(s, b, p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                    Err(e) => set_error(s, t::stamps_cant_use(p.display().to_string(), e)),
+                }
+            }
             None => set_error(s, t::stamps_no_image().into()),
         }
     });

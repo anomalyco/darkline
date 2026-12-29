@@ -403,6 +403,9 @@ fn paste(s: &mut App, at: Option<(usize, [f64; 2])>, content: &rune::ClipboardCo
 
 /// Puts dropped images `files` on page `i`, where the drag was over it.
 fn drop_on(s: &mut App, i: usize, files: &[PathBuf]) {
+    for f in files {
+        crate::files::remember_scope(f);
+    }
     s.edit.pi.drop_over = None;
     let at = s.edit.pi.drop_at.take().filter(|d| d.0 == i).map(|d| d.1);
     let Some(size) = s.tab().and_then(|t| t.view.layout.sizes.get(i).copied()) else { return };

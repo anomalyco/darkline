@@ -36,5 +36,5 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 # Native desktop windowing features for running `examples/embed.rs`. Not compiled on wasm32.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "bbbf8f0dfab3c614bce4313426f2678d84707305", default-features = false, features = [
-    "desktop-shell", "embedded-fonts", "metal-backend", "metal-wgsl-compiler", "wayland-csd-title", "x11",
+    "desktop-shell", "embedded-fonts", "dx12-backend", "metal-backend", "metal-wgsl-compiler", "wayland-csd-title", "x11",
 ] }

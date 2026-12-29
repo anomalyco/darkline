@@ -332,6 +332,7 @@ fn auth_methods(info: &ServiceInfo) -> Vec<AuthMethod> {
         .map(|value| value.trim().to_ascii_lowercase())
         .collect();
     let mut methods = Vec::new();
+    #[cfg(not(feature = "mas"))]
     if types.iter().any(|value| value == "oauth2code") {
         methods.push(AuthMethod::Browser);
     }
@@ -498,6 +499,12 @@ fn clean_label(label: Option<&str>, fallback: &'static str) -> String {
 
 fn make_choice(cred: CredentialInfo) -> Choice {
     let mut status = cred.unusable_reason();
+    // App Sandbox omits com.apple.security.network.server, so per-signature OAuth2 loopback
+    // approval cannot bind a callback listener; disable those credentials before the save panel.
+    #[cfg(feature = "mas")]
+    if status.is_none() && matches!(cred.auth.mode, AuthMode::OAuth2Code) {
+        status = Some(CscErrorKind::CredentialDisabled);
+    }
     let preview = if status.is_none() {
         match csc::preview_identity(&cred) {
             Ok(identity) => Some(identity),
@@ -1041,6 +1048,15 @@ fn sign_action(s: &mut App, tx: &mut Tx) {
             return;
         }
         if matches!(cred.auth.mode, AuthMode::OAuth2Code) {
+            #[cfg(feature = "mas")]
+            {
+                st.cloud.footer_error = Some(FooterError::csc(CscError::new(
+                    CscErrorKind::CredentialDisabled,
+                    "",
+                )));
+                return;
+            }
+            #[cfg(not(feature = "mas"))]
             if st.cloud.client_id.text.trim().is_empty() {
                 st.cloud.footer_error = Some(FooterError::csc(CscError::new(
                     CscErrorKind::InvalidClient,
@@ -1048,6 +1064,7 @@ fn sign_action(s: &mut App, tx: &mut Tx) {
                 )));
                 return;
             }
+            #[cfg(not(feature = "mas"))]
             if st.cloud.endpoints.is_none() {
                 let error = st
                     .cloud
@@ -1253,6 +1270,8 @@ fn sign_action(s: &mut App, tx: &mut Tx) {
                     Ok(identity) => identity,
                     Err(error) => return Ok(super::Outcome::Cloud(Outcome::SignFailed(error))),
                 };
+            let _root_scope = root.as_deref().map(crate::files::acquire_scope);
+            let _crl_scopes: Vec<_> = crls.iter().map(|p| crate::files::acquire_scope(p)).collect();
             let timestamp = match timestamp_url
                 .map(|url| TimestampServer::new(&url, root.as_deref()))
                 .transpose()
@@ -1292,8 +1311,12 @@ fn sign_action(s: &mut App, tx: &mut Tx) {
                 contact: "",
                 show_details,
             };
+            let _out_scope = crate::files::acquire_scope(&path);
             match certificate::sign_copy(doc, &path, options) {
-                Ok(_) => Ok(super::Outcome::Signed(path)),
+                Ok(_) => {
+                    crate::files::remember_scope(&path);
+                    Ok(super::Outcome::Signed(path))
+                }
                 Err(error) => {
                     if let Some(error) = slot_worker.take_error() {
                         Ok(super::Outcome::Cloud(Outcome::SignFailed(error)))
@@ -2071,7 +2094,10 @@ fn approve_body(s: &App, k: &Kit) -> El {
     let cred = &choice.cred;
     match cred.auth.mode {
         AuthMode::OAuth2Code => {
-            body = body.child(hint(t::cert_cloud_approve_browser(), k));
+            #[cfg(not(feature = "mas"))]
+            {
+                body = body.child(hint(t::cert_cloud_approve_browser(), k));
+            }
         }
         AuthMode::Explicit => {
             let mut any = false;
