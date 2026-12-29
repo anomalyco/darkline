@@ -1,5 +1,6 @@
 //! Certificate signing is a save of a separate copy. The visual signature picker shares
 //! the normal placement gesture, but never commits an unsigned stamp to the editor.
+use crate::chrome::DialogActions;
 use super::{fit, library, open_create, paper_box};
 use crate::app::App;
 use reader_i18n::t;
@@ -7,7 +8,7 @@ use reader_ops::edit::certificate::{
     self, Candidate, CertPurpose, Identity, IneligibleReason, LongTerm, Options, Placement, Source,
     TimestampServer, UsagePolicy,
 };
-use rune::{El, FileDialogOptions, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune::{El, FileDialogOptions, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, Checkbox, ControlSize, Field, Kit, SegmentedControl, Select,
     SelectAppearance, SelectOption, TextInput,
@@ -1484,7 +1485,7 @@ fn source(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .map(|(_, label)| (*label).to_owned())
         .collect();
     let seg = SegmentedControl::new(&labels, selected)
-        .width(Some(456.0))
+        .width(Some(crate::chrome::dialog_body_w(s, 496.0, 20.0)))
         .label(t::cert_source())
         .segment_key(local, "cert-local")
         .segment_key(cloud, "cert-cloud")
@@ -2178,8 +2179,8 @@ pub(super) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     if !st.refused && !ready && unlocking {
         body = unlock(st, k, layer);
     }
-    if !ready && let Some(e) = &st.error {
-        body = body.child(crate::chrome::inline_error("cert-error", e.clone(), k).w_full());
+    if let Some(e) = &st.error {
+        body = body.child(crate::chrome::dialog_error("cert-error", e.clone(), k).w_full());
     }
     let mut actions = row().w_full().gap(8.0).center_y();
     if (ready || unlocking) && !busy {
@@ -2239,14 +2240,6 @@ pub(super) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 .key("cert-ok"),
         );
     }
-    // Signing options can scroll. Keep a failed save in view beside the retry action.
-    if ready && let Some(e) = &st.error {
-        actions = col()
-            .w_full()
-            .gap(8.0)
-            .child(crate::chrome::inline_error("cert-error", e.clone(), k).w_full())
-            .child(actions);
-    }
     frame(
         st,
         &tab.title,
@@ -2272,22 +2265,14 @@ fn frame(
         Some(name) => t::cert_about_field(name, title),
         None => t::cert_about(title),
     };
-    let scroll = col()
-        .w_full()
-        .shrink()
-        .min_h(0.0)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .child(if busy { body.inert() } else { body }.px(20.0).pb(18.0));
     crate::chrome::dialog("certificate", t::cert_title(), Some(desc), k)
         .width(496.0)
         .fit()
         .open(true)
         .close_disabled(signing)
         .on_close(close)
-        .child(scroll)
-        .child(crate::chrome::dialog_footer(actions, k))
+        .child(if busy { body.inert() } else { body }.px(20.0).pb(18.0))
+        .actions(actions)
         .build(k, layer);
 }
 

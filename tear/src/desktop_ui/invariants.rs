@@ -40,6 +40,8 @@ const SCRATCH_ID: u64 = u64::MAX - 100;
 /// the layout or hit-test planted regressions; otherwise returns `build_headless_app(WINDOW)`.
 pub fn build_app(bug: Option<&str>) -> reader_desktop::rune::App<App> {
     let view_fn: fn(&App, &mut Cx<App>) -> El = match bug {
+        Some(super::dialogs::BUG_ORDER) => super::dialogs::view_error_below_actions,
+        Some(super::dialogs::BUG_STALE) => super::dialogs::view_leaked_error,
         Some(BUG_GEOM_OVERFLOW) => view_geom_overflow,
         Some(BUG_GEOM_OVERLAP) => view_geom_overlap,
         Some(BUG_SIDEBAR_PLUS_OVERLAP) => view_sidebar_plus_overlap,

@@ -18,10 +18,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -148,7 +150,7 @@ internal fun ReduceSheet(
     val size = { bytes: Long -> sizeText(context, bytes) }
     val target = { bytes: Long -> targetText(context, bytes) }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberOpenSheet(), containerColor = t.bgBase, shape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)) {
-        Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars).padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).windowInsetsPadding(WindowInsets.navigationBars).padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(stringResource(R.string.reduce_title), style = MaterialTheme.typography.titleMedium, color = t.text)
             Column(Modifier.selectableGroup().semantics { contentDescription = compression }) {
                 for ((level, name, about) in LEVELS) {
@@ -263,7 +265,7 @@ private fun TargetSizes(target: Long, text: (Long) -> String, onTarget: (Long) -
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(text(preset), color = t.text, style = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = TABULAR), maxLines = 1)
+                    Text(text(preset), color = t.text, style = MaterialTheme.typography.bodyLarge.copy(fontFeatureSettings = TABULAR), maxLines = 1, overflow = TextOverflow.Ellipsis, autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 16.sp))
                 }
             }
         }
@@ -302,7 +304,11 @@ internal fun ReplaceWithReducedDialog(name: String, onReplace: () -> Unit, onDis
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = t.bgBase,
-        text = { Text(stringResource(R.string.reduce_replace_question, name), color = t.text) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(stringResource(R.string.reduce_replace_question, name), color = t.text)
+            }
+        },
         confirmButton = {
             TextButton(onClick = onReplace, shape = MaterialTheme.shapes.small) {
                 Text(stringResource(R.string.reduce_replace_button, name), color = t.danger, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -319,7 +325,7 @@ private fun SheetAction(modifier: Modifier, main: Boolean, text: String, spinnin
     val fg = if (main) t.onContrast else t.text
     val working = stringResource(R.string.reduce_working)
     Box(
-        modifier.height(44.dp).clip(RoundedCornerShape(10.dp)).background(if (main) t.contrast else Color.Transparent)
+        modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp)).background(if (main) t.contrast else Color.Transparent)
             .then(if (main) Modifier else Modifier.border(1.dp, t.border, RoundedCornerShape(10.dp)))
             .then(if (spinning) Modifier.semantics { contentDescription = working } else Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)),
         contentAlignment = Alignment.Center,

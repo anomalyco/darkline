@@ -40,6 +40,7 @@ pub mod text_fonts;
 pub mod tool_palette;
 pub mod watermarks;
 
+use crate::chrome::DialogActions;
 use reader_i18n::t;
 use crate::app::App;
 use crate::tiles::Shown;
@@ -209,6 +210,8 @@ pub struct Edit {
     pub closing: Option<Closing>,
     /// Saving this tab would invalidate signatures on the original.
     signed_save: Option<u64>,
+    /// Only the current save question's failure, paired with the document being saved.
+    pub(crate) save_error: Option<(u64, String)>,
     /// The deferred close and any remaining tabs in the group being closed.
     after_signing: Option<(Closing, Vec<u64>)>,
     /// Tabs the user chose "Don't Save" on during the current multi-tab window close or quit;
@@ -802,9 +805,7 @@ pub fn undo(s: &mut App) {
         return;
     }
     let n = ed.step(true);
-    if let Err(e) = if n > 1 { ed.doc.undo_many(n) } else { ed.doc.undo() } {
-        s.edit.error = Some(e.to_string());
-    }
+    s.edit.error = if n > 1 { ed.doc.undo_many(n) } else { ed.doc.undo() }.err().map(|e| e.to_string());
     clamp_selection(s);
     show(s, s.active);
     // Undo never runs a document's scripts again: the step holds what they made.
@@ -823,12 +824,14 @@ pub fn redo(s: &mut App) {
     let Some(ed) = s.tab_mut().and_then(|t| t.edit.editor.as_mut()) else {
         return;
     };
+    let mut error = None;
     for _ in 0..ed.step(false) {
         if let Err(e) = ed.doc.redo() {
-            s.edit.error = Some(e.to_string());
+            error = Some(e.to_string());
             break;
         }
     }
+    s.edit.error = error;
     clamp_selection(s);
     show(s, s.active);
     crate::js::undone(s);
@@ -1014,6 +1017,10 @@ pub fn rotate(s: &mut App, degrees: i32) {
 }
 
 pub fn delete(s: &mut App) {
+    // A menu can outlive the selection it was built for.
+    if !page_commands::deletable(s) {
+        return;
+    }
     let pages = targets(s);
     let Some(all) = picks(s) else { return };
     if pages.len() >= all.len() {
@@ -1252,7 +1259,14 @@ fn write(doc: &EditDoc, path: &Path, in_place: bool, whole: bool, saved_file: Op
     // the old one, so a bad write never reaches the file; nor over one another app changed.
     crate::files::save_doc(doc, path, in_place, &o).map_err(|e| match e.kind {
         reader_core::ErrorKind::Changed => Unsaved::Changed,
-        _ => Unsaved::Failed(t::cant_save(path.display(), e)),
+        _ => {
+            // File errors can already carry the destination. Repeating a long path in the
+            // translated message can push the useful part (the reason) out of view.
+            let prefix = format!("{}: ", path.display());
+            let why = e.message.strip_prefix(&prefix).unwrap_or(&e.message);
+            let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+            Unsaved::Failed(t::cant_save(name, why))
+        }
     })
 }
 
@@ -1416,7 +1430,39 @@ pub fn save(s: &mut App, i: usize, to: Option<PathBuf>) -> bool {
 /// Save tab `i` over its file that another app changed since: the person's version replaces
 /// that app's (Save anyway), written whole.
 pub fn save_over(s: &mut App, i: usize) -> bool {
-    save_to(s, i, None, true)
+    save_for_prompt(s, i, None, true)
+}
+
+/// A failed write belongs to the question that initiated it. Consume the failure here
+/// so a second recovery dialog cannot open on top of the first one.
+pub(crate) fn save_for_prompt(s: &mut App, i: usize, to: Option<PathBuf>, over: bool) -> bool {
+    let Some(id) = s.tabs.get(i).map(|t| t.id) else { return false };
+    s.edit.save_error = None;
+    s.edit.error = None;
+    if save_to(s, i, to, over) {
+        return true;
+    }
+    if let Some(why) = s.edit.error.take() {
+        s.edit.save_error = Some((id, why));
+        s.recovery.failed.take_if(|(tab, _)| *tab == id);
+    }
+    false
+}
+
+pub(crate) fn has_save_prompt(s: &App, id: u64) -> bool {
+    s.edit.signed_save == Some(id) || s.recovery.changed == Some(id)
+}
+
+// A window close or quit may arrive while a save question already owns a failure.
+fn begin_close(s: &mut App) {
+    if s.edit.closing.is_none() && s.edit.signed_save.is_none() && s.recovery.changed.is_none() {
+        s.edit.save_error = None;
+        s.edit.error = None;
+    }
+}
+
+pub(crate) fn prompt_error(s: &App, id: u64) -> Option<&str> {
+    s.edit.save_error.as_ref().filter(|(tab, _)| *tab == id).map(|(_, why)| why.as_str())
 }
 
 fn save_to(s: &mut App, i: usize, to: Option<PathBuf>, over: bool) -> bool {
@@ -1485,6 +1531,8 @@ fn save_to(s: &mut App, i: usize, to: Option<PathBuf>, over: bool) -> bool {
     if tab.edit.signed && (over || ed.rebased || tab.damaged.is_some() || ed.doc.requires_signed_copy())
         && (in_place || std::fs::canonicalize(&path).is_ok_and(|p| p == tab.path))
     {
+        s.edit.save_error = None;
+        s.edit.error = None;
         s.edit.signed_save = Some(id);
         return false;
     }
@@ -1667,7 +1715,10 @@ pub fn save_as_dialog(s: &mut App, tx: &mut Tx) {
         && tab.edit.signed
         && tab.edit.editor.as_ref().is_some_and(|e| e.rebased || e.doc.requires_signed_copy())
     {
-        s.edit.signed_save = Some(tab.id);
+        let id = tab.id;
+        s.edit.save_error = None;
+        s.edit.error = None;
+        s.edit.signed_save = Some(id);
         return;
     }
     save_as_then(s, tx, |_, _| {});
@@ -1690,9 +1741,11 @@ pub fn save_as_then(s: &mut App, tx: &mut Tx, then: fn(&mut App, &mut Tx)) {
     };
     let options = FileDialogOptions { title: t::save_as_title().into(), file_name: name, directory, ..Default::default() }.filter("PDF", &["pdf"]);
     crate::files::ask_save(tx, options, move |s: &mut App, target, tx| {
-        if let Some(i) = s.tabs.iter().position(|t| t.id == id)
-            && save(s, i, Some(crate::files::path_of(&target)))
-        {
+        let Some(i) = s.tabs.iter().position(|t| t.id == id) else { return };
+        let to = Some(crate::files::path_of(&target));
+        let prompt = has_save_prompt(s, id);
+        let saved = if prompt { save_for_prompt(s, i, to, false) } else { save(s, i, to) };
+        if saved {
             then(s, tx);
         }
     });
@@ -1724,10 +1777,10 @@ pub fn closing_dialog(s: &App, k: &rune_kit::Kit, layer: &mut Vec<rune::El>) {
                 }).build(k).key("signed-save-copy").default_button());
         let mut dialog = crate::chrome::dialog("signed-save", t::save_changes(&tab.title), Some(t::signed_save_about().into()), k)
             .width(440.0).fit().open(true).on_close(cancel);
-        if let Some(e) = &s.edit.error {
-            dialog = dialog.child(row().w_full().px(16.0).child(crate::chrome::inline_error("signed-error", e.clone(), k).grow(1.0)));
+        if let Some(e) = prompt_error(s, tab.id) {
+            dialog = dialog.child(row().w_full().px(16.0).child(crate::chrome::dialog_error("signed-error", e.to_owned(), k).grow(1.0)));
         }
-        dialog.child(actions).build(k, layer);
+        dialog.actions(actions).build(k, layer);
         return;
     }
     let Some(closing) = s.edit.closing else { return };
@@ -1748,16 +1801,17 @@ pub fn closing_dialog(s: &App, k: &rune_kit::Kit, layer: &mut Vec<rune::El>) {
     let mut d = crate::chrome::dialog("closing", title, Some(t::save_changes_about().into()), k).width(420.0).fit().open(true).on_close(|s: &mut App| {
         // Esc or a click outside cancels as Cancel does (`settle`).
         cancel_closing(s);
-    }).child(actions);
-    if let Some(e) = &s.edit.error {
-        d = d.child(rune::row().w_full().px(16.0).child(crate::chrome::inline_error("closing-error", e.clone(), k).grow(1.0)));
+    });
+    if let Some(e) = prompt_error(s, tab.id) {
+        d = d.child(rune::row().w_full().px(16.0).child(crate::chrome::dialog_error("closing-error", e.to_owned(), k).grow(1.0)));
     }
-    d.build(k, layer);
+    d.actions(actions).build(k, layer);
 }
 
 /// Cancel an in-progress close or quit sequence, preserving any tabs that were temporarily skipped
 /// via "Don't Save" so they remain dirty with their recovery journals intact.
 pub(crate) fn cancel_closing(s: &mut App) {
+    s.edit.save_error = None;
     s.rail.closing.clear();
     s.edit.discarding.clear();
     if matches!(s.edit.closing.take(), Some(Closing::Quit)) {
@@ -1818,6 +1872,7 @@ pub fn ask_before_closing(s: &mut App, i: usize) -> bool {
         return true;
     }
     if dirty {
+        begin_close(s);
         s.edit.closing = Some(closing);
         if i != s.active {
             s.activate(i);
@@ -1836,6 +1891,7 @@ fn show_held(s: &mut App) -> bool {
 /// The window's close button: commit active typing, then ask when any tab has unsaved changes.
 pub fn on_close_request(s: &mut App, _tx: &mut Tx) -> rune::CloseResponse {
     if s.edit.closing.is_none() {
+        begin_close(s);
         s.edit.discarding.clear();
     }
     if !commit_typing(s) || show_held(s) || defer_for_signing(s, Closing::Window) {
@@ -1860,6 +1916,7 @@ pub fn on_close_request(s: &mut App, _tx: &mut Tx) -> rune::CloseResponse {
 /// edited tab first, as closing the window does.
 pub fn on_quit_request(s: &mut App, _tx: &mut Tx) -> rune::QuitResponse {
     if s.edit.closing.is_none() {
+        begin_close(s);
         s.edit.discarding.clear();
     }
     if !commit_typing(s) || show_held(s) {
@@ -1886,6 +1943,7 @@ pub fn on_quit_request(s: &mut App, _tx: &mut Tx) -> rune::QuitResponse {
 /// cancel (`None`).
 pub fn settle(s: &mut App, save_first: Option<bool>, tx: &mut Tx) {
     let Some(closing) = s.edit.closing.take() else { return };
+    s.edit.save_error = None;
     let Some(keep) = save_first else {
         s.rail.closing.clear();
         s.edit.discarding.clear();
@@ -1906,7 +1964,7 @@ pub fn settle(s: &mut App, save_first: Option<bool>, tx: &mut Tx) {
             match (target, s.tabs.iter().position(|t| t.id == id)) {
                 (Some(target), Some(i)) => {
                     s.rail.closing = queue;
-                    if save(s, i, Some(crate::files::path_of(&target))) {
+                    if save_for_prompt(s, i, Some(crate::files::path_of(&target)), false) {
                         go_on(s, closing, tx);
                     } else if !crate::scan::defer_closing(s, id, closing) {
                         s.edit.closing = Some(closing);
@@ -1924,12 +1982,11 @@ pub fn settle(s: &mut App, save_first: Option<bool>, tx: &mut Tx) {
     }
     if keep {
         let id = s.tabs[i].id;
-        if !save(s, i, None) {
+        if !save_for_prompt(s, i, None, false) {
             // A scan still running / recognising text defers both the save and the close
             // continuation; otherwise keep the question up with the failure or file-changed dialog.
             if !crate::scan::defer_closing(s, id, closing) {
                 s.edit.closing = Some(closing);
-                s.recovery.failed = None;
             }
             return;
         }
@@ -1954,6 +2011,7 @@ pub fn settle(s: &mut App, save_first: Option<bool>, tx: &mut Tx) {
 /// Closing or quitting goes on after the tab it asked about is saved or let go: the next edited
 /// tab is asked about, or the tab, the window or the app closes.
 pub fn go_on(s: &mut App, closing: Closing, tx: &mut Tx) {
+    s.edit.save_error = None;
     if defer_for_signing(s, closing) {
         return;
     }
@@ -2007,6 +2065,64 @@ fn asked(s: &App, closing: Closing) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_page_without_a_thumbnail_selection_cannot_be_deleted() {
+        let mut s = crate::app::init_headless();
+        s.tabs.clear();
+        crate::start::new_blank(&mut s);
+        s.tab_mut().unwrap().edit.selected.clear();
+        let delete_pages = page_commands::ALL.iter().find(|cmd| cmd.id == "delete-pages").unwrap();
+        assert_eq!(page_commands::count(&s), 0);
+        assert_eq!(targets(&s), [0]);
+        assert!(!page_commands::deletable(&s));
+        assert!(!delete_pages.applies(&s));
+        assert!(!crate::commands::by_id("delete-pages").unwrap().is_enabled(&s));
+        // A context menu built before a page disappeared must be safe to dispatch too.
+        delete_pages.run(&mut s, &mut rune::Tx::default(), None);
+        assert_eq!(s.tab().unwrap().view.layout.len(), 1);
+        assert!(s.edit.error.is_none());
+        duplicate(&mut s);
+        s.tab_mut().unwrap().edit.selected.clear();
+        assert!(page_commands::deletable(&s));
+        assert!(delete_pages.applies(&s));
+    }
+
+    #[test]
+    #[cfg(feature = "fs")]
+    fn save_question_owns_only_its_own_write_failure() {
+        let dir = test_dir("prompt-failure");
+        let file = dir.join("one.pdf");
+        std::fs::write(&file, edit::blank_pdf(200.0, 300.0)).unwrap();
+        let mut s = crate::app::init_headless();
+        s.tabs.clear();
+        s.open_path(file.clone());
+        rotate(&mut s, 90);
+        let id = s.tab().unwrap().id;
+        s.edit.error = Some(t::needs_a_page().into());
+        ask_before_closing(&mut s, 0);
+        assert!(prompt_error(&s, id).is_none());
+        assert!(s.edit.error.is_none());
+        assert!(!save_for_prompt(&mut s, 0, Some(file.join("copy.pdf")), false));
+        assert!(prompt_error(&s, id).is_some_and(|msg| msg != t::needs_a_page()));
+        assert!(prompt_error(&s, id + 1).is_none());
+        assert!(s.edit.error.is_none() && s.recovery.failed.is_none());
+        cancel_closing(&mut s);
+        ask_before_closing(&mut s, 0);
+        assert!(prompt_error(&s, id).is_none());
+        assert!(s.edit.error.is_none());
+        assert!(!save_for_prompt(&mut s, 0, Some(file.join("copy.pdf")), false));
+        assert!(save_for_prompt(&mut s, 0, Some(dir.join("retry.pdf")), false));
+        assert!(prompt_error(&s, id).is_none());
+        cancel_closing(&mut s);
+        rotate(&mut s, 90);
+        crate::recovery::file_changed(&mut s, 0);
+        assert!(!save_for_prompt(&mut s, 0, Some(file.join("copy.pdf")), false));
+        let failure = prompt_error(&s, id).unwrap().to_owned();
+        on_close_request(&mut s, &mut rune::Tx::default());
+        assert_eq!(prompt_error(&s, id), Some(failure.as_str()));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     fn editor() -> TabEdit {
         let doc = edit::open(Arc::new(Bytes::Owned(edit::blank_pdf(200.0, 300.0))), None, None).unwrap();

@@ -518,8 +518,7 @@ struct ReaderScreen: View {
     /// Aa's panel, as tall as what it holds (the text size changes it), the flow live above it to see
     /// each change.
     private var readingPanel: some View {
-        ReadingPanel(style: $readingStyle)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { readingPanelHeight = max($0 + 16, 200) }
+        ReadingPanel(style: $readingStyle) { readingPanelHeight = max($0 + 16, 200) }
             .presentationCompactAdaptation(.sheet)
             .presentationDetents([.height(readingPanelHeight)])
             .presentationBackgroundInteraction(.enabled(upThrough: .height(readingPanelHeight)))

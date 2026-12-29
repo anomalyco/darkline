@@ -136,7 +136,7 @@ fn header(k: &Kit, release: &Release<'_>, close_button: El) -> El {
                 .gap(10.0)
                 .center_y()
                 .flex_wrap()
-                .child(text(t::whats_new()).font(crate::about::display(k, 23.0)).color(c.text_strong))
+                .child(text(t::whats_new()).font(crate::about::display(k, 23.0)).color(c.text_strong).wrap_anywhere().shrink().min_w(0.0))
                 .child(version_pill(k, version)),
         )
         .child(close_button)
@@ -153,7 +153,7 @@ fn section(k: &Kit, index: usize, section: &Section<'_>) -> El {
         .padding(14.0)
         .radius(10.0)
         .fill(c.layer_02)
-        .child(text(section.title.to_string()).font(title_font).color(c.text_strong).wrap().w_full())
+        .child(text(section.title.to_string()).font(title_font).color(c.text_strong).wrap_anywhere().w_full())
         .children(section.bullets.iter().enumerate().map(|(i, bullet)| {
             row()
                 .key(format!("whats-new-bullet-{index}-{i}"))
@@ -162,7 +162,7 @@ fn section(k: &Kit, index: usize, section: &Section<'_>) -> El {
                 .items_start()
                 // 4 pt against the 20 pt first line: (20 − 4) / 2 = 8.
                 .child(el().size(4.0, 4.0).radius(2.0).fill(accent).mt(8.0).shrink())
-                .child(text((*bullet).to_string()).font(k.ty.ui.lh(20.0)).color(c.text_base).wrap().grow(1.0).shrink().min_w(0.0))
+                .child(text((*bullet).to_string()).font(k.ty.ui.lh(20.0)).color(c.text_base).wrap_anywhere().grow(1.0).shrink().min_w(0.0))
         }))
 }
 

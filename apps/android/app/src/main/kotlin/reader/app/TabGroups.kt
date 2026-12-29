@@ -240,16 +240,18 @@ private fun RenameGroupDialog(group: Tabs.Group, tabs: ReaderTabs, onDismiss: ()
         shape = MaterialTheme.shapes.large,
         title = { Text(stringResource(R.string.rename_tab_group), color = t.text, style = MaterialTheme.typography.titleMedium) },
         text = {
-            OutlinedTextField(
-                value = value,
-                onValueChange = { value = it.take(80) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                label = { Text(stringResource(R.string.tab_group_name)) },
-                shape = MaterialTheme.shapes.small,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { done() }),
-            )
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    value = value,
+                    onValueChange = { value = it.take(80) },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text(stringResource(R.string.tab_group_name)) },
+                    shape = MaterialTheme.shapes.small,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { done() }),
+                )
+            }
         },
         confirmButton = { TextButton(onClick = done, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.save)) } },
         dismissButton = { TextButton(onClick = onDismiss, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.cancel)) } },

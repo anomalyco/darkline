@@ -2,6 +2,7 @@
 //! the images embedded in them; one image saves to a file, many to a folder (desktop) or as
 //! one ZIP (the browser). Work runs in the background with live progress and a CancelToken.
 
+use crate::chrome::DialogActions;
 use crate::app::App;
 use crate::chrome::Countdown;
 use reader_core::{CancelToken, Document, RenderRequest};
@@ -909,7 +910,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .open(true)
             .on_close(replace_cancel)
             .child(body)
-            .child(actions)
+            .actions(actions)
             .build(k, layer);
         return;
     }
@@ -1030,6 +1031,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
                     text(t::embed_counting())
                         .font(k.ty.ui_medium.features(crate::chrome::TNUM))
                         .color(k.c.text_muted)
+                        .wrap_anywhere()
                         .w_full(),
                 );
             } else if let Some((images, _)) = st.count {
@@ -1039,6 +1041,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
                             text(t::embed_empty_all())
                                 .font(k.ty.ui_medium.features(crate::chrome::TNUM))
                                 .color(k.c.text_muted)
+                                .wrap_anywhere()
                                 .w_full(),
                         );
                     } else {
@@ -1046,6 +1049,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
                             text(t::embed_empty())
                                 .font(k.ty.ui_medium.features(crate::chrome::TNUM))
                                 .color(k.c.text_muted)
+                                .wrap_anywhere()
                                 .w_full(),
                         );
                         body = body.child(
@@ -1089,7 +1093,10 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     } else {
         t::img_export_btn_many(total as u64)
     };
-    let primary = crate::chrome::busy_button(&label, busy, ButtonVariant::Submit, k)
+    // The count also appears in the form. Use the short action if the full label plus
+    // the reserved spinner and button padding cannot fit even on its own line.
+    let short = rune::text::measure(&label, &[], k.ty.ui_medium, None).0 + 42.0 > crate::chrome::dialog_body_w(s, 480.0, 16.0);
+    let primary = crate::chrome::busy_button(if short { t::export_button() } else { &label }, busy, ButtonVariant::Submit, k)
         .shortcut("↩")
         .on_press(choose)
         .build(k)
@@ -1120,7 +1127,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .open(true)
         .on_close(close)
         .child(body)
-        .child(actions)
+        .actions(actions)
         .build(k, layer);
 }
 

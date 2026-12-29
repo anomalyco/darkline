@@ -174,7 +174,16 @@ fn ghost(k: &Kit, e: El) -> El {
 
 /// A link, ↗ when it leaves the app.
 fn link(k: &Kit, key: &str, label: &str, out: bool, press: impl Fn(&mut App, &mut Tx) + 'static) -> El {
-    let r = row().key(key.to_string()).gap(3.0).center_y().role("link").label(label.to_string()).on_press(press).child(text(label.to_string()).font(k.ty.small_medium).color(k.c.text_muted));
+    let r = row()
+        .key(key.to_string())
+        .gap(3.0)
+        .center_y()
+        .shrink()
+        .min_w(0.0)
+        .role("link")
+        .label(label.to_string())
+        .on_press(press)
+        .child(text(label.to_string()).font(k.ty.small_medium).color(k.c.text_muted).wrap_anywhere().shrink().min_w(0.0));
     // Narrower than Back: the four keep to one line in English.
     ghost(k, r.children(out.then(|| rune::icon(&ic::ARROW_UP_RIGHT, 12.0).color(k.c.icon_faint)))).px(4.0)
 }
@@ -204,7 +213,7 @@ fn links(k: &Kit) -> El {
     ];
     let dot = || text("·").font(k.ty.small).color(k.c.text_faint);
     // With the links' padding, 8 points from each word to a dot.
-    row().max_w(SIZE.0 - 32.0).flex_wrap().justify_center().gap(4.0).children(all.into_iter().enumerate().map(|(i, l)| if i == 0 { l } else { row().gap(4.0).center_y().child(dot()).child(l) }))
+    row().w_full().max_w(SIZE.0 - 32.0).flex_wrap().justify_center().gap(4.0).children(all.into_iter().enumerate().map(|(i, l)| if i == 0 { l } else { row().gap(4.0).center_y().shrink().min_w(0.0).child(dot()).child(l) }))
 }
 
 fn copy_button(s: &App, k: &Kit) -> El {
@@ -244,7 +253,7 @@ fn version(k: &Kit) -> El {
 
 /// "Built on hayro, vello, Rune and 521 other open-source crates.", opening Acknowledgements.
 fn built_on(k: &Kit) -> El {
-    let words = text(t::about_built_on(others() as u64)).font(k.ty.small).color(k.c.text_faint).wrap().align(rune::Align::Center).max_w(SIZE.0 - 12.0);
+    let words = text(t::about_built_on(others() as u64)).font(k.ty.small).color(k.c.text_faint).wrap_anywhere().align(rune::Align::Center).w_full().max_w(SIZE.0 - 12.0);
     ghost(k, words.role("link").on_press(show_credits).key("built-on"))
 }
 
@@ -255,17 +264,18 @@ fn built_on(k: &Kit) -> El {
 fn head(s: &App, k: &Kit, icon: f32) -> El {
     let c = &k.c;
     col()
+        .w_full()
         .items_center()
         .child(mark(icon))
         .child(text(brand::NAME).font(display(k, 28.0)).color(c.text_strong).mt(22.0))
-        .child(text(t::about_tagline()).font(k.ty.ui).color(c.text_muted).wrap().align(rune::Align::Center).max_w(SIZE.0 - 48.0).mt(4.0))
+        .child(text(t::about_tagline()).font(k.ty.ui).color(c.text_muted).wrap_anywhere().align(rune::Align::Center).w_full().max_w(SIZE.0 - 48.0).mt(4.0))
         .child(version(k).mt(18.0))
         .child(copy_button(s, k).mt(14.0))
 }
 
 /// What it's built on, then the links.
 fn sources(k: &Kit) -> El {
-    col().items_center().children((!CRATES.is_empty()).then(|| built_on(k).mb(14.0))).child(links(k))
+    col().w_full().items_center().children((!CRATES.is_empty()).then(|| built_on(k).mb(14.0))).child(links(k))
 }
 
 /// The maker's wordmark, on its own.
@@ -335,20 +345,22 @@ fn credits(k: &Kit) -> El {
         .role("button")
         .label(t::about_back())
         .on_press(|s: &mut App| s.about.credits = false)
-        .child(rune::icon(&ic::CHEVRON_LEFT, 14.0).color(c.icon_muted))
+        .child(rune::icon(&ic::CHEVRON_LEFT, 14.0).color(c.icon_muted).mirror_in_rtl())
         .child(text(t::about_back()).font(k.ty.small_medium).color(c.text_muted));
     let back = ghost(k, back);
     col()
         .w_full()
         .h_full()
         .min_h(0.0)
+        .scroll(ScrollSpec::default())
         .padding(24.0)
         .gap(10.0)
         .child(back)
         .child(text(t::about_acknowledgements()).font(display(k, 20.0)).color(c.text_strong).mt(6.0))
-        .child(text(t::about_licence_text(brand::NAME)).font(k.ty.ui).color(c.text_muted).wrap().w_full())
-        .child(text(t::about_crates(*n as u64)).font(k.ty.ui).color(c.text_base).wrap().w_full())
-        .child(col().w_full().grow(1.0).min_h(0.0).radius(8.0).fill(c.layer_02).padding(12.0).scroll(ScrollSpec::default()).child(text(list.clone()).font(TextStyle { size: 11.0, ..k.ty.mono }.lh(16.0)).color(c.text_muted).selectable(true).wrap().w_full()).scroll_bar(k))
+        .child(text(t::about_licence_text(brand::NAME)).font(k.ty.ui).color(c.text_muted).wrap_anywhere().w_full())
+        .child(text(t::about_crates(*n as u64)).font(k.ty.ui).color(c.text_base).wrap_anywhere().w_full())
+        .child(col().w_full().radius(8.0).fill(c.layer_02).padding(12.0).child(text(list.clone()).font(TextStyle { size: 11.0, ..k.ty.mono }.lh(16.0)).color(c.text_muted).selectable(true).wrap_anywhere().w_full()))
+        .scroll_bar(k)
 }
 
 /// The card, over the window's other layers.

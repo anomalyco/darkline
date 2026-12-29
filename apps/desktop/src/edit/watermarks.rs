@@ -3,6 +3,7 @@
 //! the first page of the selected item (with the checked ones taken out), and removes the
 //! checked ones as one undoable edit.
 
+use crate::chrome::DialogActions;
 use crate::app::App;
 use crate::chrome::{self, Countdown};
 use reader_i18n::t;
@@ -11,7 +12,7 @@ use reader_ops::edit::watermarks::{WatermarkItem, WatermarkKind, scan_watermarks
 use reader_ops::edit::{EditDoc, Op};
 use rune::time::Instant;
 use rune::{El, Pixels, ScrollSpec, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Dialog, Kit, Progress};
+use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Kit, Progress};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -331,12 +332,14 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
     let words = words.clone();
     let started = *started;
     let c = &k.c;
+    let avail = if s.viewport[0] > 0.0 { (s.viewport[0] - 32.0).max(48.0) } else { 320.0 };
+    let pill_w = 320.0_f32.min(avail);
     let line = HINT.with(|h| {
         let mut h = h.borrow_mut();
         if h.as_ref().is_none_or(|(at, _)| *at != started) {
             *h = Some((started, Countdown::new(DONE_LIFE, started)));
         }
-        h.as_ref().expect("hint timer just set").1.line("wm-done-time", 320.0, 14.0, k)
+        h.as_ref().expect("hint timer just set").1.line("wm-done-time", pill_w, 14.0, k)
     });
     let undo = Button::new(t::undo())
         .variant(ButtonVariant::Ghost)
@@ -347,7 +350,7 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
     let p = row()
         .key("wm-pill")
         .role("status")
-        .w(320.0)
+        .w(pill_w)
         .min_h(28.0)
         .pl(12.0)
         .pr(4.0)
@@ -361,7 +364,7 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
             text(words)
                 .font(k.ty.small_medium.features(chrome::TNUM))
                 .color(c.text_muted)
-                .wrap()
+                .wrap_anywhere()
                 .shrink()
                 .min_w(0.0)
                 .py(5.0),
@@ -479,33 +482,32 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         return;
     }
     let pages = s.tab().and_then(|t| t.doc.as_ref()).map_or(0, |d| d.page_count());
-    let win_h = if s.viewport[1] > 0.0 { s.viewport[1] } else { crate::WINDOW.1 };
-    let body_h = (win_h - 216.0).clamp(260.0, 360.0);
-    let dialog = Dialog::new("watermarks", t::wm_title()).close_button(false).width(600.0).fit().open(true).on_close(close);
+    let body_h = chrome::dialog_body_h(s, 216.0, 360.0).max(180.0);
+    let dialog = chrome::dialog("watermarks", t::wm_title(), None, k).width(600.0).fit().open(true).on_close(close);
 
     if st.scanning {
         let total = pages.max(1);
         let body = col()
             .key("wm-body")
             .w_full()
-            .h(body_h)
+            .min_h(body_h)
             .px(16.0)
             .center()
             .gap(12.0)
-            .child(text(t::wm_scanning("…", total)).font(k.ty.ui).color(k.c.text_muted).wrap().align(rune::Align::Center))
-            .child(row().w(240.0).child(Progress::new(None).build(k).key("wm-progress")));
-        dialog.child(body).build(k, layer);
+            .child(text(t::wm_scanning("…", total)).font(k.ty.ui).color(k.c.text_muted).wrap_anywhere().align(rune::Align::Center))
+            .child(row().w_full().max_w(240.0).child(Progress::new(None).build(k).key("wm-progress")));
+        dialog.body_scrollable(true).child(body).build(k, layer);
         return;
     }
 
     if st.items.is_empty() {
-        let mut body = col().key("wm-body").w_full().h(body_h).px(16.0).center().gap(12.0);
+        let mut body = col().key("wm-body").w_full().min_h(body_h).px(16.0).center().gap(12.0);
         if let Some(e) = &st.error {
             body = body.child(chrome::inline_error("wm-error", e.clone(), k).w_full());
         } else {
             body = body
-                .child(text(t::wm_empty_title()).font(k.ty.ui_medium).color(k.c.text_base).wrap().align(rune::Align::Center))
-                .child(text(t::wm_empty_about(pages as u64)).font(k.ty.ui).color(k.c.text_muted).wrap().align(rune::Align::Center))
+                .child(text(t::wm_empty_title()).font(k.ty.ui_medium).color(k.c.text_base).wrap_anywhere().align(rune::Align::Center))
+                .child(text(t::wm_empty_about(pages as u64)).font(k.ty.ui).color(k.c.text_muted).wrap_anywhere().align(rune::Align::Center))
                 .child(
                     Button::new(t::wm_empty_add())
                         .variant(ButtonVariant::Outline)
@@ -523,7 +525,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .gap(8.0)
             .justify_end()
             .child(Button::new(t::close()).variant(ButtonVariant::Submit).on_press(close).build(k).key("wm-close"));
-        dialog.child(body).child(foot).build(k, layer);
+        dialog.child(body).actions(foot).build(k, layer);
         return;
     }
 
@@ -549,8 +551,10 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let head = row()
         .key("wm-list-head")
         .w_full()
+        .gap(8.0)
         .center_y()
         .justify_between()
+        .flex_wrap()
         .child(select_all)
         .child(
             text(t::wm_selected_count(checked_count as u64, total as u64))
@@ -570,22 +574,26 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     for (i, item) in st.items.iter().enumerate() {
         list = list.child(row_el(s, i, item, k));
     }
-    let left = col().key("wm-left").w(LIST_W).h_full().min_h(0.0).gap(8.0).child(head).child(list);
-    let body = row().key("wm-body").w_full().h(body_h).px(16.0).gap(24.0).items_start().child(left).child(preview(s, k));
+    let content_w = chrome::dialog_body_w(s, 600.0, 16.0);
+    let wide = content_w >= LIST_W + 24.0 + PREVIEW[0];
+    let left = col().key("wm-left").w(if wide { LIST_W } else { content_w }).h(body_h).gap(8.0).child(head).child(list);
+    let mut body = row().key("wm-body").w_full().px(16.0).gap(24.0).items_start().flex_wrap().child(left);
+    let page = preview(s, k);
+    body = body.child(if content_w >= PREVIEW[0] { page } else { chrome::wide_form(page, PREVIEW[0]) });
 
     let affected = checked_pages(s);
     let note = match &st.error {
         Some(e) => chrome::inline_error("wm-note", e.clone(), k),
-        None if checked_count == 0 && st.pressed => text(t::wm_foot_none().to_string()).font(k.ty.small).color(k.c.text_base).wrap().key("wm-note"),
-        None => text(t::wm_foot(checked_count as u64, affected as u64)).font(k.ty.small).color(k.c.text_muted).wrap().key("wm-note"),
+        None if checked_count == 0 && st.pressed => text(t::wm_foot_none().to_string()).font(k.ty.small).color(k.c.text_base).wrap_anywhere().key("wm-note"),
+        None => text(t::wm_foot(checked_count as u64, affected as u64)).font(k.ty.small).color(k.c.text_muted).wrap_anywhere().key("wm-note"),
     };
     let foot = row()
         .w_full()
         .padding(16.0)
         .gap(8.0)
         .center_y()
-        .child(note.grow(1.0).min_w(0.0))
+        .flex_wrap()
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key("wm-cancel"))
         .child(Button::new(t::wm_btn(checked_count as u64)).variant(ButtonVariant::Submit).on_press(apply).build(k).key("wm-ok"));
-    dialog.child(body).child(foot).build(k, layer);
+    dialog.child(body).child(note.w_full().px(16.0).py(8.0)).actions(foot).build(k, layer);
 }

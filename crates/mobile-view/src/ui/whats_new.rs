@@ -148,12 +148,12 @@ impl<H: Host> Ui<'_, H> {
             .gap(22.)
             .pt(8.)
             .pb(12.)
-            .child(text(t::web_release_scope()).font(k.ty.ui).color(k.c.text_muted).wrap().w_full());
+            .child(text(t::web_release_scope()).font(k.ty.ui).color(k.c.text_muted).wrap_anywhere().w_full());
         for section in &release.sections {
             let mut group = col()
                 .w_full()
                 .gap(10.)
-                .child(text(section.title.to_owned()).font(TextStyle::new(15., 600.)).color(k.c.text_base).wrap().w_full());
+                .child(text(section.title.to_owned()).font(TextStyle::new(15., 600.)).color(k.c.text_base).wrap_anywhere().w_full());
             for bullet in &section.bullets {
                 group = group.child(
                     row()
@@ -165,7 +165,7 @@ impl<H: Host> Ui<'_, H> {
                             text((*bullet).to_owned())
                                 .font(TextStyle::new(15., 440.).lh(22.))
                                 .color(k.c.text_muted)
-                                .wrap()
+                                .wrap_anywhere()
                                 .grow(1.)
                                 .min_w(0.),
                         ),
@@ -184,6 +184,7 @@ impl<H: Host> Ui<'_, H> {
             .px(16.)
             .role("dialog")
             .label(t::whats_new_in(version))
+            .dir(self.dir())
             .child(head)
             .child(body)
             .child(el().h(if centered { 12. } else { bottom + 28. }))

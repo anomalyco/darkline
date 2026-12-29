@@ -7,6 +7,7 @@
 pub(crate) mod graph;
 #[cfg(feature = "fs")]
 pub(crate) mod certificate;
+use crate::chrome::DialogActions;
 use reader_ink::{Material,Style};
 
 use reader_i18n::{Msg, msg, t};
@@ -20,7 +21,7 @@ use reader_ops::edit::{Op, OpResult};
 use reader_ops::pdf::Ref;
 use rune::shape::Shape as Drawn;
 use rune::{Color, Cursor, Drag, El, FileDialogOptions, LineCap, Phase, Pixels, TextEdit, Tx, canvas, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Kit, Placement, Popover, SegmentedControl, Select, SelectOption, TextInput};
+use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Placement, Popover, SegmentedControl, Select, SelectOption, TextInput};
 use rune_theme_opencode::icons as ic;
 use std::path::Path;
 
@@ -1499,19 +1500,16 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .padding(16.0)
         .gap(8.0)
         .center_y()
-        .child(text(t::sign_kept_here()).font(k.ty.small).color(k.c.text_muted).wrap().grow(1.0).min_w(0.0))
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(|s: &mut App| close_create(s)).build(k).key("sign-cancel"))
         .child(Button::new(t::sign_save()).variant(ButtonVariant::Submit).on_press(save).build(k).key("sign-save"));
-    Dialog::new("signature", t::sign_new_title()).close_button(false)
-        .description(t::sign_new_about())
+    crate::chrome::dialog("signature", t::sign_new_title(), Some(t::sign_new_about().into()), k)
         .width(PAD[0] + 32.0)
         .fit()
-        // At 480 × 360 the note beside the image buttons can wrap past the window's bottom.
-        .body_scrollable(c.mode == 2)
         .open(true)
         .on_close(|s: &mut App| close_create(s))
-        .child(body)
-        .child(foot)
+        .child(crate::chrome::wide_form(body, PAD[0] + 32.0))
+        .child(text(t::sign_kept_here()).font(k.ty.small).color(k.c.text_muted).wrap_anywhere().w_full().px(16.0).py(8.0))
+        .actions(foot)
         .build(k, layer);
     // Rune routes app-level paste (macOS Edit ▸ Paste, DOM paste) to the active modal root
     // (`signature-dialog`), which `Dialog::build` wraps as the container's first child.

@@ -6,6 +6,7 @@
 //! pages on other paper (`Op::Resize`): scaled to fit, or kept at their size and centred. Each is
 //! one edit, undone with the others and saved as an incremental update.
 
+use crate::chrome::{self, DialogActions};
 use reader_i18n::t;
 use crate::app::App;
 use reader_core::Point;
@@ -14,7 +15,7 @@ use reader_ops::edit::crop::{Fit, content_bounds};
 use reader_ops::edit::split_merge::auto_crop_boxes;
 use rune::time::Instant;
 use rune::{Color, Cursor, Drag, El, Icon, Phase, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Dialog, Field, Kit, SegmentedControl, TextInput};
+use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Field, Kit, SegmentedControl, TextInput};
 use std::time::Duration;
 
 /// Space left around what a page draws when the box is fitted to it, in points.
@@ -691,8 +692,28 @@ fn show_size(s: &mut App) {
     show_dialog(s, 0);
 }
 
+fn reset_invalid_margins(s: &mut App) {
+    // Valid margins carry over to the next operation. An invalid draft would immediately
+    // show the previous validation error, even after Cancel or a change of document.
+    if margin_live_error(s).is_some() {
+        let cr = &mut s.edit.cr;
+        for field in [&mut cr.m_top, &mut cr.m_right, &mut cr.m_bottom, &mut cr.m_left] {
+            field.replace_text("10");
+        }
+    }
+}
+
+fn close_size(s: &mut App) {
+    reset_invalid_margins(s);
+    s.edit.cr.size_open = false;
+    s.edit.cr.error = None;
+    s.edit.cr.m_error = None;
+    s.edit.cr.m_pressed = false;
+}
+
 fn show_dialog(s: &mut App, mode: usize) {
     take_selection(s);
+    reset_invalid_margins(s);
     s.edit.cr.size_mode = mode.min(1);
     s.edit.cr.size_open = true;
     s.edit.cr.error = None;
@@ -731,7 +752,7 @@ fn resize(s: &mut App) {
         if s.trace {
             eprintln!("trace: resized {n} pages to {:.0} x {:.0} points ({:?})", size[0], size[1], s.edit.cr.fit);
         }
-        s.edit.cr.size_open = false;
+        close_size(s);
         s.edit.cr.error = None;
         if s.edit.cr.on {
             fit_box(s);
@@ -841,10 +862,10 @@ fn margin_foot(s: &App) -> Option<String> {
     }
 }
 
-fn margin_field(k: &Kit, which: usize, key: &'static str, label: &str, edit: &TextEdit, pick: fn(&mut App) -> &mut TextEdit) -> El {
+fn margin_field(k: &Kit, which: usize, key: &'static str, label: &str, edit: &TextEdit, width: f32, pick: fn(&mut App) -> &mut TextEdit) -> El {
     let input = TextInput::new(edit)
         .label(label)
-        .width(Some(111.0))
+        .width(Some(width))
         .text_style(k.ty.ui.features(crate::chrome::TNUM))
         .invalid(margin_num(edit).is_none())
         .on_edit(pick)
@@ -852,7 +873,7 @@ fn margin_field(k: &Kit, which: usize, key: &'static str, label: &str, edit: &Te
         .on_submit(|s: &mut App, _tx: &mut Tx| apply_margins(s))
         .build(k)
         .key(key);
-    col().w(111.0).shrink().child(Field::new().label(label).control(input).build(k))
+    col().w(width).shrink().child(Field::new().label(label).control(input).build(k))
 }
 
 fn apply_margins(s: &mut App) {
@@ -882,7 +903,7 @@ fn apply_margins(s: &mut App) {
         if s.trace {
             eprintln!("trace: added margins to {n} pages");
         }
-        s.edit.cr.size_open = false;
+        close_size(s);
         s.edit.cr.m_error = None;
         s.edit.cr.m_pressed = false;
         s.edit.cr.error = None;
@@ -901,12 +922,12 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     if !cr.size_open {
         return;
     }
-    let win_h = if s.viewport[1] > 0.0 { s.viewport[1] } else { crate::WINDOW.1 };
-    let body_h = (win_h - 216.0).clamp(240.0, 340.0);
+    let body_h = chrome::dialog_body_h(s, 216.0, 340.0);
+    let content_w = chrome::dialog_body_w(s, 500.0, 16.0);
     let mode_row = row().w_full().child(
         SegmentedControl::new(&[t::size_mode_paper(), t::size_mode_margins()], Some(cr.size_mode.min(1)))
             .label(t::page_size_title())
-            .width(Some(468.0))
+            .width(Some(content_w))
             .on_pick(|s: &mut App, i, _tx: &mut Tx| {
                 s.edit.cr.size_mode = i.min(1);
                 s.edit.cr.error = None;
@@ -927,7 +948,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 .control(
                     SegmentedControl::new(&names, Some(cr.paper))
                         .label(t::page_size_size())
-                        .width(Some(468.0))
+                        .width(Some(content_w))
                         .on_pick(|s: &mut App, i, _tx: &mut Tx| {
                             s.edit.cr.paper = i;
                             s.edit.cr.error = None;
@@ -944,9 +965,10 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             let units: Vec<&str> = UNITS.iter().map(|u| u.0).collect();
             row()
                 .w_full()
-                .h(42.0)
+                .min_h(42.0)
                 .gap(8.0)
                 .center_y()
+                .flex_wrap()
                 .child(input(&cr.width, "size-width", t::page_size_width(), |s| &mut s.edit.cr.width))
                 .child(text("×").font(k.ty.ui).color(k.c.text_muted))
                 .child(input(&cr.height, "size-height", t::page_size_height(), |s| &mut s.edit.cr.height))
@@ -961,21 +983,23 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 .control(
                     SegmentedControl::new(&[t::page_size_scale_to_fit(), t::page_size_keep_centred()], Some((cr.fit == Fit::Centre) as usize))
                         .label(t::page_size_content())
-                        .width(Some(468.0))
+                        .width(Some(content_w))
                         .on_pick(|s: &mut App, i, _tx: &mut Tx| s.edit.cr.fit = if i == 1 { Fit::Centre } else { Fit::Scale })
                         .build(k)
                         .key("size-fit"),
                 )
                 .build(k),
         );
-        body = body.child(Field::new().label(t::pages_field()).control(scope_picker(s, k, "size-scope", Some(468.0))).build(k));
+        body = body.child(Field::new().label(t::pages_field()).control(scope_picker(s, k, "size-scope", Some(content_w))).build(k));
     } else {
-        let margin_input = |which: usize, key: &'static str, label: &str, edit: &TextEdit, pick: fn(&mut App) -> &mut TextEdit| margin_field(k, which, key, label, edit, pick);
+        let margin_w = ((content_w - 24.0) / 4.0).floor().clamp(72.0, 111.0);
+        let margin_input = |which: usize, key: &'static str, label: &str, edit: &TextEdit, pick: fn(&mut App) -> &mut TextEdit| margin_field(k, which, key, label, edit, margin_w, pick);
         body = body.child(
             row()
                 .w_full()
                 .gap(8.0)
                 .center_y()
+                .flex_wrap()
                 .child(margin_input(0, "margin-top", t::margin_top(), &cr.m_top, |s| &mut s.edit.cr.m_top))
                 .child(margin_input(2, "margin-bottom", t::margin_bottom(), &cr.m_bottom, |s| &mut s.edit.cr.m_bottom))
                 .child(margin_input(3, "margin-left", t::margin_left(), &cr.m_left, |s| &mut s.edit.cr.m_left))
@@ -988,6 +1012,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 .gap(8.0)
                 .center_y()
                 .justify_between()
+                .flex_wrap()
                 .child(
                     Checkbox::new(cr.m_link)
                         .label(t::margin_link())
@@ -1024,7 +1049,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 .control(
                     SegmentedControl::new(&[t::margin_keep(), t::margin_centre()], Some(cr.m_centre as usize))
                         .label(t::margin_content())
-                        .width(Some(468.0))
+                        .width(Some(content_w))
                         .on_pick(|s: &mut App, i, _tx: &mut Tx| {
                             s.edit.cr.m_centre = i == 1;
                             s.edit.cr.m_pressed = false;
@@ -1034,7 +1059,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 )
                 .build(k),
         );
-        body = body.child(Field::new().label(t::pages_field()).control(scope_picker(s, k, "margin-scope", Some(468.0))).build(k));
+        body = body.child(Field::new().label(t::pages_field()).control(scope_picker(s, k, "margin-scope", Some(content_w))).build(k));
         let live = margin_live_error(s);
         if let Some(e) = live.as_ref().filter(|e| e.as_str() != t::margin_err_zero()) {
             body = body.child(crate::chrome::inline_error("margin-error", e.clone(), k).w_full());
@@ -1044,8 +1069,8 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         // An error said under what failed, until it's fixed (DESIGN.md: errors).
         let note = match (&cr.error, pages(s)) {
             (Some(e), _) => crate::chrome::inline_error("size-note", e.clone(), k),
-            (None, Err(e)) => text(e).font(k.ty.small).color(k.c.text_muted).wrap().key("size-note"),
-            (None, Ok(p)) => text(t::page_size_note(p.len() as u64)).font(k.ty.small).color(k.c.text_muted).wrap().key("size-note"),
+            (None, Err(e)) => text(e).font(k.ty.small).color(k.c.text_muted).wrap_anywhere().key("size-note"),
+            (None, Ok(p)) => text(t::page_size_note(p.len() as u64)).font(k.ty.small).color(k.c.text_muted).wrap_anywhere().key("size-note"),
         };
         note.grow(1.0).min_w(0.0)
     } else {
@@ -1059,7 +1084,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         text(words)
             .font(k.ty.small.features(crate::chrome::TNUM))
             .color(k.c.text_muted)
-            .wrap()
+            .wrap_anywhere()
             .key("margin-foot")
             .grow(1.0)
             .min_w(0.0)
@@ -1082,17 +1107,17 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .padding(16.0)
         .gap(8.0)
         .center_y()
-        .child(foot_note)
-        .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(|s: &mut App| s.edit.cr.size_open = false).build(k).key("size-cancel"))
+        .flex_wrap()
+        .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close_size).build(k).key("size-cancel"))
         .child(primary);
-    Dialog::new("page-size", t::page_size_title()).close_button(false)
-        .description(t::page_size_about())
+    chrome::dialog("page-size", t::page_size_title(), Some(t::page_size_about().to_string()), k)
         .width(500.0)
         .fit()
         .open(true)
-        .on_close(|s: &mut App| s.edit.cr.size_open = false)
+        .on_close(close_size)
         .child(body)
-        .child(foot)
+        .child(foot_note.w_full().px(16.0).py(8.0))
+        .actions(foot)
         .build(k, layer);
 }
 

@@ -54,6 +54,11 @@ pub struct PageCommand {
     run: Run,
 }
 
+// Without an explicit selection Delete acts on the focused or current page.
+fn can_delete(n: usize, total: usize) -> bool {
+    n.max(1) < total
+}
+
 fn always(_: usize, _: usize) -> bool {
     true
 }
@@ -74,7 +79,7 @@ pub static ALL: &[PageCommand] = &[
     // when the scan row first opens (scan/mod.rs), so the launch stays still.
     PageCommand { id: "rescan-pages", scope: Scope::Selection, icon: &ic::REFRESH, title: t::rescan_pages, bar: None, applies: always, group: 2, danger: false, run: Run::Now(crate::scan::rescan) },
     // A document keeps a page.
-    PageCommand { id: "delete-pages", scope: Scope::Selection, icon: &ic::TRASH, title: |_| t::pages_delete().into(), bar: Some(t::pages_delete), applies: |n, total| n < total, group: 3, danger: true, run: Run::Now(|s, _| super::delete(s)) },
+    PageCommand { id: "delete-pages", scope: Scope::Selection, icon: &ic::TRASH, title: |_| t::pages_delete().into(), bar: Some(t::pages_delete), applies: can_delete, group: 3, danger: true, run: Run::Now(|s, _| super::delete(s)) },
     PageCommand { id: "insert-blank-page", scope: Scope::Gap, icon: &crate::tools::BLANK_PAGE, title: |_| t::insert_blank().into(), bar: None, applies: always, group: 4, danger: false, run: Run::At(|s, at, _| super::insert_blank_at(s, at)) },
     PageCommand { id: "insert", scope: Scope::Gap, icon: &crate::tools::INSERT, title: |_| t::insert_file().into(), bar: None, applies: always, group: 4, danger: false, run: Run::At(super::insert_dialog_at) },
     PageCommand { id: "scan", scope: Scope::Gap, icon: &crate::scan::SCANNER, title: |_| t::insert_scanner().into(), bar: None, applies: always, group: 4, danger: false, run: Run::At(crate::scan::insert_at) },
@@ -161,7 +166,7 @@ pub fn selected(s: &App) -> Option<&BTreeSet<usize>> {
 
 /// Delete has pages to act on and leaves one: not every page selected.
 pub fn deletable(s: &App) -> bool {
-    s.tab().is_some_and(|t| count(s) < t.view.layout.len())
+    s.tab().is_some_and(|t| can_delete(count(s), t.view.layout.len()))
 }
 
 /// How many pages are selected where they show.

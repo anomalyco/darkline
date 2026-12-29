@@ -18,27 +18,30 @@ struct NameSheet: View {
     @State private var clash: String?
     @FocusState private var focused: Bool
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 2) {
-                    TextField(Strings.fileName, text: $name)
-                        .focused($focused)
-                        .autocorrectionDisabled()
-                        .submitLabel(.done)
-                        .onSubmit(confirm)
-                    if !ext.isEmpty { Text("." + ext).foregroundStyle(.secondary).accessibilityHidden(true) }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 2) {
+                        TextField(Strings.fileName, text: $name)
+                            .focused($focused)
+                            .autocorrectionDisabled()
+                            .submitLabel(.done)
+                            .onSubmit(confirm)
+                        if !ext.isEmpty { Text("." + ext).foregroundStyle(.secondary).accessibilityHidden(true) }
+                    }
+                    .padding(12)
+                    .background(.fill.tertiary, in: .rect(cornerRadius: 12))
+                    .overlay {
+                        if problem != nil { RoundedRectangle(cornerRadius: 12).strokeBorder(Color(.danger), lineWidth: 1) }
+                    }
+                    if let problem { InlineError(problem) }
                 }
-                .padding(12)
-                .background(.fill.tertiary, in: .rect(cornerRadius: 12))
-                .overlay {
-                    if problem != nil { RoundedRectangle(cornerRadius: 12).strokeBorder(Color(.danger), lineWidth: 1) }
-                }
-                if let problem { InlineError(problem) }
-                Spacer(minLength: 0)
+                .padding(16)
             }
-            .padding(16)
+            .scrollBounceBehavior(.basedOnSize)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -53,7 +56,7 @@ struct NameSheet: View {
                 Text(Strings.nameTakenAbout)
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
         .onAppear { focused = true }
         // The name selected as the field begins editing, so typing replaces it (once the field has
         // placed its caret: the next turn of the run loop).

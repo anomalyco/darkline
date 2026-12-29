@@ -16,6 +16,7 @@
 //! is touched once, when the event finishes). An alert while a field's value is checked (typing,
 //! committing) is said under the field instead (DESIGN.md: errors), never in a dialog.
 
+use crate::chrome::DialogActions;
 use crate::app::App;
 use reader_core::url::host_of;
 use reader_i18n::t;
@@ -1131,7 +1132,7 @@ fn prompt(s: &App, tab: &crate::tab::Tab, p: &Pending, k: &Kit, layer: &mut Vec<
             d = d.child(text(t::script_password_hint(crate::brand::NAME)).font(k.ty.small).color(k.c.text_muted).w_full().px(16.0).key("script-password-hint"));
         }
     }
-    d.child(actions).build(k, layer);
+    d.actions(actions).build(k, layer);
 }
 
 /// A confirmation's words and what its verb does; `warning` is said in the danger colour when
@@ -1210,7 +1211,7 @@ fn confirm(a: &Ask, k: &Kit, layer: &mut Vec<El>) {
         }
         d = d.child(words.scroll_bar(k));
     }
-    d.child(actions).build(k, layer);
+    d.actions(actions).build(k, layer);
 }
 
 /// The format's name in the fields heading.
@@ -1266,7 +1267,7 @@ fn submit_confirm(p: &PreparedSubmit, k: &Kit, layer: &mut Vec<El>) {
         .justify_end()
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(cancel).build(k).key("script-ask-cancel").autofocus())
         .child(Button::new(t::submit_send()).variant(ButtonVariant::Submit).on_press(start_submit).build(k).key("submit-send"));
-    d.child(actions).build(k, layer);
+    d.actions(actions).build(k, layer);
 }
 
 /// Send form: the request is already serialized; the network runs off the window (a worker thread

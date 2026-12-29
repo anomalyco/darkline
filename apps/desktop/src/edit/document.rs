@@ -4,6 +4,7 @@
 //! file (always a rewrite, per the save policy); properties are an edit, undone with the others
 //! and saved with ⌘S.
 
+use crate::chrome::DialogActions;
 use reader_i18n::{Msg, msg, t};
 use crate::app::App;
 use reader_ops::edit::{self, EditDoc, EncryptOptions, Metadata, Op, SaveMode, SaveOptions};
@@ -855,8 +856,7 @@ pub fn size_text(n: u64) -> String {
 }
 
 fn reduce_body_h(s: &App) -> f32 {
-    let win_h = if s.viewport[1] > 0.0 { s.viewport[1] } else { crate::WINDOW.1 };
-    (win_h - 216.0).clamp(320.0, 436.0)
+    crate::chrome::dialog_body_h(s, 216.0, 436.0)
 }
 
 fn size_category_name(cat: usize) -> &'static str {
@@ -890,6 +890,7 @@ fn largest_size_category(b: &reader_ops::inspect::SizeBreakdown) -> Option<usize
 }
 
 fn size_bar_row(prefix: &str, label: &str, data: Option<&reader_ops::inspect::SizeBreakdown>, highlight: usize, max_total: u64, neutral: rune::Color, k: &Kit) -> El {
+    let label_w = [t::size_bar_now(), t::size_bar_copy()].iter().map(|s| rune::text::measure(s, &[], k.ty.small, None).0.ceil()).fold(36.0, f32::max);
     let scale = max_total.max(1) as f64;
     let bar_total = data.map_or(0u64, |b| b.by_category.iter().copied().fold(0u64, |a, v| a.saturating_add(v)));
     let frac = (bar_total as f64 / scale).clamp(0.0, 1.0) as f32;
@@ -942,7 +943,7 @@ fn size_bar_row(prefix: &str, label: &str, data: Option<&reader_ops::inspect::Si
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(text(label.to_string()).font(k.ty.small).color(k.c.text_muted).w(36.0))
+        .child(text(label.to_string()).font(k.ty.small).color(k.c.text_muted).w(label_w))
         .child(track)
 }
 
@@ -1146,7 +1147,7 @@ fn compress_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
     let actions = actions(k)
         .child(Button::new(cancel_label).variant(ButtonVariant::Ghost).on_press(close).build(k).key("doc-cancel"))
         .children((working || ready).then(|| crate::chrome::busy_button(t::reduce_save_copy(), working, ButtonVariant::Submit, k).on_press(save_copy).build(k).key("reduce-ok")));
-    d.child(body).child(actions)
+    d.child(body).actions(actions)
 }
 
 /// Target size's sizes: the presets, the one picked starting its copy at once, then a field for
@@ -1503,7 +1504,7 @@ fn encrypt_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
     let actions = actions
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key("doc-cancel"))
         .child(Button::new(label).variant(ButtonVariant::Submit).on_press(encrypt).build(k).key("encrypt-ok"));
-    d.child(body).child(actions)
+    d.child(body).actions(actions)
 }
 
 // ---- Properties ----
@@ -1877,7 +1878,7 @@ fn info_tab(s: &App, k: &Kit) -> El {
             .w_full()
             .gap(2.0)
             .child(strip)
-            .child(text(t::props_strip_metadata_note()).font(k.ty.small).color(c.text_muted).wrap().w_full().pl(24.0)),
+            .child(text(t::props_strip_metadata_note()).font(k.ty.small).color(c.text_muted).wrap_anywhere().w_full().pl(24.0)),
     );
     // What the file says about itself, not edited here.
     let m = st.meta.clone().unwrap_or_default();
@@ -1987,8 +1988,7 @@ fn info_tab(s: &App, k: &Kit) -> El {
 }
 
 fn props_body_h(s: &App) -> f32 {
-    let win_h = if s.viewport[1] > 0.0 { s.viewport[1] } else { crate::WINDOW.1 };
-    (win_h - 240.0).clamp(240.0, 430.0)
+    crate::chrome::dialog_body_h(s, 240.0, 430.0)
 }
 
 fn security_tab(s: &App, k: &Kit) -> El {
@@ -2010,7 +2010,7 @@ fn security_tab(s: &App, k: &Kit) -> El {
                     .child(rune::icon(&crate::tools::LOCK_OPEN, 22.0).color(c.icon_base)),
             )
             .child(text(t::sec_not_protected()).font(k.ty.ui_medium).color(c.text_base).align(rune::Align::Center))
-            .child(text(t::sec_not_protected_about()).font(k.ty.small).color(c.text_muted).wrap().align(rune::Align::Center).max_w(360.0))
+            .child(text(t::sec_not_protected_about()).font(k.ty.small).color(c.text_muted).wrap_anywhere().align(rune::Align::Center).max_w(360.0))
             .child(el().pt(12.0).child(
                 Button::new(t::encrypt())
                     .variant(ButtonVariant::Outline)
@@ -2056,7 +2056,7 @@ fn security_tab(s: &App, k: &Kit) -> El {
                 .child(facts)
                 .child(text(t::sec_what_people_can_do()).font(k.ty.small_medium).color(c.text_base).pt(4.0))
                 .child(list)
-                .child(text(t::sec_honour_note()).font(k.ty.small).color(c.text_muted).wrap().w_full())
+                .child(text(t::sec_honour_note()).font(k.ty.small).color(c.text_muted).wrap_anywhere().w_full())
                 .child(
                     row()
                         .w_full()
@@ -2119,7 +2119,7 @@ fn fonts_tab(s: &App, k: &Kit) -> El {
                 .gap(4.0)
                 .items_center()
                 .child(text(t::fonts_empty_title()).font(k.ty.ui_medium).color(k.c.text_base))
-                .child(text(t::fonts_empty_about()).font(k.ty.small).color(k.c.text_muted).wrap().align(rune::Align::Center).w_full()),
+                .child(text(t::fonts_empty_about()).font(k.ty.small).color(k.c.text_muted).wrap_anywhere().align(rune::Align::Center).w_full()),
         );
         return body;
     }
@@ -2289,7 +2289,7 @@ fn attachments_tab(s: &App, k: &Kit) -> El {
                     .child(rune::icon(&crate::tools::PAPERCLIP, 22.0).color(k.c.icon_base)),
             )
             .child(text(t::attach_empty_title()).font(k.ty.ui_medium).color(k.c.text_base).align(rune::Align::Center))
-            .child(text(t::attach_empty_about()).font(k.ty.small).color(k.c.text_muted).wrap().align(rune::Align::Center).max_w(360.0))
+            .child(text(t::attach_empty_about()).font(k.ty.small).color(k.c.text_muted).wrap_anywhere().align(rune::Align::Center).max_w(360.0))
             .child(el().pt(12.0).child(
                 Button::new(t::attach_add())
                     .variant(ButtonVariant::Outline)
@@ -2867,7 +2867,7 @@ fn properties_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
                 .scroll_edge_fade(16.0)
                 .child(inner),
         );
-    d.child(body).child(properties_actions(s, k))
+    d.child(body).actions(properties_actions(s, k))
 }
 
 fn dismiss_attach_error(s: &mut App) {

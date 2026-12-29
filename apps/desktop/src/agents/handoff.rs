@@ -254,7 +254,7 @@ pub(super) fn feedback(s: &App, k: &Kit) -> Option<El> {
         Some(Notice::Terminal) => t::agents_terminal(),
         _ => return None,
     };
-    Some(text(msg).font(k.ty.small).color(k.c.text_muted).wrap().w_full().mt(8.0))
+    Some(text(msg).font(k.ty.small).color(k.c.text_muted).wrap_anywhere().w_full().mt(8.0))
 }
 
 pub(super) fn copy_button(s: &App, k: &Kit, label: &'static str) -> El {
@@ -294,7 +294,7 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let c = &k.c;
     let selected = !matches!(d.passage, Passage::None);
     let title = if selected { t::agents_ask_selection() } else { t::agents_ask_pdf() }.trim_end_matches('…').trim_end();
-    let heading = text(title).font(crate::about::display(k, 19.0)).color(c.text_strong).wrap().w_full();
+    let heading = text(title).font(crate::about::display(k, 19.0)).color(c.text_strong).wrap_anywhere().w_full();
     let file = row()
         .key("handoff-file")
         .center_y()
@@ -306,16 +306,12 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(text(d.file.clone()).dir(rune::Direction::Auto).font(k.ty.small).color(c.text_muted).truncate_middle().min_w(0.0).shrink())
         .child(text("·").font(k.ty.small).color(c.text_muted))
         .child(text(t::page_n(d.page)).font(k.ty.small).color(c.text_muted));
-    let mut card = col()
-        .key("handoff-dialog")
-        .role("dialog")
-        .label(title)
+    let mut body = col()
+        .key("handoff-body")
         .w_full()
-        .max_w(550.0)
-        .radius(14.0)
-        .fill(c.layer_01)
-        .border(1.0, c.border_muted)
-        .padding(22.0)
+        .shrink()
+        .min_h(0.0)
+        .scroll(rune::ScrollSpec { stick_bottom: false })
         .child(heading)
         .child(row().w_full().mt(8.0).child(file.shrink().min_w(0.0)));
     match &d.passage {
@@ -338,7 +334,7 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
                     .key(format!("handoff-starter-{i}"));
                 choices = choices.child(if on { b.border(1.0, c.border_focus) } else { b });
             }
-            card = card.child(choices);
+            body = body.child(choices);
         }
         Passage::Quote(q) => {
             let mut preview: String = q.split_whitespace().flat_map(|w| w.chars().chain([' '])).take(181).collect();
@@ -346,7 +342,7 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 preview.truncate(i);
                 preview.push('…');
             }
-            card = card.child(
+            body = body.child(
                 row()
                     .key("handoff-quote")
                     .w_full()
@@ -356,8 +352,8 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
                     .child(text(preview).dir(rune::Direction::Auto).font(k.ty.ui).color(c.text_muted).wrap_anywhere().grow(1.0).min_w(0.0)),
             );
         }
-        Passage::Reading(_) => card = card.child(rune_kit::Spinner::new().build(k).mt(16.0)),
-        Passage::Failed => card = card.child(text(t::agents_selection_failed()).font(k.ty.ui).color(c.danger.fg).wrap().w_full().mt(16.0)),
+        Passage::Reading(_) => body = body.child(rune_kit::Spinner::new().build(k).mt(16.0)),
+        Passage::Failed => body = body.child(text(t::agents_selection_failed()).font(k.ty.ui).color(c.danger.fg).wrap_anywhere().w_full().mt(16.0)),
     }
     if matches!(d.passage, Passage::None | Passage::Quote(_)) {
         let field = TextArea::new(&d.input)
@@ -373,8 +369,20 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
                     d.starter = None;
                 }
             });
-        card = card.child(field.build(k).key("handoff-prompt").w_full().mt(12.0));
+        body = body.child(field.build(k).key("handoff-prompt").w_full().mt(12.0));
     }
+    let card = col()
+        .key("handoff-dialog")
+        .role("dialog")
+        .label(title)
+        .w_full()
+        .max_w(550.0)
+        .max_h_full()
+        .radius(14.0)
+        .fill(c.layer_01)
+        .border(1.0, c.border_muted)
+        .padding(22.0)
+        .child(body);
     let mut actions = row()
         .key("handoff-actions")
         .w_full()
@@ -389,7 +397,7 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .child(copy_button(s, k, t::agents_copy_prompt()))
             .child(Button::new(label).variant(ButtonVariant::Submit).on_press(proceed).build(&button_kit(k)).key("handoff-continue"));
     }
-    card = card.children(feedback(s, k)).child(actions).modal(true, close);
+    let card = card.children(feedback(s, k)).child(actions).modal(true, close);
     layer.push(el().key("handoff-scrim").absolute(0.0, 0.0).w_full().h_full().fill(c.scrim).a11y_hidden());
     layer.push(col().key("handoff-layer").absolute(0.0, 0.0).w_full().h_full().padding(16.0).center().child(k.elevate(card, &k.elevation.overlay)));
 }

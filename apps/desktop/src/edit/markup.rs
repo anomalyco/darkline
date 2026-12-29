@@ -514,6 +514,7 @@ pub fn leave_tab(s: &mut App) {
     // that tab and drop the pick so the incoming tab cannot reuse its object id.
     close_note(s);
     s.edit.mk.picked = None;
+    s.edit.error = None;
 }
 
 /// The pointer left the pages: drop any style-eyedropper hover highlight and readout.

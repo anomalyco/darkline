@@ -53,6 +53,7 @@ struct StampsSheet: View {
     @State private var problem: String?
 
     private let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+    @ScaledMetric(relativeTo: .headline) private var cellHeight: CGFloat = 56
 
     var body: some View {
         NavigationStack {
@@ -139,10 +140,14 @@ struct StampsSheet: View {
                 if let image = library.picture(key, standard: standard) {
                     Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 30)
                 } else {
-                    Text(label).font(.headline)
+                    Text(label)
+                        .font(.headline)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.6)
+                        .multilineTextAlignment(.center)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 56, maxHeight: 56)
+            .frame(maxWidth: .infinity, minHeight: cellHeight, maxHeight: cellHeight)
             .padding(.horizontal, 8)
             .background(.white, in: .rect(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(uiColor: .separator)))

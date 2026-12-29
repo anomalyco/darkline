@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -194,7 +196,7 @@ internal fun NameDialog(title: String, initial: String, confirm: String, error: 
         containerColor = t.bgBase,
         title = { Text(title, color = t.text) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 OutlinedTextField(
                     value = value,
                     onValueChange = {
@@ -231,7 +233,11 @@ internal fun CantRenameDialog(onCopy: () -> Unit, onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
         containerColor = t.bgBase,
         title = { Text(stringResource(R.string.cant_rename), color = t.text) },
-        text = { Text(stringResource(R.string.cant_rename_about), color = t.textMuted) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(stringResource(R.string.cant_rename_about), color = t.textMuted)
+            }
+        },
         confirmButton = { TextButton(onClick = onCopy, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.save_copy)) } },
         dismissButton = { TextButton(onClick = onDismiss, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.cancel)) } },
     )

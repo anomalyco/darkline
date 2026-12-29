@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -152,7 +153,11 @@ internal fun KeptTextNotice(onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
         containerColor = t.bgBase,
         title = { Text(stringResource(R.string.text_saved_signed), color = t.text) },
-        text = { Text(stringResource(R.string.text_saved_signed_about), color = t.textMuted) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(stringResource(R.string.text_saved_signed_about), color = t.textMuted)
+            }
+        },
         confirmButton = { TextButton(onClick = onDismiss, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.ok)) } },
     )
 }

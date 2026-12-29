@@ -91,6 +91,7 @@ struct RenameGroupSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
     @FocusState private var focused: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     init(request: GroupRenameRequest, tabs: WindowTabs) {
         self.request = request
@@ -100,19 +101,21 @@ struct RenameGroupSheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(TabText.tabGroupName)
-                    .font(.footnote.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                TextField(TabText.tabGroupName, text: $name)
-                    .textFieldStyle(.roundedBorder)
-                    .focused($focused)
-                    .submitLabel(.done)
-                    .onSubmit(commit)
-                    .accessibilityIdentifier("tab-group-name-input")
-                Spacer(minLength: 0)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(TabText.tabGroupName)
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    TextField(TabText.tabGroupName, text: $name)
+                        .textFieldStyle(.roundedBorder)
+                        .focused($focused)
+                        .submitLabel(.done)
+                        .onSubmit(commit)
+                        .accessibilityIdentifier("tab-group-name-input")
+                }
+                .padding(16)
             }
-            .padding(16)
+            .scrollBounceBehavior(.basedOnSize)
             .navigationTitle(TabText.renameTabGroup)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -125,7 +128,7 @@ struct RenameGroupSheet: View {
                 }
             }
         }
-        .presentationDetents([.height(220)])
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
         .onAppear { focused = true }
     }
 

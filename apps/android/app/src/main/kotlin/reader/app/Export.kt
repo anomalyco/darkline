@@ -10,17 +10,18 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -78,7 +79,7 @@ internal fun ExportSheet(state: ReaderModel.Export, canConvertPdf: Boolean, onFo
         }
     }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberOpenSheet(), containerColor = t.bgBase, shape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)) {
-        Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars).padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).windowInsetsPadding(WindowInsets.navigationBars).padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(stringResource(R.string.export), style = MaterialTheme.typography.titleMedium, color = t.text)
             Column(Modifier.selectableGroup()) {
                 for ((format, name, about) in formats(canConvertPdf)) {
@@ -120,7 +121,7 @@ private fun SheetButton(modifier: Modifier, main: Boolean, text: String, spinnin
     val fg = if (main) t.onContrast else t.text
     val label = stringResource(R.string.exporting)
     Box(
-        modifier.height(44.dp).clip(RoundedCornerShape(10.dp)).background(if (main) t.contrast else Color.Transparent)
+        modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp)).background(if (main) t.contrast else Color.Transparent)
             .then(if (main) Modifier else Modifier.border(1.dp, t.border, RoundedCornerShape(10.dp)))
             .then(if (spinning) Modifier.semantics { contentDescription = label } else Modifier.clickable(role = Role.Button, onClick = onClick)),
         contentAlignment = Alignment.Center,

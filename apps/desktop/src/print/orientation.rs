@@ -1,12 +1,13 @@
 //! The native panels have a paper orientation, but no common way to offer Auto (in
 //! particular the portal can't add controls). Ask once, before opening the system panel.
 
+use crate::chrome::DialogActions;
 use crate::app::App;
 use reader_core::Size;
 use reader_i18n::t;
 use reader_ops::print::{Scale, Sheet};
 use rune::{El, Tx, row};
-use rune_kit::{Button, ButtonVariant, Dialog, Kit, SegmentedControl};
+use rune_kit::{Button, ButtonVariant, Kit, SegmentedControl};
 
 const KEY: &str = "print.auto-orientation";
 
@@ -161,14 +162,12 @@ fn orientation_dialog(k: &Kit, layer: &mut Vec<El>, mode: Orientation, spec: Spe
         .justify_end()
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(cancel).build(k).key(spec.cancel))
         .child(Button::new(t::script_continue()).variant(ButtonVariant::Submit).shortcut("↩").on_press(spec.on_continue).build(k).key(spec.cont).default_button().autofocus());
-    Dialog::new(spec.id, spec.title)
-        .close_button(false)
-        .description(spec.about)
+    crate::chrome::dialog(spec.id, spec.title, Some(spec.about), k)
         .width(440.0)
         .fit()
         .open(true)
         .on_close(cancel)
         .child(row().w_full().px(16.0).child(control))
-        .child(actions)
+        .actions(actions)
         .build(k, layer);
 }

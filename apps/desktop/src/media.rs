@@ -36,6 +36,7 @@ pub mod rune_player;
 #[cfg(target_arch = "wasm32")]
 pub mod web_source;
 
+use crate::chrome::DialogActions;
 use crate::app::App;
 use crate::tab::{Tab, View};
 use host::MediaHost;
@@ -1594,7 +1595,7 @@ fn question(s: &App, k: &Kit, layer: &mut Vec<El>) {
     if plain {
         d = d.child(row().w_full().px(16.0).child(text(t::media_ask_unencrypted().to_string()).font(k.ty.small).color(k.c.text_muted).wrap().grow(1.0)));
     }
-    d.child(actions).build(k, layer);
+    d.actions(actions).build(k, layer);
 }
 
 /// Full screen: the picture over the whole window, black at 92%, 48 pt in, its bar under it;

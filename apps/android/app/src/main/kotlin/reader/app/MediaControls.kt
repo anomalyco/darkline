@@ -2,10 +2,13 @@ package reader.app
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -155,7 +158,11 @@ internal fun RemoteMediaDialog(r: Playback.Remote, onOpen: () -> Unit, onDismiss
         onDismissRequest = onDismiss,
         containerColor = t.bgBase,
         title = { Text(stringResource(R.string.media_external_title), color = t.text) },
-        text = { Text(stringResource(R.string.media_external_body, r.host), color = t.textMuted) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(stringResource(R.string.media_external_body, r.host), color = t.textMuted)
+            }
+        },
         confirmButton = { TextButton(onClick = onOpen, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.media_external_open)) } },
         dismissButton = { TextButton(onClick = onDismiss, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.cancel)) } },
     )

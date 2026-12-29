@@ -452,7 +452,7 @@ impl<H: Host> Ui<'_, H> {
                 .center_y()
                 .px(8.)
                 .child(text(label.to_owned()).font(self.k.ty.ui).color(self.k.c.text_base).truncate().min_w(0.).grow(1.))
-                .child(icon(&ic::CHEVRON_RIGHT, 16.).color(self.k.c.icon_muted)),
+                .child(icon(self.chevron_end(), 16.).color(self.k.c.icon_muted)),
         )
     }
     fn menu_row(&self, label: &str, glyph: &'static Icon, action: impl Fn(&mut MobileView) + 'static) -> El {
@@ -549,6 +549,10 @@ impl<H: Host> Ui<'_, H> {
             .color(k.c.text_base).caret(k.c.text_base, k.selection())
             .on_edit(|h: &mut H| &mut h.mobile().input)
     }
+    fn chevron_end(&self) -> &'static Icon {
+        if self.s.rtl() { &ic::CHEVRON_LEFT } else { &ic::CHEVRON_RIGHT }
+    }
+
     pub(super) fn sheet(&self, root: El, sheet: Sheet) -> El {
         let s = self.s;
         let k = self.k;
@@ -563,9 +567,11 @@ impl<H: Host> Ui<'_, H> {
         }
         // A landscape IME can leave a single line of usable screen. Keep the same
         // focused field, with its actions beside it rather than under the keyboard.
-        if available < 186. && (sheet == Input || (sheet == Sign && s.sign.mode == 1 && s.sign.creating)) {
+        if available < 186. && (sheet == Input || sheet == GroupName || (sheet == Sign && s.sign.mode == 1 && s.sign.creating)) {
             let input = if sheet == Sign {
                 self.sign_text_field().w(48.).grow(1.)
+            } else if sheet == GroupName {
+                self.group_name_field().min_h(0.).h(48.)
             } else {
                 let title = s.field.as_deref().unwrap_or_else(|| s.tool.map_or(t::menu_edit(), tool_name));
                 self.field(title).min_h(0.).h(48.)
@@ -578,6 +584,8 @@ impl<H: Host> Ui<'_, H> {
                     .label(t::done())
                     .child(text(t::done()).font(k.ty.ui_medium).color(k.c.text_base))
                     .on_press(|_: &mut H, tx: &mut Tx| tx.blur())
+            } else if sheet == GroupName {
+                self.primary(t::done(), MobileView::commit_group_rename)
             } else {
                 self.primary(t::done(), MobileView::finish_form_input)
             };
@@ -592,9 +600,11 @@ impl<H: Host> Ui<'_, H> {
                     .pl(left + 4.)
                     .pr(right + 4.)
                     .role("dialog")
+                    .dir(self.dir())
                     .child(self.glyph(t::close(), &ic::CLOSE, MobileView::back))
                     .child(input)
-                    .child(done),
+                    .child(done)
+                    .modal(true, |h: &mut H| h.mobile().back()),
             );
         }
         if sheet == Sign {
@@ -616,6 +626,7 @@ impl<H: Host> Ui<'_, H> {
                 .fill(k.c.bg_base)
                 .border(1., k.c.border_base)
                 .center_y()
+                .dir(self.dir())
                 .child(el().size(44., 48.).center().child(icon(&ic::MAGNIFYING_GLASS, 20.).color(k.c.icon_muted)))
                 .child(self.find_field(t::find()));
             let close = self.glyph(t::close(), &ic::CLOSE, MobileView::back);
@@ -633,7 +644,7 @@ impl<H: Host> Ui<'_, H> {
                 return root.child(field.child(steps).child(close));
             }
             let steps = steps.h(56.).padding(4.).radius(28.).fill(k.c.bg_base).border(1., k.c.border_base);
-            return root.child(field.child(close)).child(row().absolute(find_x, h - bottom - 64.).size(find_w, 56.).justify_center().child(steps));
+            return root.child(field.child(close)).child(row().absolute(find_x, h - bottom - 64.).size(find_w, 56.).justify_center().dir(self.dir()).child(steps));
         }
         let close_title = t::save_changes(&s.name);
         let redaction = t::redact_confirm(1);
@@ -674,7 +685,7 @@ impl<H: Host> Ui<'_, H> {
                 rules.set(rules.get() + 1);
             }
         };
-        let info = |label: &str| text(label.to_owned()).font(k.ty.ui).color(k.c.text_muted).wrap().w_full().px(8.).py(12.);
+        let info = |label: &str| text(label.to_owned()).font(k.ty.ui).color(k.c.text_muted).wrap_anywhere().w_full().px(8.).py(12.);
         let link = |label: &str, sheet| self.item(label, move |s| s.show(Some(sheet)));
         match sheet {
             Pages => items.push(self.grid(width - 32.)),
@@ -850,7 +861,7 @@ impl<H: Host> Ui<'_, H> {
                                         .shrink()
                                         .min_w(0.),
                                 )
-                                .child(icon(&ic::CHEVRON_RIGHT, 16.).color(k.c.icon_muted)),
+                                .child(icon(self.chevron_end(), 16.).color(k.c.icon_muted)),
                         );
                     items.push(appearance_row);
                 }
@@ -1020,7 +1031,7 @@ impl<H: Host> Ui<'_, H> {
                                         .min_w(0.)
                                         .truncate(),
                                 )
-                                .child(icon(&ic::CHEVRON_RIGHT, 16.).color(k.c.icon_muted)),
+                                .child(icon(self.chevron_end(), 16.).color(k.c.icon_muted)),
                         ),
                 );
             }
@@ -1033,13 +1044,14 @@ impl<H: Host> Ui<'_, H> {
                             Err(e) => s.report(e),
                         }
                     };
+                    let (earlier, later) = if s.rtl() { (&ic::ARROW_RIGHT, &ic::ARROW_LEFT) } else { (&ic::ARROW_LEFT, &ic::ARROW_RIGHT) };
                     items.push(self.menu_row(t::rotate_right(), &ic::OUTLINE_ROTATE_CLOCKWISE, run(Action::Rotate)));
                     rule(&mut items);
                     if s.page() > 0 {
-                        items.push(self.menu_row(t::web_move_earlier(), &ic::ARROW_LEFT, run(Action::Earlier)));
+                        items.push(self.menu_row(t::web_move_earlier(), earlier, run(Action::Earlier)));
                     }
                     if s.page() + 1 < s.layout.len() {
-                        items.push(self.menu_row(t::web_move_later(), &ic::ARROW_RIGHT, run(Action::Later)));
+                        items.push(self.menu_row(t::web_move_later(), later, run(Action::Later)));
                     }
                     if s.layout.len() > 1 {
                         rule(&mut items);
@@ -1240,7 +1252,7 @@ impl<H: Host> Ui<'_, H> {
                         t::collapse_tab_group()
                     },
                     if collapsed {
-                        &ic::CHEVRON_RIGHT
+                        self.chevron_end()
                     } else {
                         &ic::CHEVRON_DOWN
                     },
@@ -1325,6 +1337,7 @@ impl<H: Host> Ui<'_, H> {
             More | Arrange | Tools => {
                 84. + items.len().saturating_sub(rule_count) as f32 * 52. + rule_count as f32 * 21.
             }
+            GroupColor => 84. + 2. * 64. + 4.,
             PageAppearance => 84. + 6. * 48. + 5. * 4. + 17. + 48.,
             Settings => max_height,
             Note | ConfirmRedaction => 370.,
@@ -1378,9 +1391,9 @@ impl<H: Host> Ui<'_, H> {
         panel = panel
             .role("dialog")
             .label(title.to_string())
+            .dir(self.dir())
             .child(head)
             .child(body)
-            .on_background_press(|_: &mut H| {})
             .drag_threshold(8.)
             .claims_drag_axis(false)
             .on_drag(move |h: &mut H, d: &mut rune::Drag, _: &mut Tx| {
@@ -1393,7 +1406,8 @@ impl<H: Host> Ui<'_, H> {
                 } else {
                     s.sheet_offset = d.dy.max(0.);
                 }
-            });
+            })
+            .modal(true, |h: &mut H| h.mobile().back());
         if !centered {
             panel = panel.child(el().h(bottom + 28.));
         }
@@ -1401,7 +1415,7 @@ impl<H: Host> Ui<'_, H> {
             .absolute(0., 0.)
             .size(w, h)
             .fill(Color::BLACK.alpha(if sheet == Read { 0.12 } else { 0.35 }))
-            .on_background_press(|h: &mut H| h.mobile().back());
+            .a11y_hidden();
         root.child(scrim).child(panel)
     }
 

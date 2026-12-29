@@ -9,6 +9,7 @@
 //! the others. The library also leads to Tools ▸ Watermark… (Apply to all pages…), which writes words
 //! into the pages.
 
+use crate::chrome::DialogActions;
 use super::markup::{self, Tool};
 use crate::app::App;
 use crate::own_menu::{At, Item, Rows};
@@ -20,7 +21,7 @@ use reader_ops::pdf::Ref;
 use rune::shape::Shape as Drawn;
 use reader_core::Point;
 use rune::{Cursor, Drag, El, FileDialogOptions, Icon, Key, KeyEvent, LineCap, Phase, Pixels, TextEdit, Tx, canvas, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, Kit, Placement, Popover, ScrollBar, SegmentedControl, Slider, TextArea, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Placement, Popover, ScrollBar, SegmentedControl, Slider, TextArea, TextInput};
 use rune_theme_opencode::icons as ic;
 use rune::time::Instant;
 use std::time::Duration;
@@ -1007,11 +1008,11 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .padding(16.0)
         .gap(8.0)
         .center_y()
-        .child(text(t::sign_kept_here()).font(k.ty.small).color(k.c.text_muted).wrap().grow(1.0).min_w(0.0))
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(|s: &mut App| s.edit.sp.create = None).build(k).key("stamps-cancel"))
         // Return saves it from anywhere in the dialog but the words, where it starts a new line.
         .child(Button::new(t::stamps_save()).variant(ButtonVariant::Submit).shortcut("↩").on_press(save).build(k).key("stamps-save").default_button());
-    Dialog::new("new-stamp", t::stamps_new_title()).close_button(false).description(t::stamps_new_about()).width(BODY_W + 32.0).fit().open(true).on_close(|s: &mut App| s.edit.sp.create = None).child(body).child(foot).build(k, layer);
+    crate::chrome::dialog("new-stamp", t::stamps_new_title(), Some(t::stamps_new_about().into()), k).width(BODY_W + 32.0).fit().open(true).on_close(|s: &mut App| s.edit.sp.create = None).child(crate::chrome::wide_form(body, BODY_W + 32.0))
+        .child(text(t::sign_kept_here()).font(k.ty.small).color(k.c.text_muted).wrap_anywhere().w_full().px(16.0).py(8.0)).actions(foot).build(k, layer);
 }
 
 /// The library, the opacity slider and the New Stamp dialog, in the window's layer.

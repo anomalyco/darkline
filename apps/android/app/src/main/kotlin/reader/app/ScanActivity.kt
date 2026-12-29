@@ -19,6 +19,9 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -26,6 +29,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -52,6 +57,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
@@ -151,6 +157,7 @@ class ScanActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Scan(model: ScanModel, camera: ScanSource, close: () -> Unit, added: (Intent) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -236,10 +243,14 @@ private fun Scan(model: ScanModel, camera: ScanSource, close: () -> Unit, added:
         AlertDialog(
             onDismissRequest = { taken = null },
             containerColor = LocalTokens.current.bgBase,
-            title = { Text(stringResource(R.string.name_taken_title, FileNames.pdf(name)), color = LocalTokens.current.text) },
-            text = { Text(stringResource(R.string.name_taken_about), color = LocalTokens.current.textMuted) },
+            title = { Text(stringResource(R.string.name_taken_title, FileNames.pdf(name)), color = LocalTokens.current.text, maxLines = 3, overflow = TextOverflow.MiddleEllipsis) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(stringResource(R.string.name_taken_about), color = LocalTokens.current.textMuted)
+                }
+            },
             confirmButton = {
-                Row {
+                FlowRow {
                     TextButton(onClick = { taken = null; scope.launch { write(withContext(Dispatchers.IO) { Scans.unused(context, name) }, false) } }) { Text(stringResource(R.string.keep_both)) }
                     TextButton(onClick = { taken = null; write(name, true) }) { Text(stringResource(R.string.replace)) }
                 }

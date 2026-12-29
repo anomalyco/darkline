@@ -8,8 +8,11 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
@@ -21,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -56,6 +60,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.PopupProperties
 import kotlin.math.abs
@@ -279,7 +284,7 @@ internal fun TextDialog(title: String, initial: String, error: String?, onDismis
         containerColor = t.bgBase,
         title = { Text(title, color = t.text) },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 OutlinedTextField(
                     value = text,
                     onValueChange = {
@@ -309,7 +314,11 @@ internal fun FailureDetailsDialog(d: FailureDetails, onClose: () -> Unit) {
         onDismissRequest = onClose,
         containerColor = t.bgBase,
         title = { Text(d.title, color = t.text) },
-        text = { Text(d.why, color = t.textMuted) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(d.why, color = t.textMuted)
+            }
+        },
         confirmButton = {
             d.onTryAgain?.let { again ->
                 TextButton(onClick = {
@@ -326,21 +335,26 @@ internal fun FailureDetailsDialog(d: FailureDetails, onClose: () -> Unit) {
  * Closing a document with unsaved edits (the desktop's question): Save (true), Don't Save (false)
  * or Cancel (null, as dismissing it).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SaveChanges(name: String, onAnswer: (Boolean?) -> Unit) {
     val t = LocalTokens.current
     AlertDialog(
         onDismissRequest = { onAnswer(null) },
         containerColor = t.bgBase,
-        title = { Text(stringResource(R.string.save_changes, name), color = t.text) },
-        text = { Text(stringResource(R.string.save_changes_about), color = t.textMuted) },
-        confirmButton = { TextButton(onClick = { onAnswer(true) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.save)) } },
-        dismissButton = {
-            Row {
-                TextButton(onClick = { onAnswer(false) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.dont_save), color = t.danger) }
-                TextButton(onClick = { onAnswer(null) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.cancel)) }
+        title = { Text(stringResource(R.string.save_changes, name), color = t.text, maxLines = 3, overflow = TextOverflow.MiddleEllipsis) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(stringResource(R.string.save_changes_about), color = t.textMuted)
+                Spacer(Modifier.height(16.dp))
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                    TextButton(onClick = { onAnswer(false) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.dont_save), color = t.danger) }
+                    TextButton(onClick = { onAnswer(null) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.cancel)) }
+                    TextButton(onClick = { onAnswer(true) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.save)) }
+                }
             }
         },
+        confirmButton = {},
     )
 }
 
@@ -355,16 +369,20 @@ internal fun FileChanged(name: String, onAnswer: (ReaderModel.FitAnswer) -> Unit
     AlertDialog(
         onDismissRequest = { onAnswer(ReaderModel.FitAnswer.Cancel) },
         containerColor = t.bgBase,
-        title = { Text(stringResource(R.string.file_changed, name), color = t.text) },
-        text = { Text(stringResource(R.string.file_changed_about), color = t.textMuted) },
-        confirmButton = {
-            Column(horizontalAlignment = Alignment.End) {
-                TextButton(onClick = { onAnswer(ReaderModel.FitAnswer.Copy) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.save_copy)) }
-                TextButton(onClick = { onAnswer(ReaderModel.FitAnswer.Replace) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.save_anyway)) }
-                TextButton(onClick = { onAnswer(ReaderModel.FitAnswer.Discard) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.discard_changes), color = t.danger) }
-                TextButton(onClick = { onAnswer(ReaderModel.FitAnswer.Cancel) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.cancel)) }
+        title = { Text(stringResource(R.string.file_changed, name), color = t.text, maxLines = 3, overflow = TextOverflow.MiddleEllipsis) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(stringResource(R.string.file_changed_about), color = t.textMuted)
+                Spacer(Modifier.height(16.dp))
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+                    TextButton(onClick = { onAnswer(ReaderModel.FitAnswer.Copy) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.save_copy)) }
+                    TextButton(onClick = { onAnswer(ReaderModel.FitAnswer.Replace) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.save_anyway)) }
+                    TextButton(onClick = { onAnswer(ReaderModel.FitAnswer.Discard) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.discard_changes), color = t.danger) }
+                    TextButton(onClick = { onAnswer(ReaderModel.FitAnswer.Cancel) }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.cancel)) }
+                }
             }
         },
+        confirmButton = {},
     )
 }
 
@@ -379,16 +397,20 @@ internal fun LeaveFailed(name: String, readOnly: Boolean, onSaveCopy: () -> Unit
     AlertDialog(
         onDismissRequest = onStay,
         containerColor = t.bgBase,
-        title = { Text(stringResource(R.string.save_failed, name), color = t.text) },
-        text = { Text(stringResource(if (readOnly) R.string.save_read_only else R.string.save_failed_about), color = t.textMuted) },
-        confirmButton = {
-            Column(horizontalAlignment = Alignment.End) {
-                TextButton(onClick = onSaveCopy, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.save_copy)) }
-                if (!readOnly) TextButton(onClick = onTryAgain, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.try_again)) }
-                TextButton(onClick = onLeave, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.leave_anyway)) }
-                TextButton(onClick = onStay, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.cancel)) }
+        title = { Text(stringResource(R.string.save_failed, name), color = t.text, maxLines = 3, overflow = TextOverflow.MiddleEllipsis) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(stringResource(if (readOnly) R.string.save_read_only else R.string.save_failed_about), color = t.textMuted)
+                Spacer(Modifier.height(16.dp))
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+                    TextButton(onClick = onSaveCopy, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.save_copy)) }
+                    if (!readOnly) TextButton(onClick = onTryAgain, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.try_again)) }
+                    TextButton(onClick = onLeave, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.leave_anyway)) }
+                    TextButton(onClick = onStay, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.cancel)) }
+                }
             }
         },
+        confirmButton = {},
     )
 }
 

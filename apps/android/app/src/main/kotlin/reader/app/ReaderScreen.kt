@@ -53,6 +53,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
@@ -64,6 +65,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -1910,7 +1912,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
 
     if (contents && !showPane) {
         ModalBottomSheet(onDismissRequest = { contents = false }, sheetState = rememberOpenSheet(), containerColor = t.bgBase, shape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)) {
-            Contents(model, pages, count, pageState, pageActions, picks, pagesNote, Modifier.height(520.dp), shownFailure) { p, y ->
+            Contents(model, pages, count, pageState, pageActions, picks, pagesNote, Modifier.weight(1f, fill = false).heightIn(max = 520.dp), shownFailure) { p, y ->
                 contents = false
                 view?.goTo(p, y)
             }
@@ -2214,7 +2216,7 @@ private fun PageAppearanceSheet(
     val t = LocalTokens.current
     val prefs = PageThemePrefs.get(LocalContext.current)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberOpenSheet(), containerColor = t.bgBase, scrimColor = Color.Transparent, shape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 20.dp).selectableGroup()) {
+        Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 20.dp).selectableGroup()) {
             PageAppearanceRow(stringResource(R.string.page_appearance_use_default), defaultPaper, selected = current == null) { onPick(null) }
             HorizontalDivider(Modifier.padding(vertical = 8.dp), thickness = 1.dp, color = t.border)
             for (preset in PagePreset.entries) {
@@ -2703,7 +2705,7 @@ private fun Thumbnails(pages: Pages, count: Int, current: IntState, actions: Pag
 private fun Matches(model: ReaderModel, search: ReaderModel.Search, onGo: (Int) -> Unit) {
     val t = LocalTokens.current
     val list = rememberLazyListState(initialFirstVisibleItemIndex = maxOf(0, search.current - 2))
-    Column(Modifier.fillMaxWidth().height(520.dp).windowInsetsPadding(WindowInsets.navigationBars)) {
+    Column(Modifier.fillMaxWidth().heightIn(max = 520.dp).windowInsetsPadding(WindowInsets.navigationBars)) {
         Text(stringResource(R.string.matches), Modifier.padding(start = 20.dp, top = 4.dp, bottom = 8.dp), style = MaterialTheme.typography.titleMedium, color = t.text)
         LazyColumn(Modifier.fillMaxSize(), state = list) {
             items(search.hits.size) { i ->
@@ -2837,10 +2839,10 @@ private fun PasswordPrompt(s: ReaderModel.State.Password, overPages: Boolean = f
         title = {
             val view = LocalView.current
             SideEffect { if (!overPages) (view.parent as? DialogWindowProvider)?.window?.setDimAmount(0f) }
-            Text(stringResource(R.string.password_title, s.name), style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.password_title, s.name), style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.MiddleEllipsis)
         },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(if (s.changes) stringResource(R.string.password_changes_body, s.name) else stringResource(R.string.password_body), style = MaterialTheme.typography.bodyMedium, color = t.textMuted)
                 Spacer(Modifier.height(16.dp))
                 OutlinedTextField(

@@ -9,6 +9,7 @@ pub mod editor;
 pub mod ipc;
 pub mod wire;
 
+use crate::chrome::DialogActions;
 use crate::app::App;
 use crate::edit::reload::Reload;
 use crate::files::watch::Stamp;
@@ -523,7 +524,7 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .open(true)
         .on_close(cancel_confirm)
         .child(row().w_full().px(16.0).child(path))
-        .child(actions)
+        .actions(actions)
         .build(k, layer);
 }
 

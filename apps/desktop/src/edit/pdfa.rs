@@ -3,6 +3,7 @@
 //! the UI thread and written through `files` (memory in the browser), with a hint pill when it
 //! lands and an error pill with Try again when it doesn't.
 
+use crate::chrome::DialogActions;
 use crate::app::App;
 use crate::chrome::{self, Countdown};
 use reader_i18n::t;
@@ -195,7 +196,7 @@ fn row32(key: &str, ok: bool, words: String, k: &Kit) -> El {
         .gap(8.0)
         .items_center()
         .child(rune::icon(if ok { &ic::CHECK } else { &ic::CIRCLE_EXCLAMATION }, 16.0).color(if ok { k.c.success.fg } else if k.dark { k.c.warning.fg } else { rune::Color::srgb(0x92400e) }))
-        .child(text(words).font(k.ty.small).color(k.c.text_base).wrap().grow(1.0).min_w(0.0))
+        .child(text(words).font(k.ty.small).color(k.c.text_base).wrap_anywhere().grow(1.0).min_w(0.0))
 }
 
 /// The PDF/A dialog, while open.
@@ -206,8 +207,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     }
     let Some(pre) = &st.preflight else { return };
     let name = s.tab().map(|t| t.title.clone()).unwrap_or_default();
-    let win_h = if s.viewport[1] > 0.0 { s.viewport[1] } else { crate::WINDOW.1 };
-    let body_h = (win_h - 216.0).clamp(240.0, 300.0);
+    let body_h = chrome::dialog_body_h(s, 216.0, 300.0);
 
     let fact = row()
         .key("pdfa-standard")
@@ -215,8 +215,8 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .min_h(32.0)
         .gap(8.0)
         .items_center()
-        .child(text(t::pdfa_standard()).font(k.ty.small).color(k.c.text_muted).w(96.0))
-        .child(text(t::pdfa_standard_value()).font(k.ty.small.features(chrome::TNUM)).color(k.c.text_base).grow(1.0).min_w(0.0));
+        .child(text(t::pdfa_standard()).font(k.ty.small).color(k.c.text_muted).w(96.0).wrap_anywhere())
+        .child(text(t::pdfa_standard_value()).font(k.ty.small.features(chrome::TNUM)).color(k.c.text_base).wrap_anywhere().grow(1.0).min_w(0.0));
 
     let missing = !pre.unembedded_fonts.is_empty();
     let fonts = if missing {
@@ -281,6 +281,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .padding(16.0)
         .gap(8.0)
         .justify_end()
+        .flex_wrap()
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key("pdfa-cancel"))
         .children((!missing).then(|| {
             chrome::busy_button(t::pdfa_btn(), busy, ButtonVariant::Submit, k)
@@ -302,7 +303,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .open(true)
         .on_close(close)
         .child(body)
-        .child(actions)
+        .actions(actions)
         .build(k, layer);
 }
 
@@ -310,7 +311,8 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
 pub fn pill(s: &App, k: &Kit) -> Option<El> {
     let (words, started) = s.edit.pa.done.as_ref()?;
     let started = *started;
-    let width = rune::text::measure(words, &[], k.ty.small_medium, None).0.ceil() + 20.0;
+    let avail = if s.viewport[0] > 0.0 { (s.viewport[0] - 32.0).max(48.0) } else { f32::INFINITY };
+    let width = (rune::text::measure(words, &[], k.ty.small_medium, None).0.ceil() + 20.0).min(avail);
     let line = HINT.with(|h| {
         let mut h = h.borrow_mut();
         if h.as_ref().is_none_or(|(at, _)| *at != started) {

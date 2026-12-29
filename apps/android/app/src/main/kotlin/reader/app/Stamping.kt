@@ -18,6 +18,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,9 +32,11 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -65,6 +69,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -211,7 +216,7 @@ internal fun StampsSheet(model: ReaderModel, page: Int, onDismiss: () -> Unit) {
     }
     if (newFrom) {
         ModalBottomSheet(onDismissRequest = { newFrom = false }, containerColor = t.bgBase) {
-            Column(Modifier.padding(bottom = 16.dp)) {
+            Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
                 Text(stringResource(R.string.stamps_new_from), style = MaterialTheme.typography.titleMedium, color = t.text, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
                 val row: @Composable (Int, Int, () -> Unit) -> Unit = { icon, label, f ->
                     DropdownMenuItem(text = { Text(stringResource(label)) }, leadingIcon = { Icon(painterResource(icon), null, Modifier.size(22.dp)) }, onClick = {
@@ -243,7 +248,7 @@ internal fun StampsSheet(model: ReaderModel, page: Int, onDismiss: () -> Unit) {
     deleting?.let { c ->
         AlertDialog(
             onDismissRequest = { deleting = null },
-            title = { Text(c.label) },
+            title = { Text(c.label, maxLines = 3, overflow = TextOverflow.MiddleEllipsis) },
             confirmButton = { TextButton(onClick = { lib?.remove(c.key); deleting = null; version++ }) { Text(stringResource(R.string.stamps_delete), color = t.danger) } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text(stringResource(R.string.cancel)) } },
         )
@@ -273,6 +278,7 @@ private fun StampCell(model: ReaderModel, c: Cell, version: Int, onPick: () -> U
 }
 
 /** A stamp of words: its fields filled in when placed, a colour, a frame; Save stamp keeps it and places it. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TextStampDialog(onDismiss: () -> Unit, onSave: (words: String, colour: FloatArray, border: Int, label: String) -> Unit) {
     val t = LocalTokens.current
@@ -286,10 +292,10 @@ private fun TextStampDialog(onDismiss: () -> Unit, onSave: (words: String, colou
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.stamps_new_title)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(words, { words = it; problem = null }, label = { Text(stringResource(R.string.stamps_words)) }, placeholder = { Text(stringResource(R.string.stamps_words_empty)) }, isError = problem != null, supportingText = problem?.let { { FieldError(it) } }, maxLines = 4, modifier = Modifier.fillMaxWidth())
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(stringResource(R.string.stamps_add), color = t.textMuted)
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(stringResource(R.string.stamps_add), Modifier.padding(vertical = 12.dp), color = t.textMuted)
                     for ((key, name) in listOf("date" to R.string.stamps_field_date, "name" to R.string.stamps_field_name, "page" to R.string.stamps_field_page)) {
                         TextButton(onClick = { words += (if (words.isEmpty() || words.endsWith(" ") || words.endsWith("\n")) "" else " ") + "{" + key + "}" }) { Text(stringResource(name)) }
                     }

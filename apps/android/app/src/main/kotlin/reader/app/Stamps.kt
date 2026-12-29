@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -139,7 +140,7 @@ internal fun StampSheet(choice: StampChoice, picked: List<Int>?, onStamp: (pages
                 }
             }
             val add: @Composable (Modifier) -> Unit = { m ->
-                Box(m.height(40.dp).clip(RoundedCornerShape(10.dp)).background(t.contrast).clickable(role = Role.Button, onClick = stamp).padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
+                Box(m.heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp)).background(t.contrast).clickable(role = Role.Button, onClick = stamp).padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
                     Text(stringResource(R.string.add_stamp), color = t.onContrast, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                 }
             }

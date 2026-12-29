@@ -2,6 +2,7 @@
 //! or a normalized shape to copy exactly. The sidebar panel (Panel::ToolPalette), its dialogs and
 //! its placing mode.
 
+use crate::chrome::DialogActions;
 use super::markup;
 use crate::app::App;
 use crate::own_menu::{At, Item, Rows};
@@ -15,7 +16,7 @@ use reader_ops::edit::tool_palette::{
 use reader_ops::edit::{Op, OpResult};
 use rune::time::Instant;
 use rune::{Color, Cursor, El, FileDialogOptions, Icon, ScrollSpec, TextEdit, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant, Kit, ScrollBar, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar, TextInput};
 use rune_theme_opencode::icons as ic;
 use std::time::Duration;
 
@@ -568,14 +569,13 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(el().grow(1.0))
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close_dialog).build(k).key("tool-palette-dialog-cancel"))
         .child(Button::new(ok_label).variant(ButtonVariant::Submit).shortcut("↩").on_press(confirm_dialog).build(k).key("tool-palette-dialog-ok").default_button());
-    Dialog::new("tool-palette-dialog", title)
-        .close_button(false)
+    crate::chrome::dialog("tool-palette-dialog", title, None, k)
         .width(360.0)
         .fit()
         .open(true)
         .on_close(close_dialog)
         .child(body)
-        .child(foot)
+        .actions(foot)
         .build(k, layer);
 }
 

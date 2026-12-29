@@ -31,6 +31,9 @@ impl MobileView {
 }
 
 impl<H: Host> Ui<'_, H> {
+    fn dir(&self) -> rune::Direction {
+        if self.s.rtl() { rune::Direction::Rtl } else { rune::Direction::Ltr }
+    }
     fn paper(&self) -> Color {
         reader_view_core::tiles::solid_color(Some(self.s.page_theme().paper()))
     }

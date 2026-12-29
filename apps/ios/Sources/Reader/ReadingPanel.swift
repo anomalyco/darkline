@@ -5,8 +5,32 @@ import SwiftUI
 /// which keeps its place.
 struct ReadingPanel: View {
     @Binding var style: ReadingStyle
+    var onHeightChange: (CGFloat) -> Void = { _ in }
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
+        // Natural height when it fits (the popover on iPad and a phone on its side); scrolls
+        // when the screen, keyboard or a large text size gives it less, as ScriptDialog.
+        ViewThatFits(in: .vertical) {
+            measuredContent
+            ScrollView(.vertical) {
+                measuredContent
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .frame(minWidth: 300, idealWidth: 340)
+    }
+
+    // Only the natural content height drives the sheet. The scroll view itself fills
+    // the current detent, so measuring its frame would feed that height back into it.
+    private var measuredContent: some View {
+        content
+            .padding(20)
+            .fixedSize(horizontal: false, vertical: true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { onHeightChange($0) }
+    }
+
+    private var content: some View {
         VStack(spacing: 16) {
             HStack(spacing: 12) {
                 Image(systemName: "textformat.size.smaller").accessibilityHidden(true)
@@ -24,8 +48,10 @@ struct ReadingPanel: View {
                 .pickerStyle(.segmented)
             // Four in a row, or two by two where four don't fit (a large text size, a long word).
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    ForEach(ReadingStyle.Theme.allCases, id: \.self) { t in themeButton(t) }
+                if !typeSize.isAccessibilitySize {
+                    HStack(spacing: 8) {
+                        ForEach(ReadingStyle.Theme.allCases, id: \.self) { t in themeButton(t) }
+                    }
                 }
                 Grid(horizontalSpacing: 8, verticalSpacing: 8) {
                     GridRow { themeButton(.auto); themeButton(.light) }
@@ -39,9 +65,6 @@ struct ReadingPanel: View {
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(20)
-        .frame(minWidth: 300, idealWidth: 340)
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     private func name(_ t: ReadingStyle.Theme) -> String {

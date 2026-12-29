@@ -4,6 +4,7 @@
 //! and the page drawn small on a worker that always takes the newest request, so dragging a
 //! slider or typing never waits for a render. Applying is one `Op`, undone like any edit.
 
+use crate::chrome::DialogActions;
 use crate::app::App;
 use crate::chrome::{self, Countdown};
 use reader_core::{CancelToken, Document, RenderRequest};
@@ -15,7 +16,7 @@ use reader_ops::edit::picture::{self, ImageData};
 use rune::time::Instant;
 use rune::{Color, El, FileDialogOptions, Pixels, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Checkbox, ControlSize, Dialog, Field, Kit, SegmentedControl, Select, SelectAppearance, SelectOption, Slider, TextInput,
+    Button, ButtonVariant, Checkbox, ControlSize, Field, Kit, SegmentedControl, Select, SelectAppearance, SelectOption, Slider, TextInput,
 };
 use rune_theme_opencode::icons as ic;
 use std::cell::RefCell;
@@ -1269,11 +1270,12 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     };
     let (cancel_key, ok_key) = if kind == Kind::HeaderFooter { ("hf-cancel", "hf-ok") } else { ("stamp-cancel", "stamp-ok") };
     foot = foot
-        .child(note.grow(1.0).min_w(0.0))
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key(cancel_key))
         .child({
             // Return stamps the pages from anywhere in the dialog (a field's own Return too).
-            let b = Button::new(ok).variant(ButtonVariant::Submit);
+            let available = chrome::dialog_body_w(s, 600.0, 16.0);
+            let fits = rune::text::measure(ok, &[], k.ty.ui_medium, None).0 + 24.0 <= available;
+            let b = Button::new(if fits { ok } else { t::apply() }).variant(ButtonVariant::Submit);
             if kind == Kind::Stamp { b.shortcut("↩").on_press(apply).build(k).key(ok_key).default_button() } else { b.on_press(apply).build(k).key(ok_key) }
         });
     let h = body_height(s);
@@ -1286,7 +1288,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .scroll_edge_fade(16.0)
         .child(controls(s, k, layer));
     let body = row().w_full().px(16.0).gap(20.0).items_start().h(h).child(controls_scroll).child(preview(s, k));
-    Dialog::new("stamps", title).close_button(false).description(desc).width(600.0).fit().open(true).on_close(close).child(body).child(foot).build(k, layer);
+    chrome::dialog("stamps", title, Some(desc.into()), k).width(600.0).fit().open(true).on_close(close).child(chrome::wide_form(body, 600.0)).child(note.w_full().px(16.0).py(8.0)).actions(foot).build(k, layer);
 }
 
 /// The neutral hint pill after adding a header and footer, with its time left along the foot;

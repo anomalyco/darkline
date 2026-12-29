@@ -6,6 +6,7 @@
 //! replays them into the tab's history, unsaved, to review, undo or save. A file that changed on
 //! disk since is said so, and restoring it is a choice, never automatic.
 
+use crate::chrome::DialogActions;
 use reader_i18n::t;
 use crate::app::App;
 use reader_ops::edit::{EditDoc, Op};
@@ -579,7 +580,7 @@ pub fn result_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .width(460.0)
         .fit()
         .open(true)
-        .child(actions)
+        .actions(actions)
         .build(k, layer);
 }
 
@@ -617,7 +618,7 @@ pub fn file_changed(s: &mut App, i: usize) {
     if let Some(tab) = s.tabs.get(i) {
         s.recovery.changed = Some(tab.id);
         s.recovery.failed = None;
-        s.edit.error = None;
+        s.edit.save_error = None;
     }
 }
 
@@ -633,9 +634,9 @@ pub fn changed_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     // close prompt has its own; its key tip shows below the dialog, over none of its buttons).
     let other = row()
         .w_full()
-        .px(16.0)
-        .pt(16.0)
         .gap(8.0)
+        .flex_wrap()
+        .justify_end()
         .child(
             Button::new(t::discard_changes())
                 .variant(ButtonVariant::Danger)
@@ -647,8 +648,9 @@ pub fn changed_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(|s: &mut App, _: &mut Tx| changed_cancel(s)).build(k).key("changed-cancel"));
     let keep = row()
         .w_full()
-        .padding(16.0)
         .gap(8.0)
+        .flex_wrap()
+        .justify_end()
         .child(rune::el().grow(1.0))
         .child(Button::new(t::save_anyway()).variant(ButtonVariant::Ghost).on_press(|s: &mut App, tx: &mut Tx| changed_answer(s, tx, Answer::Over)).build(k).key("changed-save-anyway"))
         .child(Button::new(t::save_copy()).variant(ButtonVariant::Submit).shortcut("↩").on_press(|s: &mut App, tx: &mut Tx| changed_answer(s, tx, Answer::Copy)).build(k).key("changed-save-copy").default_button().autofocus());
@@ -658,10 +660,16 @@ pub fn changed_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .open(true)
         // Esc or a click outside cancels as Cancel does.
         .on_close(changed_cancel);
-    if let Some(e) = &s.edit.error {
-        d = d.child(row().w_full().px(16.0).child(crate::chrome::inline_error("changed-error", e.clone(), k).grow(1.0)));
+    if let Some(e) = crate::edit::prompt_error(s, id) {
+        d = d.child(row().w_full().px(16.0).child(crate::chrome::dialog_error("changed-error", e.to_owned(), k).grow(1.0)));
     }
-    d.child(other).child(keep).build(k, layer);
+    // Four wrapped actions can consume the whole window at double text size. Let the
+    // secondary row scroll with the question before it can squeeze the body to zero.
+    if s.dialog_window.get().1 < 240.0 {
+        d.child(other.px(16.0).pb(12.0)).actions(keep).build(k, layer);
+    } else {
+        d.body_scrollable(true).footer(col().w_full().gap(8.0).child(other).child(keep)).build(k, layer);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -688,11 +696,10 @@ fn changed_answer(s: &mut App, tx: &mut Tx, answer: Answer) {
         }
         Answer::Over => {
             if !crate::edit::save_over(s, i) {
-                // Why, under the question (edit.error), which stays; if save_over instead opened
-                // the signed-copy prompt or an inline commit error (no edit.error), dismiss this
+                // Why, under the question, which stays; if save_over instead opened
+                // the signed-copy prompt or an inline commit error, dismiss this
                 // modal so that prompt is visible.
-                s.recovery.failed = None;
-                if s.edit.error.is_none() {
+                if s.edit.save_error.is_none() {
                     changed_cancel(s);
                 }
                 return;
@@ -701,17 +708,17 @@ fn changed_answer(s: &mut App, tx: &mut Tx, answer: Answer) {
         Answer::Discard => {
             let path = s.tabs[i].path.clone();
             if !crate::edit::reload::from_disk(s, i, path) {
-                s.edit.error = Some(t::open_unreadable().into());
+                s.edit.save_error = Some((id, t::open_unreadable().into()));
                 return;
             }
-            s.edit.error = None;
+            s.edit.save_error = None;
         }
     }
     changed_settled(s, tx);
 }
 
 /// The changed file's question is answered: a close or quit waiting on the save goes on.
-fn changed_settled(s: &mut App, tx: &mut Tx) {
+pub(crate) fn changed_settled(s: &mut App, tx: &mut Tx) {
     s.recovery.changed = None;
     if let Some(closing) = s.edit.closing.take() {
         crate::edit::go_on(s, closing, tx);
@@ -720,7 +727,7 @@ fn changed_settled(s: &mut App, tx: &mut Tx) {
 
 fn changed_cancel(s: &mut App) {
     s.recovery.changed = None;
-    s.edit.error = None;
+    s.edit.save_error = None;
     crate::edit::cancel_closing(s);
 }
 
@@ -752,8 +759,8 @@ pub fn failed_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .width(460.0)
         .fit()
         .open(true)
-        .child(text(why.clone()).font(k.ty.small).color(k.c.text_muted).wrap_anywhere().w_full().px(16.0).key("failed-why"))
-        .child(actions)
+        .child(text(why.clone()).font(k.ty.small).color(k.c.text_muted).wrap_anywhere().w_full().px(16.0).pb(12.0).key("failed-why"))
+        .actions(actions)
         .build(k, layer);
 }
 
@@ -858,7 +865,7 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         let name = f.name.clone();
         let n = j.ops.len();
         let what = t::recovery_changes_from(n as u64, local_hhmm_of(j.written));
-        let mut words = col().gap(2.0).grow(1.0).shrink().min_w(0.0).child(text(name).font(k.ty.ui_medium).color(k.c.text_strong).truncate_middle()).child(text(what).font(k.ty.small).color(k.c.text_faint));
+        let mut words = col().gap(2.0).grow(1.0).shrink().min_w(140.0).child(text(name).font(k.ty.ui_medium).color(k.c.text_strong).truncate_middle()).child(text(what).font(k.ty.small).color(k.c.text_faint));
         let restore_label = match &f.fit {
             Fit::Same => Some(t::recovery_restore()),
             Fit::Changed(_) => Some(t::recovery_restore_anyway()),
@@ -872,7 +879,7 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         if let Some(w) = warning {
             words = words.child(text(w).font(k.ty.small).color(k.c.danger.fg).wrap().w_full());
         }
-        let mut line = row().key(format!("found-{i}")).w_full().min_h(52.0).py(6.0).gap(8.0).center_y().child(words);
+        let mut line = row().key(format!("found-{i}")).w_full().min_h(52.0).py(6.0).gap(8.0).center_y().flex_wrap().justify_end().child(words);
         line = line.child(Button::new(t::recovery_discard()).variant(ButtonVariant::Ghost).on_press(move |s: &mut App| discard_found(s, i)).build(k).key(format!("discard-{i}")));
         if let Some(label) = restore_label {
             line = line.child(Button::new(label).variant(if matches!(f.fit, Fit::Same) { ButtonVariant::Neutral } else { ButtonVariant::Outline }).on_press(move |s: &mut App| restore(s, i)).build(k).key(format!("restore-{i}")));
@@ -885,6 +892,7 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .fit()
         .open(true)
         .on_close(|s: &mut App| s.recovery.offer = false)
+        .body_scrollable(true)
         .child(rows)
         .build(k, layer);
 }

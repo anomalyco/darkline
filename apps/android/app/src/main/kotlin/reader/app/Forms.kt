@@ -149,7 +149,7 @@ internal fun CertifiedPill(level: Int, modifier: Modifier) {
 internal fun ChoiceSheet(field: Field, onChoose: (IntArray) -> Unit, onText: (String) -> Unit, onDismiss: () -> Unit) {
     val t = LocalTokens.current
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberOpenSheet(), containerColor = t.bgBase, shape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)) {
-        Column(Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
+        Column(Modifier.fillMaxWidth().weight(1f, fill = false).padding(bottom = 16.dp)) {
             Text(field.title, Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.titleMedium, color = t.text)
             Spacer(Modifier.size(8.dp))
             if (field.editable) {
@@ -165,7 +165,7 @@ internal fun ChoiceSheet(field: Field, onChoose: (IntArray) -> Unit, onText: (St
                 Spacer(Modifier.size(8.dp))
             }
             val chosen = remember { mutableStateListOf<Int>().apply { field.options.forEachIndexed { i, o -> if (o.selected) add(i) } } }
-            LazyColumn(Modifier.heightIn(max = 440.dp)) {
+            LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 440.dp)) {
                 itemsIndexed(field.options) { i, o ->
                     val on = i in chosen
                     Row(

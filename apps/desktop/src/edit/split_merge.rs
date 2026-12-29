@@ -1,6 +1,7 @@
 //! Engine tools in the UI: Reverse pages, Select odd/even pages, Create PDF from images, Split PDF
 //! and Merge PDFs. All state lives in one `State` (split, merge, and the last done/failed hint).
 
+use crate::chrome::DialogActions;
 use crate::app::App;
 use crate::chrome::{self, Countdown};
 use crate::tab::Tab;
@@ -15,7 +16,7 @@ use rune::{
     Color, El, FileDialogOptions, Icon, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, row, text,
 };
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, Dialog, Field, IconButton, IconButtonVariant, Kit,
+    Button, ButtonVariant, ControlSize, Field, IconButton, IconButtonVariant, Kit,
     SegmentedControl, TextInput,
 };
 use rune_theme_opencode::icons as ic;
@@ -1291,6 +1292,7 @@ fn split_layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .padding(16.0)
             .gap(8.0)
             .justify_end()
+            .flex_wrap()
             .child(
                 Button::new(t::cancel())
                     .variant(ButtonVariant::Ghost)
@@ -1311,7 +1313,7 @@ fn split_layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .fit()
             .open(true)
             .on_close(cancel_split_replace)
-            .child(actions)
+            .actions(actions)
             .build(k, layer);
         return;
     }
@@ -1342,7 +1344,7 @@ fn split_layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         let picked = sp.mode.min(labels.len().saturating_sub(1));
         let mode_label = t::split_mode();
         let mode = SegmentedControl::new(&labels, Some(picked))
-            .width(Some(DIALOG_W - 32.0))
+            .width(Some(chrome::dialog_body_w(s, DIALOG_W, 16.0)))
             .label(mode_label)
             .on_pick(|s: &mut App, i: usize, tx: &mut Tx| {
                 with_state(|st| {
@@ -1412,7 +1414,7 @@ fn split_layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 text(t::split_unsaved_note())
                     .font(k.ty.small)
                     .color(c.text_muted)
-                    .wrap()
+                    .wrap_anywhere()
                     .w_full()
                     .key("split-unsaved"),
             );
@@ -1435,13 +1437,15 @@ fn split_layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         if let Ok(parts) = &preview
             && !parts.is_empty()
         {
+            let preview_h = chrome::dialog_body_h(
+                s,
+                300.0,
+                PREVIEW_ROWS as f32 * PREVIEW_ROW_H + (PREVIEW_ROWS.saturating_sub(1)) as f32 * 2.0,
+            );
             let mut list = col()
                 .w_full()
                 .gap(2.0)
-                .max_h(
-                    PREVIEW_ROWS as f32 * PREVIEW_ROW_H
-                        + (PREVIEW_ROWS.saturating_sub(1)) as f32 * 2.0,
-                )
+                .max_h(preview_h)
                 .scroll(ScrollSpec::default())
                 .scroll_edge_fade(16.0);
             for part in parts {
@@ -1480,8 +1484,11 @@ fn split_layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         }
         let parts_len = preview.as_ref().map_or(0, Vec::len);
         let busy = sp.running.is_some();
+        let label = t::split_btn(parts_len as u64);
+        let available = chrome::dialog_body_w(s, DIALOG_W, 16.0);
+        let fits = rune::text::measure(&label, &[], k.ty.ui_medium, None).0 + 42.0 <= available;
         let primary = chrome::busy_button(
-            &t::split_btn(parts_len as u64),
+            if fits { &label } else { t::split_pdf() },
             busy,
             ButtonVariant::Submit,
             k,
@@ -1495,6 +1502,7 @@ fn split_layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .padding(16.0)
             .gap(8.0)
             .justify_end()
+            .flex_wrap()
             .child(
                 Button::new(t::cancel())
                     .variant(ButtonVariant::Ghost)
@@ -1509,7 +1517,7 @@ fn split_layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .open(true)
             .on_close(close_split)
             .child(body)
-            .child(actions)
+            .actions(actions)
             .build(k, layer);
     });
 }
@@ -1526,10 +1534,11 @@ fn merge_layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         let error = st.merge.error.clone();
         let c = &k.c;
         let total_pages: usize = items.iter().map(|i| i.pages).sum();
+        let list_h = chrome::dialog_body_h(s, 280.0, MERGE_LIST_H);
         let mut list = col()
             .w_full()
             .gap(2.0)
-            .max_h(MERGE_LIST_H)
+            .max_h(list_h)
             .scroll(ScrollSpec::default())
             .scroll_edge_fade(16.0)
             .role("list")
@@ -1605,7 +1614,7 @@ fn merge_layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             text(t::merge_total(items.len() as u64, total_pages as u64))
                 .font(k.ty.ui_medium.features(chrome::TNUM))
                 .color(c.text_base)
-                .wrap()
+                .wrap_anywhere()
                 .w_full(),
         );
         if items.len() < 2 {
@@ -1632,6 +1641,7 @@ fn merge_layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .padding(16.0)
             .gap(8.0)
             .center_y()
+            .flex_wrap()
             .child(
                 Button::new(t::merge_add_files())
                     .variant(ButtonVariant::Outline)
@@ -1648,8 +1658,7 @@ fn merge_layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
                     .key("merge-cancel"),
             )
             .child(primary);
-        Dialog::new("merge", t::merge_title())
-            .close_button(false)
+        chrome::dialog("merge", t::merge_title(), None, k)
             .width(DIALOG_W)
             .fit()
             .open(true)
@@ -1666,7 +1675,7 @@ fn merge_layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 }
             })
             .child(body)
-            .child(actions)
+            .actions(actions)
             .build(k, layer);
     });
 }

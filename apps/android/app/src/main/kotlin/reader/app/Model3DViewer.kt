@@ -230,9 +230,9 @@ private fun Reading(onClose: () -> Unit) {
 @Composable
 private fun Failed(reason: String, onClose: () -> Unit) {
     val t = LocalTokens.current
-    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-        Surface(Modifier.widthIn(max = 400.dp).fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = t.bgBase, border = BorderStroke(1.dp, t.border)) {
-            Column(Modifier.padding(20.dp).semantics { liveRegion = LiveRegionMode.Assertive }) {
+    BoxWithConstraints(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+        Surface(Modifier.widthIn(max = 400.dp).heightIn(max = maxHeight).fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = t.bgBase, border = BorderStroke(1.dp, t.border)) {
+            Column(Modifier.padding(20.dp).verticalScroll(rememberScrollState()).semantics { liveRegion = LiveRegionMode.Assertive }) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(painterResource(R.drawable.ic_r_error), null, Modifier.size(20.dp), tint = t.danger)
                     Spacer(Modifier.width(8.dp))

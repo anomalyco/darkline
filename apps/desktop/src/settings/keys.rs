@@ -208,7 +208,7 @@ fn shortcut_row(s: &App, k: &Kit, e: &'static Command) -> El {
             .child(text(t::shortcuts_hint(crate::i18n::keycap("Esc"), if rune::KeyPlatform::current() == rune::KeyPlatform::Mac { "⌫" } else { crate::i18n::keycap("Backspace") })).font(k.ty.small).color(c.text_faint).pb(6.0).key(format!("sc-hint-{id}"))),
         None => col().w_full().child(line),
         Some(n) => {
-            let mut note = row().key(format!("sc-note-{id}")).w_full().gap(8.0).pb(6.0).center_y().child(text(n.text.clone()).font(k.ty.small).color(c.text_muted).grow(1.0).wrap());
+            let mut note = row().key(format!("sc-note-{id}")).w_full().gap(8.0).pb(6.0).center_y().flex_wrap().child(text(n.text.clone()).font(k.ty.small).color(c.text_muted).grow(1.0).shrink().min_w(0.0).wrap_anywhere());
             if let Some((other, sc)) = n.swap {
                 note = note
                     // Swap is the notice's default: Return (`swap_now`), Esc is Cancel.
