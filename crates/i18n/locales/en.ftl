@@ -3574,6 +3574,10 @@ settings-recent-files-about = Show the files you closed last when no document is
 settings-smooth-scroll = Smooth scrolling
 # Under that switch.
 settings-smooth-scroll-about = Glide mouse wheel steps smoothly into place. Off, each step moves at once.
+# Settings ▸ General, a switch shown on a Mac: whether ⌘ and a scroll zoom.
+settings-command-scroll-zoom = Zoom with ⌘ and scroll
+# Under that switch.
+settings-command-scroll-zoom-about = Hold ⌘ while scrolling to zoom. Off, the page scrolls as usual.
 # Settings ▸ General, a switch: what the arrow keys do over the pages.
 settings-arrow-keys = Arrow key navigation
 # Under that switch.

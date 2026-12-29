@@ -1041,7 +1041,7 @@ pub fn view(s: &App, k: &Kit, _dark: bool) -> El {
         .child(content)
         .on_wheel(|s: &mut App, e: WheelEvent, _tx: &mut Tx| {
             // Match the main viewer: scroll pans directly; Cmd/Ctrl + wheel zooms.
-            if !e.mods.cmd {
+            if !crate::app::wheel_zooms(e.mods) {
                 return false;
             }
             let delta = if e.dy.abs() >= e.dx.abs() { e.dy } else { e.dx };

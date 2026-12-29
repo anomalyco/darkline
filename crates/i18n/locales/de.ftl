@@ -2291,6 +2291,8 @@ settings-recent-files = Zuletzt verwendete Dateien merken
 settings-recent-files-about = Zeigt die zuletzt geschlossenen Dateien, wenn kein Dokument geöffnet ist, und unter „Zuletzt geöffnet“. Ist die Option aus, wird nichts gemerkt und die Liste geleert.
 settings-smooth-scroll = Sanftes Scrollen
 settings-smooth-scroll-about = Lässt Schritte des Mausrads sanft an ihre Position gleiten. Ist die Option aus, springt jeder Schritt sofort.
+settings-command-scroll-zoom = Mit ⌘ und Scrollen zoomen
+settings-command-scroll-zoom-about = Beim Scrollen ⌘ halten, um zu zoomen. Ist die Option aus, wird auch mit ⌘ gescrollt.
 settings-arrow-keys = Navigation mit Pfeiltasten
 settings-arrow-keys-about = Links und Rechts wechseln zur vorherigen oder nächsten Seite; Auf und Ab gleiten, wenn Sanftes Scrollen an ist. Ist die Option aus, scrollt jede Pfeiltaste sofort um eine Zeile.
 

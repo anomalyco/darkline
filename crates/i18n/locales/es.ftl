@@ -2340,6 +2340,8 @@ settings-recent-files = Recordar archivos recientes
 settings-recent-files-about = Muestra los últimos archivos cerrados cuando no hay ningún documento abierto y en Abrir recientes. Si está desactivado, no se guarda ninguno y la lista se borra.
 settings-smooth-scroll = Desplazamiento suave
 settings-smooth-scroll-about = Desliza suavemente cada paso de la rueda del ratón hasta su posición. Si está desactivado, cada paso se mueve al instante.
+settings-command-scroll-zoom = Zoom con ⌘ y desplazamiento
+settings-command-scroll-zoom-about = Mantén pulsada ⌘ mientras te desplazas para cambiar el zoom. Si está desactivado, ⌘ no cambia el desplazamiento.
 settings-arrow-keys = Navegación con las teclas de flecha
 settings-arrow-keys-about = Izquierda y Derecha van a la página anterior o siguiente; Arriba y Abajo se deslizan cuando Desplazamiento suave está activado. Si está desactivado, cada flecha se desplaza una línea al instante.
 

@@ -2186,6 +2186,8 @@ settings-recent-files = Ingat file terbaru
 settings-recent-files-about = Tampilkan file yang terakhir ditutup saat tidak ada dokumen yang terbuka, dan di Buka terbaru. Jika nonaktif, tidak ada yang diingat dan daftarnya dikosongkan.
 settings-smooth-scroll = Pengguliran halus
 settings-smooth-scroll-about = Menggeser setiap langkah roda mouse dengan halus ke posisinya. Jika nonaktif, setiap langkah langsung berpindah.
+settings-command-scroll-zoom = Zoom dengan ⌘ dan gulir
+settings-command-scroll-zoom-about = Tahan ⌘ sambil menggulir untuk zoom. Jika nonaktif, halaman tetap bergulir seperti biasa.
 settings-arrow-keys = Navigasi tombol panah
 settings-arrow-keys-about = Kiri dan Kanan berpindah ke halaman sebelumnya atau berikutnya; Atas dan Bawah meluncur saat Pengguliran halus aktif. Jika nonaktif, setiap tombol panah langsung menggulir satu baris.
 

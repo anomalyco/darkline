@@ -2194,6 +2194,8 @@ settings-recent-files = 記住最近使用的檔案
 settings-recent-files-about = 在未開啟文件時以及「打開最近使用」中顯示最近關閉的檔案。關閉時，不再記住任何檔案，並會清除列表。
 settings-smooth-scroll = 平滑捲動
 settings-smooth-scroll-about = 讓滑鼠滾輪的每一步平滑滑動到位。關閉時，每一步會立即移動。
+settings-command-scroll-zoom = 按住 ⌘ 捲動縮放
+settings-command-scroll-zoom-about = 捲動時按住 ⌘ 可縮放。關閉時，頁面照常捲動。
 settings-arrow-keys = 方向鍵導覽
 settings-arrow-keys-about = 左右鍵前往上一頁或下一頁；上下鍵在開啟平滑捲動時平滑捲動。關閉時，每個方向鍵會立即捲動一行。
 

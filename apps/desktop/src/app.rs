@@ -441,6 +441,7 @@ pub fn agents_prefs() -> [bool; 2] {
 
 pub const CLOSE_APP_ON_LAST_TAB: &str = "close-app-on-last-tab";
 pub const SMOOTH_SCROLL: &str = "smooth-scroll";
+pub const COMMAND_SCROLL_ZOOM: &str = "command-scroll-zoom";
 pub const ARROW_KEY_NAVIGATION: &str = "arrow-key-navigation";
 
 /// Whether closing the last open tab quits the app instead of showing the start screen.
@@ -459,6 +460,22 @@ pub fn set_close_app_on_last_tab(on: bool) {
 /// Reduce Motion also lands them at once).
 pub fn smooth_scroll() -> bool {
     crate::config::switch(SMOOTH_SCROLL).unwrap_or(true)
+}
+
+/// Whether ⌘ and a scroll zoom rather than scroll (on by default).
+pub fn command_scroll_zoom() -> bool {
+    crate::config::switch(COMMAND_SCROLL_ZOOM).unwrap_or(true)
+}
+
+/// Turn zooming with ⌘ and a scroll on or off (only `false` is written; the default is on).
+pub fn set_command_scroll_zoom(on: bool) {
+    crate::config::set(COMMAND_SCROLL_ZOOM, (!on).then_some(false));
+}
+
+/// Whether a wheel event with `mods` held zooms. Ctrl always does: off macOS it's how a trackpad's
+/// pinch arrives, which `command-scroll-zoom = false` must leave alone.
+pub fn wheel_zooms(mods: rune::Mods) -> bool {
+    mods.cmd && (mods.ctrl || command_scroll_zoom())
 }
 
 /// Whether Up and Down glide and Left and Right go to the previous or next page, rather than

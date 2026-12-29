@@ -2194,6 +2194,8 @@ settings-recent-files = 최근 사용 파일 기억
 settings-recent-files-about = 마지막으로 닫은 파일을 문서가 열려 있지 않을 때와 최근 사용 열기에 표시합니다. 끄면 기록하지 않으며 목록도 지워집니다.
 settings-smooth-scroll = 부드러운 스크롤
 settings-smooth-scroll-about = 마우스 휠 스크롤 단계를 부드럽게 이동합니다. 끄면 각 단계가 즉시 이동합니다.
+settings-command-scroll-zoom = ⌘ 스크롤로 확대/축소
+settings-command-scroll-zoom-about = ⌘를 누른 채 스크롤하면 확대/축소합니다. 끄면 평소처럼 스크롤합니다.
 settings-arrow-keys = 화살표 키 탐색
 settings-arrow-keys-about = 왼쪽과 오른쪽 키는 이전 또는 다음 페이지로 이동하고, 위아래 키는 부드러운 스크롤이 켜져 있을 때 부드럽게 스크롤합니다. 끄면 각 화살표 키가 한 줄씩 즉시 스크롤합니다.
 

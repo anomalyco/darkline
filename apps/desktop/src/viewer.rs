@@ -979,11 +979,11 @@ fn live_scroll(s: &mut App, tx: &mut rune::Tx) {
     }
 }
 
-/// The wheel over a pane: ⌘ zooms, else it scrolls.
+/// The wheel over a pane: ⌘ zooms (`app::wheel_zooms`), else it scrolls.
 fn wheel(s: &mut App, e: WheelEvent, tx: &mut rune::Tx) -> bool {
     s.alt_tap = None;
     let dismissed = crate::link_preview::dismiss(s);
-    if e.mods.cmd {
+    if crate::app::wheel_zooms(e.mods) {
                 s.pinch(-e.dy / 200.0, [e.x, e.y]);
                 tx.wake_after(std::time::Duration::from_millis(60));
                 if !dismissed {
@@ -1782,6 +1782,42 @@ mod tests {
             notch(&mut rt, -100.0);
             assert!(view(&rt.state).notching());
             assert_eq!(view(&rt.state).scroll[1], before_y + 25.0);
+        });
+    }
+
+    /// #1045: ⌘ and a scroll zoom by default; with `command-scroll-zoom` off they scroll as without ⌘,
+    /// while a pinch and Ctrl + wheel still zoom.
+    #[test]
+    fn command_scroll_zooms_unless_switched_off() {
+        crate::config::with_test("version = 1\n", || {
+            let mut rt = pane_rt(app([800.0, 600.0]));
+            // The zoom once a pinch under way, if any, has landed.
+            let zoom = |rt: &mut rune::Runtime<App>| {
+                rt.update(|s, _| s.commit_pinch());
+                view(&rt.state).layout.zoom
+            };
+            let command = || {
+                let mut e = WheelEvent::new(0.0, -40.0).precise(true);
+                e.mods.cmd = true;
+                e
+            };
+            let before = zoom(&mut rt);
+            wheel_at(&mut rt, command());
+            assert!(zoom(&mut rt) > before);
+
+            crate::app::set_command_scroll_zoom(false);
+            assert!(crate::config::export().contains("command-scroll-zoom = false"));
+            let (before, y) = (zoom(&mut rt), view(&rt.state).scroll[1]);
+            wheel_at(&mut rt, command());
+            assert!((view(&rt.state).scroll[1] - y - 40.0).abs() < 0.5);
+            assert_eq!(zoom(&mut rt), before);
+
+            assert!(rt.pinch_wheel(400.0, 300.0, 40.0, None));
+            rt.frame(1.0 / 60.0);
+            assert!(zoom(&mut rt) > before, "a pinch still zooms");
+
+            crate::app::set_command_scroll_zoom(true);
+            assert!(!crate::config::export().contains("command-scroll-zoom"));
         });
     }
 
