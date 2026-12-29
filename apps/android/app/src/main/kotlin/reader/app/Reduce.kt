@@ -311,7 +311,7 @@ internal fun ReplaceWithReducedDialog(name: String, onReplace: () -> Unit, onDis
         },
         confirmButton = {
             TextButton(onClick = onReplace, shape = MaterialTheme.shapes.small) {
-                Text(stringResource(R.string.reduce_replace_button, name), color = t.danger, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(stringResource(R.string.replace), color = t.danger)
             }
         },
         dismissButton = { TextButton(onClick = onDismiss, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.cancel)) } },

@@ -92,9 +92,9 @@ internal fun ExportSheet(state: ReaderModel.Export, canConvertPdf: Boolean, onFo
                         Spacer(Modifier.width(12.dp))
                         Column {
                             Text(if (format == Native.EXPORT_PDF) "PDF" else stringResource(name), style = MaterialTheme.typography.bodyLarge, color = t.text)
-                            // Two lines kept, so a failure said here moves nothing.
+                            // Reserve the description height, but let a failure explain how to retry.
                             val error = state.error.takeIf { picked }
-                            Text(error ?: stringResource(about), style = MaterialTheme.typography.bodyMedium, color = if (error != null) t.danger else t.textMuted, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(error ?: stringResource(about), style = MaterialTheme.typography.bodyMedium, color = if (error != null) t.danger else t.textMuted, minLines = 2, maxLines = if (error == null) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
