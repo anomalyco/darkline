@@ -58,7 +58,7 @@ data class Tokens(
     /** The one main action's fill, and its text: Rune's contrast, or the theme colour and white on it. */
     val contrast: Color,
     val onContrast: Color,
-    /** A checked switch's track and knob: the text colour and the page's (Material's primary), or the theme colour and white. */
+    /** A checked switch's track and knob: the theme colour and white, or in Black and white the dark ink in light / neutral graphite in dark with a white knob. */
     val switchOn: Color,
     val switchKnob: Color,
     /** What marks the current or active thing (the current page's ring, reading mode on, the load bar): the text colour, or the theme colour's accent. */
@@ -116,14 +116,18 @@ val LocalTokens = staticCompositionLocalOf { LightTokens }
  * [base] in the theme colour [c] (Settings ▸ Theme colour; none: Black and white): its primary fills
  * the main action and the checked switches, white on it; its accent marks meaning (the selection,
  * focus, the current page, reading mode on, the load bar) in place of Rune's blue. Black and white
- * keeps Rune's primary and marks meaning in a neutral accent, Rune's ink in light and a graphite in
- * dark, which holds on white paper (3.36:1) as on the chrome (3.38:1 or more), so one colour does
- * for both there (with the page's near-black on a fill of it, 5.38:1).
+ * keeps Rune's primary for buttons, uses the neutral graphite (`MonoAccentDark`, 3.36:1 against a
+ * white knob and 4.02:1 against `layer02`) for dark checked switches, and marks meaning in a neutral
+ * accent, Rune's ink in light and a graphite in dark, which holds on white paper (3.36:1) as on the
+ * chrome (3.38:1 or more), so one colour does for both there (with the page's near-black on a fill
+ * of it, 5.38:1).
  */
 internal fun themed(base: Tokens, c: ThemeColor?, dark: Boolean): Tokens {
     if (c == null) {
         val accent = paperAccent(null, dark)
         return base.copy(
+            switchOn = if (dark) MonoAccentDark else base.switchOn,
+            switchKnob = if (dark) Color.White else base.switchKnob,
             accent = accent, textAccent = accent, focus = accent, selection = MonoAccentLight.copy(alpha = 0.25f),
             onAccent = if (dark) RuneDark.bgBase else Color.White,
         )

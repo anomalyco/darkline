@@ -179,9 +179,10 @@ extension Palette {
     /// The main action's fill: the theme colour, else Rune's contrast; and what's on it.
     static func primary(_ c: ThemeColor?) -> Color { Color(c?.fill ?? contrast) }
     static func onPrimary(_ c: ThemeColor?) -> Color { Color(c?.onFill ?? onContrast) }
-    /// Switches: the theme colour, else the main action's fill (a near-white track in dark, under
-    /// the system's white knob, hid that a switch was on).
-    static func control(_ c: ThemeColor?) -> Color { primary(c) }
+    /// Switches: the theme colour, else Black and white's neutral fill (`#242424` in light,
+    /// `#8C8C8C` graphite in dark so the system's white knob stays legible at 3.36:1 instead of
+    /// white-on-white over `contrast`'s near-white dark fill).
+    static func control(_ c: ThemeColor?) -> Color { Color(c?.fill ?? mono) }
 }
 
 /// `content` built with the theme colour read through `@Environment`, so it follows a change at
