@@ -159,19 +159,25 @@ fn placed_drawn_signature_preserves_selected_ink_colour() {
 
 #[test]
 fn oversized_png_import_returns_an_error() {
-    for (w, h) in [(65535, 65535), (8192, 8193)] {
+    for (w, h, color) in [
+        (65535, 65535, png::ColorType::Rgba),
+        (8192, 8193, png::ColorType::Rgba),
+        (8192, 8193, png::ColorType::GrayscaleAlpha),
+    ] {
         let mut bytes = Vec::new();
         {
             let mut enc = png::Encoder::new(&mut bytes, w, h);
-            enc.set_color(png::ColorType::Rgba);
+            enc.set_color(color);
             enc.set_depth(png::BitDepth::Eight);
             // One pixel's compressed scanline, not the enormous image the valid header declares.
             let mut w = enc.write_header().unwrap();
             w.write_chunk(png::chunk::IDAT, b"\x78\x9c\x63\x60\x00\x02\x00\x00\x05\x00\x01").unwrap();
         }
         let input = edit::ImageInput { name: "oversized.png".into(), bytes };
-        let err = edit::images_to_pdf(std::slice::from_ref(&input), edit::PageSize::Natural).err().expect("oversized PNG accepted");
-        assert!(err.to_string().contains("image too large"), "{err}");
+        if color == png::ColorType::Rgba {
+            let err = edit::images_to_pdf(std::slice::from_ref(&input), edit::PageSize::Natural).err().expect("oversized PNG accepted");
+            assert!(err.to_string().contains("image too large"), "{err}");
+        }
         let err = edit::sign::image(&input.name, &input.bytes).expect_err("oversized signature accepted");
         assert!(err.to_string().contains("image too large"), "{err}");
     }
@@ -1252,4 +1258,471 @@ fn named_dest_huge_arrays_are_bounded_and_resolve_identically() {
         assert_eq!(dest.page, info.page, "{key}");
         assert_eq!(Some(dest.fit.as_str()), info.fit.as_deref(), "{key}");
     }
+}
+
+fn decode_sig_rgba(sig: &edit::sign::Signature) -> (u32, u32, Vec<u8>) {
+    let edit::sign::Ink::Image { png } = &sig.ink else {
+        panic!("expected Ink::Image");
+    };
+    let mut dec = png::Decoder::new(std::io::Cursor::new(png));
+    dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut r = dec.read_info().unwrap();
+    let mut buf = vec![0; r.output_buffer_size().unwrap()];
+    let info = r.next_frame(&mut buf).unwrap();
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    buf.truncate(info.buffer_size());
+    (info.width, info.height, buf)
+}
+
+#[test]
+fn transparent_png_signature_preserves_alpha_and_bright_yellow_color() {
+    // Issue #1075: transparent RGBA PNG with saturated bright yellow rgb(255, 216, 0).
+    let (w, h) = (80u32, 60u32);
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 15..45 {
+        for x in 20..60 {
+            let i = ((y * w + x) * 4) as usize;
+            rgba[i..i + 4].copy_from_slice(&[255, 216, 0, 255]);
+        }
+    }
+    let mut bytes = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut bytes, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(&rgba).unwrap();
+    }
+    let sig = edit::sign::image("stamp.png", &bytes).unwrap();
+    let (cw, ch, out) = decode_sig_rgba(&sig);
+    // Cropped to 40x30 yellow block plus 4px margin on each side -> 48x38.
+    assert_eq!((cw, ch), (48, 38));
+    // Corner margin stays transparent.
+    assert_eq!(&out[0..4], &[0, 0, 0, 0]);
+    // Interior yellow pixel keeps exact RGB and full alpha.
+    let center = (((ch / 2) * cw + (cw / 2)) * 4) as usize;
+    assert_eq!(&out[center..center + 4], &[255, 216, 0, 255]);
+
+    // Placing and rendering the signature on white produces vivid yellow.
+    let mut d = open(&edit::blank_pdf(300.0, 200.0));
+    let (id, date) = annots::stamp();
+    d.apply(Op::AddSignature { page: 0, rect: [50.0, 50.0, 200.0, 150.0], sig, id, date }).unwrap();
+    let saved = Document::from_bytes(d.to_bytes(&SaveOptions::default()).unwrap(), None).unwrap();
+    let bm = saved.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+    let px_i = ((100 * bm.width + 125) * 4) as usize;
+    let px = [bm.data[px_i], bm.data[px_i + 1], bm.data[px_i + 2]];
+    assert!(px[0] >= 245 && (208..=224).contains(&px[1]) && px[2] <= 12, "rendered yellow pixel was {px:?}");
+
+    // Oversized transparent RGBA PNG (> 1200x600) downscales in premultiplied alpha space
+    // without dark fringes on yellow edges.
+    let (bw, bh) = (1600u32, 800u32);
+    let mut big = vec![0u8; (bw * bh * 4) as usize];
+    for y in 100..700 {
+        for x in 100..1500 {
+            let i = ((y * bw + x) * 4) as usize;
+            big[i..i + 4].copy_from_slice(&[255, 216, 0, 255]);
+        }
+    }
+    let mut big_bytes = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut big_bytes, bw, bh);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(&big).unwrap();
+    }
+    let big_sig = edit::sign::image("big-stamp.png", &big_bytes).unwrap();
+    let (dw, dh, dout) = decode_sig_rgba(&big_sig);
+    assert!(dw <= 1200 && dh <= 600, "downscaled bounds exceeded: {dw}x{dh}");
+    assert_eq!(dout[3], 0, "transparent corner lost after downscale");
+    let mid = (((dh / 2) * dw + (dw / 2)) * 4) as usize;
+    assert_eq!(&dout[mid..mid + 4], &[255, 216, 0, 255]);
+    // Semi-transparent edge pixels must keep yellow hue (no dark RGB bleed from transparent black).
+    for px in dout.as_chunks::<4>().0 {
+        if px[3] > 0 {
+            assert!(px[0] >= 250 && (212..=220).contains(&px[1]) && px[2] <= 4, "edge fringe detected: {px:?}");
+        }
+    }
+}
+
+#[test]
+fn indexed_trns_and_grayscale_alpha_png_preserve_transparency() {
+    // 1. Indexed PNG with tRNS chunk (index 0 = transparent, index 1 = bright yellow).
+    let (w, h) = (40u32, 30u32);
+    let mut idx = vec![0u8; (w * h) as usize];
+    for y in 8..22 {
+        for x in 10..30 {
+            idx[(y * w + x) as usize] = 1;
+        }
+    }
+    let mut indexed_png = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut indexed_png, w, h);
+        enc.set_color(png::ColorType::Indexed);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_palette(vec![0, 0, 0, 255, 216, 0]);
+        enc.set_trns(vec![0, 255]);
+        enc.write_header().unwrap().write_image_data(&idx).unwrap();
+    }
+    let sig = edit::sign::image("indexed.png", &indexed_png).unwrap();
+    let (cw, ch, out) = decode_sig_rgba(&sig);
+    assert_eq!((cw, ch), (28, 22));
+    assert_eq!(out[3], 0);
+    let c = (((ch / 2) * cw + (cw / 2)) * 4) as usize;
+    assert_eq!(&out[c..c + 4], &[255, 216, 0, 255]);
+
+    // 2. Grayscale+Alpha PNG with light grey mark on transparent background.
+    let mut ga = vec![0u8; (w * h * 2) as usize];
+    for y in 8..22 {
+        for x in 10..30 {
+            let i = ((y * w + x) * 2) as usize;
+            ga[i] = 220;
+            ga[i + 1] = 255;
+        }
+    }
+    let mut ga_png = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut ga_png, w, h);
+        enc.set_color(png::ColorType::GrayscaleAlpha);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(&ga).unwrap();
+    }
+    let sig_ga = edit::sign::image("ga.png", &ga_png).unwrap();
+    let (cw, ch, out) = decode_sig_rgba(&sig_ga);
+    assert_eq!((cw, ch), (28, 22));
+    assert_eq!(out[3], 0);
+    let c = (((ch / 2) * cw + (cw / 2)) * 4) as usize;
+    assert_eq!(&out[c..c + 4], &[220, 220, 220, 255]);
+
+    // 3. RGB PNG with tRNS color-key transparency.
+    let mut rgb = vec![0u8; (w * h * 3) as usize];
+    for y in 8..22 {
+        for x in 10..30 {
+            let i = ((y * w + x) * 3) as usize;
+            rgb[i..i + 3].copy_from_slice(&[255, 216, 0]);
+        }
+    }
+    let mut rgb_trns_png = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut rgb_trns_png, w, h);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_trns(vec![0, 0, 0, 0, 0, 0]); // transparent RGB key (0, 0, 0) as 16-bit BE values
+        enc.write_header().unwrap().write_image_data(&rgb).unwrap();
+    }
+    let sig_trns = edit::sign::image("rgb-trns.png", &rgb_trns_png).unwrap();
+    let (cw, ch, out) = decode_sig_rgba(&sig_trns);
+    assert_eq!((cw, ch), (28, 22));
+    assert_eq!(out[3], 0);
+    let c = (((ch / 2) * cw + (cw / 2)) * 4) as usize;
+    assert_eq!(&out[c..c + 4], &[255, 216, 0, 255]);
+}
+
+#[test]
+fn opaque_colored_stamp_on_white_paper_keeps_vivid_yellow_and_removes_paper() {
+    // All-opaque RGBA PNG (alpha == 255 everywhere): must STILL remove white paper, while keeping
+    // bright yellow, red and blue ink fully opaque and vivid.
+    let (w, h) = (180u32, 80u32);
+    let mut rgba = vec![255u8; (w * h * 4) as usize];
+    let fill = |buf: &mut [u8], x0: u32, x1: u32, y0: u32, y1: u32, rgb: [u8; 3]| {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let i = ((y * w + x) * 4) as usize;
+                buf[i..i + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
+            }
+        }
+    };
+    fill(&mut rgba, 20, 60, 20, 60, [255, 216, 0]);   // bright yellow
+    fill(&mut rgba, 70, 110, 20, 60, [220, 20, 20]);  // red
+    fill(&mut rgba, 120, 160, 20, 60, [0, 105, 219]); // blue
+    let mut bytes = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut bytes, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(&rgba).unwrap();
+    }
+    let sig = edit::sign::image("scanned-stamp.png", &bytes).unwrap();
+    let (cw, ch, out) = decode_sig_rgba(&sig);
+    // Cropped around [20..160, 20..60] + 4px margin -> 148x48.
+    assert_eq!((cw, ch), (148, 48));
+    // White paper corners and gaps between blocks became transparent.
+    assert_eq!(out[3], 0, "white paper corner must be transparent");
+    let gap = (((ch / 2) * cw + 49) * 4) as usize;
+    assert_eq!(out[gap + 3], 0, "white paper gap between stamps must be transparent");
+    // Yellow block center stays fully opaque and vivid yellow (not washed-out translucent peach!).
+    let y_px = (((ch / 2) * cw + 24) * 4) as usize;
+    let y_col = [out[y_px], out[y_px + 1], out[y_px + 2], out[y_px + 3]];
+    assert!(y_col[3] >= 250 && y_col[0] >= 250 && (212..=220).contains(&y_col[1]) && y_col[2] <= 5, "yellow eroded to {y_col:?}");
+    // Red block center stays opaque red.
+    let r_px = (((ch / 2) * cw + 74) * 4) as usize;
+    let r_col = [out[r_px], out[r_px + 1], out[r_px + 2], out[r_px + 3]];
+    assert!(r_col[3] >= 230 && r_col[0] >= 210 && r_col[1] <= 30 && r_col[2] <= 30, "red eroded to {r_col:?}");
+    // Blue block center stays opaque blue.
+    let b_px = (((ch / 2) * cw + 124) * 4) as usize;
+    let b_col = [out[b_px], out[b_px + 1], out[b_px + 2], out[b_px + 3]];
+    assert!(b_col[3] >= 250 && b_col[0] <= 10 && (95..=115).contains(&b_col[1]) && b_col[2] >= 210, "blue eroded to {b_col:?}");
+}
+
+#[test]
+fn placed_signature_sets_subj_without_contents_or_note_markers() {
+    // Issue #1076: visual signature /Stamp uses /Subj ("Signature") and omits /Contents so neither
+    // the app nor other PDF viewers show a comment bubble on a signature without a user note.
+    let mut d = open(&edit::blank_pdf(300.0, 400.0));
+    let sig = edit::sign::drawn(&[vec![[0.0, 10.0], [80.0, 10.0]]], 3.0, [0.0, 0.0, 0.0]).unwrap();
+    let (id, date) = annots::stamp();
+    let annot_ref = match d.apply(Op::AddSignature { page: 0, rect: [40.0, 100.0, 180.0, 140.0], sig, id, date }).unwrap() {
+        edit::OpResult::Annot(r) => r,
+        other => panic!("expected Annot ref, got {other:?}"),
+    };
+    let dict = d.get_dict(annot_ref).unwrap();
+    assert!(dict.get(b"Contents").is_none(), "signature /Stamp must not set /Contents");
+    assert_eq!(edit::stamps::words_of(&d, annot_ref), "Signature");
+    let rows = edit::markup_summary::extract_all_markups(&d).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].subject, "Signature");
+    assert_eq!(rows[0].contents, "");
+
+    let bytes = d.to_bytes(&SaveOptions::default()).unwrap();
+    let inspector = Inspector::open(Arc::new(Bytes::Owned(bytes.clone())), None).unwrap();
+    let inspected = inspector.annotations(0).unwrap();
+    assert_eq!(inspected.len(), 1);
+    assert_eq!(inspected[0].subtype, "Stamp");
+    assert_eq!(inspected[0].subject.as_deref(), Some("Signature"));
+    assert_eq!(inspected[0].contents, None);
+
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    let page_annots = doc.annots(0);
+    assert_eq!(page_annots.len(), 1);
+    assert_eq!(page_annots[0].contents, None);
+    assert!(!page_annots[0].listed(), "plain visual signature must not be listed as a note");
+    assert!(reader_core::notes::markers(&doc, 0, 1.0, 100.0, Default::default()).is_empty());
+}
+
+#[test]
+fn sixteen_bit_interlaced_and_blank_transparent_pngs() {
+    // 1. 16-bit RGBA PNG with bright yellow on transparent background.
+    let (w, h) = (40u32, 30u32);
+    let mut rgba16 = vec![0u8; (w * h * 8) as usize];
+    for y in 8..22 {
+        for x in 10..30 {
+            let i = ((y * w + x) * 8) as usize;
+            rgba16[i..i + 8].copy_from_slice(&[255, 255, 216, 216, 0, 0, 255, 255]);
+        }
+    }
+    let mut png16 = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut png16, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Sixteen);
+        enc.write_header().unwrap().write_image_data(&rgba16).unwrap();
+    }
+    let sig16 = edit::sign::image("yellow16.png", &png16).unwrap();
+    let (cw, ch, out) = decode_sig_rgba(&sig16);
+    assert_eq!((cw, ch), (28, 22));
+    assert_eq!(out[3], 0);
+    let c = (((ch / 2) * cw + (cw / 2)) * 4) as usize;
+    assert_eq!(&out[c..c + 4], &[255, 216, 0, 255]);
+
+    // 2. Real Adam7 interlaced transparent RGBA PNG (16x16 with 8x8 yellow center).
+    let (iw, ih) = (16usize, 16usize);
+    let mut grid = vec![[0u8; 4]; iw * ih];
+    for y in 4..12 {
+        for x in 4..12 {
+            grid[y * iw + x] = [255, 216, 0, 255];
+        }
+    }
+    let adam7: [(usize, usize, usize, usize); 7] = [
+        (0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2),
+    ];
+    let mut raw = Vec::new();
+    for (x0, y0, dx, dy) in adam7 {
+        let mut y = y0;
+        while y < ih {
+            raw.push(0); // filter None
+            let mut x = x0;
+            while x < iw {
+                raw.extend_from_slice(&grid[y * iw + x]);
+                x += dx;
+            }
+            y += dy;
+        }
+    }
+    let mut idat = Vec::new();
+    {
+        use std::io::Write as _;
+        let mut z = flate2::write::ZlibEncoder::new(&mut idat, flate2::Compression::default());
+        z.write_all(&raw).unwrap();
+        z.finish().unwrap();
+    }
+    let mut interlaced = b"\x89PNG\r\n\x1a\n".to_vec();
+    let push_chunk = |dst: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]| {
+        dst.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        dst.extend_from_slice(kind);
+        dst.extend_from_slice(data);
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in kind.iter().chain(data.iter()) {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            }
+        }
+        dst.extend_from_slice(&(!crc).to_be_bytes());
+    };
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&(iw as u32).to_be_bytes());
+    ihdr.extend_from_slice(&(ih as u32).to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 1]); // 8-bit RGBA, Adam7 interlace = 1
+    push_chunk(&mut interlaced, b"IHDR", &ihdr);
+    push_chunk(&mut interlaced, b"IDAT", &idat);
+    push_chunk(&mut interlaced, b"IEND", &[]);
+    let sig_i = edit::sign::image("yellow-adam7.png", &interlaced).unwrap();
+    let (cw, ch, out) = decode_sig_rgba(&sig_i);
+    assert_eq!((cw, ch), (16, 16));
+    assert_eq!(out[3], 0);
+    let mid = (((ch / 2) * cw + (cw / 2)) * 4) as usize;
+    assert_eq!(&out[mid..mid + 4], &[255, 216, 0, 255]);
+
+    // 3. All-transparent PNG is rejected cleanly as blank.
+    let mut empty_png = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut empty_png, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(&vec![0u8; (w * h * 4) as usize]).unwrap();
+    }
+    assert!(edit::sign::image("empty.png", &empty_png).is_err());
+
+    // 4. Oversized sparse ultra-faint PNG (isolated alpha=1 pixels that round to 0 on downscale)
+    //    is rejected cleanly as blank rather than emitting an all-transparent signature.
+    let (fw, fh) = (2400u32, 1200u32);
+    let mut faint = vec![0u8; (fw * fh * 4) as usize];
+    faint[0..4].copy_from_slice(&[255, 216, 0, 1]);
+    let last = ((fw * fh - 1) * 4) as usize;
+    faint[last..last + 4].copy_from_slice(&[255, 216, 0, 1]);
+    let mut faint_png = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut faint_png, fw, fh);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(&faint).unwrap();
+    }
+    assert!(edit::sign::image("faint.png", &faint_png).is_err());
+}
+
+#[test]
+fn paper_removal_handles_shadowed_gradient_tinted_glare_and_large_solid_yellow() {
+    let encode = |w: u32, h: u32, rgba: &[u8]| {
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.write_header().unwrap().write_image_data(rgba).unwrap();
+        out
+    };
+
+    // 1. Shadowed white paper: left half 240, right half 110, dark stroke in center-left.
+    let (w, h) = (256u32, 128u32);
+    let mut rgba = vec![255u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let v = if x < 128 { 240 } else { 110 };
+            let i = ((y * w + x) * 4) as usize;
+            rgba[i..i + 4].copy_from_slice(&[v, v, v, 255]);
+        }
+    }
+    for y in 60..68 {
+        for x in 40..90 {
+            let i = ((y * w + x) * 4) as usize;
+            rgba[i..i + 4].copy_from_slice(&[10, 10, 10, 255]);
+        }
+    }
+    let sig = edit::sign::image("shadow.png", &encode(w, h, &rgba)).unwrap();
+    let (cw, ch, out) = decode_sig_rgba(&sig);
+    // The shadowed right half (x >= 144) must be completely removed, unlike a global-threshold fallback
+    // that would turn the entire shadowed half opaque (leaving cw > 210).
+    assert!(cw <= 120, "shadowed paper half stayed opaque in crop: {cw}x{ch}");
+    assert_eq!(out[3], 0);
+
+    // 2. Smooth illumination gradient (245 -> 100 across x) with thin black stroke.
+    let (gw, gh) = (512u32, 128u32);
+    let mut grad = vec![255u8; (gw * gh * 4) as usize];
+    for y in 0..gh {
+        for x in 0..gw {
+            let v = (245.0 - 145.0 * (x as f32 / (gw - 1) as f32)).round() as u8;
+            let i = ((y * gw + x) * 4) as usize;
+            grad[i..i + 4].copy_from_slice(&[v, v, v, 255]);
+        }
+    }
+    for y in 62..66 {
+        for x in 100..200 {
+            let i = ((y * gw + x) * 4) as usize;
+            grad[i..i + 4].copy_from_slice(&[10, 10, 10, 255]);
+        }
+    }
+    let sig_grad = edit::sign::image("grad.png", &encode(gw, gh, &grad)).unwrap();
+    let (cw, ch, _) = decode_sig_rgba(&sig_grad);
+    assert!(cw <= 120 && ch <= 24, "gradient background leaked into crop: {cw}x{ch}");
+
+    // 3a. Warm tinted paper (240, 220, 190) with a pure white specular glare highlight (255, 255, 255):
+    //     glare is brighter in every channel than paper, so it must stay completely transparent.
+    let mut warm = vec![255u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let col = if (160..184).contains(&x) && (20..44).contains(&y) {
+                [255, 255, 255, 255]
+            } else {
+                [240, 220, 190, 255]
+            };
+            let i = ((y * w + x) * 4) as usize;
+            warm[i..i + 4].copy_from_slice(&col);
+        }
+    }
+    for y in 80..88 {
+        for x in 40..90 {
+            let i = ((y * w + x) * 4) as usize;
+            warm[i..i + 4].copy_from_slice(&[10, 10, 10, 255]);
+        }
+    }
+    let sig_warm = edit::sign::image("warm-glare.png", &encode(w, h, &warm)).unwrap();
+    let (cw, ch, _) = decode_sig_rgba(&sig_warm);
+    assert!(cw <= 70 && ch <= 24, "white glare on warm paper leaked into crop: {cw}x{ch}");
+
+    // 3b. Yellow-tinted paper (255, 240, 120) with a large 25%-area bright glare quadrant (255, 255, 250):
+    //     the sheet's tinted paper blocks must stay transparent (not snapped to the glare quadrant).
+    let mut tinted = vec![255u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let col = if x >= 128 && y < 64 { [255, 255, 250, 255] } else { [255, 240, 120, 255] };
+            let i = ((y * w + x) * 4) as usize;
+            tinted[i..i + 4].copy_from_slice(&col);
+        }
+    }
+    for y in 80..88 {
+        for x in 40..90 {
+            let i = ((y * w + x) * 4) as usize;
+            tinted[i..i + 4].copy_from_slice(&[10, 10, 10, 255]);
+        }
+    }
+    let sig_tinted = edit::sign::image("tinted-glare.png", &encode(w, h, &tinted)).unwrap();
+    let (cw, ch, out) = decode_sig_rgba(&sig_tinted);
+    let non_transparent = out.as_chunks::<4>().0.iter().filter(|p| p[3] > 25).count();
+    assert!(
+        non_transparent * 10 < (w * h) as usize,
+        "tinted paper snapped to glare patch: {non_transparent} opaque pixels in {cw}x{ch} crop"
+    );
+
+    // 4. Large 140x140 solid yellow stamp on white paper keeps its solid center opaque.
+    let (lw, lh) = (320u32, 240u32);
+    let mut large = vec![255u8; (lw * lh * 4) as usize];
+    for y in 50..190 {
+        for x in 90..230 {
+            let i = ((y * lw + x) * 4) as usize;
+            large[i..i + 4].copy_from_slice(&[255, 216, 0, 255]);
+        }
+    }
+    let sig_large = edit::sign::image("large-yellow.png", &encode(lw, lh, &large)).unwrap();
+    let (cw, ch, out) = decode_sig_rgba(&sig_large);
+    assert_eq!((cw, ch), (148, 148));
+    let mid = (((ch / 2) * cw + (cw / 2)) * 4) as usize;
+    let mcol = [out[mid], out[mid + 1], out[mid + 2], out[mid + 3]];
+    assert!(mcol[3] >= 250 && mcol[0] >= 250 && (212..=220).contains(&mcol[1]) && mcol[2] <= 5, "large solid yellow center eroded to {mcol:?}");
 }

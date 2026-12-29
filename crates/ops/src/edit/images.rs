@@ -41,7 +41,7 @@ pub(crate) const EXIF_TAG: &[u8] = b"RdrExif";
 
 // The decoder's allocation limit excludes the caller's output buffer. 256 MiB still admits
 // large scans and photos, while also bounding the copies needed to split off an alpha mask.
-const PNG_MAX_DECODED_BYTES: usize = 256 << 20;
+pub(crate) const PNG_MAX_DECODED_BYTES: usize = 256 << 20;
 
 // Only the main image's Orientation (one inline SHORT in IFD0). Offsets are relative to
 // the TIFF header, never to the JPEG, and the thumbnail can have its own orientation.
