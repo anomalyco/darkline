@@ -292,7 +292,8 @@ impl Writer {
         let small = if size < self.body.0 { format!(r#"<w:sz w:val="{0}"/><w:szCs w:val="{0}"/>"#, (size * 2.0).round()) } else { String::new() };
         // A right-to-left table's columns are in reading order: Word sets its first at the right.
         let bidi = if crate::tables::first_strong_rtl(rows.iter().flatten()) { "<w:bidiVisual/>" } else { "" };
-        let _ = write!(out, r#"<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/>{bidi}<w:tblW w:w="{}" w:type="dxa"/><w:tblLook w:val="04A0" w:firstRow="1" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="0" w:noVBand="1"/></w:tblPr><w:tblGrid>"#, cols.iter().sum::<u32>());
+        let (look_val, first_row) = if header_rows > 0 { ("04A0", 1) } else { ("0480", 0) };
+        let _ = write!(out, r#"<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/>{bidi}<w:tblW w:w="{}" w:type="dxa"/><w:tblLook w:val="{look_val}" w:firstRow="{first_row}" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="0" w:noVBand="1"/></w:tblPr><w:tblGrid>"#, cols.iter().sum::<u32>());
         for col in &cols {
             let _ = write!(out, r#"<w:gridCol w:w="{col}"/>"#);
         }
