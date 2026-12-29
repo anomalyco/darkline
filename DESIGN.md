@@ -13,7 +13,8 @@ How Darkline moves, looks and reads. One rule a line; the note after it says whe
 - What a shortcut opens also closes at once. *(abattoir Motion)*
 - What's there at launch starts at rest, and the first second stays still: slow work starts after the first frame. *(abattoir Motion; Rune)*
 - Direct input lands 1:1 on the next frame: scrolling, pinching, dragging, typing. *(abattoir Motion)*
-- A notched mouse wheel's step (and Up and Down when Arrow key navigation is on) glides, as browsers' do: a quarter of the way on its own frame, the rest in .24 s with no overshoot; under Reduce Motion or with Smooth scrolling off it lands at once. Approved exception. *(owner, #491, #973)*
+- A notched mouse wheel's step glides: a quarter of the way on its own frame, the rest in .24 s with no overshoot. Approved exception. *(owner, #491)*
+- Keyboard scrolling (arrow keys, Page Up, Page Down, Space and Shift+Space) glides velocity-continuously, critically damped, with no overshoot (~.18–.24 s): a tap glides in, holding an arrow key ramps smoothly into a steady cruise without waiting for the key-repeat delay, and it settles cleanly on release. Under Reduce Motion or with Smooth scrolling off, both land at once. Turning pages (including Left and Right with Arrow key navigation on) stays instant. Approved exception. *(owner, #895)*
 - What people do all day has no motion: turning pages, go to page, switching tabs, picking thumbnails, find next. *(abattoir Motion)*
 - Only something that stays on screen and changes place may move (pages re-laid out, a dragged tab or thumbnail, a selection highlight); no crossfades, blur or bounce. *(abattoir Motion; Kit)*
 - Zooming and changing pages per row (1, 2, 4, 8 or 16) move the pages to their new places, those coming into or leaving the view included, so people see where pages go. Approved exception. *(owner)*

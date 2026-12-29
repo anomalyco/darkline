@@ -347,6 +347,12 @@ pub struct App {
     pub space: Option<bool>,
     /// A command waiting for its key to be let go (Space, `keymap::dispatch`), and the key.
     pub held: Option<(&'static crate::commands::Command, rune::Key)>,
+    /// Keys held for keyboard scrolling: the key, its non-Shift modifier mask, axis (0 x, 1 y)
+    /// and direction.
+    pub scroll_keys: Vec<(rune::Key, u8, usize, i8)>,
+    /// The key (and non-Shift modifier mask) whose command is running now (set by `keymap::run`):
+    /// a key-down scroll can be held.
+    pub key_trigger: Option<(rune::Key, u8)>,
     /// A hand pan (Space or the middle button) in progress: where the pointer was last.
     pub panning: Option<[f32; 2]>,
     /// Two panes (split.rs), and the canvas they share: its size (`viewport` is the focused
@@ -497,9 +503,9 @@ pub fn smooth_scroll() -> bool {
     crate::config::switch(SMOOTH_SCROLL).unwrap_or(true)
 }
 
-/// Whether Up and Down glide and Left and Right go to the previous or next page, rather than
-/// each arrow scrolling a line at once (off by default). The glide is the wheel's (`App::notch`),
-/// so Reduce Motion or `smooth-scroll = false` still lands it at once.
+/// Whether Left and Right go to the previous or next page, rather than scrolling horizontally
+/// (off by default). Scrolling arrows glide smoothly unless Reduce Motion or
+/// `smooth-scroll = false` lands them at once.
 pub fn arrow_key_navigation() -> bool {
     crate::config::switch(ARROW_KEY_NAVIGATION).unwrap_or(false)
 }
@@ -510,7 +516,7 @@ pub fn set_arrow_key_navigation(on: bool) {
 }
 
 /// Turn smooth scrolling on or off (only `false` is written; the default is on), stopping any
-/// in-flight wheel glide and syncing Rune's own scroll views immediately.
+/// in-flight wheel glide or held arrow key and syncing Rune's own scroll views immediately.
 pub fn set_smooth_scroll(s: &mut App, on: bool, tx: &mut Tx) {
     crate::config::set(SMOOTH_SCROLL, (!on).then_some(false));
     apply_smooth_scroll(s);
@@ -528,6 +534,7 @@ pub fn apply_smooth_scroll(s: &mut App) {
                 v.stop_notch();
             }
         }
+        s.stop_key_scroll();
     }
     s.sync_wheel_glide = true;
 }
@@ -717,6 +724,8 @@ fn restored(headless: bool) -> App {
         keyed: false,
         space: None,
         held: None,
+        scroll_keys: Vec::new(),
+        key_trigger: None,
         panning: None,
         split: None,
         compare: None,
@@ -861,7 +870,14 @@ fn restored(headless: bool) -> App {
 /// short pause. True when the view changed.
 pub fn settle(s: &mut App, tx: &mut Tx) -> bool {
     let mut changed = false;
-    // A mouse wheel's notch gliding or Linux/BSD touchpad coasting: a frame at a time until it lands.
+    // Only the focused pane owns keyboard scrolling; when `split::poll` settles the other pane
+    // (`in_other` is Some), never judge or cancel the focused pane's scroll against it.
+    let primary = s.in_other.is_none();
+    let allow_key = primary && smooth_scroll() && !s.reduced_motion.get() && crate::keymap::can_key_scroll(s, tx);
+    if primary && !allow_key && (s.tabs.get(s.active).is_some_and(|t| t.view.key_scrolling()) || !s.scroll_keys.is_empty()) {
+        s.stop_key_scroll();
+    }
+    // A mouse wheel's notch gliding, touchpad coasting or a keyboard scroll: a frame at a time until it lands.
     if let Some(tab) = s.tabs.get_mut(s.active) {
         let mut moved = if tab.view.notching() && !smooth_scroll() {
             tab.view.stop_notch();
@@ -870,7 +886,12 @@ pub fn settle(s: &mut App, tx: &mut Tx) -> bool {
             tab.view.step_notch(tx.clock(), s.viewport, s.scale)
         };
         moved |= tab.view.step_coast(tx.clock(), s.viewport, s.scale, !s.reduced_motion.get());
-        if tab.view.notching() || tab.view.coasting() {
+        if allow_key {
+            moved |= tab.view.step_key_scroll(tx.clock(), s.viewport, s.scale, true);
+        } else if !primary {
+            tab.view.stop_key_scroll();
+        }
+        if tab.view.notching() || tab.view.coasting() || tab.view.key_scrolling() {
             tx.wake_after(Duration::ZERO);
         }
         if moved {
@@ -1356,6 +1377,9 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= settle(s, tx);
     // The other pane of a split, the same.
     changed |= crate::split::poll(s, tx);
+    if !s.scroll_keys.is_empty() && !s.tabs.iter().any(|t| t.view.key_scroll_held() || t.second.as_ref().is_some_and(|v| v.key_scroll_held())) {
+        s.scroll_keys.clear();
+    }
     changed |= crate::edit::placement::poll(s, tx);
     changed |= crate::compare::poll(s, tx);
     changed |= crate::overlay::poll(s);
@@ -1786,6 +1810,7 @@ impl App {
         self.tabs[i].task = task;
         // Opened from the split's chooser: into its pane.
         if start.is_none() && !crate::split::into_chooser(self, i) {
+            self.stop_key_scroll();
             crate::edit::markup::leave_tab(self);
             if let Some(t) = self.tabs.get_mut(self.active) {
                 t.view.stop_scroll_motion();
@@ -2117,6 +2142,7 @@ impl App {
 
     pub fn activate(&mut self, i: usize) {
         if i < self.tabs.len() && i != self.active {
+            self.stop_key_scroll();
             crate::edit::markup::leave_tab(self);
             crate::link_preview::dismiss(self);
             // One of the split's tabs: the split, with its pane focused.
@@ -2188,6 +2214,7 @@ impl App {
         if crate::drive::defer_close(self, i) {
             return;
         }
+        self.stop_key_scroll();
         if i == self.active || self.split.is_some() {
             crate::edit::markup::leave_tab(self);
         }
@@ -2537,6 +2564,9 @@ impl App {
     /// Scroll by (dx, dy) content points, stopping at the ends. True when the pages in view
     /// changed (the view rebuilds), false when only the live offset moved.
     pub fn pan(&mut self, dx: f32, dy: f32) -> bool {
+        if self.in_other.is_none() {
+            self.scroll_keys.clear();
+        }
         let (viewport, scale) = (self.viewport, self.scale);
         let Some(tab) = self.tab_mut() else { return false };
         tab.view.stop_scroll_motion();
@@ -2548,15 +2578,98 @@ impl App {
     /// (`View::notch`; `settle` glides it on, Reduce Motion or `smooth-scroll = false` lands it
     /// at once); true as for `pan`.
     pub fn notch(&mut self, dx: f32, dy: f32, now: f64) -> bool {
+        if self.in_other.is_none() {
+            self.scroll_keys.clear();
+        }
         let (viewport, scale, glide) = (self.viewport, self.scale, !self.reduced_motion.get() && smooth_scroll());
         let Some(tab) = self.tab_mut() else { return false };
         tab.view.notch([dx, dy], viewport, scale, now, glide);
         self.panned()
     }
 
+    /// A held arrow key pressed or repeated at `now`, by `(axis, dir)` and content points `step`:
+    /// the view starts or continues the key scroll; true as for `pan`.
+    pub fn key_scroll_press(&mut self, axis: usize, dir: i8, step: f32, repeat: bool, now: f64) -> bool {
+        let (viewport, scale) = (self.viewport, self.scale);
+        let glide = !self.reduced_motion.get() && smooth_scroll();
+        let trigger = self.key_trigger.clone();
+        let (moved, axis_held, any_held) = {
+            let Some(tab) = self.tab_mut() else { return false };
+            let before = tab.view.scroll;
+            tab.view.key_scroll_press(axis, dir, step, repeat, viewport, scale, now, glide);
+            (tab.view.scroll != before, tab.view.key_scroll_axis_held(axis), tab.view.key_scroll_held())
+        };
+        if !repeat {
+            self.scroll_keys.retain(|e| e.2 != axis);
+            if glide && axis_held && let Some((key, mods)) = trigger {
+                self.scroll_keys.push((key, mods, axis, dir.signum()));
+            } else if !glide || (!any_held && !self.tabs.iter().any(|t| t.view.key_scroll_held() || t.second.as_ref().is_some_and(|v| v.key_scroll_held()))) {
+                self.scroll_keys.clear();
+            }
+        }
+        if moved {
+            self.panned()
+        } else {
+            false
+        }
+    }
+
+    /// A held arrow key let go: its axis glides to rest from where it is (C1-continuous).
+    pub fn key_scroll_release(&mut self, axis: usize, dir: i8) {
+        let (viewport, scale) = (self.viewport, self.scale);
+        let moved = {
+            let Some(tab) = self.tab_mut() else { return };
+            let before = tab.view.scroll;
+            tab.view.key_scroll_release(axis, dir, viewport, scale);
+            tab.view.scroll != before
+        };
+        if moved {
+            self.panned();
+        }
+    }
+
+    /// A discrete keyboard scroll (PageUp, PageDown, Space): gliding to rest when smooth scroll
+    /// is on, landing at once under Reduce Motion or `smooth-scroll = false`; true as for `pan`.
+    pub fn key_scroll_step(&mut self, dx: f32, dy: f32, now: f64) -> bool {
+        let (viewport, scale) = (self.viewport, self.scale);
+        let glide = !self.reduced_motion.get() && smooth_scroll();
+        if self.in_other.is_none() {
+            if !glide {
+                self.scroll_keys.clear();
+            } else {
+                self.scroll_keys.retain(|e| !((e.2 == 0 && dx != 0.0) || (e.2 == 1 && dy != 0.0)));
+            }
+        }
+        let moved = {
+            let Some(tab) = self.tab_mut() else { return false };
+            let before = tab.view.scroll;
+            tab.view.key_scroll_step([dx, dy], viewport, scale, now, glide);
+            tab.view.scroll != before
+        };
+        if moved {
+            self.panned()
+        } else {
+            false
+        }
+    }
+
+    /// Stop any keyboard scroll in every view and drop the held keys that drove it.
+    pub fn stop_key_scroll(&mut self) {
+        self.scroll_keys.clear();
+        for t in &mut self.tabs {
+            t.view.stop_key_scroll();
+            if let Some(v) = &mut t.second {
+                v.stop_key_scroll();
+            }
+        }
+    }
+
     /// A trackpad's scroll by (dx, dy) content points at frame clock `now`, as `View::wheel_at`
     /// takes it; true as for `pan`.
     pub fn wheel(&mut self, e: &rune::WheelEvent, dx: f32, dy: f32, now: f64) -> bool {
+        if self.in_other.is_none() {
+            self.scroll_keys.clear();
+        }
         let (viewport, scale) = (self.viewport, self.scale);
         let coast = crate::tab::View::synth_trackpad_momentum() && !self.reduced_motion.get();
         let Some(tab) = self.tab_mut() else { return false };

@@ -76,8 +76,10 @@ impl Drop for LanguageRestore {
 }
 
 fn send_key(rt: &mut Rt, key: Key) {
-    rt.key(KeyEvent { key, mods: Mods::default() });
+    let ev = KeyEvent { key, mods: Mods::default() };
+    rt.key(ev.clone());
     rt.frame(FRAME);
+    rt.key_up(ev);
 }
 
 fn type_text(rt: &mut Rt, text: &str) -> Result<(), String> {
@@ -793,6 +795,7 @@ fn plant_instant_scroll(rt: &mut Rt, goal: f32) -> Result<(), String> {
     let maxy = (tab.view.layout.height - vp[1]).max(0.0);
     tab.view.scroll[1] = goal.clamp(0.0, maxy);
     tab.view.stop_notch();
+    tab.view.stop_key_scroll();
     rt.invalidate();
     Ok(())
 }
@@ -807,34 +810,39 @@ fn check_line_step(rt: &mut Rt, ctx: &str, down: bool, expected_glide: bool, bug
     if !down && !(goal < before - 1.0) {
         return Err(format!("{ctx}: no room to scroll up from {before}"));
     }
-    rt.key(KeyEvent { key: if down { Key::Down } else { Key::Up }, mods: Mods::default() });
+    let ev = KeyEvent { key: if down { Key::Down } else { Key::Up }, mods: Mods::default() };
+    rt.key(ev.clone());
     rt.frame(FRAME);
     if expected_glide && bug == Some(BUG_ARROW_NO_GLIDE) {
         plant_instant_scroll(rt, goal)?;
     }
     let after = view_y(rt)?;
-    let notching = rt.state.tab().ok_or("no tab")?.view.notching();
+    let scrolling = rt.state.tab().ok_or("no tab")?.view.key_scrolling();
+    rt.key_up(ev);
     let direction = if down { "Down" } else { "Up" };
     if expected_glide {
+        if !scrolling {
+            return Err(format!("{ctx}: Key::{direction} first frame did not start a keyboard scroll"));
+        }
+        if rt.state.tab().ok_or("no tab")?.view.notching() {
+            return Err(format!("{ctx}: Key::{direction} first frame started a wheel notch"));
+        }
         if !(if down { after > before + 0.5 && after < goal - 0.5 } else { after < before - 0.5 && after > goal + 0.5 }) {
             return Err(format!("{ctx}: Key::{direction} from {before} went to {after}, expected strictly between {before} and {goal}"));
         }
-        let quarter = before + (goal - before) * 0.25;
-        if (after - quarter).abs() > 2.0 {
-            return Err(format!("{ctx}: Key::{direction} first frame {after} is not near the quarter point {quarter} (from {before} to {goal})"));
-        }
-        if !notching {
-            return Err(format!("{ctx}: Key::{direction} first frame did not start a notch glide"));
-        }
         let mut last = after;
         let mut steps = 0;
-        while rt.state.tab().ok_or("no tab")?.view.notching() {
-            if steps >= 20 {
-                return Err(format!("{ctx}: Key::{direction} still gliding after 20 frames at {last}, goal {goal}"));
+        while rt.state.tab().ok_or("no tab")?.view.key_scrolling() {
+            if steps >= 24 {
+                return Err(format!("{ctx}: Key::{direction} still scrolling after 24 frames at {last}, goal {goal}"));
             }
             rt.frame(FRAME);
             steps += 1;
-            let now = view_y(rt)?;
+            let tab = rt.state.tab().ok_or("no tab")?;
+            if tab.view.notching() {
+                return Err(format!("{ctx}: Key::{direction} keyboard scroll started a wheel notch on a later frame"));
+            }
+            let now = tab.view.scroll[1];
             let reversed = if down { now < last - 0.5 } else { now > last + 0.5 };
             let overshot = if down { now > goal + 0.5 } else { now < goal - 0.5 };
             if reversed {
@@ -849,8 +857,8 @@ fn check_line_step(rt: &mut Rt, ctx: &str, down: bool, expected_glide: bool, bug
             return Err(format!("{ctx}: Key::{direction} glide landed at {last}, expected {goal} in {steps} frames"));
         }
     } else {
-        if notching {
-            return Err(format!("{ctx}: Key::{direction} glided when smooth/reduced/enabled expected an instant step"));
+        if scrolling || rt.state.tab().ok_or("no tab")?.view.notching() {
+            return Err(format!("{ctx}: Key::{direction} glided when smooth/reduced expected an instant step"));
         }
         if (after - goal).abs() > 0.5 {
             return Err(format!("{ctx}: Key::{direction} landed at {after}, expected {goal} at once"));
@@ -858,12 +866,16 @@ fn check_line_step(rt: &mut Rt, ctx: &str, down: bool, expected_glide: bool, bug
         let mut last = after;
         for _ in 0..2 {
             rt.frame(FRAME);
-            let now = view_y(rt)?;
+            let tab = rt.state.tab().ok_or("no tab")?;
+            let now = tab.view.scroll[1];
             if (now - last).abs() > 0.01 {
                 return Err(format!("{ctx}: Key::{direction} non-glide moved later from {last} to {now}"));
             }
-            if rt.state.tab().ok_or("no tab")?.view.notching() {
+            if tab.view.notching() {
                 return Err(format!("{ctx}: Key::{direction} non-glide began notching on a later frame"));
+            }
+            if tab.view.key_scrolling() {
+                return Err(format!("{ctx}: Key::{direction} non-glide began key scrolling on a later frame"));
             }
             last = now;
         }
@@ -912,7 +924,7 @@ pub(super) fn arrow_scroll_probe(
             rt.state.go_to_page(0, None);
             rt.invalidate();
             settle(rt);
-            let expected_glide = enabled && smooth && !reduced_motion;
+            let expected_glide = smooth && !reduced_motion;
             check_line_step(rt, &format!("{ctx}/down"), true, expected_glide, bug)?;
             rt.state.scroll_by(0.0, 400.0);
             rt.invalidate();
@@ -1003,6 +1015,9 @@ fn page_key_step(
     }
     if tab.view.notching() {
         return Err(format!("{label}: horizontal arrow started a notch glide"));
+    }
+    if tab.view.key_scrolling() {
+        return Err(format!("{label}: horizontal arrow started a keyboard scroll"));
     }
     Ok(want_page)
 }
@@ -1150,7 +1165,11 @@ pub(super) fn arrow_page_probe(
             let before_page = rt.state.tab().ok_or("no tab")?.view.current_page(vp);
             let before_scroll = rt.state.tab().ok_or("no tab")?.view.scroll;
             for key in [Key::Right, Key::Left] {
-                send_key(rt, key);
+                let ev = KeyEvent { key, mods: Mods::default() };
+                rt.key(ev.clone());
+                rt.frame(FRAME);
+                rt.key_up(ev);
+                rt.frame(FRAME);
                 let tab = rt.state.tab().ok_or("no tab")?;
                 if tab.view.current_page(vp) != before_page {
                     return Err(format!("{ctx}/disabled: arrow key turned page from {before_page} to {}", tab.view.current_page(vp)));
@@ -1158,8 +1177,8 @@ pub(super) fn arrow_page_probe(
                 if (tab.view.scroll[1] - before_scroll[1]).abs() > tol {
                     return Err(format!("{ctx}/disabled: vertical scroll moved {:.3} -> {:.3}", before_scroll[1], tab.view.scroll[1]));
                 }
-                if tab.view.notching() {
-                    return Err(format!("{ctx}/disabled: arrow key started a notch"));
+                if tab.view.notching() || tab.view.key_scrolling() {
+                    return Err(format!("{ctx}/disabled: arrow key started scroll motion"));
                 }
             }
             rt.state.set_zoom(3.0, None);
@@ -1179,7 +1198,18 @@ pub(super) fn arrow_page_probe(
             if maxx < 100.0 {
                 return Err(format!("{ctx}/disabled: zoomed view has no horizontal room (maxx {maxx})"));
             }
-            send_key(rt, Key::Right);
+            let right = KeyEvent { key: Key::Right, mods: Mods::default() };
+            rt.key(right.clone());
+            rt.frame(FRAME);
+            rt.key_up(right);
+            let mut steps = 0usize;
+            while rt.state.tab().ok_or("no tab")?.view.key_scrolling() {
+                if steps >= 24 {
+                    return Err(format!("{ctx}/disabled: Right pan still scrolling after 24 frames at {:.3}", rt.state.tab().ok_or("no tab")?.view.scroll[0]));
+                }
+                rt.frame(FRAME);
+                steps += 1;
+            }
             let tab = rt.state.tab().ok_or("no tab")?;
             let after = tab.view.scroll;
             if after[0] <= before[0] + 1.0 || after[0] > before[0] + 48.5 {
@@ -1188,17 +1218,28 @@ pub(super) fn arrow_page_probe(
             if (after[1] - before[1]).abs() > tol {
                 return Err(format!("{ctx}/disabled: Right pan changed y {:.3} -> {:.3}", before[1], after[1]));
             }
-            if tab.view.current_page(vp) != before_page || tab.view.notching() {
-                return Err(format!("{ctx}/disabled: Right pan changed page or started a notch"));
+            if tab.view.current_page(vp) != before_page || tab.view.notching() || tab.view.key_scrolling() {
+                return Err(format!("{ctx}/disabled: Right pan changed page or left scroll motion active"));
             }
-            send_key(rt, Key::Left);
+            let left = KeyEvent { key: Key::Left, mods: Mods::default() };
+            rt.key(left.clone());
+            rt.frame(FRAME);
+            rt.key_up(left);
+            let mut steps = 0usize;
+            while rt.state.tab().ok_or("no tab")?.view.key_scrolling() {
+                if steps >= 24 {
+                    return Err(format!("{ctx}/disabled: Left pan still scrolling after 24 frames at {:.3}", rt.state.tab().ok_or("no tab")?.view.scroll[0]));
+                }
+                rt.frame(FRAME);
+                steps += 1;
+            }
             let tab = rt.state.tab().ok_or("no tab")?;
             let back = tab.view.scroll;
             if (back[0] - before[0]).abs() > tol {
                 return Err(format!("{ctx}/disabled: Left did not return x to {:.3}: {:.3}", before[0], back[0]));
             }
-            if (back[1] - before[1]).abs() > tol || tab.view.current_page(vp) != before_page || tab.view.notching() {
-                return Err(format!("{ctx}/disabled: Left pan changed y/page or started a notch"));
+            if (back[1] - before[1]).abs() > tol || tab.view.current_page(vp) != before_page || tab.view.notching() || tab.view.key_scrolling() {
+                return Err(format!("{ctx}/disabled: Left pan changed y/page or left scroll motion active"));
             }
             Ok(())
         })
@@ -1277,8 +1318,8 @@ fn isolation_arrows(rt: &mut Rt, label: &str, target: u8, bug: Option<&str>, exp
                 "{label}: arrow key {key:?} leaked to the page view: page/scroll {before:?} -> {after:?}"
             ));
         }
-        if rt.state.tab().ok_or("no tab")?.view.notching() {
-            return Err(format!("{label}: arrow key {key:?} started a notch"));
+        if rt.state.tab().ok_or("no tab")?.view.notching() || rt.state.tab().ok_or("no tab")?.view.key_scrolling() {
+            return Err(format!("{label}: arrow key {key:?} started scroll motion"));
         }
         check_isolation_mode(rt, target, label)?;
         if field_text(rt, target) != expect_text {
@@ -1457,8 +1498,8 @@ pub(super) fn arrow_isolation_probe(rt: &mut Rt, dir: &Path, target: u8, bug: Op
                         if !rt.state.settings.open {
                             return Err(format!("isolation/settings: arrow key {key:?} closed Settings"));
                         }
-                        if rt.state.tab().ok_or("no tab")?.view.notching() {
-                            return Err(format!("isolation/settings: arrow key {key:?} started a notch"));
+                        if rt.state.tab().ok_or("no tab")?.view.notching() || rt.state.tab().ok_or("no tab")?.view.key_scrolling() {
+                            return Err(format!("isolation/settings: arrow key {key:?} started scroll motion"));
                         }
                     }
                     let _ = super::appearance::close_settings(rt);
@@ -1513,8 +1554,8 @@ pub(super) fn arrow_isolation_probe(rt: &mut Rt, dir: &Path, target: u8, bug: Op
                         if (scroll_after[0] - scroll_before[0]).abs() > 0.01 || (scroll_after[1] - scroll_before[1]).abs() > 0.01 {
                             return Err(format!("isolation/reading: arrow key {key:?} changed underlying scroll {scroll_before:?} -> {scroll_after:?}"));
                         }
-                        if rt.state.tab().ok_or("no tab")?.view.notching() {
-                            return Err(format!("isolation/reading: arrow key {key:?} started a notch"));
+                        if rt.state.tab().ok_or("no tab")?.view.notching() || rt.state.tab().ok_or("no tab")?.view.key_scrolling() {
+                            return Err(format!("isolation/reading: arrow key {key:?} started scroll motion"));
                         }
                     }
                     if reading::active(&rt.state) {

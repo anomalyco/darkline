@@ -307,6 +307,7 @@ pub fn focus(s: &mut App, side: usize) {
         return;
     }
     let same = sp.same();
+    s.stop_key_scroll();
     if !same && other(s).is_some() {
         crate::edit::markup::leave_tab(s);
     }
@@ -340,6 +341,7 @@ pub fn activated(s: &mut App, i: usize) -> bool {
     if let Some(side) = sp.sides.iter().position(|t| *t == Some(id))
         && !shown(s)
     {
+        s.stop_key_scroll();
         crate::edit::markup::leave_tab(s);
         s.active = i;
         if let Some(sp) = &mut s.split
@@ -384,6 +386,7 @@ pub fn step(s: &mut App, forward: bool) -> bool {
 /// View ▸ Split View: split the active tab, the chooser in the new pane; while split, the
 /// panes go back to being tabs.
 pub fn toggle(s: &mut App) {
+    s.stop_key_scroll();
     if shown(s) {
         separate(s);
         return;
@@ -616,6 +619,7 @@ pub fn separate(s: &mut App) {
     if s.split.is_none() {
         return;
     }
+    s.stop_key_scroll();
     crate::link_preview::dismiss(s);
     drop_second(s);
     s.split = None;
@@ -626,6 +630,7 @@ pub fn separate(s: &mut App) {
 /// Close the pane on `side`: its tab closes (only the view, for one document split against
 /// itself) and the other pane takes the canvas.
 pub fn close_pane(s: &mut App, side: usize) {
+    s.stop_key_scroll();
     let Some(sp) = &s.split else { return };
     if sp.choosing() || sp.same() {
         if sp.focus == side {
@@ -662,10 +667,11 @@ pub fn closing(s: &mut App, id: u64) -> Option<u64> {
 
 pub fn swap_sides(s: &mut App) {
     crate::link_preview::dismiss(s);
-    let Some(sp) = &mut s.split else { return };
-    if sp.choosing() {
+    if s.split.as_ref().is_none_or(|sp| sp.choosing()) {
         return;
     }
+    s.stop_key_scroll();
+    let Some(sp) = &mut s.split else { return };
     sp.sides.swap(0, 1);
     sp.focus = 1 - sp.focus;
     sp.ratio = 1.0 - sp.ratio;
@@ -768,9 +774,10 @@ fn follow_moved(s: &mut App) -> bool {
         s.alt_tap = None;
         return false;
     }
-    // Stop any stale touchpad coast on the follower before either compare-mode or offset sync.
+    // Stop any stale touchpad coast or key scroll on the follower before either compare-mode or offset sync.
     if let Some(v) = other_view_mut(s) {
         v.stop_coast();
+        v.stop_key_scroll();
     }
     // Comparing, once aligned: by matched content, not an offset.
     if let Some(followed) = crate::compare::follow(s) {
@@ -787,6 +794,7 @@ fn follow_moved(s: &mut App) -> bool {
     let vp = v.viewport;
     let to = follow(lead, lock, side);
     v.stop_coast();
+    v.stop_key_scroll();
     v.scroll = scroll_for(&v.layout, to, vp);
     v.over = [0.0, 0.0];
     v.apply_scroll(vp, scale);

@@ -636,6 +636,7 @@ fn put(s: &mut App, side: usize, g: f32, fx: Option<f32>) -> bool {
     }
     let vp = if focused { app_vp } else { v.viewport };
     v.stop_coast();
+    v.stop_key_scroll();
     v.scroll[1] = target.0;
     if let Some(x) = target.1 {
         v.scroll[0] = x;
@@ -655,6 +656,7 @@ pub fn realign(s: &mut App) {
     let g = m.across(lead, view_g(m, lead, &tab.view, tab.view.scroll[1] + s.viewport[1] * 0.5));
     if let Some(v) = side_view_mut(s, 1 - lead) {
         v.stop_coast();
+        v.stop_key_scroll();
     }
     if let Some(c) = &mut s.compare {
         c.glide = Some((1 - lead, g));

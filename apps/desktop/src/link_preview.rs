@@ -914,6 +914,7 @@ pub fn hover(s: &mut App, side: Option<usize>, hovered: Option<InternalLink>, pr
             || tab.view.pinch != 1.0
             || tab.view.notching()
             || tab.view.coasting()
+            || tab.view.key_scrolling()
             || tab.view.bar_press.is_some()
             || tab.view.bar_hover.is_some()
             || tab.view.wheel_at.is_some_and(|t| t.elapsed() < WHEEL_GUARD)
@@ -1103,6 +1104,7 @@ fn active_valid(s: &App, active: &ActiveHover) -> Option<[f32; 2]> {
         && view.pinch == 1.0
         && !view.notching()
         && !view.coasting()
+        && !view.key_scrolling()
         && view.bar_press.is_none()
         && view.bar_hover.is_none()
         && view.page_theme == active.key.theme

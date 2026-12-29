@@ -460,6 +460,31 @@ pub(crate) fn covers_page(s: &App, tx: &Tx) -> bool {
         || [Customize, Scene3D, Presentation].into_iter().any(|layer| layer.open(s, tx))
 }
 
+/// Whether a key scrolling the page view can move it now: the window has the keys, no field is
+/// typing, the page view is in view, and no covering layer, form field or text box owns the keys.
+pub(crate) fn can_key_scroll(s: &App, tx: &Tx) -> bool {
+    s.window_focused
+        && !tx.text_focused()
+        && !crate::reading::active(s)
+        && !s.overlay.active
+        && !crate::arrange::grid(s)
+        && !covers_page(s, tx)
+        && !Layer::FormField.open(s, tx)
+        && !Layer::TextEdit.open(s, tx)
+}
+
+/// Non-Shift modifier bits (Cmd, Ctrl, Alt, Logo) that identify a scroll chord's modifiers.
+fn scroll_mod_mask(m: rune::Mods) -> u8 {
+    u8::from(m.cmd) | (u8::from(m.ctrl) << 1) | (u8::from(m.alt) << 2) | (u8::from(m.logo) << 3)
+}
+
+fn same_scroll_key(a: &Key, b: &Key) -> bool {
+    match (a, b) {
+        (Key::Text(x), Key::Text(y)) => x.eq_ignore_ascii_case(y),
+        _ => a == b,
+    }
+}
+
 // ---- Dispatch ----
 
 /// No ⌘, Ctrl, Alt or logo key held.
@@ -506,6 +531,10 @@ fn run(s: &mut App, ev: &KeyEvent, tx: &mut Tx, phase: Phase) -> bool {
         s.held = None;
         s.space = None;
     }
+    // Focus-navigation keys move focus away from the page; end any held scroll key first.
+    if phase == Phase::First && matches!(ev.key, Key::Tab | Key::Function(6)) && !s.scroll_keys.is_empty() {
+        s.stop_key_scroll();
+    }
     // A focused field keeps its arrows: the page never hears one it let go.
     if phase == Phase::After && tx.text_focused() && matches!(ev.key, Key::Left | Key::Right | Key::Up | Key::Down) {
         return false;
@@ -515,6 +544,7 @@ fn run(s: &mut App, ev: &KeyEvent, tx: &mut Tx, phase: Phase) -> bool {
         return crate::settings::record(s, ev, tx);
     }
     if phase == Phase::First && ev.key == Key::Escape && plain(ev) && !ev.mods.shift {
+        s.stop_key_scroll();
         // Esc closes one thing a press; held, it doesn't go on closing what's under it.
         if tx.key_repeat() {
             return true;
@@ -558,18 +588,29 @@ fn run(s: &mut App, ev: &KeyEvent, tx: &mut Tx, phase: Phase) -> bool {
         }
         pick(commands::all().iter().filter(|c| c.layer() == layer && (i < reach || c.always())), |c| hit(&chords(c.id()), ev, |ch| ch.matches_tx(ev, tx)).filter(|_| c.is_enabled(s)))
     });
-    let Some(c) = found else { return false };
+    let Some(c) = found else {
+        // An unmatched modifier chord (e.g. Alt+Tab or an OS shortcut) ends any held scroll key.
+        if phase == Phase::First && scroll_mod_mask(ev.mods) != 0 && !s.scroll_keys.is_empty() {
+            s.stop_key_scroll();
+        }
+        return false;
+    };
     s.keyed = true;
     // Holding Return to choose a signature or stamp must not also place it.
     if c.layer() == Layer::Sign && tx.key_repeat() {
         return true;
+    }
+    if !matches!(c.id(), "scroll-up" | "scroll-down" | "scroll-left" | "scroll-right") && !s.scroll_keys.is_empty() {
+        s.stop_key_scroll();
     }
     if c.on_release() {
         // Run when it's let go, unless it was used meanwhile (Space held to pan: `s.space`).
         s.held = Some((c, ev.key.clone()));
         s.space.get_or_insert(false);
     } else {
+        let prev = s.key_trigger.replace((ev.key.clone(), scroll_mod_mask(ev.mods)));
         c.run(s, tx);
+        s.key_trigger = prev;
     }
     true
 }
@@ -603,6 +644,41 @@ fn pick<'a>(cmds: impl Iterator<Item = &'a Command>, hit: impl Fn(&'a Command) -
         }
     }
     loose
+}
+
+/// A key let go window-wide: a held scroll key (arrow, rebound or not) stops its axis and
+/// settles, even while another layer holds focus. Never takes the event, so Space-to-page and
+/// widget key-up handlers still run.
+pub fn key_up_capture(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let mut released = Vec::new();
+    let mut i = 0;
+    while i < s.scroll_keys.len() {
+        if same_scroll_key(&s.scroll_keys[i].0, &ev.key) {
+            let (_, _, axis, dir) = s.scroll_keys.remove(i);
+            released.push((axis, dir));
+        } else {
+            i += 1;
+        }
+    }
+    if released.is_empty() {
+        if !s.scroll_keys.is_empty() || !s.tab().is_some_and(|t| t.view.key_scroll_held()) {
+            return false;
+        }
+        match ev.key {
+            Key::Up => released.push((1, -1)),
+            Key::Down => released.push((1, 1)),
+            Key::Left => released.push((0, -1)),
+            Key::Right => released.push((0, 1)),
+            _ => return false,
+        }
+    }
+    for (axis, dir) in released {
+        s.key_scroll_release(axis, dir);
+    }
+    if s.tab().is_some_and(|t| t.view.key_scrolling()) {
+        tx.wake_after(std::time::Duration::ZERO);
+    }
+    false
 }
 
 /// A key let go: the command held for its release, unless the key was used meanwhile.
@@ -1056,6 +1132,31 @@ pub fn alt_mods(s: &mut App, m: rune::Mods, tx: &mut Tx) {
     if m.ctrl || m.shift || m.cmd || m.logo || ms.alt_graph() || ms.hyper() || ms.xkb_meta() {
         s.alt_tap = None;
     }
+    if !s.scroll_keys.is_empty() {
+        let cur = scroll_mod_mask(m);
+        if s.scroll_keys.iter().any(|&(_, mask, _, _)| (cur & !mask) != 0) {
+            // A new modifier went down (e.g. Alt+Tab, Ctrl+F, Cmd+Tab): stop immediately.
+            s.stop_key_scroll();
+        } else {
+            // A modifier required by a rebound scroll chord came up: settle that axis cleanly.
+            let mut released = Vec::new();
+            let mut i = 0;
+            while i < s.scroll_keys.len() {
+                if (s.scroll_keys[i].1 & !cur) != 0 {
+                    let (_, _, axis, dir) = s.scroll_keys.remove(i);
+                    released.push((axis, dir));
+                } else {
+                    i += 1;
+                }
+            }
+            for (axis, dir) in released {
+                s.key_scroll_release(axis, dir);
+            }
+            if s.tab().is_some_and(|t| t.view.key_scrolling()) {
+                tx.wake_after(std::time::Duration::ZERO);
+            }
+        }
+    }
     if !m.alt {
         s.alt_carry = AltCarry::None;
     } else if s.alt_tap.is_none() && s.alt_carry == AltCarry::None {
@@ -1089,6 +1190,11 @@ pub fn alt_focus(s: &mut App, focused: bool, tx: &Tx) {
     s.window_focused = focused;
     s.alt_tap = None;
     s.alt_carry = if focused && tx.mods().alt { AltCarry::Carried } else { AltCarry::None };
+    if !focused {
+        s.stop_key_scroll();
+        s.held = None;
+        s.space = None;
+    }
 }
 
 /// Who keeps `chord` on `p`, if the system does.

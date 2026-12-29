@@ -250,6 +250,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .on_any_press(|s: &mut App, _, p: rune::PointerEvent, _| {
             s.keyed = false;
             s.alt_tap = None;
+            s.stop_key_scroll();
             link_preview::pressed(s, [p.window_x, p.window_y]);
         })
         // Nothing fades, scales or slides in (DESIGN.md); leaving keeps its motion.
@@ -385,6 +386,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                 }
             } else {
                 s.clear_bars();
+                s.stop_key_scroll();
                 link_preview::dismiss(s);
             }
         })
@@ -444,6 +446,8 @@ pub fn build_headless_app(size: (f32, f32)) -> rune::App<app::App> {
         .modifier_keys()
         // Every key goes to the keymap first, before whatever has focus (keymap.rs).
         .on_key_capture(keymap::dispatch)
+        // Arrow keys let go anywhere in the window end their hold, whatever has focus.
+        .on_key_up_capture(keymap::key_up_capture)
         // Option (Alt) held moves one pane of a synced split alone; other modifiers disarm a
         // pending Alt tap.
         .on_modifiers(|s: &mut App, m: rune::Mods, tx: &mut Tx| {
@@ -467,12 +471,18 @@ pub fn build_headless_app(size: (f32, f32)) -> rune::App<app::App> {
             gpu::settle();
             reader_log::flush();
         })
-        .on_popup_menu(|s: &mut App, req: PopupMenuRequest, _tx: &mut Tx| s.popup = Some(req))
+        .on_popup_menu(|s: &mut App, req: PopupMenuRequest, _tx: &mut Tx| {
+            s.stop_key_scroll();
+            s.popup = Some(req);
+        })
         .on_focus(|s: &mut App, focused: bool, _tx: &mut Tx| {
             if focused {
                 app::reload_config(s);
                 default_app::focused(s);
             } else {
+                s.stop_key_scroll();
+                s.held = None;
+                s.space = None;
                 link_preview::dismiss(s);
             }
         })
@@ -591,6 +601,8 @@ pub fn run() {
         .modifier_keys()
         // Every key goes to the keymap first, before whatever has focus (keymap.rs).
         .on_key_capture(keymap::dispatch)
+        // Arrow keys let go anywhere in the window end their hold, whatever has focus.
+        .on_key_up_capture(keymap::key_up_capture)
         // ⌥ (Alt) held moves one pane of a synced split alone; other modifiers disarm a pending
         // Alt tap.
         .on_modifiers(|s: &mut App, m: rune::Mods, tx: &mut Tx| {
@@ -641,13 +653,19 @@ pub fn run() {
             gpu::settle();
             reader_log::flush();
         })
-        .on_popup_menu(|s: &mut App, req: PopupMenuRequest, _tx: &mut Tx| s.popup = Some(req))
+        .on_popup_menu(|s: &mut App, req: PopupMenuRequest, _tx: &mut Tx| {
+            s.stop_key_scroll();
+            s.popup = Some(req);
+        })
         .on_focus(|s: &mut App, focused: bool, _tx: &mut Tx| {
             if focused {
                 // The settings file again, if it was edited while the window was away.
                 app::reload_config(s);
                 default_app::focused(s);
             } else {
+                s.stop_key_scroll();
+                s.held = None;
+                s.space = None;
                 link_preview::dismiss(s);
             }
         })

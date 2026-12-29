@@ -293,7 +293,7 @@ fn smooth_scroll(k: &Kit) -> El {
     setting(k, "smooth-scroll", t::settings_smooth_scroll(), Some(t::settings_smooth_scroll_about()), Some(switch))
 }
 
-/// Whether Up and Down glide and Left and Right turn the page (app.rs).
+/// Whether Left and Right turn the page rather than scrolling horizontally (app.rs).
 fn arrow_key_navigation(k: &Kit) -> El {
     let on = crate::app::arrow_key_navigation();
     let switch = Switch::new(on)

@@ -2230,9 +2230,9 @@ settings-close-on-last-tab-about = 关闭最后一个打开的标签页时直接
 settings-recent-files = 记住最近使用的文件
 settings-recent-files-about = 在未打开文档时以及“打开最近使用”中显示最近关闭的文件。关闭后，不再记住任何文件，并清空列表。
 settings-smooth-scroll = 平滑滚动
-settings-smooth-scroll-about = 让鼠标滚轮的每一步平滑滑动到位。关闭后，每一步会立即移动。
+settings-smooth-scroll-about = 让鼠标滚轮和键盘的滚动平滑滑动到位。关闭后，每一步会立即移动。
 settings-arrow-keys = 方向键导航
-settings-arrow-keys-about = 左右键转到上一页或下一页；上下键在开启平滑滚动时平滑滚动。关闭后，每个方向键会立即滚动一行。
+settings-arrow-keys-about = 左右键转到上一页或下一页。关闭后，它们会水平滚动。
 
 mobile-scripts-setting = 运行文稿脚本
 mobile-scripts-setting-about = 表单可以检查输入内容、计算合计并提出问题。脚本在隔离环境中运行：无法访问您的文件，打印或打开链接前都会先询问您。

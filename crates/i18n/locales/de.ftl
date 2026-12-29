@@ -2328,9 +2328,9 @@ settings-close-on-last-tab-about = Schließt die App, wenn der letzte geöffnete
 settings-recent-files = Zuletzt verwendete Dateien merken
 settings-recent-files-about = Zeigt die zuletzt geschlossenen Dateien, wenn kein Dokument geöffnet ist, und unter „Zuletzt geöffnet“. Ist die Option aus, wird nichts gemerkt und die Liste geleert.
 settings-smooth-scroll = Sanftes Scrollen
-settings-smooth-scroll-about = Lässt Schritte des Mausrads sanft an ihre Position gleiten. Ist die Option aus, springt jeder Schritt sofort.
+settings-smooth-scroll-about = Lässt Scrollen mit Mausrad und Tastatur sanft an seine Position gleiten. Ist die Option aus, springt jeder Schritt sofort.
 settings-arrow-keys = Navigation mit Pfeiltasten
-settings-arrow-keys-about = Links und Rechts wechseln zur vorherigen oder nächsten Seite; Auf und Ab gleiten, wenn Sanftes Scrollen an ist. Ist die Option aus, scrollt jede Pfeiltaste sofort um eine Zeile.
+settings-arrow-keys-about = Links und Rechts wechseln zur vorherigen oder nächsten Seite. Ist die Option aus, scrollen sie horizontal.
 
 mobile-scripts-setting = Dokumentskripte ausführen
 mobile-scripts-setting-about = Formulare können Eingaben prüfen, Summen berechnen und Fragen stellen. Skripte laufen abgeschottet: Sie erreichen deine Dateien nicht, und vor dem Drucken oder Öffnen eines Links wirst du gefragt.

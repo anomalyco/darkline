@@ -2230,9 +2230,9 @@ settings-close-on-last-tab-about = 마지막으로 열린 탭을 닫으면 시�
 settings-recent-files = 최근 사용 파일 기억
 settings-recent-files-about = 마지막으로 닫은 파일을 문서가 열려 있지 않을 때와 최근 사용 열기에 표시합니다. 끄면 기록하지 않으며 목록도 지워집니다.
 settings-smooth-scroll = 부드러운 스크롤
-settings-smooth-scroll-about = 마우스 휠 스크롤 단계를 부드럽게 이동합니다. 끄면 각 단계가 즉시 이동합니다.
+settings-smooth-scroll-about = 마우스 휠과 키보드 스크롤을 부드럽게 이동합니다. 끄면 각 단계가 즉시 이동합니다.
 settings-arrow-keys = 화살표 키 탐색
-settings-arrow-keys-about = 왼쪽과 오른쪽 키는 이전 또는 다음 페이지로 이동하고, 위아래 키는 부드러운 스크롤이 켜져 있을 때 부드럽게 스크롤합니다. 끄면 각 화살표 키가 한 줄씩 즉시 스크롤합니다.
+settings-arrow-keys-about = 왼쪽과 오른쪽 키는 이전 또는 다음 페이지로 이동합니다. 끄면 가로로 스크롤합니다.
 
 mobile-scripts-setting = 문서 스크립트 실행
 mobile-scripts-setting-about = 양식에서 입력 내용을 확인하고 합계를 계산하고 질문할 수 있습니다. 스크립트는 격리된 환경에서 실행되어 파일에 접근할 수 없으며, 프린트하거나 링크를 열기 전에는 항상 먼저 묻습니다.

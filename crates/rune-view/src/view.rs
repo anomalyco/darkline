@@ -561,6 +561,178 @@ const MIN_TIME_VAR: f64 = 1e-13;
 const MAX_COAST_DT: f64 = 0.25;
 const VELOCITY_SAMPLES: usize = 16;
 
+/// Keyboard scrolling physics, in content points per second: a held arrow ramps from
+/// `KEY_START_VEL` toward `KEY_CRUISE_VEL` with time constant `KEY_RAMP_TAU`, and a release
+/// glides to its target on a critically damped spring that never overshoots.
+const KEY_START_VEL: f64 = 100.0;
+const KEY_CRUISE_VEL: f64 = 820.0;
+const KEY_RAMP_TAU: f64 = 0.13;
+/// One input frame of lead motion so a fresh press moves the view immediately.
+const KEY_LEAD_DT: f64 = 1.0 / 120.0;
+/// A hold no longer than this is a tap and lands on its tap target.
+const KEY_TAP_WINDOW: f64 = 0.11;
+const KEY_TAP_OMEGA: f64 = 38.0;
+const KEY_PAGE_OMEGA: f64 = 42.0;
+const KEY_SETTLE_OMEGA: f64 = 50.0;
+const KEY_STOP_VEL: f64 = 30.0;
+/// Longest frame step, so a stalled frame never teleports the scroll.
+const MAX_KEY_DT: f64 = 0.05;
+/// A held key whose OS repeats stop arriving is treated as released after this long.
+const KEY_REPEAT_WATCHDOG_MIN: f64 = 0.6;
+const KEY_MAX_HOLD_NO_REPEAT: f64 = 10.0;
+
+/// One axis of keyboard scrolling: at rest, held (ramping toward cruise and remembering the
+/// target a short tap lands on), or released and gliding to a target.
+#[derive(Clone, Copy, Debug)]
+enum KeyAxis {
+    Idle,
+    Held { dir: i8, held_for: f64, tap_target: f64, last_repeat: Option<f64>, repeat_gap: Option<f64> },
+    Glide { target: f64, omega: f64 },
+}
+
+/// Keyboard scrolling in flight: exact `f64` position and velocity per axis, the frame clock,
+/// and the scroll and layout size it was built against (any other change ends it where it is).
+#[derive(Clone, Copy, Debug)]
+struct KeyScroll {
+    last_time: f64,
+    pos: [f64; 2],
+    vel: [f64; 2],
+    axes: [KeyAxis; 2],
+    last_scroll: [f32; 2],
+    size: [f32; 2],
+}
+
+/// Exact solution of `dv/dt = (cruise - v) / tau` over `dt`.
+fn exp_ramp(pos: f64, vel: f64, cruise: f64, tau: f64, dt: f64) -> (f64, f64) {
+    let e = (-dt / tau).exp();
+    let v1 = cruise + (vel - cruise) * e;
+    let p1 = pos + cruise * dt + (vel - cruise) * tau * (1.0 - e);
+    (p1, v1)
+}
+
+/// One exact step of a critically damped spring from `(pos, vel)` to `target` at rate `omega`,
+/// with guards against overshoot and non-finite values.
+fn spring_step(pos: &mut f64, vel: &mut f64, target: f64, omega: f64, dt: f64) {
+    let y = *pos - target;
+    let wt = (omega * dt).min(100.0);
+    let e = (-wt).exp();
+    let c = *vel + omega * y;
+    let next = target + (y + c * dt) * e;
+    let vnext = (*vel - omega * dt * c) * e;
+    if !next.is_finite() || !vnext.is_finite() || (y < 0.0 && next > target) || (y > 0.0 && next < target) {
+        *pos = target;
+        *vel = 0.0;
+    } else {
+        *pos = next;
+        *vel = vnext;
+    }
+}
+
+fn safe_scale(scale: f32) -> f64 {
+    if scale.is_finite() && scale > 0.0 { f64::from(scale.max(0.1)) } else { 1.0 }
+}
+
+/// Begins a held key axis from rest (or after a reversal) at `pos`: a short lead step so the
+/// input frame moves at once, and the target a tap lands on.
+fn start_key_hold(dir: i8, pos: f64, step: f64, limit: f64, sc: f64) -> (KeyAxis, f64, f64) {
+    let s = f64::from(dir);
+    let tap_target = (pos + s * step).clamp(0.0, limit);
+    if (tap_target - pos).abs() * sc <= 1e-6 {
+        return (KeyAxis::Idle, pos, 0.0);
+    }
+    let (mut p, mut v) = exp_ramp(pos, s * KEY_START_VEL, s * KEY_CRUISE_VEL, KEY_RAMP_TAU, KEY_LEAD_DT);
+    p = p.clamp(0.0, limit);
+    p = if s > 0.0 { p.min(tap_target) } else { p.max(tap_target) };
+    if (tap_target - p) * s <= 0.0 {
+        p = tap_target;
+        v = 0.0;
+    }
+    (KeyAxis::Held { dir, held_for: 0.0, tap_target, last_repeat: None, repeat_gap: None }, p, v)
+}
+
+/// Turns a released held axis into the glide that lands it without overshoot: a tap lands on
+/// `tap_target`, and a longer hold stops on the device-pixel lattice just past its natural stop.
+/// Clamps velocity so the glide can never pass `target`; returns the new axis and whether it
+/// settled in place at `target`.
+fn release_axis(dir: i8, held_for: f64, tap_target: f64, pos: &mut f64, vel: &mut f64, limit: f64, sc: f64) -> (KeyAxis, bool) {
+    let s = f64::from(dir);
+    let v_toward = (*vel * s).max(0.0);
+    let stop_tap = *pos + s * (v_toward / KEY_TAP_OMEGA);
+    let stop_settle = *pos + s * (v_toward / KEY_SETTLE_OMEGA);
+    let within = |p: f64| if s > 0.0 { p <= tap_target } else { p >= tap_target };
+    let (target, omega) = if held_for <= KEY_TAP_WINDOW && within(stop_tap) {
+        (tap_target, KEY_TAP_OMEGA)
+    } else if held_for <= KEY_TAP_WINDOW && within(stop_settle) {
+        (tap_target, KEY_SETTLE_OMEGA)
+    } else {
+        let raw = if s > 0.0 { (stop_settle * sc).ceil() / sc } else { (stop_settle * sc).floor() / sc };
+        (raw.clamp(0.0, limit), KEY_SETTLE_OMEGA)
+    };
+    let target = target.clamp(0.0, limit);
+    let gap = (target - *pos) * s;
+    if gap <= 0.0 {
+        *pos = target;
+        *vel = 0.0;
+        return (KeyAxis::Idle, true);
+    }
+    if v_toward > omega * gap {
+        *vel = s * omega * gap;
+    }
+    (KeyAxis::Glide { target, omega }, false)
+}
+
+/// Advances one key-scroll axis by `dt` seconds. Returns whether it is still active.
+fn advance_key_axis(axis: &mut KeyAxis, pos: &mut f64, vel: &mut f64, limit: f64, sc: f64, now: f64, dt: f64) -> bool {
+    match *axis {
+        KeyAxis::Idle => false,
+        KeyAxis::Held { dir, held_for, tap_target, last_repeat, repeat_gap } => {
+            let s = f64::from(dir);
+            let expired = match last_repeat {
+                Some(lr) => {
+                    let timeout = repeat_gap.map_or(KEY_REPEAT_WATCHDOG_MIN, |g| (g * 3.5).max(KEY_REPEAT_WATCHDOG_MIN));
+                    now - lr > timeout
+                }
+                None => held_for + dt > KEY_MAX_HOLD_NO_REPEAT,
+            };
+            if expired {
+                let (next, _) = release_axis(dir, held_for, tap_target, pos, vel, limit, sc);
+                *axis = next;
+                return advance_key_axis(axis, pos, vel, limit, sc, now, dt);
+            }
+            let held_for = held_for + dt;
+            let (p1, v1) = exp_ramp(*pos, *vel, s * KEY_CRUISE_VEL, KEY_RAMP_TAU, dt);
+            let clamped = p1.clamp(0.0, limit);
+            *pos = clamped;
+            *vel = if clamped != p1 { 0.0 } else { v1 };
+            if (s > 0.0 && clamped >= limit) || (s < 0.0 && clamped <= 0.0) {
+                *vel = 0.0;
+                *axis = KeyAxis::Idle;
+                return false;
+            }
+            *axis = KeyAxis::Held { dir, held_for, tap_target, last_repeat, repeat_gap };
+            true
+        }
+        KeyAxis::Glide { target, omega } => {
+            let target = target.clamp(0.0, limit);
+            let (mut p, mut v) = (*pos, *vel);
+            spring_step(&mut p, &mut v, target, omega, dt);
+            let clamped = p.clamp(0.0, limit);
+            let v = if clamped != p { 0.0 } else { v };
+            if (target - clamped).abs() * sc <= 0.5 && v.abs() <= KEY_STOP_VEL {
+                *pos = target;
+                *vel = 0.0;
+                *axis = KeyAxis::Idle;
+                false
+            } else {
+                *pos = clamped;
+                *vel = v;
+                *axis = KeyAxis::Glide { target, omega };
+                true
+            }
+        }
+    }
+}
+
 #[inline]
 fn delta_sign(delta: f32) -> i8 {
     if delta > 0.0 {
@@ -896,6 +1068,7 @@ pub struct View {
     notch: Option<Notch>,
     trackpad: TrackpadTrack,
     coast: Option<Coast>,
+    key_scroll: Option<KeyScroll>,
     /// The overlay scroll bars' thumbs (vertical, horizontal) in the viewer's points, and how
     /// much they show.
     pub bars: [Live<[f32; 4]>; 2],
@@ -959,6 +1132,7 @@ impl View {
             notch: None,
             trackpad: TrackpadTrack::Idle,
             coast: None,
+            key_scroll: None,
             bars: [Live::new([0.0; 4]), Live::new([0.0; 4])],
             bars_shown: Live::new(0.0),
             bar_near: false,
@@ -1144,6 +1318,7 @@ impl View {
         let d = [if d[0].is_finite() { d[0] } else { 0.0 }, if d[1].is_finite() { d[1] } else { 0.0 }];
         self.wheel_at = Some(Instant::now());
         self.stop_coast();
+        self.stop_key_scroll();
         let size = [self.layout.width, self.layout.height];
         let mut to = self.scroll;
         if let Some(n) = self.notch.take().filter(|n| n.last == self.scroll && n.size == size) {
@@ -1220,10 +1395,12 @@ impl View {
         }
     }
 
-    /// Stop any active scroll motion (notched-wheel glide or synthesized touchpad coast).
+    /// Stop any active scroll motion (notched-wheel glide, synthesized touchpad coast or
+    /// keyboard scrolling).
     pub fn stop_scroll_motion(&mut self) {
         self.stop_notch();
         self.stop_coast();
+        self.stop_key_scroll();
     }
 
     /// One frame of synthesized touchpad momentum coasting at `now` (the frame clock, seconds):
@@ -1276,6 +1453,351 @@ impl View {
             self.gesture = Gesture::Idle;
         }
         moved
+    }
+
+    /// Advance every active keyboard-scroll axis by the time since its last step and write the
+    /// exact position into `self.scroll`. Returns whether the displayed scroll moved.
+    fn advance_key_scroll(&mut self, ks: &mut KeyScroll, now: f64, viewport: [f32; 2], scale: f32, size: [f32; 2]) -> bool {
+        if now <= ks.last_time {
+            if now < ks.last_time {
+                ks.last_time = now;
+            }
+            return false;
+        }
+        let dt = (now - ks.last_time).min(MAX_KEY_DT);
+        ks.last_time = now;
+        let sc = safe_scale(scale);
+        for i in 0..2 {
+            let limit = f64::from((size[i] - viewport[i]).max(0.0));
+            if !limit.is_finite() || limit <= 0.0 {
+                ks.axes[i] = KeyAxis::Idle;
+                ks.vel[i] = 0.0;
+                ks.pos[i] = 0.0;
+                self.scroll[i] = 0.0;
+            } else {
+                advance_key_axis(&mut ks.axes[i], &mut ks.pos[i], &mut ks.vel[i], limit, sc, now, dt);
+                self.scroll[i] = ks.pos[i].clamp(0.0, limit) as f32;
+            }
+        }
+        self.apply_scroll(viewport, scale);
+        let moved = ks.last_scroll != self.scroll;
+        ks.last_scroll = self.scroll;
+        moved
+    }
+
+    /// A keyboard scroll key pressed along `axis` (0 across, 1 down) by `dir` (-1 or 1) by
+    /// `step` content points. A fresh press starts or redirects a hold with a short lead step;
+    /// an OS `repeat` only refreshes the hold's heartbeat so a held key never jumps or resets
+    /// speed, and a repeat for an interrupted hold is ignored. Without `glide` (Reduce Motion)
+    /// the view moves at once.
+    #[allow(clippy::too_many_arguments)]
+    pub fn key_scroll_press(&mut self, axis: usize, dir: i8, step: f32, repeat: bool, viewport: [f32; 2], scale: f32, now: f64, glide: bool) {
+        if axis > 1 || dir == 0 || !step.is_finite() || step <= 0.0 {
+            return;
+        }
+        let dir = dir.signum();
+        if !glide || !now.is_finite() {
+            self.stop_scroll_motion();
+            let mut d = [0.0; 2];
+            d[axis] = f32::from(dir) * step;
+            self.pan(d, false, viewport, scale);
+            return;
+        }
+        let size = [self.layout.width, self.layout.height];
+        if repeat {
+            let stale = match self.key_scroll.as_ref() {
+                Some(ks) => ks.last_scroll != self.scroll || ks.size != size || self.pinch != 1.0,
+                None => return,
+            };
+            if stale {
+                self.key_scroll = None;
+                return;
+            }
+            if let Some(ks) = self.key_scroll.as_mut()
+                && let KeyAxis::Held { dir: hdir, last_repeat, repeat_gap, .. } = &mut ks.axes[axis]
+                && *hdir == dir
+                && (*last_repeat).is_none_or(|prev| now >= prev)
+            {
+                let gap = (*last_repeat).map(|prev| now - prev);
+                if let Some(gap) = gap
+                    && gap.is_finite()
+                    && (0.001..2.0).contains(&gap)
+                {
+                    *repeat_gap = Some(gap);
+                }
+                *last_repeat = Some(now);
+            }
+            return;
+        }
+        self.stop_notch();
+        self.stop_coast();
+        let mut ks = match self.key_scroll.take() {
+            Some(ks) if ks.last_scroll == self.scroll && ks.size == size && self.pinch == 1.0 => ks,
+            _ => KeyScroll {
+                last_time: now,
+                pos: [f64::from(self.scroll[0]), f64::from(self.scroll[1])],
+                vel: [0.0; 2],
+                axes: [KeyAxis::Idle; 2],
+                last_scroll: self.scroll,
+                size,
+            },
+        };
+        if now > ks.last_time {
+            self.advance_key_scroll(&mut ks, now, viewport, scale, size);
+        } else if now < ks.last_time {
+            ks.last_time = now;
+        }
+        let limit = f64::from((size[axis] - viewport[axis]).max(0.0));
+        if !limit.is_finite() || limit <= 0.0 {
+            ks.axes[axis] = KeyAxis::Idle;
+            ks.vel[axis] = 0.0;
+            ks.pos[axis] = 0.0;
+            self.scroll[axis] = 0.0;
+            self.apply_scroll(viewport, scale);
+            ks.last_scroll = self.scroll;
+            if ks.axes.iter().any(|a| !matches!(a, KeyAxis::Idle)) {
+                self.key_scroll = Some(ks);
+            }
+            return;
+        }
+        let s = f64::from(dir);
+        let step64 = f64::from(step);
+        let sc = safe_scale(scale);
+        let (state, p, v) = match ks.axes[axis] {
+            KeyAxis::Idle => {
+                let pos = f64::from(self.scroll[axis]).clamp(0.0, limit);
+                start_key_hold(dir, pos, step64, limit, sc)
+            }
+            KeyAxis::Glide { target, .. } => {
+                let pos = ks.pos[axis].clamp(0.0, limit);
+                let moving = if target > pos { 1 } else if target < pos { -1 } else { 0 };
+                if moving == dir {
+                    let tap_target = (target + s * step64).clamp(0.0, limit);
+                    (KeyAxis::Held { dir, held_for: 0.0, tap_target, last_repeat: None, repeat_gap: None }, pos, ks.vel[axis])
+                } else {
+                    start_key_hold(dir, pos, step64, limit, sc)
+                }
+            }
+            KeyAxis::Held { dir: hdir, tap_target: prev_target, .. } => {
+                let pos = ks.pos[axis].clamp(0.0, limit);
+                if hdir == dir {
+                    let base = if s > 0.0 { prev_target.max(pos) } else { prev_target.min(pos) };
+                    let tap_target = (base + s * step64).clamp(0.0, limit);
+                    (KeyAxis::Held { dir, held_for: 0.0, tap_target, last_repeat: None, repeat_gap: None }, pos, ks.vel[axis])
+                } else {
+                    start_key_hold(dir, pos, step64, limit, sc)
+                }
+            }
+        };
+        ks.axes[axis] = state;
+        ks.pos[axis] = p;
+        ks.vel[axis] = v;
+        self.scroll[axis] = p as f32;
+        self.apply_scroll(viewport, scale);
+        ks.last_scroll = self.scroll;
+        ks.size = size;
+        if ks.axes.iter().any(|a| !matches!(a, KeyAxis::Idle)) {
+            self.key_scroll = Some(ks);
+        }
+    }
+
+    /// A keyboard scroll key released along `axis` in `dir`: a matching hold glides to rest
+    /// from its current position and speed, never overshooting; any other release is ignored.
+    pub fn key_scroll_release(&mut self, axis: usize, dir: i8, viewport: [f32; 2], scale: f32) {
+        if axis > 1 || dir == 0 {
+            return;
+        }
+        let dir = dir.signum();
+        let size = [self.layout.width, self.layout.height];
+        let Some(mut ks) = self.key_scroll.take() else { return };
+        if ks.last_scroll != self.scroll || ks.size != size || self.pinch != 1.0 {
+            return;
+        }
+        let KeyAxis::Held { dir: hdir, held_for, tap_target, .. } = ks.axes[axis] else {
+            self.key_scroll = Some(ks);
+            return;
+        };
+        if hdir != dir {
+            self.key_scroll = Some(ks);
+            return;
+        }
+        let limit = f64::from((size[axis] - viewport[axis]).max(0.0));
+        if !limit.is_finite() || limit <= 0.0 {
+            ks.axes[axis] = KeyAxis::Idle;
+            ks.vel[axis] = 0.0;
+            ks.pos[axis] = 0.0;
+            if ks.axes.iter().any(|a| !matches!(a, KeyAxis::Idle)) {
+                self.key_scroll = Some(ks);
+            }
+            return;
+        }
+        let sc = safe_scale(scale);
+        let (state, snapped) = release_axis(dir, held_for, tap_target, &mut ks.pos[axis], &mut ks.vel[axis], limit, sc);
+        ks.axes[axis] = state;
+        if snapped {
+            self.scroll[axis] = ks.pos[axis] as f32;
+            self.apply_scroll(viewport, scale);
+            ks.last_scroll = self.scroll;
+        }
+        if ks.axes.iter().any(|a| !matches!(a, KeyAxis::Idle)) {
+            self.key_scroll = Some(ks);
+        }
+    }
+
+    /// Discrete keyboard steps (page keys, Space, command steps with no key-up) by `d` content
+    /// points: glides from the current position and speed, preserving velocity when carrying on
+    /// in the same direction, and starting immediately. Without `glide` the view moves at once.
+    pub fn key_scroll_step(&mut self, d: [f32; 2], viewport: [f32; 2], scale: f32, now: f64, glide: bool) {
+        let d = [if d[0].is_finite() { d[0] } else { 0.0 }, if d[1].is_finite() { d[1] } else { 0.0 }];
+        if !glide || !now.is_finite() {
+            self.stop_scroll_motion();
+            self.pan(d, false, viewport, scale);
+            return;
+        }
+        self.stop_notch();
+        self.stop_coast();
+        let size = [self.layout.width, self.layout.height];
+        let mut ks = match self.key_scroll.take() {
+            Some(ks) if ks.last_scroll == self.scroll && ks.size == size && self.pinch == 1.0 => ks,
+            _ => KeyScroll {
+                last_time: now,
+                pos: [f64::from(self.scroll[0]), f64::from(self.scroll[1])],
+                vel: [0.0; 2],
+                axes: [KeyAxis::Idle; 2],
+                last_scroll: self.scroll,
+                size,
+            },
+        };
+        if now > ks.last_time {
+            self.advance_key_scroll(&mut ks, now, viewport, scale, size);
+        } else if now < ks.last_time {
+            ks.last_time = now;
+        }
+        let mut touched = false;
+        for i in 0..2 {
+            let delta = f64::from(d[i]);
+            if delta == 0.0 {
+                continue;
+            }
+            let limit = f64::from((size[i] - viewport[i]).max(0.0));
+            let prev = ks.axes[i];
+            if !limit.is_finite() || limit <= 0.0 {
+                ks.axes[i] = KeyAxis::Idle;
+                ks.vel[i] = 0.0;
+                ks.pos[i] = 0.0;
+                self.scroll[i] = 0.0;
+                touched = true;
+                continue;
+            }
+            let pos = ks.pos[i].clamp(0.0, limit);
+            ks.pos[i] = pos;
+            let s = delta.signum();
+            let omega = if delta.abs() > 120.0 { KEY_PAGE_OMEGA } else { KEY_TAP_OMEGA };
+            let was_idle = matches!(prev, KeyAxis::Idle);
+            let base = match prev {
+                KeyAxis::Glide { target, .. } if (target - pos) * delta >= 0.0 => target,
+                KeyAxis::Held { dir, tap_target, .. } if f64::from(dir) * delta > 0.0 => {
+                    if s > 0.0 { tap_target.max(pos) } else { tap_target.min(pos) }
+                }
+                _ => {
+                    ks.vel[i] = 0.0;
+                    pos
+                }
+            };
+            let target = (base + delta).clamp(0.0, limit);
+            let gap = (target - pos) * s;
+            if gap <= 0.0 {
+                ks.vel[i] = 0.0;
+                ks.axes[i] = KeyAxis::Idle;
+                continue;
+            }
+            if ks.vel[i] * s > omega * gap {
+                ks.vel[i] = s * omega * gap;
+            }
+            if ks.vel[i] * s < 0.0 {
+                ks.vel[i] = 0.0;
+            }
+            let mut p = pos;
+            if was_idle {
+                spring_step(&mut p, &mut ks.vel[i], target, omega, KEY_LEAD_DT);
+                p = p.clamp(0.0, limit);
+                if (target - p) * s <= 0.0 {
+                    p = target;
+                    ks.vel[i] = 0.0;
+                }
+            }
+            ks.pos[i] = p;
+            ks.axes[i] = KeyAxis::Glide { target, omega };
+            self.scroll[i] = p as f32;
+            touched = true;
+        }
+        if touched {
+            self.apply_scroll(viewport, scale);
+        }
+        ks.last_scroll = self.scroll;
+        ks.size = size;
+        if ks.axes.iter().any(|a| !matches!(a, KeyAxis::Idle)) {
+            self.key_scroll = Some(ks);
+        }
+    }
+
+    /// One frame of keyboard scrolling (held ramp or release glide) at frame clock `now`: true
+    /// when the scroll position moved. Stops cleanly in place when `allow` is false (Reduce
+    /// Motion or the view no longer has the keys), when time did not advance, or when anything
+    /// else moved or resized the view.
+    pub fn step_key_scroll(&mut self, now: f64, viewport: [f32; 2], scale: f32, allow: bool) -> bool {
+        let Some(mut ks) = self.key_scroll.take() else { return false };
+        let size = [self.layout.width, self.layout.height];
+        if !allow || !now.is_finite() || ks.last_scroll != self.scroll || self.pinch != 1.0 || ks.size != size {
+            return false;
+        }
+        if now <= ks.last_time {
+            if now < ks.last_time {
+                ks.last_time = now;
+            }
+            self.key_scroll = Some(ks);
+            return false;
+        }
+        let moved = self.advance_key_scroll(&mut ks, now, viewport, scale, size);
+        if ks.axes.iter().any(|a| !matches!(a, KeyAxis::Idle)) {
+            self.key_scroll = Some(ks);
+        }
+        moved
+    }
+
+    /// Whether keyboard scrolling is in flight or held.
+    pub fn key_scrolling(&self) -> bool {
+        self.key_scroll.is_some()
+    }
+
+    /// Whether a keyboard scroll key is still held down.
+    pub fn key_scroll_held(&self) -> bool {
+        self.key_scroll.as_ref().is_some_and(|ks| ks.axes.iter().any(|a| matches!(a, KeyAxis::Held { .. })))
+    }
+
+    /// Whether a keyboard scroll key is still held down on `axis` (0 across, 1 down).
+    pub fn key_scroll_axis_held(&self, axis: usize) -> bool {
+        self.key_scroll.as_ref().is_some_and(|ks| matches!(ks.axes.get(axis), Some(KeyAxis::Held { .. })))
+    }
+
+    /// Where keyboard scrolling is heading on each axis (the glide target, the held target clamped
+    /// to at least the current position along its direction, or the current scroll when idle),
+    /// while a non-stale keyboard scroll is active.
+    pub fn key_scroll_to(&self) -> Option<[f32; 2]> {
+        let ks = self.key_scroll.as_ref()?;
+        if ks.last_scroll != self.scroll || ks.size != [self.layout.width, self.layout.height] || self.pinch != 1.0 {
+            return None;
+        }
+        Some(std::array::from_fn(|i| match ks.axes[i] {
+            KeyAxis::Glide { target, .. } => target as f32,
+            KeyAxis::Held { dir, tap_target, .. } => (if dir > 0 { tap_target.max(ks.pos[i]) } else { tap_target.min(ks.pos[i]) }) as f32,
+            KeyAxis::Idle => self.scroll[i],
+        }))
+    }
+
+    /// Stops keyboard scrolling at once, leaving the scroll where it is.
+    pub fn stop_key_scroll(&mut self) {
+        self.key_scroll = None;
     }
 
     /// Pan by `d` content points, carrying any sub-device-pixel rounding remainder into
@@ -1339,8 +1861,9 @@ impl View {
         let d = [if d[0].is_finite() { d[0] } else { 0.0 }, if d[1].is_finite() { d[1] } else { 0.0 }];
         let inst = Instant::now();
         self.wheel_at = Some(inst);
-        // A trackpad takes over from a notch's glide where it is.
+        // A trackpad takes over from a notch's glide or keyboard scroll where it is.
         self.stop_notch();
+        self.stop_key_scroll();
         #[cfg(target_arch = "wasm32")]
         if e.precise && !e.notch {
             // DOM pixel deltas already include the OS's acceleration and
@@ -1624,16 +2147,22 @@ impl View {
     /// The page most of the view's upper part shows (the first of its row); in the grid, the
     /// current page while it's on screen.
     pub fn current_page(&self, viewport: [f32; 2]) -> usize {
+        self.current_page_at(self.scroll[1], viewport)
+    }
+
+    /// The page most of the view would show with its top at `scroll_y`, e.g. the landing page
+    /// of key scrolling.
+    pub fn current_page_at(&self, scroll_y: f32, viewport: [f32; 2]) -> usize {
         let l = &self.layout;
         if l.is_empty() {
             return 0;
         }
-        if let Some(c) = self.current.filter(|c| *c < l.len() && l.arrange.grid() && l.range(self.scroll[1], self.scroll[1] + viewport[1]).contains(c)) {
+        if let Some(c) = self.current.filter(|c| *c < l.len() && l.arrange.grid() && l.range(scroll_y, scroll_y + viewport[1]).contains(c)) {
             return c;
         }
-        let top_row = l.row_of(l.page_at(self.scroll[1]));
+        let top_row = l.row_of(l.page_at(scroll_y));
         let row_h = (l.row_bottoms[top_row.start] - l.row_tops[top_row.start]).max(0.0);
-        let probe = self.scroll[1] + (viewport[1] * 0.3).min(row_h * 0.5);
+        let probe = scroll_y + (viewport[1] * 0.3).min(row_h * 0.5);
         l.row_of(l.page_at(probe)).start
     }
 
@@ -2281,5 +2810,397 @@ mod tests {
             assert!(plan.tiles.len() <= 128, "{label}: visible tile count exploded to {}", plan.tiles.len());
             assert!(plan.jobs.len() <= 256, "{label}: total planned jobs exploded to {}", plan.jobs.len());
         }
+    }
+
+    const KEY_FRAME: f64 = 1.0 / 60.0;
+
+    /// Ten tall pages with room to scroll well past the viewport in either direction.
+    fn tall_column() -> View {
+        let mut v = column();
+        v.layout.height = 100_000.0;
+        v
+    }
+
+    /// A tap released at once, after 50 ms and after 100 ms lands exactly 48 pt away on either
+    /// axis and direction, monotonically and without overshoot.
+    #[test]
+    fn key_taps_land_exactly_without_overshoot() {
+        for axis in 0..2 {
+            for dir in [1_i8, -1] {
+                for hold in [0_usize, 3, 6] {
+                    let mut v = column();
+                    if axis == 0 {
+                        v.layout.width = 4000.0;
+                    }
+                    v.scroll = [400.0, 400.0];
+                    v.apply_scroll(VP, 1.0);
+                    let start = v.scroll[axis];
+                    let mut t = 10.0;
+                    v.key_scroll_press(axis, dir, 48.0, false, VP, 1.0, t, true);
+                    assert!(v.key_scroll_held(), "axis {axis} dir {dir} hold {hold}: press must hold");
+                    for _ in 0..hold {
+                        t += KEY_FRAME;
+                        v.step_key_scroll(t, VP, 1.0, true);
+                    }
+                    v.key_scroll_release(axis, dir, VP, 1.0);
+                    let target = start + f32::from(dir) * 48.0;
+                    let mut prev = v.scroll[axis];
+                    let mut frames = 0;
+                    while v.key_scrolling() {
+                        t += KEY_FRAME;
+                        v.step_key_scroll(t, VP, 1.0, true);
+                        let now = v.scroll[axis];
+                        let ok = if dir > 0 { now >= prev - 1e-4 && now <= target + 1e-4 } else { now <= prev + 1e-4 && now >= target - 1e-4 };
+                        assert!(ok, "axis {axis} dir {dir} hold {hold}: {prev} -> {now}, target {target}");
+                        prev = now;
+                        frames += 1;
+                        assert!(frames < 120, "axis {axis} dir {dir} hold {hold}: glide never landed");
+                    }
+                    assert_eq!(v.scroll[axis], target, "axis {axis} dir {dir} hold {hold}");
+                    assert!(!v.key_scrolling() && !v.key_scroll_held());
+                }
+            }
+        }
+    }
+
+    /// Rapid retargeting adds targets along the way without a teleport or speed reset, and a
+    /// reversal starts back from the current position at once.
+    #[test]
+    fn rapid_key_retargeting_preserves_velocity_and_accumulates_targets() {
+        let mut v = column();
+        let mut t = 0.0;
+        v.key_scroll_press(1, 1, 48.0, false, VP, 1.0, t, true);
+        v.key_scroll_release(1, 1, VP, 1.0);
+        for _ in 0..3 {
+            t += KEY_FRAME;
+            v.step_key_scroll(t, VP, 1.0, true);
+        }
+        let before = v.scroll[1];
+        let vel = v.key_scroll.unwrap().vel[1];
+        assert!(before > 0.0 && before < 48.0 && vel > 0.0);
+        v.key_scroll_press(1, 1, 48.0, false, VP, 1.0, t, true);
+        assert_eq!(v.scroll[1], before, "same-direction tap jumped");
+        let ks = v.key_scroll.unwrap();
+        assert_eq!(ks.vel[1], vel, "same-direction tap reset velocity");
+        assert_eq!(v.key_scroll_to().unwrap()[1], 96.0);
+        for _ in 0..3 {
+            t += KEY_FRAME;
+            v.step_key_scroll(t, VP, 1.0, true);
+        }
+        v.key_scroll_release(1, 1, VP, 1.0);
+        let mut prev = v.scroll[1];
+        while v.key_scrolling() {
+            t += KEY_FRAME;
+            v.step_key_scroll(t, VP, 1.0, true);
+            assert!(v.scroll[1] >= prev - 1e-4 && v.scroll[1] <= 96.0 + 1e-4, "moved {prev} -> {}", v.scroll[1]);
+            prev = v.scroll[1];
+        }
+        assert_eq!(v.scroll[1], 96.0);
+
+        // Page steps in a row carry speed on and land on their sum, without a 25% jump.
+        let mut v = column();
+        let mut t = 0.0;
+        v.key_scroll_step([0.0, 600.0], VP, 1.0, t, true);
+        assert!(v.key_scrolling());
+        let lead = v.scroll[1];
+        assert!(lead > 0.0 && lead < 60.0, "lead step jumped to {lead}");
+        let mut prev = v.scroll[1];
+        for _ in 0..6 {
+            t += KEY_FRAME;
+            v.step_key_scroll(t, VP, 1.0, true);
+            assert!(v.scroll[1] >= prev - 1e-4);
+            prev = v.scroll[1];
+        }
+        let before = v.scroll[1];
+        v.key_scroll_step([0.0, 600.0], VP, 1.0, t, true);
+        assert_eq!(v.scroll[1], before, "page step retarget jumped");
+        assert_eq!(v.key_scroll_to().unwrap()[1], 1200.0);
+        t += KEY_FRAME;
+        v.step_key_scroll(t, VP, 1.0, true);
+        assert!(v.scroll[1] - before < 0.25 * 600.0, "retarget spike: {} pt", v.scroll[1] - before);
+        let mut prev = v.scroll[1];
+        while v.key_scrolling() {
+            t += KEY_FRAME;
+            v.step_key_scroll(t, VP, 1.0, true);
+            assert!(v.scroll[1] >= prev - 1e-4 && v.scroll[1] <= 1200.0 + 1e-4, "moved {prev} -> {}", v.scroll[1]);
+            prev = v.scroll[1];
+        }
+        assert_eq!(v.scroll[1], 1200.0);
+
+        // Reversing a held key moves back on the same press; reversing a glide starts back next frame.
+        let mut v = column();
+        v.scroll[1] = 400.0;
+        v.apply_scroll(VP, 1.0);
+        let mut t = 0.0;
+        v.key_scroll_press(1, 1, 48.0, false, VP, 1.0, t, true);
+        for _ in 0..4 {
+            t += KEY_FRAME;
+            v.step_key_scroll(t, VP, 1.0, true);
+        }
+        let at = v.key_scroll.unwrap().pos[1];
+        v.key_scroll_press(1, -1, 48.0, false, VP, 1.0, t, true);
+        let ks = v.key_scroll.unwrap();
+        assert!(ks.pos[1] < at && ks.vel[1] < 0.0, "reversal did not start back: {} from {at}", ks.pos[1]);
+        assert_eq!(v.key_scroll_to().unwrap()[1], (at - 48.0) as f32);
+        t += KEY_FRAME;
+        v.step_key_scroll(t, VP, 1.0, true);
+        assert!(v.scroll[1] < at as f32, "reversal did not move back");
+
+        let mut v = column();
+        let mut t = 0.0;
+        v.key_scroll_step([0.0, 600.0], VP, 1.0, t, true);
+        for _ in 0..6 {
+            t += KEY_FRAME;
+            v.step_key_scroll(t, VP, 1.0, true);
+        }
+        let before = v.scroll[1];
+        v.key_scroll_step([0.0, -600.0], VP, 1.0, t, true);
+        assert_eq!(v.scroll[1], before);
+        assert!(v.key_scroll_to().unwrap()[1] <= 0.0);
+        t += KEY_FRAME;
+        v.step_key_scroll(t, VP, 1.0, true);
+        assert!(v.scroll[1] < before, "glide reversal did not move back: {} from {before}", v.scroll[1]);
+
+        // Releasing all axes lets both glides settle on their targets.
+        let mut v = column();
+        v.layout.width = 4000.0;
+        v.scroll = [800.0, 800.0];
+        v.apply_scroll(VP, 1.0);
+        let mut t = 0.0;
+        v.key_scroll_press(0, 1, 48.0, false, VP, 1.0, t, true);
+        v.key_scroll_press(1, 1, 48.0, false, VP, 1.0, t, true);
+        assert!(v.key_scroll_held());
+        v.key_scroll_release(0, 1, VP, 1.0);
+        v.key_scroll_release(1, 1, VP, 1.0);
+        assert!(!v.key_scroll_held() && v.key_scrolling());
+        let mut frames = 0;
+        while v.key_scrolling() {
+            t += KEY_FRAME;
+            v.step_key_scroll(t, VP, 1.0, true);
+            frames += 1;
+            assert!(frames < 120);
+        }
+        assert_eq!(v.scroll, [848.0, 848.0]);
+    }
+
+    /// A held key ramps smoothly at 60, 120 and 240 Hz: no repeat-delay stall, no sawtooth when
+    /// OS repeats arrive, the same place at the same time, and a smooth stop on release.
+    #[test]
+    fn held_key_scrolls_smoothly_at_any_frame_rate() {
+        let mut v = tall_column();
+        let mut t = 0.0;
+        v.key_scroll_press(1, 1, 48.0, false, VP, 1.0, t, true);
+        let mut prev = v.scroll[1];
+        let mut deltas = Vec::new();
+        let mut next_repeat = 0.033_f64;
+        while t < 0.5 - 1e-9 {
+            t += KEY_FRAME;
+            if t + 1e-9 >= next_repeat {
+                v.key_scroll_press(1, 1, 48.0, true, VP, 1.0, t, true);
+                next_repeat += 0.033;
+            }
+            v.step_key_scroll(t, VP, 1.0, true);
+            let d = v.scroll[1] - prev;
+            assert!(d > 0.0, "held key did not advance at t={t}: {d}");
+            deltas.push(d);
+            prev = v.scroll[1];
+        }
+        assert!(v.key_scroll_held());
+        let held_y = v.scroll[1];
+        assert!(held_y > 250.0, "repeat-delay stall: only {held_y} pt in 0.5 s");
+        for w in deltas.windows(2).skip(1) {
+            assert!(w[1] > w[0] * 0.6 && w[1] < w[0] * 1.6, "sawtooth in held deltas: {deltas:?}");
+        }
+
+        let sample = |hz: f64| {
+            let mut v = tall_column();
+            let dt = 1.0 / hz;
+            let mut t = 0.0;
+            v.key_scroll_press(1, 1, 48.0, false, VP, 1.0, t, true);
+            while t < 1.0 - 1e-9 {
+                t += dt;
+                v.step_key_scroll(t, VP, 1.0, true);
+            }
+            v.scroll[1]
+        };
+        let (s60, s120, s240) = (sample(60.0), sample(120.0), sample(240.0));
+        assert!((s60 - s120).abs() < 0.01 && (s120 - s240).abs() < 0.01, "frame rates diverge: {s60} {s120} {s240}");
+
+        let mut v = tall_column();
+        let mut t = 0.0;
+        v.key_scroll_press(1, 1, 48.0, false, VP, 1.0, t, true);
+        while t < 0.4 - 1e-9 {
+            t += KEY_FRAME;
+            v.step_key_scroll(t, VP, 1.0, true);
+        }
+        let before = v.scroll[1];
+        v.key_scroll_release(1, 1, VP, 1.0);
+        let target = v.key_scroll_to().unwrap()[1];
+        assert!(target > before, "release must aim ahead: {target} <= {before}");
+        let mut prev = before;
+        let mut moving = Vec::new();
+        let mut frames = 0;
+        while v.key_scrolling() {
+            t += KEY_FRAME;
+            v.step_key_scroll(t, VP, 1.0, true);
+            let now = v.scroll[1];
+            assert!(now >= prev - 1e-4 && now <= target + 1e-4, "release overshot or stepped back: {now} from {prev}, target {target}");
+            let d = now - prev;
+            if d > 0.0 {
+                moving.push(d);
+            }
+            prev = now;
+            frames += 1;
+            assert!(frames < 240, "release never settled");
+        }
+        assert_eq!(v.scroll[1], target);
+        assert!(!v.key_scrolling() && !v.key_scroll_held());
+        let lead = &moving[..moving.len().saturating_sub(1)];
+        for w in lead.windows(2) {
+            assert!(w[1] <= w[0] + 1e-3, "release did not decelerate: {moving:?}");
+        }
+    }
+
+    /// A dropped key-up settles after the heartbeat timeout (after OS repeats) or after the
+    /// no-repeat hold limit, and holding against a document edge stops all waking.
+    #[test]
+    fn key_scroll_watchdog_stops_lost_keyups_and_edges() {
+        let mut v = tall_column();
+        let mut t = 0.0;
+        v.key_scroll_press(1, 1, 48.0, false, VP, 1.0, t, true);
+        let mut last_repeat = 0.0;
+        let mut next_repeat = 0.033_f64;
+        while t < 0.3 - 1e-9 {
+            t += KEY_FRAME;
+            if t + 1e-9 >= next_repeat {
+                v.key_scroll_press(1, 1, 48.0, true, VP, 1.0, t, true);
+                last_repeat = t;
+                next_repeat += 0.033;
+            }
+            v.step_key_scroll(t, VP, 1.0, true);
+        }
+        assert!(v.key_scroll_held());
+        let mut frames = 0;
+        while t < last_repeat + KEY_REPEAT_WATCHDOG_MIN + 0.02 {
+            t += KEY_FRAME;
+            v.step_key_scroll(t, VP, 1.0, true);
+            frames += 1;
+            assert!(frames < 100);
+        }
+        assert!(!v.key_scroll_held(), "watchdog did not expire the lost key-up");
+        assert!(v.key_scrolling(), "released hold should still settle to a stop");
+        while v.key_scrolling() {
+            t += KEY_FRAME;
+            v.step_key_scroll(t, VP, 1.0, true);
+            frames += 1;
+            assert!(frames < 200, "watchdog glide never settled");
+        }
+
+        let mut v = tall_column();
+        let mut t = 0.0;
+        v.key_scroll_press(1, 1, 48.0, false, VP, 1.0, t, true);
+        while t < 10.15 {
+            t += KEY_FRAME;
+            v.step_key_scroll(t, VP, 1.0, true);
+            if t < 9.99 {
+                assert!(v.key_scroll_held(), "hold expired early at t={t}");
+            }
+        }
+        assert!(!v.key_scroll_held(), "hold without repeats never expired");
+
+        let mut v = column();
+        let mut t = 0.0;
+        v.key_scroll_press(1, 1, 48.0, false, VP, 1.0, t, true);
+        let mut frames = 0;
+        while v.key_scrolling() {
+            t += KEY_FRAME;
+            v.step_key_scroll(t, VP, 1.0, true);
+            frames += 1;
+            assert!(frames < 800, "held key never reached the bottom");
+        }
+        let limit = (v.layout.height - VP[1]).max(0.0);
+        let at_bottom = v.scroll[1];
+        assert!(at_bottom >= limit - 1.0, "stopped short of bottom: {at_bottom} vs {limit}");
+        assert!(!v.key_scroll_held() && !v.key_scrolling());
+        let at = v.scroll;
+        assert!(!v.step_key_scroll(t + 10.0 * KEY_FRAME, VP, 1.0, true));
+        assert_eq!(v.scroll, at);
+    }
+
+    /// Invalid inputs are rejected or sanitized, a stalled frame clamps instead of teleporting,
+    /// Reduce Motion snaps, and any other motion ends key scrolling in place.
+    #[test]
+    fn key_scroll_rejects_bad_input_and_cancels_on_other_motion() {
+        let mut v = tall_column();
+        v.key_scroll_press(1, 1, f32::NAN, false, VP, 1.0, 0.0, true);
+        v.key_scroll_press(1, 1, f32::INFINITY, false, VP, 1.0, 0.0, true);
+        v.key_scroll_press(1, 1, 0.0, false, VP, 1.0, 0.0, true);
+        v.key_scroll_press(1, 1, -48.0, false, VP, 1.0, 0.0, true);
+        v.key_scroll_press(1, 0, 48.0, false, VP, 1.0, 0.0, true);
+        v.key_scroll_press(2, 1, 48.0, false, VP, 1.0, 0.0, true);
+        assert!(!v.key_scrolling() && v.scroll == [0.0, 0.0]);
+        v.key_scroll_step([f32::NAN, f32::INFINITY], VP, 1.0, 0.0, true);
+        assert!(!v.key_scrolling() && v.scroll == [0.0, 0.0]);
+
+        v.key_scroll_press(1, 1, 48.0, false, VP, 1.0, f64::NAN, true);
+        assert!(!v.key_scrolling());
+        assert_eq!(v.scroll[1], 48.0);
+        v.scroll = [0.0, 0.0];
+        v.apply_scroll(VP, 1.0);
+        v.key_scroll_step([0.0, 100.0], VP, 1.0, f64::NAN, true);
+        assert!(!v.key_scrolling());
+        assert_eq!(v.scroll[1], 100.0);
+
+        let mut v = tall_column();
+        v.key_scroll_press(1, 1, 48.0, false, VP, 1.0, 0.0, true);
+        let before = v.scroll[1];
+        assert!(v.step_key_scroll(0.5, VP, 1.0, true));
+        let moved = v.scroll[1] - before;
+        assert!(moved > 0.0 && moved <= (KEY_CRUISE_VEL * MAX_KEY_DT) as f32 + 2.0, "500 ms stall teleported {moved} pt");
+        let at = v.scroll[1];
+        assert!(!v.step_key_scroll(0.6, VP, 1.0, false));
+        assert!(!v.key_scrolling() && v.scroll[1] == at);
+        assert!(!v.step_key_scroll(0.7, VP, 1.0, true));
+
+        let mut v = tall_column();
+        v.key_scroll_press(1, 1, 48.0, false, VP, 1.0, 0.0, true);
+        let at = v.scroll[1];
+        assert!(!v.step_key_scroll(f64::INFINITY, VP, 1.0, true));
+        assert!(!v.key_scrolling() && v.scroll[1] == at);
+
+        let mut v = tall_column();
+        v.key_scroll_press(1, 1, 48.0, false, VP, 1.0, 0.0, false);
+        assert!(!v.key_scrolling());
+        assert_eq!(v.scroll[1], 48.0);
+        v.key_scroll_step([0.0, 600.0], VP, 1.0, 0.0, false);
+        assert!(!v.key_scrolling());
+        assert_eq!(v.scroll[1], 648.0);
+
+        type Cancel = fn(&mut View);
+        let cancels: [(&str, Cancel); 5] = [
+            ("notch", |v| v.notch([0.0, 100.0], VP, 1.0, 0.0, false)),
+            ("wheel", |v| v.wheel(&WheelEvent::new(0.0, -10.0).precise(true), [0.0, 10.0], VP, 1.0)),
+            ("zoom", |v| v.zoom_to(1.5, [0.0, 0.0], VP, 1.0)),
+            ("go to", |v| v.go_to(5, None, VP, 1.0)),
+            ("stop", View::stop_scroll_motion),
+        ];
+        for (what, cancel) in cancels {
+            let mut v = tall_column();
+            v.key_scroll_press(1, 1, 48.0, false, VP, 1.0, 0.0, true);
+            v.step_key_scroll(KEY_FRAME, VP, 1.0, true);
+            assert!(v.key_scrolling(), "{what}: setup");
+            cancel(&mut v);
+            assert!(!v.key_scrolling() && !v.key_scroll_held(), "{what} left key scroll active");
+            let at = v.scroll;
+            v.key_scroll_press(1, 1, 48.0, true, VP, 1.0, 2.0 * KEY_FRAME, true);
+            assert!(!v.key_scrolling(), "{what}: stale repeat restarted key scroll");
+            assert!(!v.step_key_scroll(3.0 * KEY_FRAME, VP, 1.0, true));
+            assert_eq!(v.scroll, at, "{what}: stale repeat moved scroll");
+        }
+
+        let mut v = column();
+        v.scroll[1] = 900.0;
+        v.apply_scroll(VP, 1.0);
+        assert_eq!(v.current_page_at(v.scroll[1], VP), v.current_page(VP));
     }
 }
