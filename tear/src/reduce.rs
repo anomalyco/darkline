@@ -99,13 +99,14 @@ pub struct Fit {
 }
 
 /// A copy as a reader gets it: its size, its pages' notes (read with the file's password),
-/// whether it opens without one, its permissions.
+/// whether it opens without one, its permissions, and the lowest drawn DPI of its images.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Made {
     pub size: u64,
     pub pages: Result<Pages, String>,
     pub opens_without_password: bool,
     pub permissions: Option<i64>,
+    pub min_drawn_dpi: Option<f32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -201,12 +202,13 @@ fn file_notes(path: &Path, password: Option<&str>) -> Result<Pages, String> {
     Ok(n)
 }
 
-/// Three blank pages told apart by their widths, a 150 px image drawn 50 pt wide on the first
-/// (216 dpi: Balanced and Smallest have it to scale down); encrypted, printing only, when asked.
+/// Three blank pages told apart by their widths, a 150 px image drawn on the first both as a
+/// 25 pt thumbnail (432 dpi) and 50 pt wide (216 dpi: Balanced and Smallest scale it down to the
+/// larger drawing's resolution, not the thumbnail's); encrypted, printing only, when asked.
 fn fixture(encrypted: bool) -> Result<Vec<u8>, Failure> {
     // Hex, so the fixture is text: unfiltered pixels, as far as reducing is concerned.
     let hex: String = (0..150 * 150).flat_map(|i| [(i % 150) as u8, (i / 150) as u8, 128]).map(|b| format!("{b:02x}")).collect();
-    let content = "q 50 0 0 50 50 300 cm /Im1 Do Q";
+    let content = "q 25 0 0 25 120 300 cm /Im1 Do Q\nq 50 0 0 50 50 300 cm /Im1 Do Q";
     let mut objs = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string(), "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".to_string()];
     for (i, w) in WIDTHS.iter().enumerate() {
         let extra = if i == 0 { "/Contents 6 0 R /Resources << /XObject << /Im1 7 0 R >> >>" } else { "" };
@@ -299,12 +301,29 @@ impl Phone {
     }
 
     fn made(&self, path: &Path) -> Made {
-        let permissions = std::fs::read(path).ok().and_then(|b| edit::open(Arc::new(Bytes::Owned(b)), self.pw(), None).ok()).and_then(|d| d.source(0).trailer.permissions);
+        let raw = std::fs::read(path).ok();
+        let permissions = raw.as_ref().and_then(|b| edit::open(Arc::new(Bytes::Owned(b.clone())), self.pw(), None).ok()).and_then(|d| d.source(0).trailer.permissions);
+        let min_drawn_dpi = raw.and_then(|b| {
+            let insp = reader_ops::inspect::Inspector::open(Arc::new(Bytes::Owned(b)), self.pw()).ok()?;
+            let none = Mutex::new(std::collections::HashSet::new());
+            let mut min: Option<f32> = None;
+            for p in 0..insp.page_count() {
+                let r = insp.page_images(p, None, &none).ok()?;
+                for pl in r.placements {
+                    let d = pl.dpi[0].min(pl.dpi[1]);
+                    if d > 0.0 && d.is_finite() {
+                        min = Some(min.map_or(d, |cur| cur.min(d)));
+                    }
+                }
+            }
+            min
+        });
         Made {
             size: std::fs::metadata(path).map_or(0, |m| m.len()),
             pages: file_notes(path, self.pw()),
             opens_without_password: file_notes(path, None).is_ok(),
             permissions,
+            min_drawn_dpi,
         }
     }
 
@@ -454,11 +473,14 @@ pub struct Pending {
     pub answer: Option<Reply>,
 }
 
-/// What a person expects: each page's notes in the session and in the file, and this step's calls.
+/// What a person expects: each page's notes in the session and in the file, where the shared
+/// image lives and the lowest effective DPI its larger drawing still holds, and this step's calls.
 #[derive(Default, Serialize)]
 pub struct State {
     pub pages: Pages,
     pub saved: Pages,
+    pub image_page: Option<usize>,
+    pub min_dpi: f32,
     pub pending: Vec<Pending>,
 }
 
@@ -486,10 +508,19 @@ fn judge_report(report: &Report, how: How) -> Result<(), Failure> {
     Ok(())
 }
 
+fn target_cap(how: How, report: &Report) -> f32 {
+    match how {
+        How::Level(l) if l == reader::READER_REDUCE_BALANCED => 150.0,
+        How::Level(l) if l == reader::READER_REDUCE_SMALLEST => 72.0,
+        How::Level(_) => f32::INFINITY,
+        How::Target(_) => report.target.filter(|f| f.dpi > 0.0).map_or(f32::INFINITY, |f| f.dpi),
+    }
+}
+
 /// The step's calls run one after the other in `order` from `(pages, saved)`: each answer
 /// what that call gives there (a note or a removal on a page gone fails), each copy the document as
 /// it was then, Replace replacing the file exactly when its copy is smaller.
-fn in_order(mut pages: Pages, mut saved: Pages, pending: &[Pending], order: &[usize], encrypted: bool) -> Result<(Pages, Pages), Failure> {
+fn in_order(mut pages: Pages, mut saved: Pages, mut image_page: Option<usize>, mut min_dpi: f32, pending: &[Pending], order: &[usize], encrypted: bool) -> Result<(Pages, Pages, Option<usize>, f32), Failure> {
     // The flags pulled somewhere in this step: a copy under one of them may be cancelled, whenever
     // the two met.
     let pulled: Vec<usize> = pending.iter().filter_map(|p| if let Action::Cancel { token } = p.action { Some(token) } else { None }).collect();
@@ -506,6 +537,11 @@ fn in_order(mut pages: Pages, mut saved: Pages, pending: &[Pending], order: &[us
             (Action::Note { page }, Reply::Done) if *page < pages.len() => pages[*page] += 1,
             (Action::Delete { page }, Reply::Done) if *page < pages.len() && pages.len() > 1 => {
                 pages.remove(*page);
+                image_page = match image_page {
+                    Some(img) if img == *page => None,
+                    Some(img) if img > *page => Some(img - 1),
+                    other => other,
+                };
             }
             (Action::Save, Reply::Done) => saved = pages.clone(),
             (Action::Cancel { .. }, Reply::Done) => {}
@@ -522,6 +558,13 @@ fn in_order(mut pages: Pages, mut saved: Pages, pending: &[Pending], order: &[us
                 judge_report(report, *how)?;
                 expect_eq!("copy-needs-the-password", made.opens_without_password, !encrypted);
                 expect_eq!("copy-keeps-permissions", made.permissions, encrypted.then_some(PRINT_ONLY));
+                if image_page.is_some() {
+                    let floor = min_dpi.min(target_cap(*how, report));
+                    let got_dpi = made.min_drawn_dpi.ok_or_else(|| Failure::assert("shared-image-present", "reduced copy lost its shared image"))?;
+                    if got_dpi < floor * 0.9 {
+                        return Err(Failure::assert("shared-image-detail", format!("larger drawing dropped to {got_dpi:.1} dpi, below floor {floor:.1} dpi ({how:?})")));
+                    }
+                }
             }
             (Action::Reduce { how, then: Then::Drop, .. }, Reply::Dropped { report, left }) => {
                 judge_report(report, *how)?;
@@ -532,13 +575,16 @@ fn in_order(mut pages: Pages, mut saved: Pages, pending: &[Pending], order: &[us
                 expect_eq!("replaced-only-when-smaller", *replaced, report.smaller);
                 if *replaced {
                     saved = pages.clone();
+                    if image_page.is_some() {
+                        min_dpi = min_dpi.min(target_cap(*how, report));
+                    }
                 }
             }
             (a, Reply::Failed(m)) => return Err(Failure::assert(format!("{}-works", tag(a)), m.clone())),
             (a, r) => return Err(Failure::assert("answer-fits", format!("{a:?} answered {r:?}"))),
         }
     }
-    Ok((pages, saved))
+    Ok((pages, saved, image_page, min_dpi))
 }
 
 /// Every order of `n` calls, the one they were drawn in first.
@@ -583,7 +629,7 @@ impl Test for ReduceTest {
 
     fn state(&self) -> State {
         let pages = vec![0; WIDTHS.len()];
-        State { saved: pages.clone(), pages, pending: vec![] }
+        State { saved: pages.clone(), pages, image_page: Some(0), min_dpi: 216.0, pending: vec![] }
     }
 
     fn choices(&self, w: &World<'_, State>) -> Vec<Choice<Action>> {
@@ -635,14 +681,14 @@ impl Test for ReduceTest {
         let pending = std::mem::take(&mut s.pending);
         let mut first = None;
         for order in orders(pending.len()) {
-            let r = in_order(s.pages.clone(), s.saved.clone(), &pending, &order, encrypted).and_then(|(pages, saved)| {
+            let r = in_order(s.pages.clone(), s.saved.clone(), s.image_page, s.min_dpi, &pending, &order, encrypted).and_then(|(pages, saved, image_page, min_dpi)| {
                 expect_eq!("session-shows-the-edits", &now.session, &pages);
                 expect_eq!("file-holds-what-was-saved", now.file.clone().map_err(|e| Failure::assert("file-opens", e))?, saved.clone());
-                Ok((pages, saved))
+                Ok((pages, saved, image_page, min_dpi))
             });
             match r {
-                Ok((pages, saved)) => {
-                    (s.pages, s.saved) = (pages, saved);
+                Ok((pages, saved, image_page, min_dpi)) => {
+                    (s.pages, s.saved, s.image_page, s.min_dpi) = (pages, saved, image_page, min_dpi);
                     return Ok(());
                 }
                 Err(e) => {

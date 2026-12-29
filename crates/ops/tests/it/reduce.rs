@@ -332,6 +332,63 @@ fn lossy_levels_scale_down_only_images_finer_than_their_resolution() {
     }
 }
 
+#[test]
+fn a_thumbnail_does_not_set_the_resolution_of_a_shared_image() {
+    // Both page orders: thumbnail first, then full page, and vice versa.
+    for (p1, p2, full_idx) in [
+        (b"q 36 0 0 36 0 0 cm /Im Do Q".as_slice(), b"q 144 0 0 144 0 0 cm /Im Do Q".as_slice(), 1usize),
+        (b"q 144 0 0 144 0 0 cm /Im Do Q".as_slice(), b"q 36 0 0 36 0 0 cm /Im Do Q".as_slice(), 0usize),
+    ] {
+        let original = pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 144 144] /Resources << /XObject << /Im 7 0 R >> >> >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>".to_vec(),
+            stream("", p1),
+            stream("", p2),
+            image(400, "DeviceGray", "", &vec![128; 400 * 400]),
+        ]);
+        let out = compress::reduce_to_bytes(&open(original, None), Level::Balanced, &go()).unwrap().0;
+        let drawn = images(&out);
+        // At 150 dpi the two-inch drawing needs 300 pixels, even though the thumbnail needs only 75.
+        assert_eq!(drawn.len(), 2);
+        assert_eq!(drawn[full_idx].1, (300, 300));
+        assert_eq!(drawn[full_idx].3, 150.0);
+    }
+
+    // Stretched placement (100 dpi horizontally, 800 dpi vertically): Balanced (150 dpi) must not
+    // use the squashed 800 dpi axis to destroy the 100 dpi horizontal resolution.
+    let stretched = pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 288 144] /Resources << /XObject << /Im 5 0 R >> >> >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".to_vec(),
+        stream("", b"q 288 0 0 36 0 0 cm /Im Do Q"),
+        image(400, "DeviceGray", "", &vec![128; 400 * 400]),
+    ]);
+    let out = compress::reduce_to_bytes(&open(stretched, None), Level::Balanced, &go()).unwrap().0;
+    let drawn = images(&out);
+    assert_eq!(drawn.len(), 1);
+    assert_eq!(drawn[0].1, (400, 400));
+
+    // Degenerate zero-area placements (zero-width or collinear rank-1 CTM) alongside a normal one
+    // do not block compression.
+    for degen_cm in [b"q 0 0 0 144 0 0 cm /Im Do Q".as_slice(), b"q 1440 0 1440 0 0 0 cm /Im Do Q".as_slice()] {
+        let degen = pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 144 144] /Resources << /XObject << /Im 7 0 R >> >> >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>".to_vec(),
+            stream("", degen_cm),
+            stream("", b"q 144 0 0 144 0 0 cm /Im Do Q"),
+            image(400, "DeviceGray", "", &vec![128; 400 * 400]),
+        ]);
+        let out = compress::reduce_to_bytes(&open(degen, None), Level::Balanced, &go()).unwrap().0;
+        let drawn = images(&out);
+        assert_eq!(drawn[1].1, (300, 300));
+        assert_eq!(drawn[1].3, 150.0);
+    }
+}
+
 /// `side` x `side` RGB pixels with grain: gradients under a fixed pseudo-random noise, so how
 /// finely a JPEG of them was saved shows in its size.
 fn grain(side: u32) -> Vec<u8> {
