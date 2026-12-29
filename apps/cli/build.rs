@@ -14,5 +14,9 @@ fn main() {
     }
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+        // MSVC reserves 1 MiB for the main thread by default (vs 8 MiB on Linux/macOS);
+        // unoptimized clap command construction for the full subcommand tree exceeds 1 MiB.
+        // /STACK reserves virtual address space only; pages are committed on demand.
+        println!("cargo:rustc-link-arg-bins=/STACK:8388608");
     }
 }
