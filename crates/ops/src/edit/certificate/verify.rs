@@ -126,7 +126,13 @@ fn check_new(doc: &EditDoc, field: &str, length: u64, options: &Options<'_>) -> 
     let reports = inspect(doc, &Trust::for_signing(options.timestamp), Some(field))?;
     let [report] = reports.as_slice() else { return Err(invalid("cannot identify the new signature in the signed copy")) };
     let expected = if options.pkcs7 { "adbe.pkcs7.detached" } else { "ETSI.CAdES.detached" };
-    if !report.valid()
+    // This is the post-sign self-check, so an explicitly opted-in non-document-signing
+    // identity passes when only the strict EKU check reported certificate_usage = false.
+    // Public verification stays strict.
+    let valid = report.verification.valid_for_policy(options.identity.usage_policy())
+        && report.later_revision.is_some()
+        && report.changes.as_ref().is_none_or(|c| matches!(c.permissions.as_str(), "unrestricted" | "permitted"));
+    if !valid
         || report.later_revision != Some(false)
         || report.signed_bytes != Some(length)
         || report.subfilter.as_deref() != Some(expected)

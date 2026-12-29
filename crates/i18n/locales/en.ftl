@@ -5112,6 +5112,46 @@ cert-changed = The document changed. Reopen the signing dialog to review it.
 cert-encrypted = A password-protected PDF can’t be signed. Remove its password, then sign a copy.
 cert-about-field = Sign “{ $field }” in a copy of “{ $name }”.
 cert-time-privacy = The server receives a hash of the signature and, for an archive timestamp, a hash of the document. The PDF stays on this device.
+# Certificate picker, heading over certificates that can sign.
+cert-group-ready = Ready to sign
+# Badge and picker heading. Keep it short.
+cert-status-unmarked = Not marked for signing
+# Badge and picker heading. Keep it short.
+cert-status-cant-sign = Can’t sign
+# Badge. Keep it short.
+cert-status-future = Not yet valid
+# Badge. Keep it short.
+cert-status-blocked = Blocked
+# Badge: the certificate was issued for something else. Keep it short.
+cert-status-other-use = For other uses
+# Badge. Keep it short.
+cert-status-key = Unsupported key
+
+# Notice while the setting is off; an Open settings button follows.
+cert-unmarked-off = This certificate isn’t marked for document signing. You can allow it in Settings.
+# Notice while the setting is on.
+cert-unmarked-on = Allowed in Settings. Signatures made with this certificate may show as untrusted.
+# $date is the first day the certificate is valid.
+cert-future = This certificate isn’t valid until { $date }. Choose another certificate.
+cert-cant-sign = This certificate doesn’t allow digital signatures. Choose another certificate.
+cert-blocked = Your system or organization doesn’t allow signing with this certificate. Choose another certificate.
+cert-other-use = This certificate is for other uses, not document signing. Choose another certificate.
+cert-key-unsupported = This certificate’s key type or size isn’t supported. Choose another certificate.
+
+# $purposes is a list of the uses below, separated by “ · ”.
+cert-issued-for = Issued for: { $purposes }
+cert-use-sign-in = Sign-in
+cert-use-smart-card = Smart-card sign-in
+cert-use-email = Email
+cert-use-website = Websites
+cert-use-software = Software
+cert-use-timestamp = Timestamps
+cert-use-status = Certificate status
+
+# Above the PIN or password after the setting was turned on.
+cert-unlock-again = Unlock the certificate again to use the new setting.
+# The chosen file or token has no usable certificate and key pair.
+cert-none-found = No certificates with a private key found. Choose another file or token.
 
 ## Inspect existing digital signatures.
 # All apps, the heading over a document's digital signatures.
@@ -5831,6 +5871,12 @@ cert-cloud-wait-signing = Signing…
 cert-cloud-pin-needed = Enter your signing PIN to continue.
 
 settings-verification = Verification
+# Settings section heading for signing with certificates.
+settings-signing = Signing
+# Settings switch: allow certificates without a document-signing purpose.
+settings-non-doc-certs = Allow certificates not marked for signing
+# The description under that switch.
+settings-non-doc-certs-about = Includes sign-in and email certificates, such as those on company smart cards. Signatures made with them may show as untrusted.
 settings-cloud-add = Add provider…
 settings-cloud-empty = No cloud providers yet
 settings-cloud-about = Add a CSC v2 provider to sign with a remote certificate.

@@ -10,9 +10,13 @@
 //! renders artwork-only/empty previews when signer details are shown; by `--bug-name`,
 //! `signature-preview-bounds-mismatch` uses a fixed details footprint ignoring artwork and
 //! `signature-preview-ignore-theme` renders previews with `PageTheme::Original` instead of the
-//! active theme.
+//! active theme. Non-document-signing certificates plant `sign-allows-sc-logon-without-opt-in`
+//! (strict discovery accepts client-auth/smart-card logon without opt-in), `sign-hides-ineligible-cert`
+//! (strict listing drops ineligible certificates) and `sign-opt-in-allows-server-auth`
+//! (opt-in accepts a server-auth certificate).
 
 pub(crate) mod csc_eutl;
+pub(crate) mod non_doc_eku;
 
 use crate::common::{ok, pdf, trial_dir};
 use cms::{
@@ -209,6 +213,7 @@ impl Model {
 #[serde(untagged)]
 enum SuiteAction {
     Csc(csc_eutl::Scene),
+    NonDoc(non_doc_eku::Scene),
     Sign(Sign),
 }
 
@@ -267,6 +272,7 @@ impl Test for Suite {
             )
             .weight(6),
             Choice::generated("csc-eutl", g::object([("scenario", g::int(0, 2))])).weight(1),
+            Choice::generated("non-doc-eku", g::object([("non_doc", g::int(0, 1))])).weight(1),
         ]
     }
 
@@ -289,6 +295,9 @@ impl Test for Suite {
             }
             SuiteAction::Csc(scene) => {
                 w.send(HOST, (SuiteAction::Csc(scene), false, w.state.clone()));
+            }
+            SuiteAction::NonDoc(scene) => {
+                w.send(HOST, (SuiteAction::NonDoc(scene), false, w.state.clone()));
             }
         }
         Ok(())
@@ -392,11 +401,18 @@ impl Host for Suite {
         if let Some(bug) = ctx.bug.as_deref().filter(|bug| csc_eutl::handles_bug(bug)) {
             return csc_eutl::run(&app.dir, Some(bug));
         }
+        if let Some(bug) = ctx.bug.as_deref().filter(|bug| non_doc_eku::handles_bug(bug)) {
+            return non_doc_eku::run(&app.dir, Some(bug));
+        }
         let sign = match action {
             SuiteAction::Sign(sign) => sign,
             SuiteAction::Csc(scene) => {
                 let _ = scene.scenario;
                 return csc_eutl::run(&app.dir, None);
+            }
+            SuiteAction::NonDoc(scene) => {
+                let _ = scene.non_doc;
+                return non_doc_eku::run(&app.dir, None);
             }
         };
         // Optional independently produced examples exercise historical timestamps

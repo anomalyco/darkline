@@ -1,6 +1,6 @@
 //! The current user's Personal store. Let Windows route the signing operation to the
 //! certificate's key storage provider (CNG) or a legacy smart-card provider (CryptoAPI).
-use super::{Algorithm, ExtendedKeyUsage, Identity, Key, Result};
+use super::{Algorithm, Candidate, ExtendedKeyUsage, Identity, Key, Result, UsagePolicy, is_ca_cert, sort_candidates};
 use der::Decode;
 use std::{
     io,
@@ -47,8 +47,8 @@ fn personal_store() -> Result<HCERTSTORE> {
     Ok(store)
 }
 
-pub(super) fn open() -> Result<Vec<Identity>> {
-    let mut ids = vec![];
+pub(super) fn open(policy: UsagePolicy) -> Result<Vec<Candidate>> {
+    let mut out = vec![];
     let store = personal_store()?;
     // SAFETY: enumeration frees the preceding cursor, including on the last call. Each
     // returned identity keeps its own reference alive after the store closes.
@@ -66,15 +66,28 @@ pub(super) fn open() -> Result<Vec<Identity>> {
             let context = Context(owned);
             let der = std::slice::from_raw_parts((*cursor).pbCertEncoded, (*cursor).cbCertEncoded as usize);
             if context.has_provider()
-                && let Ok(mut id) = Identity::new(der, context)
+                && let Ok(candidate) = Candidate::new(der, context, policy)
             {
-                add_issuers(cursor, &mut id);
-                ids.push(id);
+                if out.iter().any(|other: &Candidate| other.fingerprint() == candidate.fingerprint()) {
+                    continue;
+                }
+                match candidate {
+                    Candidate::Eligible(mut id) => {
+                        add_issuers(cursor, &mut id);
+                        out.push(Candidate::Eligible(id));
+                    }
+                    Candidate::Ineligible(c) => {
+                        if !is_ca_cert(der) {
+                            out.push(Candidate::Ineligible(c));
+                        }
+                    }
+                }
             }
         }
         CertCloseStore(store, 0);
     }
-    Ok(ids)
+    sort_candidates(&mut out);
+    Ok(out)
 }
 
 fn add_issuers(cert: *const CERT_CONTEXT, id: &mut Identity) {

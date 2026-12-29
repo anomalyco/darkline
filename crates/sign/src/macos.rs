@@ -1,5 +1,5 @@
 //! Keychain and CryptoTokenKit own these keys. SecKey requests authorization at signing.
-use super::{Algorithm, Identity, Key, Result};
+use super::{Algorithm, Candidate, Key, Result, UsagePolicy, is_ca_cert, sort_candidates};
 use security_framework::{
     certificate::SecCertificate,
     identity::SecIdentity,
@@ -19,11 +19,11 @@ fn search(query: &ItemSearchOptions) -> Result<Vec<SearchResult>> {
     }
 }
 
-pub(super) fn open() -> Result<Vec<Identity>> {
+pub(super) fn open(policy: UsagePolicy) -> Result<Vec<Candidate>> {
     let mut query = ItemSearchOptions::new();
     query.class(ItemClass::identity()).load_refs(true).limit(Limit::All);
-    let mut ids = vec![];
-    add_identities(&mut ids, search(&query)?, &[]);
+    let mut out = vec![];
+    add_identities(&mut out, search(&query)?, &[], policy);
     // SecItem.h requires explicitly naming the external token group even though
     // every app has access to it. Either store may be empty.
     let tokens = search(query.access_group_token())?;
@@ -35,32 +35,52 @@ pub(super) fn open() -> Result<Vec<Identity>> {
                 issuers.push(cert);
             }
         }
-        add_identities(&mut ids, tokens, &issuers);
+        add_identities(&mut out, tokens, &issuers, policy);
     }
-    Ok(ids)
+    sort_candidates(&mut out);
+    Ok(out)
 }
 
-fn add_identities(ids: &mut Vec<Identity>, items: Vec<SearchResult>, issuers: &[SecCertificate]) {
+fn add_identities(out: &mut Vec<Candidate>, items: Vec<SearchResult>, issuers: &[SecCertificate], policy: UsagePolicy) {
     for item in items {
-        if let SearchResult::Ref(Reference::Identity(key)) = item
-            && let Ok(cert) = key.certificate()
-            && let Ok(mut id) = Identity::new(&cert.to_der(), key)
-            && let Ok(constraints) = id.cert.tbs_certificate().get_extension::<BasicConstraints>()
-            && constraints.is_none_or(|(_, c)| !c.ca)
-            && !ids.iter().any(|other| other.fingerprint == id.fingerprint)
-        {
-            // Collect locally available intermediates even if the issuer is private.
-            let mut chain = vec![cert.clone()];
-            chain.extend(issuers.iter().filter(|&issuer| issuer != &cert).cloned());
-            if let Ok(mut trust) = SecTrust::create_with_certificates(&chain, &[SecPolicy::create_x509()])
-                && trust.set_network_fetch_allowed(false).is_ok()
-            {
-                let _ = trust.evaluate_with_error();
-                for issuer in trust.chain().iter().skip(1) {
-                    id.add_issuer(&issuer.to_der());
+        let SearchResult::Ref(Reference::Identity(key)) = item else {
+            continue;
+        };
+        let Ok(cert) = key.certificate() else {
+            continue;
+        };
+        let der = cert.to_der();
+        if is_ca_cert(&der) {
+            continue;
+        }
+        let Ok(candidate) = Candidate::new(&der, key, policy) else {
+            continue;
+        };
+        if out.iter().any(|other| other.fingerprint() == candidate.fingerprint()) {
+            continue;
+        }
+        match candidate {
+            Candidate::Eligible(mut id) => {
+                let Ok(constraints) = id.cert.tbs_certificate().get_extension::<BasicConstraints>() else {
+                    continue;
+                };
+                if constraints.is_some_and(|(_, c)| c.ca) {
+                    continue;
                 }
+                // Collect locally available intermediates even if the issuer is private.
+                let mut chain = vec![cert.clone()];
+                chain.extend(issuers.iter().filter(|&issuer| issuer != &cert).cloned());
+                if let Ok(mut trust) = SecTrust::create_with_certificates(&chain, &[SecPolicy::create_x509()])
+                    && trust.set_network_fetch_allowed(false).is_ok()
+                {
+                    let _ = trust.evaluate_with_error();
+                    for issuer in trust.chain().iter().skip(1) {
+                        id.add_issuer(&issuer.to_der());
+                    }
+                }
+                out.push(Candidate::Eligible(id));
             }
-            ids.push(id);
+            Candidate::Ineligible(c) => out.push(Candidate::Ineligible(c)),
         }
     }
 }

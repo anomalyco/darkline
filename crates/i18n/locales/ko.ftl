@@ -3657,3 +3657,35 @@ cert-cloud-ca-custom = 사용자 지정 CA 인증서
 cert-cloud-digest = PDF는 이 기기에 남습니다. 서명에는 해시만 전송됩니다.
 cert-cloud-unverified = 미검증
 cert-options = 옵션
+
+settings-signing = 서명
+settings-non-doc-certs = 서명용으로 표시되지 않은 인증서 허용
+settings-non-doc-certs-about = 회사 스마트 카드의 로그인 및 이메일 인증서가 포함됩니다. 이러한 인증서로 만든 서명은 신뢰할 수 없음으로 표시될 수 있습니다.
+
+cert-group-ready = 서명 준비 완료
+cert-status-unmarked = 서명용으로 표시되지 않음
+cert-status-cant-sign = 서명할 수 없음
+cert-status-future = 아직 유효하지 않음
+cert-status-blocked = 차단됨
+cert-status-other-use = 다른 용도
+cert-status-key = 지원되지 않는 키
+
+cert-unmarked-off = 이 인증서는 문서 서명용으로 표시되지 않았습니다. 설정에서 허용할 수 있습니다.
+cert-unmarked-on = 설정에서 허용되었습니다. 이 인증서로 만든 서명은 신뢰할 수 없음으로 표시될 수 있습니다.
+cert-future = 이 인증서는 { $date }부터 유효합니다. 다른 인증서를 선택하세요.
+cert-cant-sign = 이 인증서는 디지털 서명을 허용하지 않습니다. 다른 인증서를 선택하세요.
+cert-blocked = 시스템 또는 조직에서 이 인증서로 서명하는 것을 허용하지 않습니다. 다른 인증서를 선택하세요.
+cert-other-use = 이 인증서는 문서 서명이 아닌 다른 용도로 사용됩니다. 다른 인증서를 선택하세요.
+cert-key-unsupported = 이 인증서의 키 유형 또는 크기는 지원되지 않습니다. 다른 인증서를 선택하세요.
+
+cert-issued-for = 발급 용도: { $purposes }
+cert-use-sign-in = 로그인
+cert-use-smart-card = 스마트 카드 로그인
+cert-use-email = 이메일
+cert-use-website = 웹사이트
+cert-use-software = 소프트웨어
+cert-use-timestamp = 타임스탬프
+cert-use-status = 인증서 상태
+
+cert-unlock-again = 새 설정을 사용하려면 인증서 잠금을 다시 해제하세요.
+cert-none-found = 개인 키가 있는 인증서를 찾을 수 없습니다. 다른 파일 또는 토큰을 선택하세요.

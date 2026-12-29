@@ -53,6 +53,7 @@
     <category>Viewer</category>
   </categories>
   <releases>
+    <release version="1.9.4" date="2026-12-29"/>
     <release version="1.9.3" date="2026-12-29"/>
     <release version="1.9.2" date="2026-12-29"/>
     <release version="1.9.1" date="2026-12-29"/>

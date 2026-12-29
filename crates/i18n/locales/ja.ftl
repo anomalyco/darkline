@@ -3124,6 +3124,46 @@ cert-changed = 文書が変更されました。署名ダイアログをもう�
 cert-encrypted = パスワードで保護された PDF には署名できません。パスワードを削除してから、コピーに署名してください。
 cert-about-field = 「{ $name }」のコピーの「{ $field }」フィールドに署名します。
 cert-time-privacy = 署名のハッシュをサーバーに送信します。アーカイブタイムスタンプには文書のハッシュも送信します。PDF はこの端末に残ります。
+# Certificate picker, heading over certificates that can sign.
+cert-group-ready = 署名可能
+# Badge and picker heading. Keep it short.
+cert-status-unmarked = 署名用の指定なし
+# Badge and picker heading. Keep it short.
+cert-status-cant-sign = 署名不可
+# Badge. Keep it short.
+cert-status-future = 有効期間前
+# Badge. Keep it short.
+cert-status-blocked = ブロック
+# Badge: the certificate was issued for something else. Keep it short.
+cert-status-other-use = 他の用途
+# Badge. Keep it short.
+cert-status-key = 未対応のキー
+
+# Notice while the setting is off; an Open settings button follows.
+cert-unmarked-off = この証明書は文書署名用として指定されていません。設定で許可できます。
+# Notice while the setting is on.
+cert-unmarked-on = 設定で許可されています。この証明書で作成した署名は、信頼されていないと表示される場合があります。
+# $date is the first day the certificate is valid.
+cert-future = この証明書は { $date } になるまで有効ではありません。別の証明書を選んでください。
+cert-cant-sign = この証明書ではデジタル署名を行えません。別の証明書を選んでください。
+cert-blocked = システムまたは組織がこの証明書での署名を許可していません。別の証明書を選んでください。
+cert-other-use = この証明書は文書署名用ではなく、他の用途向けです。別の証明書を選んでください。
+cert-key-unsupported = この証明書のキーの種類またはサイズには対応していません。別の証明書を選んでください。
+
+# $purposes is a list of the uses below, separated by “ · ”.
+cert-issued-for = 用途: { $purposes }
+cert-use-sign-in = サインイン
+cert-use-smart-card = スマートカードによるサインイン
+cert-use-email = メール
+cert-use-website = Web サイト
+cert-use-software = ソフトウェア
+cert-use-timestamp = タイムスタンプ
+cert-use-status = 証明書の状態
+
+# Above the PIN or password after the setting was turned on.
+cert-unlock-again = 新しい設定を使うには、もう一度証明書のロックを解除してください。
+# The chosen file or token has no usable certificate and key pair.
+cert-none-found = 秘密キーを持つ証明書が見つかりません。別のファイルまたはトークンを選んでください。
 
 signatures-title = 署名
 signature-details = 署名の詳細
@@ -3666,6 +3706,12 @@ cert-cloud-wait-signing = 署名中…
 cert-cloud-pin-needed = 続行するには署名用 PIN を入力してください。
 
 settings-verification = 検証
+# Settings section heading for signing with certificates.
+settings-signing = 署名
+# Settings switch: allow certificates without a document-signing purpose.
+settings-non-doc-certs = 署名用の指定がない証明書を許可
+# The description under that switch.
+settings-non-doc-certs-about = サインインやメール用の証明書（会社のスマートカードなど）が含まれます。これらで行った署名は、信頼されていないと表示される場合があります。
 settings-cloud-add = プロバイダを追加…
 settings-cloud-empty = クラウドプロバイダがありません
 settings-cloud-about = リモート証明書で署名するには、CSC v2 プロバイダを追加します。

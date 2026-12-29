@@ -3114,6 +3114,47 @@ cert-encrypted = 受密碼保護的 PDF 無法簽署。請先移除密碼，再�
 cert-about-field = 在「{ $name }」的副本中簽署「{ $field }」欄位。
 cert-time-privacy = 伺服器會收到簽章的雜湊值。加入封存時間戳記時，也會傳送文件的雜湊值。PDF 會留在此裝置上。
 
+# Certificate picker, heading over certificates that can sign.
+cert-group-ready = 可簽署
+# Badge and picker heading. Keep it short.
+cert-status-unmarked = 未標示為簽署
+# Badge and picker heading. Keep it short.
+cert-status-cant-sign = 無法簽署
+# Badge. Keep it short.
+cert-status-future = 尚未生效
+# Badge. Keep it short.
+cert-status-blocked = 已封鎖
+# Badge: the certificate was issued for something else. Keep it short.
+cert-status-other-use = 其他用途
+# Badge. Keep it short.
+cert-status-key = 不支援的金鑰
+
+# Notice while the setting is off; an Open settings button follows.
+cert-unmarked-off = 此憑證未標示用於文件簽署。你可以在設定中允許使用。
+# Notice while the setting is on.
+cert-unmarked-on = 已在設定中允許使用。使用此憑證製作的簽章可能會顯示為不受信任。
+# $date is the first day the certificate is valid.
+cert-future = 此憑證要到 { $date } 才有效。請選擇其他憑證。
+cert-cant-sign = 此憑證不允許數位簽章。請選擇其他憑證。
+cert-blocked = 你的系統或組織不允許使用此憑證簽署。請選擇其他憑證。
+cert-other-use = 此憑證用於其他用途，並非文件簽署。請選擇其他憑證。
+cert-key-unsupported = 不支援此憑證的金鑰類型或大小。請選擇其他憑證。
+
+# $purposes is a list of the uses below, separated by “ · ”.
+cert-issued-for = 簽發用途：{ $purposes }
+cert-use-sign-in = 登入
+cert-use-smart-card = 智慧卡登入
+cert-use-email = 電子郵件
+cert-use-website = 網站
+cert-use-software = 軟體
+cert-use-timestamp = 時間戳記
+cert-use-status = 憑證狀態
+
+# Above the PIN or password after the setting was turned on.
+cert-unlock-again = 請再次解鎖憑證以使用新設定。
+# The chosen file or token has no usable certificate and key pair.
+cert-none-found = 找不到具有私密金鑰的憑證。請選擇其他檔案或權杖。
+
 signatures-title = 簽章
 signature-details = 簽章詳細資訊
 signature-view-cert = 檢視憑證
@@ -3776,6 +3817,12 @@ cert-cloud-wait-signing = 正在簽署…
 cert-cloud-pin-needed = 請輸入簽署 PIN 以繼續。
 
 settings-verification = 驗證
+# Settings section heading for signing with certificates.
+settings-signing = 簽署
+# Settings switch: allow certificates without a document-signing purpose.
+settings-non-doc-certs = 允許未標示用於簽署的憑證
+# The description under that switch.
+settings-non-doc-certs-about = 包括登入和電子郵件憑證，例如公司智慧卡上的憑證。使用這些憑證製作的簽章可能會顯示為不受信任。
 settings-cloud-add = 加入供應商…
 settings-cloud-empty = 尚無雲端供應商
 settings-cloud-about = 加入 CSC v2 供應商以使用遠端憑證簽署。

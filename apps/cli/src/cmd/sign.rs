@@ -13,7 +13,7 @@ use clap::{ArgGroup, Args, Subcommand, ValueEnum};
 use reader_ops::edit::{
     certificate::{
         self,
-        Identity, LongTerm, Options, Placement, Source, TimestampServer,
+        Candidate, Identity, IneligibleCertificate, LongTerm, Options, Placement, Source, TimestampServer, UsagePolicy,
         csc::{self, CredentialInfo, CscAuthSlot, CscClient, CscConfig, CscError, CscSignAuth, LoopbackListener, Pkce, ServiceInfo, build_authorize_url},
     },
     sign,
@@ -23,7 +23,7 @@ use serde::Serialize;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-type LoadedIdentities<'a> = (Vec<Identity>, Option<&'a str>, Option<CscAuthSlot>);
+type LoadedIdentities<'a> = (Vec<Identity>, Vec<IneligibleCertificate>, Option<&'a str>, Option<CscAuthSlot>);
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -54,6 +54,9 @@ struct IdentityArgs {
     system: bool,
     #[command(flatten)]
     password: PasswordArgs,
+    /// Allow certificates with signing key usage that only list client authentication, smart-card logon or email protection.
+    #[arg(long, conflicts_with = "csc_url")]
+    allow_non_document_cert: bool,
     /// Exact PKCS#11 token name from sign --list-tokens.
     #[arg(long, value_name = "NAME", requires = "pkcs11")]
     token: Option<String>,
@@ -245,6 +248,8 @@ struct Token {
 pub struct Certificates {
     schema: String,
     certificates: Vec<Certificate>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ineligible: Vec<Ineligible>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -254,6 +259,21 @@ struct Certificate {
     fingerprint: String,
     expires: String,
     token: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    non_document_signing: bool,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct Ineligible {
+    subject: String,
+    issuer: String,
+    fingerprint: String,
+    expires: String,
+    token: Option<String>,
+    reason: String,
+    opt_in_eligible: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    purposes: Vec<String>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -508,7 +528,7 @@ impl IdentityArgs {
         let CscSession { client, info, token } = session;
         let mut identity = client.identity_with_auth_slot(token, &info, &credential, slot.clone()).map_err(csc_fail)?;
         identity.token = Some(credential.credential_id.clone());
-        Ok((vec![identity], None, Some(slot)))
+        Ok((vec![identity], Vec::new(), None, Some(slot)))
     }
 
     fn csc_list_identities(&self) -> Result<LoadedIdentities<'_>, Fail> {
@@ -530,7 +550,11 @@ impl IdentityArgs {
                 Err(_) => {}
             }
         }
-        Ok((identities, None, None))
+        Ok((identities, Vec::new(), None, None))
+    }
+
+    fn usage_policy(&self) -> UsagePolicy {
+        if self.allow_non_document_cert { UsagePolicy::AllowNonDocumentSigning } else { UsagePolicy::Strict }
     }
 
     fn source(&self) -> Result<Source, Fail> {
@@ -572,19 +596,23 @@ impl IdentityArgs {
         }
         #[cfg(not(any(windows, target_os = "macos")))]
         if list && !self.system && self.cert.is_none() && self.p12.is_none() && self.pem.is_none() && self.pkcs11.is_none() {
-            return Ok((Vec::new(), None, None));
+            return Ok((Vec::new(), Vec::new(), None, None));
         }
         let source = self.source()?;
         // Public discovery never needs the signing PIN, even when one was supplied.
         let public = self.pkcs11.is_some() && !self.login;
         let password = if public && list { None } else { self.password.get()? };
         let credentials = if public { "" } else { password.unwrap_or_default() };
-        let found = source.identities(credentials);
+        let found = source.candidates(credentials, self.usage_policy());
         #[cfg(any(windows, target_os = "macos"))]
-        if list && matches!(source, Source::System) && found.as_ref().is_err_and(|err| err.is::<certificate::NoIdentities>()) {
-            return Ok((Vec::new(), None, None));
+        if list
+            && matches!(source, Source::System)
+            && (found.as_ref().is_ok_and(Vec::is_empty)
+                || found.as_ref().is_err_and(|err| err.is::<certificate::NoIdentities>()))
+        {
+            return Ok((Vec::new(), Vec::new(), None, None));
         }
-        let mut ids = found.map_err(|e| {
+        let candidates = found.map_err(|e| {
             let fail = Fail::new("certificate", 2, e.to_string());
             if public && e.is::<certificate::NoIdentities>() {
                 fail.hint("for private certificates, use --list-tokens, then retry with --login --token NAME")
@@ -592,34 +620,101 @@ impl IdentityArgs {
                 fail
             }
         })?;
+        if candidates.is_empty() {
+            let fail = Fail::new("certificate", 2, certificate::NoIdentities.to_string());
+            return Err(if public {
+                fail.hint("for private certificates, use --list-tokens, then retry with --login --token NAME")
+            } else {
+                fail
+            });
+        }
+        let (mut ids, mut ineligible) = split_candidates(candidates);
         if let Some(token) = &self.token {
             ids.retain(|id| id.token.as_ref() == Some(token));
+            ineligible.retain(|cert| cert.token.as_ref() == Some(token));
         }
-        Ok((ids, password, None))
+        Ok((ids, ineligible, password, None))
     }
 
     fn list(&self, g: &Global) -> Result<(), Fail> {
-        let (ids, _, _) = self.identities(true)?;
-        let certificates = ids
-            .into_iter()
-            .map(|id| Certificate {
-                subject: id.subject,
-                issuer: id.issuer,
-                fingerprint: id.fingerprint,
-                expires: id.expires,
-                token: id.token,
-            })
-            .collect::<Vec<_>>();
+        let (ids, ineligible, _, _) = self.identities(true)?;
         if g.json {
-            return print_json(&Certificates { schema: schema("certificates"), certificates });
+            let certificates = ids
+                .into_iter()
+                .map(|id| {
+                    let non_document_signing = id.is_non_document_signing();
+                    Certificate {
+                        subject: id.subject,
+                        issuer: id.issuer,
+                        fingerprint: id.fingerprint,
+                        expires: id.expires,
+                        token: id.token,
+                        non_document_signing,
+                    }
+                })
+                .collect::<Vec<_>>();
+            let ineligible = ineligible.iter().map(ineligible_json).collect::<Vec<_>>();
+            return print_json(&Certificates { schema: schema("certificates"), certificates, ineligible });
         }
-        if certificates.is_empty() {
+        if ids.is_empty() && ineligible.is_empty() {
             note("no signing identities found; choose --cert FILE, --pkcs11 MODULE or --csc-url URL");
         }
-        for id in certificates {
-            line(format!("{}  {}  {}  {}  {}", id.fingerprint, id.subject, id.issuer, id.expires, id.token.unwrap_or_default()))?;
+        for id in &ids {
+            let suffix = if id.is_non_document_signing() { "  [not marked for document signing]" } else { "" };
+            line(format!(
+                "{}  {}  {}  {}  {}{suffix}",
+                id.fingerprint,
+                id.subject,
+                id.issuer,
+                id.expires,
+                id.token.as_deref().unwrap_or_default()
+            ))?;
+        }
+        for cert in &ineligible {
+            let mut text = format!(
+                "{}  {}  {}  {}  {}  [ineligible: {}]",
+                cert.fingerprint,
+                cert.subject,
+                cert.issuer,
+                cert.expires,
+                cert.token.as_deref().unwrap_or_default(),
+                cert.reason.message()
+            );
+            if !cert.purposes.is_empty() {
+                let purposes = cert.purposes.iter().map(|purpose| purpose.label()).collect::<Vec<_>>().join(", ");
+                text.push_str(&format!("  ({purposes})"));
+            }
+            line(text)?;
+        }
+        if ineligible.iter().any(|cert| cert.opt_in_eligible) {
+            note("some certificates are not marked for document signing; pass --allow-non-document-cert to allow them");
         }
         Ok(())
+    }
+}
+
+fn split_candidates(candidates: Vec<Candidate>) -> (Vec<Identity>, Vec<IneligibleCertificate>) {
+    let mut eligible = Vec::new();
+    let mut ineligible = Vec::new();
+    for candidate in candidates {
+        match candidate {
+            Candidate::Eligible(identity) => eligible.push(identity),
+            Candidate::Ineligible(cert) => ineligible.push(cert),
+        }
+    }
+    (eligible, ineligible)
+}
+
+fn ineligible_json(cert: &IneligibleCertificate) -> Ineligible {
+    Ineligible {
+        subject: cert.subject.clone(),
+        issuer: cert.issuer.clone(),
+        fingerprint: cert.fingerprint.clone(),
+        expires: cert.expires.clone(),
+        token: cert.token.clone(),
+        reason: cert.reason.code().to_owned(),
+        opt_in_eligible: cert.opt_in_eligible,
+        purposes: cert.purposes.iter().map(|purpose| purpose.code().to_owned()).collect(),
     }
 }
 
@@ -697,11 +792,34 @@ pub fn run(a: &SignArgs, g: &Global) -> Result<(), Fail> {
         return a.identity.list(g);
     }
     let (profile, long_term) = a.profile()?;
-    let (mut ids, password, csc_slot) = a.identity.identities(false)?;
+    let (mut ids, ineligible, password, csc_slot) = a.identity.identities(false)?;
     if let Some(fp) = &a.certificate {
         ids.retain(|id| id.fingerprint.eq_ignore_ascii_case(fp));
     }
     if ids.is_empty() {
+        if let Some(fp) = &a.certificate {
+            if let Some(cert) = ineligible.iter().find(|cert| cert.fingerprint.eq_ignore_ascii_case(fp)) {
+                let fail = Fail::new("certificate", 2, format!("selected certificate cannot be used for signing: {}", cert.reason.message()));
+                return Err(if cert.opt_in_eligible {
+                    fail.hint("retry with --allow-non-document-cert to sign with a certificate not marked for document signing")
+                } else {
+                    fail
+                });
+            }
+            return Err(Fail::usage("no matching signing certificate or token").hint("check the fingerprint and token with --list"));
+        }
+        if !ineligible.is_empty() {
+            let message = match ineligible.as_slice() {
+                [cert] => format!("no eligible signing certificate found ({})", cert.reason.message()),
+                _ => certificate::NoIdentities.to_string(),
+            };
+            let fail = Fail::new("certificate", 2, message);
+            return Err(if ineligible.iter().any(|cert| cert.opt_in_eligible) {
+                fail.hint("retry with --allow-non-document-cert to allow certificates not marked for document signing, or run with --list to inspect them")
+            } else {
+                fail.hint("run with --list to inspect why the available certificates cannot sign")
+            });
+        }
         return Err(Fail::usage("no matching signing certificate or token").hint("check the fingerprint and token with --list"));
     }
     let [identity] = ids.as_mut_slice() else {

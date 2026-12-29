@@ -3666,6 +3666,33 @@ cert-changed = تغيّر المستند. أعد فتح مربع حوار الت
 cert-encrypted = لا يمكن توقيع ملف PDF محمي بكلمة سر. أزل كلمة السر، ثم وقّع نسخة.
 cert-about-field = وقّع الحقل «{ $field }» في نسخة من «{ $name }».
 cert-time-privacy = يتلقى الخادم بصمة التوقيع وبصمة المستند عند إضافة طابع زمني للأرشفة. يبقى ملف PDF على هذا الجهاز.
+cert-group-ready = جاهزة للتوقيع
+cert-status-unmarked = غير مخصصة للتوقيع
+cert-status-cant-sign = لا يمكنها التوقيع
+cert-status-future = غير سارية بعد
+cert-status-blocked = محظورة
+cert-status-other-use = لاستخدامات أخرى
+cert-status-key = مفتاح غير مدعوم
+
+cert-unmarked-off = هذه الشهادة غير مخصصة لتوقيع المستندات. يمكنك السماح بها في الإعدادات.
+cert-unmarked-on = مسموح بها في الإعدادات. قد تظهر التوقيعات الموقّعة بهذه الشهادة على أنها غير موثوقة.
+cert-future = هذه الشهادة غير سارية حتى { $date }. اختر شهادة أخرى.
+cert-cant-sign = هذه الشهادة لا تسمح بالتوقيعات الرقمية. اختر شهادة أخرى.
+cert-blocked = لا يسمح نظامك أو مؤسستك بالتوقيع باستخدام هذه الشهادة. اختر شهادة أخرى.
+cert-other-use = هذه الشهادة مخصصة لاستخدامات أخرى، وليس لتوقيع المستندات. اختر شهادة أخرى.
+cert-key-unsupported = نوع مفتاح هذه الشهادة أو حجمه غير مدعوم. اختر شهادة أخرى.
+
+cert-issued-for = صادرة لـ: { $purposes }
+cert-use-sign-in = تسجيل الدخول
+cert-use-smart-card = تسجيل الدخول بالبطاقة الذكية
+cert-use-email = البريد الإلكتروني
+cert-use-website = المواقع الإلكترونية
+cert-use-software = البرامج
+cert-use-timestamp = الطوابع الزمنية
+cert-use-status = حالة الشهادة
+
+cert-unlock-again = افتح قفل الشهادة مرة أخرى لاستخدام الإعداد الجديد.
+cert-none-found = لم يُعثر على شهادات بمفتاح خاص. اختر ملفًا أو رمزًا مميزًا آخر.
 
 signatures-title = التوقيعات
 signature-details = تفاصيل التوقيع
@@ -4256,6 +4283,9 @@ cert-cloud-wait-signing = جارٍ التوقيع…
 cert-cloud-pin-needed = أدخل رمز PIN للتوقيع للمتابعة.
 
 settings-verification = التحقق
+settings-signing = التوقيع
+settings-non-doc-certs = السماح بالشهادات غير المخصصة للتوقيع
+settings-non-doc-certs-about = تتضمن شهادات تسجيل الدخول والبريد الإلكتروني، مثل تلك الموجودة على البطاقات الذكية للشركات. قد تظهر التوقيعات الموقّعة بها على أنها غير موثوقة.
 settings-cloud-add = إضافة مزوّد…
 settings-cloud-empty = لا يوجد مزوّدون سحابيون بعد
 settings-cloud-about = أضف مزوّد CSC v2 للتوقيع بشهادة عن بُعد.
