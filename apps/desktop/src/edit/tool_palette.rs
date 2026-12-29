@@ -634,7 +634,7 @@ fn apply_properties(s: &mut App, tool: &PaletteTool) {
     if uses_ink {
         super::markup::set_ink(s, ci);
     } else {
-        s.edit.mk.color = ci;
+        s.edit.mk.set_color(target, ci);
     }
     s.edit.mk.width = if tool.width.is_finite() { tool.width.clamp(0.5, 72.0) } else { 2.0 };
     if matches!(tool.kind, PaletteKind::Rect | PaletteKind::Ellipse) {

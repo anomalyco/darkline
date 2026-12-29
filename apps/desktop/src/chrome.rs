@@ -1273,7 +1273,7 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                     .shortcut(crate::keymap::label("go-to-page"))
                     .on_press(|s: &mut App, tx: &mut Tx| crate::commands::open_goto(s, tx))
                     .build(tk)
-                    .key("page").preserve_focus_on_press(true),
+                    .px(crate::tools::NUMBER_PAD).key("page").preserve_focus_on_press(true),
             );
         }
         #[cfg(feature = "fs")]
@@ -1371,7 +1371,7 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                     .expanded(crate::own_menu::open_under(s, "zoom"))
                     .on_press(|s: &mut App, tx: &mut Tx| zoom_menu(s, tx))
                     .build(tk)
-                    .key("zoom").preserve_focus_on_press(true)
+                    .px(crate::tools::NUMBER_PAD).key("zoom").preserve_focus_on_press(true)
                     .min_w(56.0),
             )
             .children((!narrow).then(|| {

@@ -182,12 +182,12 @@ type StyleCache = RefCell<HashMap<(u64, usize), Rc<Vec<StyledSpan>>>>;
 
 pub struct State {
     pub tool: Tool,
-    /// The text mark the toolbar's Highlight makes (its ▾ picks Underline or Strike-through).
-    pub mark: Tool,
     /// The drawing tool Drawing starts with: the last one used.
     pub pen: Tool,
-    /// The colours in use (indices into the six): marks, notes and text boxes; and drawings.
+    /// Session colours (indices into COLORS). Notes use Highlight, text boxes use drawing ink.
     pub color: usize,
+    underline: usize,
+    strike: usize,
     pub ink: usize,
     /// What a new rectangle is filled with (an index into the fills), none for its outline alone.
     pub fill: Option<usize>,
@@ -244,13 +244,32 @@ pub struct State {
     pub focus_note: bool,
 }
 
+impl State {
+    fn color_of(&self, tool: Tool) -> usize {
+        match tool {
+            Tool::Underline => self.underline,
+            Tool::StrikeOut => self.strike,
+            _ => self.color,
+        }
+    }
+
+    pub(super) fn set_color(&mut self, tool: Tool, i: usize) {
+        match tool {
+            Tool::Underline => self.underline = i,
+            Tool::StrikeOut => self.strike = i,
+            _ => self.color = i,
+        }
+    }
+}
+
 impl Default for State {
     fn default() -> Self {
         Self {
             tool: Tool::Select,
-            mark: Tool::Highlight,
             pen: Tool::Ink,
-            color: 0,
+            color: YELLOW,
+            underline: YELLOW,
+            strike: YELLOW,
             ink: BLACK,
             fill: None,
             width: WIDTH,
@@ -559,7 +578,11 @@ pub fn busy(s: &App) -> bool {
 fn markup(s: &App, shape: Shape) -> Markup {
     // Drawings, and text boxes (typed as a pen would write), take the drawing colour.
     let lines = matches!(shape, Shape::Ink(_) | Shape::Square(_) | Shape::Circle(_) | Shape::Arrow(..) | Shape::Line { .. });
-    let i = if lines || matches!(shape, Shape::FreeText { .. }) { s.edit.mk.ink } else { s.edit.mk.color };
+    let i = if lines || matches!(shape, Shape::FreeText { .. }) {
+        s.edit.mk.ink
+    } else {
+        text_tool(&shape).map_or(s.edit.mk.color, |tool| s.edit.mk.color_of(tool))
+    };
     let mut m = mark(shape, i);
     if lines {
         m.width = s.edit.mk.width;
@@ -767,7 +790,7 @@ fn mark_selection(s: &mut App, tool: Tool) {
     }
     for (p, rects) in pages {
         if let Some((annot, m)) = matching_text_mark(s, p, tool, &rects) {
-            recolor_markup(s, p, annot, m, s.edit.mk.color);
+            recolor_markup(s, p, annot, m, s.edit.mk.color_of(tool));
             continue;
         }
         let shape = match tool {
@@ -841,7 +864,7 @@ pub(super) fn picked_annot(s: &App) -> Option<(usize, annots::PageAnnot)> {
 }
 
 fn is_text_mark(shape: &Shape) -> bool {
-    matches!(shape, Shape::Highlight(_) | Shape::Underline(_) | Shape::StrikeOut(_) | Shape::Squiggly(_))
+    text_tool(shape).is_some() || matches!(shape, Shape::Squiggly(_))
 }
 
 /// Whether every rectangle in `inner` lies inside a line rectangle of `outer` within 1.5 pt, so
@@ -861,10 +884,19 @@ fn same_color(a: [f64; 3], b: [f64; 3]) -> bool {
     (0..3).all(|i| (a[i] - b[i]).abs() < 0.002)
 }
 
-fn picked_text_mark(s: &App) -> Option<(usize, Ref, Markup)> {
+fn text_tool(shape: &Shape) -> Option<Tool> {
+    match shape {
+        Shape::Highlight(_) => Some(Tool::Highlight),
+        Shape::Underline(_) => Some(Tool::Underline),
+        Shape::StrikeOut(_) => Some(Tool::StrikeOut),
+        _ => None,
+    }
+}
+
+fn picked_text_mark(s: &App, tool: Tool) -> Option<(usize, Ref, Markup)> {
     let (page, a) = picked_annot(s)?;
     let m = a.markup?;
-    is_text_mark(&m.shape).then_some((page, a.annot, m))
+    (text_tool(&m.shape) == Some(tool)).then_some((page, a.annot, m))
 }
 
 fn matching_text_mark(s: &App, page: usize, tool: Tool, rects: &[[f64; 4]]) -> Option<(Ref, Markup)> {
@@ -892,7 +924,6 @@ fn recolor_markup(s: &mut App, page: usize, annot: Ref, mut m: Markup, i: usize)
 /// A colour from the strip's swatches: the picked annotation takes it, or the selected text is
 /// highlighted in it.
 fn pick_color(s: &mut App, i: usize) {
-    s.edit.mk.color = i;
     s.edit.mk.color_open = false;
     if super::text_box::restyle(s, None, Some(rgb(color(i, false))), None) {
         set_ink(s, i);
@@ -901,23 +932,27 @@ fn pick_color(s: &mut App, i: usize) {
     if let Some((page, a)) = picked_annot(s)
         && let Some(m) = a.markup
     {
-        if matches!(m.shape, Shape::FreeText { .. }) {
+        if let Some(tool) = text_tool(&m.shape) {
+            s.edit.mk.set_color(tool, i);
+        } else if matches!(m.shape, Shape::Note(_)) {
+            s.edit.mk.color = i;
+        } else if matches!(m.shape, Shape::FreeText { .. }) {
             set_ink(s, i);
         }
         recolor_markup(s, page, a.annot, m, i);
     } else if s.tab().and_then(|t| t.view.selection).is_some_and(|sel| !sel.is_empty()) {
+        s.edit.mk.color = i;
         mark_selection(s, Tool::Highlight);
     }
 }
 
-/// A colour from the toolbar's Highlight ▾ menu: acts on a non-empty text selection first
-/// (recolouring an enclosing mark of the same kind in place), else recolours the picked text mark
-/// in place (keeping it picked and the active tool unchanged), else arms the active text mark in
+/// A colour from the toolbar's text mark menu: acts on a non-empty text selection first
+/// (recolouring an enclosing mark of the same kind in place), else recolours a picked mark of that kind
+/// in place (keeping it picked and the active tool unchanged), else arms that tool in
 /// the new colour.
-pub fn pick_mark_color(s: &mut App, i: usize) {
+pub fn pick_mark_color(s: &mut App, mark: Tool, i: usize) {
     let i = i % COLORS.len();
-    s.edit.mk.color = i;
-    let mark = s.edit.mk.mark;
+    s.edit.mk.set_color(mark, i);
     if s.tab().and_then(|t| t.view.selection).is_some_and(|sel| !sel.is_empty()) {
         command(s, mark);
         return;
@@ -925,7 +960,7 @@ pub fn pick_mark_color(s: &mut App, i: usize) {
     if s.edit.mk.picked.is_some() {
         let _ = super::editor(s);
     }
-    if let Some((page, annot, m)) = picked_text_mark(s) {
+    if let Some((page, annot, m)) = picked_text_mark(s, mark) {
         recolor_markup(s, page, annot, m, i);
         return;
     }
@@ -934,26 +969,26 @@ pub fn pick_mark_color(s: &mut App, i: usize) {
     }
 }
 
-/// The colour checked in the toolbar's Highlight ▾ menu: for a non-empty text selection, the
+/// The colour checked in the toolbar's text mark menu: for a non-empty text selection, the
 /// enclosing mark's colour when it is on one page and the editor is already open; else the picked
 /// text mark's; else the last used.
-pub fn mark_color(s: &App) -> usize {
+pub fn mark_color(s: &App, mark: Tool) -> usize {
     if let Some(sel) = s.tab().and_then(|t| t.view.selection).filter(|sel| !sel.is_empty()) {
         // Single-page only so opening the menu with a whole-document selection stays fast.
         let (a, b) = sel.range();
         if a.page == b.page
             && s.tab().and_then(|t| t.edit.editor.as_ref()).is_some()
             && let [(p, rects)] = selection_rects(s).as_slice()
-            && let Some((_, m)) = matching_text_mark(s, *p, s.edit.mk.mark, rects)
+            && let Some((_, m)) = matching_text_mark(s, *p, mark, rects)
         {
             return nearest_color(m.color, matches!(m.shape, Shape::Highlight(_)));
         }
-        return s.edit.mk.color;
+        return s.edit.mk.color_of(mark);
     }
-    if let Some((_, _, m)) = picked_text_mark(s) {
+    if let Some((_, _, m)) = picked_text_mark(s, mark) {
         return nearest_color(m.color, matches!(m.shape, Shape::Highlight(_)));
     }
-    s.edit.mk.color
+    s.edit.mk.color_of(mark)
 }
 
 /// A fill from Draw's pill or a picked rectangle's menu (none: its outline alone): the picked
@@ -2239,9 +2274,10 @@ pub fn strip_rule(k: &Kit) -> El {
 
 /// The colours' popover over a strip's Colour (`ink`: the drawing pill's).
 fn colours(s: &App, k: &Kit, ink: bool) -> Popover {
-    let (i, open, key) = if ink { (s.edit.mk.ink, s.edit.mk.ink_open, "pill-colours") } else { (current_color(s), s.edit.mk.color_open, "strip-colours") };
+    let (i, light) = strip_color(s, ink);
+    let (open, key) = if ink { (s.edit.mk.ink_open, "pill-colours") } else { (s.edit.mk.color_open, "strip-colours") };
     let trigger = strip_button(k, None, t::colour(), false)
-        .label_with(move |font, ink_| row().gap(6.0).center_y().child(swatch(color(i, !ink), 14.0, crate::chrome::kit(false))).child(text(t::colour()).font(font).color(ink_)))
+        .label_with(move |font, ink_| row().gap(6.0).center_y().child(swatch(color(i, light), 14.0, crate::chrome::kit(false))).child(text(t::colour()).font(font).color(ink_)))
         .on_press(move |s: &mut App| {
             let mk = &mut s.edit.mk;
             if ink { mk.ink_open = !mk.ink_open } else { mk.color_open = !mk.color_open }
@@ -2474,12 +2510,19 @@ pub(super) fn open_text_box_options(s: &mut App) {
 /// The colour a strip shows: the box being typed in's or the picked annotation's (as near as the
 /// six go), else the last used.
 fn current_color(s: &App) -> usize {
+    strip_color(s, false).0
+}
+
+fn strip_color(s: &App, ink: bool) -> (usize, bool) {
+    if ink {
+        return (s.edit.mk.ink, false);
+    }
     let (now, light) = match (super::text_box::style(s), picked_annot(s).and_then(|(_, a)| a.markup)) {
         (Some((_, c, _)), _) => (c, false),
         (None, Some(m)) => (m.color, matches!(m.shape, Shape::Highlight(_) | Shape::Note(_))),
-        (None, None) => return s.edit.mk.color,
+        (None, None) => return (s.edit.mk.color, true),
     };
-    nearest_color(now, light)
+    (nearest_color(now, light), light)
 }
 
 /// A right-click on the pages at view point (`x`, `y`): the annotation there (not a stamp,
@@ -2773,13 +2816,13 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         if !(if ink { mk.ink_open } else { mk.color_open }) {
             continue;
         }
-        let at = if ink { mk.ink } else { current_color(s) };
+        let (at, light) = strip_color(s, ink);
         // A roving group: Left and Right between the swatches, Tab and the popover's first focus on
         // the current one; Space or Return picks.
         let swatches = row().gap(6.0).focus_group().children((0..COLORS.len()).map(|i| {
             let ring = if i == at { k.c.border_focus } else { Color { a: 0.0, ..k.c.border_focus } };
             let e = el().key(format!("color-{i}")).role("button").label(COLORS[i].0.text()).help(COLORS[i].0.text()).focusable(true).press_on_return().focus_selected(i == at);
-            if i == at { e.autofocus() } else { e }.padding(2.0).radius(12.0).border(2.0, ring).child(swatch(color(i, !ink), 18.0, k)).on_press(move |s: &mut App| {
+            if i == at { e.autofocus() } else { e }.padding(2.0).radius(12.0).border(2.0, ring).child(swatch(color(i, light), 18.0, k)).on_press(move |s: &mut App| {
                 if ink {
                     set_ink(s, i);
                     s.edit.mk.ink_open = false;
@@ -3225,7 +3268,7 @@ pub fn reveal_selection(s: &mut App) -> Option<(f32, f32)> {
 pub fn pressed(s: &App, id: &str) -> bool {
     let t = s.edit.mk.tool;
     match id {
-        "highlight" => t.marks() && t == s.edit.mk.mark,
+        "highlight" => t == Tool::Highlight,
         "underline" => t == Tool::Underline,
         "strike-through" => t == Tool::StrikeOut,
         "note" => t == Tool::Note,
@@ -3659,6 +3702,7 @@ mod recolor_tests {
         let mut layer = Vec::new();
         let base = rune::col().w_full().h_full().child(crate::chrome::toolbar(s, k).w(s.canvas[0]));
         crate::tools::layers(s, k, &mut layer);
+        crate::own_menu::layer(s, k, None, Some(s.canvas[0]), &mut layer);
         rune_kit::root(base, layer)
     }
 
@@ -3669,12 +3713,15 @@ mod recolor_tests {
         rt.frame(1.0 / 60.0);
     }
 
-    /// Opens the toolbar's Highlight dropdown and clicks colour swatch `idx`.
-    /// Entries: 0 Style label, 1..=3 styles, 4 separator, 5 Colour label, 6..12 colours.
-    fn pick_toolbar_color(rt: &mut rune::Runtime<App>, idx: usize) {
-        press(rt, "highlight-arrow");
-        assert_eq!(rt.state.custom.menu, Some("highlight"));
-        press(rt, &format!("highlight-options-item{}", 6 + idx));
+    fn pick_toolbar_color(rt: &mut rune::Runtime<App>, id: &str, idx: usize) {
+        press(rt, &format!("{id}-arrow"));
+        assert_eq!(rt.state.custom.menu, Some(id));
+        // Just the Colour heading and six choices. Each choice must be reachable.
+        for n in 1..=COLORS.len() {
+            assert!(rt.find(&format!("{id}-options-item{n}")).is_some());
+        }
+        assert!(rt.find(&format!("{id}-options-item{}", COLORS.len() + 1)).is_none());
+        press(rt, &format!("{id}-options-item{}", 1 + idx));
         assert_eq!(rt.state.custom.menu, None);
     }
 
@@ -3699,6 +3746,61 @@ mod recolor_tests {
     }
 
     #[test]
+    fn text_tools_keep_their_colours_and_only_recolour_their_own_marks() {
+        let mut rt = rune::Runtime::new(test_app(), toolbar_view, (1200.0, 800.0), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        let tools = [("highlight", Tool::Highlight, 1), ("underline", Tool::Underline, 4), ("strike-through", Tool::StrikeOut, 2)];
+        for (id, tool, i) in tools {
+            pick_toolbar_color(&mut rt, id, i);
+            assert_eq!(rt.state.edit.mk.tool, tool);
+            for (other, _, _) in tools {
+                assert_eq!(pressed(&rt.state, other), other == id);
+            }
+        }
+        for (id, tool, i) in tools {
+            rt.update(|s, _| select_chars(s, 0, 4));
+            press(&mut rt, &format!("tool-{id}"));
+            let a = page_annots(&rt.state).pop().unwrap();
+            let r = a.annot;
+            assert_eq!(text_tool(&a.markup.unwrap().shape), Some(tool));
+            let light = tool == Tool::Highlight;
+            assert!(same_color(annot_color(&rt.state, r), rgb(color(i, light))));
+            let count = page_annots(&rt.state).len();
+
+            rt.update(|s, _| select_chars(s, 1, 3));
+            pick_toolbar_color(&mut rt, id, 3);
+            assert_eq!(page_annots(&rt.state).len(), count);
+            assert!(same_color(annot_color(&rt.state, r), rgb(color(3, light))));
+
+            rt.update(|s, _| {
+                set_tool(s, Tool::Select);
+                s.edit.mk.picked = Some((0, r));
+            });
+            pick_toolbar_color(&mut rt, id, 0);
+            assert_eq!(rt.state.edit.mk.picked, Some((0, r)));
+            assert!(same_color(annot_color(&rt.state, r), rgb(color(0, light))));
+            rt.update(|s, _| {
+                open_menu(s, crate::own_menu::At::Point(100.0, 100.0));
+                crate::own_menu::show_sub(s, "colours");
+            });
+            rt.frame(1.0 / 60.0);
+            press(&mut rt, &format!("own-menu-colour-{i}"));
+            assert!(same_color(annot_color(&rt.state, r), rgb(color(i, light))));
+            assert_eq!(page_annots(&rt.state).len(), count);
+
+            if tool != Tool::Highlight {
+                pick_toolbar_color(&mut rt, "highlight", 1);
+                assert!(same_color(annot_color(&rt.state, r), rgb(color(i, light))));
+            }
+            rt.update(|s, _| set_tool(s, Tool::Select));
+            for (_, kind, expected) in tools {
+                assert_eq!(mark_color(&rt.state, kind), expected);
+            }
+        }
+        assert_eq!(page_annots(&rt.state).len(), 3);
+    }
+
+    #[test]
     fn toolbar_highlight_dropdown_recolors_picked_highlight_and_undoes() {
         let mut rt = rune::Runtime::new(test_app(), toolbar_view, (1200.0, 800.0), rune::Env::new(false, 1.0));
         rt.frame(0.0);
@@ -3719,16 +3821,16 @@ mod recolor_tests {
         // Clicking the highlight picks it and shows its own colour in the dropdown.
         rt.update(|s, _| assert!(click(s, 0, [90.0, 90.0])));
         assert_eq!(rt.state.edit.mk.picked, Some((0, hl)));
-        assert_eq!(mark_color(&rt.state), 0);
+        assert_eq!(mark_color(&rt.state, Tool::Highlight), 0);
 
         // Picking the highlight's existing colour is a no-op (no undo step, stays clean).
-        pick_toolbar_color(&mut rt, 0);
+        pick_toolbar_color(&mut rt, "highlight", 0);
         assert_eq!(history_len(&rt.state), before_len);
         assert!(!rt.state.tab().unwrap().edit.dirty());
         assert!(same_color(annot_color(&rt.state, hl), yellow));
 
         // Picking a new colour updates the highlight in place, keeps it picked, and leaves Select active.
-        pick_toolbar_color(&mut rt, 1);
+        pick_toolbar_color(&mut rt, "highlight", 1);
         assert_eq!(page_annots(&rt.state).len(), 1);
         assert!(same_color(annot_color(&rt.state, hl), green));
         assert_eq!(history_len(&rt.state), before_len + 1);
@@ -3765,7 +3867,7 @@ mod recolor_tests {
         let before_len = history_len(&rt.state);
 
         // Nothing selected: picking Blue sets the default and arms Highlight without mutating existing marks.
-        pick_toolbar_color(&mut rt, 2);
+        pick_toolbar_color(&mut rt, "highlight", 2);
         assert_eq!(rt.state.edit.mk.color, 2);
         assert_eq!(rt.state.edit.mk.tool, Tool::Highlight);
         assert_eq!(history_len(&rt.state), before_len);
@@ -3775,7 +3877,7 @@ mod recolor_tests {
         // While Highlight is armed, clicking an existing highlight picks it for recolouring without disarming.
         rt.update(|s, _| assert!(click(s, 0, [90.0, 90.0])));
         assert_eq!(rt.state.edit.mk.picked, Some((0, hl)));
-        pick_toolbar_color(&mut rt, 3);
+        pick_toolbar_color(&mut rt, "highlight", 3);
         assert!(same_color(annot_color(&rt.state, hl), purple));
         assert_eq!(rt.state.edit.mk.tool, Tool::Highlight);
         assert_eq!(rt.state.edit.mk.picked, Some((0, hl)));
@@ -3786,7 +3888,7 @@ mod recolor_tests {
             set_tool(s, Tool::Select);
             s.edit.mk.picked = Some((0, sq));
         });
-        pick_toolbar_color(&mut rt, 4);
+        pick_toolbar_color(&mut rt, "highlight", 4);
         assert!(same_color(annot_color(&rt.state, sq), sq_before));
         assert_eq!(rt.state.edit.mk.color, 4);
         assert_eq!(rt.state.edit.mk.tool, Tool::Highlight);
@@ -3803,7 +3905,7 @@ mod recolor_tests {
 
         // Highlight "Hello" in Yellow via the toolbar dropdown.
         rt.update(|s, _| select_chars(s, 0, 5));
-        pick_toolbar_color(&mut rt, 0);
+        pick_toolbar_color(&mut rt, "highlight", 0);
         let first = page_annots(&rt.state);
         assert_eq!(first.len(), 1);
         let hl = first[0].annot;
@@ -3815,8 +3917,8 @@ mod recolor_tests {
             s.edit.mk.color = 4;
             select_chars(s, 0, 5);
         });
-        assert_eq!(mark_color(&rt.state), 0);
-        pick_toolbar_color(&mut rt, 2);
+        assert_eq!(mark_color(&rt.state, Tool::Highlight), 0);
+        pick_toolbar_color(&mut rt, "highlight", 2);
         assert_eq!(page_annots(&rt.state).len(), 1);
         assert!(same_color(annot_color(&rt.state, hl), blue));
         assert!(rt.state.tab().unwrap().view.selection.is_none());
@@ -3832,8 +3934,8 @@ mod recolor_tests {
             s.edit.mk.color = 0;
             select_chars(s, 0, 4);
         });
-        assert_eq!(mark_color(&rt.state), 2);
-        pick_toolbar_color(&mut rt, 3);
+        assert_eq!(mark_color(&rt.state, Tool::Highlight), 2);
+        pick_toolbar_color(&mut rt, "highlight", 3);
         assert_eq!(page_annots(&rt.state).len(), 1);
         assert!(same_color(annot_color(&rt.state, hl), purple));
 
@@ -3844,7 +3946,7 @@ mod recolor_tests {
             s.select_all();
         });
         assert_eq!(rt.state.edit.mk.picked, None);
-        pick_toolbar_color(&mut rt, 1);
+        pick_toolbar_color(&mut rt, "highlight", 1);
         let all = page_annots(&rt.state);
         assert_eq!(all.len(), 2);
         assert!(same_color(annot_color(&rt.state, hl), purple));
@@ -3865,7 +3967,7 @@ mod recolor_tests {
             s.activate(1);
         });
         assert_eq!(rt.state.edit.mk.picked, None);
-        pick_toolbar_color(&mut rt, 4);
+        pick_toolbar_color(&mut rt, "highlight", 4);
         assert!(same_color(annot_color(&rt.state, hl), yellow));
         assert!(!rt.state.tab().unwrap().edit.dirty());
     }

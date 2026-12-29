@@ -1565,7 +1565,7 @@ impl Worker {
                 return Err("read-only rdrt opened an editor".into());
             }
         }
-        for id in ["highlight", "note", "draw", "edit-text", "text-box", "sign", "stamps"] {
+        for id in ["highlight", "underline", "strike-through", "note", "draw", "edit-text", "text-box", "sign", "stamps"] {
             if rt.find(&format!("tool-{id}")).is_some() {
                 return Err(format!("read-only rdrt rendered edit tool {id}"));
             }
@@ -1574,7 +1574,7 @@ impl Worker {
             return Err("readonly notice or convert action missing".into());
         }
         let before = std::fs::read(&self.valid_rdrt).map_err(|e| e.to_string())?;
-        for id in ["save", "rotate-left", "highlight", "delete-pages", "note", "draw", "edit-text", "text-box", "sign", "stamps"] {
+        for id in ["save", "rotate-left", "highlight", "underline", "strike-through", "delete-pages", "note", "draw", "edit-text", "text-box", "sign", "stamps"] {
             rt.update(|s, tx| {
                 if let Some(cmd) = commands::by_id(id) {
                     cmd.run(s, tx);
@@ -1607,7 +1607,7 @@ impl Worker {
         if rt.find("tools-grid").is_some() {
             return Err("toolbar customizer stayed open on read-only document".into());
         }
-        for id in ["highlight", "note", "draw", "edit-text", "text-box", "sign", "stamps"] {
+        for id in ["highlight", "underline", "strike-through", "note", "draw", "edit-text", "text-box", "sign", "stamps"] {
             if rt.find(&format!("tool-{id}")).is_some() {
                 return Err(format!("toolbar customizer restored edit tool {id} on read-only document"));
             }

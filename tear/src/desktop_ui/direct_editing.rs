@@ -8,7 +8,7 @@
 //! After every step what the app shows is checked against the test's model of the document and
 //! its selection: the runs' rectangles, the images' rectangles, the table's grid and edges, the
 //! tool and typing state, and the chrome that belongs to what's picked and nothing else. In the
-//! idle Select tool none of the pill or frames is up, the toolbar holds its default seven tools
+//! idle Select tool none of the pill or frames is up, the toolbar holds its default nine tools
 //! and never more; the table pill and its frame show exactly while a cell is picked and never
 //! offer deleting the only row or column; a picked paragraph shows its frame and both width
 //! handles, a picked picture shows its frame and all eight handles; Esc leaves typing for the
@@ -79,7 +79,7 @@ const HEADING_HOME: [f64; 2] = [116.0, 56.0];
 const PARA_HOME: [f64; 2] = [120.0, 136.0];
 const IMAGE_HOME: [f64; 2] = [440.0, 150.0];
 
-const TOOLBAR: [&str; 7] = ["tool-highlight", "tool-note", "tool-draw", "tool-edit-text", "tool-text-box", "tool-sign", "tool-stamps"];
+const TOOLBAR: [&str; 9] = ["tool-highlight", "tool-underline", "tool-strike-through", "tool-note", "tool-draw", "tool-edit-text", "tool-text-box", "tool-sign", "tool-stamps"];
 
 fn color_hex() -> String {
     let mut s = String::new();
@@ -1068,7 +1068,7 @@ fn check_toolbar(rt: &Rt) -> Result<(), String> {
     let mut want: Vec<String> = TOOLBAR.iter().map(|k| (*k).to_string()).collect();
     want.sort();
     if keys != want {
-        return Err(format!("toolbar buttons {keys:?}, expected the default seven {want:?}"));
+        return Err(format!("toolbar buttons {keys:?}, expected the default nine {want:?}"));
     }
     Ok(())
 }

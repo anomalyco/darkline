@@ -648,6 +648,57 @@ fn highlight_snapshot(s: &reader_desktop::app::App, idx: usize) -> Result<Vec<An
         .collect())
 }
 
+/// Arm three different colours, then apply them in another order through the main buttons.
+/// Check the actual PDF annotations before closing this disposable copy.
+fn independent_marks(rt: &mut Rt, dir: &std::path::Path) -> Result<(), String> {
+    use reader_core::{Granularity, Selection};
+    let idx = rt.state.tabs.len();
+    rt.state.open_path(dir.join("marks.pdf"));
+    wait_tab_doc(rt, idx)?;
+    let marks = [
+        ("highlight", "Highlight", 1, Tool::Highlight),
+        ("underline", "Underline", 4, Tool::Underline),
+        ("strike-through", "StrikeOut", 2, Tool::StrikeOut),
+    ];
+    for (id, _, i, tool) in marks {
+        let tree = rt.accessibility_json();
+        for key in [format!("tool-{id}"), format!("{id}-arrow")] {
+            if a11y_node(&tree, &key).is_none() {
+                return Err(format!("missing accessibility target {key}"));
+            }
+        }
+        click(rt, &format!("{id}-arrow"))?;
+        click(rt, &format!("{id}-options-item{}", i + 1))?;
+        if rt.state.edit.mk.tool != tool {
+            return Err(format!("{id} colour armed {:?}", rt.state.edit.mk.tool));
+        }
+    }
+    markup::set_tool(&mut rt.state, Tool::Select);
+    for (line, n) in [1, 2, 0, 1].into_iter().enumerate() {
+        let (id, kind, i, tool) = marks[n];
+        let tp = rt.state.tabs[idx].doc.as_ref().unwrap().text_page(0).map_err(|e| e.to_string())?;
+        let start = tp.lines.get(line).ok_or("missing line")?.chars.start;
+        let mut sel = Selection::start(&tp, start, Granularity::Char);
+        sel.extend(&tp, start + 3);
+        rt.update(|s, _| s.tabs[idx].view.selection = Some(sel));
+        settle(rt);
+        click(rt, &format!("tool-{id}"))?;
+        let c = markup::color(i, tool == Tool::Highlight);
+        let ed = rt.state.tabs[idx].edit.editor.as_ref().ok_or("missing editor")?;
+        let annotations = annots::list(&ed.doc, 0).map_err(|e| e.to_string())?;
+        let a = annotations.get(line).ok_or_else(|| format!("missing {kind}"))?;
+        let rgb = a.markup.as_ref().ok_or("missing markup")?.color;
+        // Same tolerance as the editor for PDF colour components rounded on write.
+        if annotations.len() != line + 1 || a.subtype != kind || rgb.into_iter().zip([c.r, c.g, c.b]).any(|(v, want)| (v - f64::from(want)).abs() >= 0.002) {
+            return Err(format!("after {id}: {} {rgb:?}, expected {kind} in colour {i}", a.subtype));
+        }
+    }
+    rt.state.tabs[idx].edit.editor = None;
+    rt.state.close_tab(idx);
+    settle(rt);
+    Ok(())
+}
+
 fn duplicate_close_pick(rt: &mut Rt, dir: &std::path::Path, recolor: bool, stale_picked: bool) -> Result<(), String> {
     let prev_active = rt.state.active;
     let prev_color = rt.state.edit.mk.color;
@@ -701,7 +752,7 @@ fn duplicate_close_pick(rt: &mut Rt, dir: &std::path::Path, recolor: bool, stale
         }
         let leaked = rt.state.edit.mk.picked;
         if recolor {
-            markup::pick_mark_color(&mut rt.state, 2);
+            markup::pick_mark_color(&mut rt.state, Tool::Highlight, 2);
             settle(rt);
         } else {
             rt.update(|_, tx| tx.blur());
@@ -1131,6 +1182,7 @@ impl Host for MarkupUxHost {
         common::ok(HOST, std::fs::write(dir.join(LOGO), logo()?))?;
         common::ok(HOST, std::fs::write(dir.join(BROKEN), b"not a picture"))?;
         common::ok(HOST, std::fs::write(dir.join(DUP_HL), dup_hl_pdf()))?;
+        common::ok(HOST, std::fs::write(dir.join("marks.pdf"), pdf(1)))?;
         let desktop = super::Desktop::start(dir.clone())?;
         common::ok(
             HOST,
@@ -1142,6 +1194,9 @@ impl Host for MarkupUxHost {
                 for n in NAMES {
                     rt.state.open_path(dir.join(n));
                 }
+                rt.state.activate(0);
+                settle(rt);
+                independent_marks(rt, &dir)?;
                 rt.state.activate(0);
                 settle(rt);
                 Ok(Snap::default())
