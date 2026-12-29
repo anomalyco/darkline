@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Sign PDFs with a signature or a certificate | Darkline</title>
-<meta name="description" content="Sign PDFs on your device: draw or type a signature, sign into form fields, or sign with a certificate from a file, the system store, a smart card or a token, using PAdES. Verify signatures offline.">
+<meta name="description" content="Sign PDFs on your device: draw or type a signature, sign into form fields, or sign with a certificate from a file, the system store, a smart card, a token or a cloud service through CSC API v2, with PAdES. Verify signatures offline or against the EU Trusted List.">
 <meta name="theme-color" content="#f3eee4" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#16151a" media="(prefers-color-scheme: dark)">
 <link rel="canonical" href="%SITE_URL%/sign-pdf/" />
@@ -19,7 +19,7 @@
 <meta property="og:locale" content="en_US" />
 <meta property="og:url" content="%SITE_URL%/sign-pdf/" />
 <meta property="og:title" content="Sign PDFs with a signature or a certificate | Darkline" />
-<meta property="og:description" content="Sign PDFs on your device: draw or type a signature, sign into form fields, or sign with a certificate from a file, the system store, a smart card or a token, using PAdES. Verify signatures offline." />
+<meta property="og:description" content="Sign PDFs on your device: draw or type a signature, sign into form fields, or sign with a certificate from a file, the system store, a smart card, a token or a cloud service through CSC API v2, with PAdES. Verify signatures offline or against the EU Trusted List." />
 <meta property="og:image" content="%SITE_URL%/og.png?v=2" />
 <meta property="og:image:secure_url" content="%SITE_URL%/og.png?v=2" />
 <meta property="og:image:type" content="image/png" />
@@ -29,7 +29,7 @@
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:site" content="@anomalyco" />
 <meta name="twitter:title" content="Sign PDFs with a signature or a certificate | Darkline" />
-<meta name="twitter:description" content="Sign PDFs on your device: draw or type a signature, sign into form fields, or sign with a certificate from a file, the system store, a smart card or a token, using PAdES. Verify signatures offline." />
+<meta name="twitter:description" content="Sign PDFs on your device: draw or type a signature, sign into form fields, or sign with a certificate from a file, the system store, a smart card, a token or a cloud service through CSC API v2, with PAdES. Verify signatures offline or against the EU Trusted List." />
 <meta name="twitter:image" content="%SITE_URL%/og.png?v=2" />
 <meta name="twitter:image:alt" content="The Darkline logo next to a 3D office with three people at their desks." />
 <script type="application/ld+json">
@@ -41,7 +41,7 @@
       "@id": "%SITE_URL%/sign-pdf/#webpage",
       "url": "%SITE_URL%/sign-pdf/",
       "name": "Sign PDFs with a signature or a certificate | Darkline",
-      "description": "Sign PDFs on your device: draw or type a signature, sign into form fields, or sign with a certificate from a file, the system store, a smart card or a token, using PAdES. Verify signatures offline.",
+      "description": "Sign PDFs on your device: draw or type a signature, sign into form fields, or sign with a certificate from a file, the system store, a smart card, a token or a cloud service through CSC API v2, with PAdES. Verify signatures offline or against the EU Trusted List.",
       "isPartOf": {
         "@id": "%SITE_URL%/#website"
       },
@@ -90,7 +90,7 @@
           "name": "Does signing need the internet?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "No. Darkline signs and checks signatures offline. It contacts a timestamp server only when you choose one."
+            "text": "No. Darkline signs and checks signatures offline. It contacts a timestamp server, a cloud certificate service or the EU Trusted List only when you choose one."
           }
         }
       ]
@@ -195,11 +195,14 @@ pre .c{color:var(--soft);}
       <h2>A certificate signature</h2>
       <dl class="list">
         <div><dt>Certificates</dt><dd>Use a PKCS#12 file, the macOS Keychain, the Windows Personal certificate store, or a smart card or USB token through its PKCS#11 library. From the CLI, a PEM or DER certificate and key work too.</dd></div>
+        <div><dt>Signing providers</dt><dd>On desktop, open Settings &gt; Signatures and choose Add provider. Pick a preset or enter the HTTPS server address. You can also supply a client ID and a custom CA certificate. Connect &amp; save checks the service and adds it to the Provider menu under Sign with a certificate &gt; Cloud. Choose Custom server to enter a different address.</dd></div>
+        <div><dt>Cloud certificates</dt><dd>On desktop and from the CLI, sign through a remote certificate service with CSC API v2 (ETSI TS 119 432) over HTTPS. Sign in with OAuth 2.0 using PKCE, client credentials or an access token, and approve with a PIN, a one-time code or in the browser. An optional custom CA certificate supports local TLS bridges. Only the signature digest and sign-in or approval details are sent; the PDF stays on your device.</dd></div>
         <div><dt>Signature fields</dt><dd>Sign into an empty signature field of a form, or create a new one. Show the signer’s name, the date, a reason and a location on the page, add your signature artwork, or sign without anything visible.</dd></div>
         <div><dt>A signed copy</dt><dd>Darkline signs a copy and leaves the original as it is. Earlier signatures stay valid. A PDF protected by a password to open can’t be signed until the password is removed.</dd></div>
         <div><dt>PAdES</dt><dd>Signatures follow PAdES at the baseline levels B, T, LT and LTA. B signs offline. T adds a trusted timestamp from a server you choose. LT and LTA also embed revocation data from CRL and OCSP files you provide, so the signature can still be checked years later.</dd></div>
         <div><dt>Certifying</dt><dd>From the CLI, the first signer can certify a document and say what may change after: nothing, form filling and signing, or annotations as well.</dd></div>
-        <div><dt>In the browser</dt><dd>The browser app signs with a PKCS#12 file, inside the tab.</dd></div>
+        <div><dt>In the browser</dt><dd>The browser app signs with a PKCS#12 file, inside the tab. It shows parsed qcStatements and checks signatures offline against a root you choose. It does not use cloud certificate signing or download trusted lists.</dd></div>
+        <div><dt>On phones</dt><dd>iOS and Android inspect and verify cryptographic signatures and view eIDAS qualification details, including parsed qcStatements.</dd></div>
       </dl>
     </section>
     <section>
@@ -207,7 +210,8 @@ pre .c{color:var(--soft);}
       <dl class="list">
         <div><dt>Signatures panel</dt><dd>Shows each signature: who signed, when, whether the certificate is trusted, the timestamp, and what the signer allowed.</dd></div>
         <div><dt>What changed</dt><dd>Open the exact signed version next to the current one in Split View to see every change made after a signature.</dd></div>
-        <div><dt>Offline</dt><dd>Checking works offline, against your system’s trusted certificates.</dd></div>
+        <div><dt>Qualification</dt><dd>An opt-in check against the EU Trusted List (EUTL, ETSI TS 119 612), off by default with no network traffic when off. It verifies the signed EU LOTL against pinned Official Journal of the EU C/2026/1944 certificates and national TSLs, caches a compact local index, and classifies QES, QESeal, AdES-QC, AdESeal-QC and AdES alongside X.509 qcStatements. The CLI has <code>--eutl</code>, <code>--eutl-refresh</code> and offline <code>--eutl-dir</code>. MCP stays strictly offline and read-only, reporting qualification fields when present.</dd></div>
+        <div><dt>Offline</dt><dd>Checking works offline, against your system’s trusted certificates, or against an EU Trusted List directory you provide.</dd></div>
       </dl>
     </section>
     <section>
@@ -223,7 +227,12 @@ darkline sign --pkcs11 /usr/lib/opensc-pkcs11.so --list-tokens
 darkline sign form.pdf --pkcs11 /usr/lib/opensc-pkcs11.so --token "My Card" --password-file pin.txt --field Signature1 -o form-signed.pdf
 
 <span class="c"># Check every signature</span>
-darkline verify contract-signed.pdf --json</code></pre>
+darkline verify contract-signed.pdf --json
+
+<span class="c"># Check against the EU Trusted List (opt-in, caches a local index)</span>
+darkline verify contract-signed.pdf --eutl --json
+darkline verify contract-signed.pdf --eutl --eutl-refresh --json
+darkline verify contract-signed.pdf --eutl-dir ./eutl --json</code></pre>
       <p>More signing options, and how agents are kept from signing unless you allow it, are on the <a href="../cli-mcp/">CLI and MCP</a> page.</p>
     </section>
     <section class="qa">
@@ -233,7 +242,7 @@ darkline verify contract-signed.pdf --json</code></pre>
       <h3>Can I sign with a smart card or a USB token?</h3>
       <p>Yes. Choose Card or token when you sign, and pick the PKCS#11 library from your card or token provider. The CLI does the same with <code>--pkcs11</code>.</p>
       <h3>Does signing need the internet?</h3>
-      <p>No. Darkline signs and checks signatures offline. It contacts a timestamp server only when you choose one.</p>
+      <p>No. Darkline signs and checks signatures offline. It contacts a timestamp server, a cloud certificate service or the EU Trusted List only when you choose one.</p>
     </section>
   </div>
 </main>

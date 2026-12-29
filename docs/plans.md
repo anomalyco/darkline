@@ -8,6 +8,9 @@ do yet: one line each, and the features planned but deferred by the owner, their
 ### Editing page text: paragraphs that reflow
 - **Out until later:** text set top to bottom and right-to-left runs (refused with the reason), Arabic and Indic shaping (full fonts only), Form XObject text, links across columns and pages, paragraphs on a page stored turned (its text runs down, left or up the displayed page: edited a line at a time).
 
+### OpenCode handoff
+- **Desktop only (2026-12-29):** More, the tab menu, All commands and the text selection menu offer a handoff for open PDFs when OpenCode is enabled. The browser and phone apps lack the native local client MCP socket and desktop URL handler. Revisit when those platforms can register tools with a local project. A selected passage travels only on the clipboard.
+
 ### Agents: find, patterns and acting on matches
 - **Out:** replace over two runs of a line, or a line whose next words are another run (refused with the reason: a line edited a run at a time would leave a gap); highlight and replace on the CLI's command line (its MCP server has them, and `redact --pattern`, `--id`); patterns beyond the six (national ids, postcodes) until one is asked for; web addresses without a scheme or www (file names look like them).
 
@@ -207,8 +210,10 @@ their entries.
 
 #### Certificate signatures
 - **Additional revocation sources, deferred 2026-12-21.** Long-term signing accepts local issuer CRLs. Add OCSP and network retrieval when explicit per-service consent, response validation and offline interoperability fixtures are available.
-- **Mobile signing, deferred 2026-12-21.** Resume when system identity pickers and hardware-backed signing are requested on the phones. Signed macOS releases use system token integration; revisit a separate helper if a device needs third-party PKCS#11 middleware.
 - **Post-quantum signatures, deferred 2026-12-21.** Revisit when PDF standards and the major validators support them.
+- **Browser (wasm32) CSC API v2 signing and live EUTL download, deferred 2026-12-29.** CSC API v2 and EU/national trusted list servers do not guarantee CORS headers, and loopback `127.0.0.1` OAuth 2.0 redirect listeners are unavailable in a browser sandbox. Back when: a user-configured CORS-enabled endpoint or server-side proxy is requested.
+- **Mobile (iOS/Android) certificate and CSC API v2 signing UI, deferred 2026-12-21, updated 2026-12-29.** Mobile now inspects and verifies cryptographic signatures and displays eIDAS qualification details offline (with optional local EUTL directory via FFI). Back when: mobile certificate signing is requested; revisit mobile CSC signing and in-app EUTL download then.
+- **Persisting CSC OAuth 2.0 tokens across restarts, deferred 2026-12-29.** Tokens stay in zeroized memory only until an OS keychain/credential-manager backend is added across macOS, Windows and Linux.
 
 #### Headers and footers
 - **Deferred 2026-11-30 by the owner** (only the three in Next are next). Back when: the owner schedules it.

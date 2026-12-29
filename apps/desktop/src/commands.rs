@@ -1062,6 +1062,11 @@ fn table() -> Vec<Command> {
         separator("Edit").after_standard(),
         item("Edit", msg::DELETE_PAGES, same("backspace, delete"), crate::edit::pages::delete_selected).after_standard().layer_(PagesSelected).when(|s| crate::edit::page_commands::deletable(s) && has_editable_document(s)),
         separator("Edit").after_standard(),
+        // Native only: these need the local MCP connection and the system URL handler.
+        #[cfg(feature = "agents")]
+        plain("", msg::AGENTS_ASK_PDF, crate::agents::handoff::document).listed().id_("ask-opencode").when(crate::agents::handoff::available).needs(Needs::Agents),
+        #[cfg(feature = "agents")]
+        plain("", msg::AGENTS_ASK_SELECTION, crate::agents::handoff::selection).listed().id_("ask-opencode-selection").when(crate::agents::handoff::selected).needs(Needs::Agents),
         item("Edit", msg::AGENTS_STOP_MENU, same("mod+period"), |s, _| crate::agents::stop(s)).after_standard().when(crate::agents::working).needs(Needs::Agents),
         plain("Edit", msg::AGENTS_RESUME_MENU, |s, _| crate::agents::resume(s)).after_standard().when(crate::agents::stopped_now).needs(Needs::Agents),
         // Reading mode (Page | Text): the same id, reading-mode, on every platform. Off macOS

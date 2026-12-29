@@ -21,7 +21,7 @@ use x509_cert::{
     attr::Attributes,
     ext::{
         Extensions,
-        pkix::{ExtendedKeyUsage, KeyUsage, SubjectAltName, name::GeneralName},
+        pkix::{BasicConstraints, ExtendedKeyUsage, KeyUsage, SubjectAltName, name::GeneralName},
     },
     spki::AlgorithmIdentifierOwned,
 };
@@ -32,6 +32,13 @@ const SHA512: Oid = Oid::new_unwrap("2.16.840.1.101.3.4.2.3");
 const TST_INFO: Oid = Oid::new_unwrap("1.2.840.113549.1.9.16.1.4");
 const TIME_STAMPING: Oid = Oid::new_unwrap("1.3.6.1.5.5.7.3.8");
 pub(crate) const SIGNING_CERT: Oid = Oid::new_unwrap("1.2.840.113549.1.9.16.2.12");
+const KEY_USAGE_OID: Oid = Oid::new_unwrap("2.5.29.15");
+const SUBJECT_KEY_IDENTIFIER_OID: Oid = Oid::new_unwrap("2.5.29.14");
+const SUBJECT_ALT_NAME_OID: Oid = Oid::new_unwrap("2.5.29.17");
+const BASIC_CONSTRAINTS_OID: Oid = Oid::new_unwrap("2.5.29.19");
+const CERTIFICATE_POLICIES_OID: Oid = Oid::new_unwrap("2.5.29.32");
+const AUTHORITY_KEY_IDENTIFIER_OID: Oid = Oid::new_unwrap("2.5.29.35");
+const EXTENDED_KEY_USAGE_OID: Oid = Oid::new_unwrap("2.5.29.37");
 
 // The TLS bundle omits DigiCert Trusted Root G4. Pin the self-signed certificate
 // for timestamping only, independent of any cross-certificate in the response.
@@ -136,7 +143,7 @@ impl Timestamp for TimestampServer {
         }
         let token = response.token.ok_or("missing timestamp token")?;
         let data = signed_data(&token)?;
-        verify(&data, Expected::Request(&query), self.root.as_ref(), Evidence::default())?;
+        verify(&data, Expected::Request(&query), self.root.as_ref(), Evidence::default(), None)?;
         Ok(token)
     }
 }
@@ -262,6 +269,30 @@ fn generation_time(time: &Any) -> Result<UnixTime> {
     Ok(UnixTime::since_unix_epoch(date.to_unix_duration()))
 }
 
+fn is_allowed_tsa_critical_extension(oid: &Oid) -> bool {
+    *oid == KEY_USAGE_OID
+        || *oid == EXTENDED_KEY_USAGE_OID
+        || *oid == BASIC_CONSTRAINTS_OID
+        || *oid == SUBJECT_ALT_NAME_OID
+        || *oid == CERTIFICATE_POLICIES_OID
+        || *oid == SUBJECT_KEY_IDENTIFIER_OID
+        || *oid == AUTHORITY_KEY_IDENTIFIER_OID
+}
+
+fn tsa_leaf_extensions_ok(cert: &x509_cert::Certificate) -> bool {
+    let tbs = cert.tbs_certificate();
+    match tbs.get_extension::<BasicConstraints>() {
+        Ok(Some((_, constraints))) if constraints.ca => return false,
+        Ok(_) => {}
+        Err(_) => return false,
+    }
+    tbs.extensions().is_none_or(|extensions| {
+        extensions.iter().all(|extension| {
+            !extension.critical || is_allowed_tsa_critical_extension(&extension.extn_id)
+        })
+    })
+}
+
 enum Expected<'a> {
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Request(&'a Request),
@@ -302,8 +333,9 @@ pub(crate) fn verify_signature_timestamp(
     signature: &[u8],
     root: Option<&CertificateDer<'_>>,
     evidence: Evidence<'_>,
-) -> Result<(UnixTime, String, bool)> {
-    verify(data, Expected::Signature(signature), root, evidence)
+    eutl: Option<&super::eutl::EutlStore>,
+) -> Result<(UnixTime, String, bool, bool)> {
+    verify(data, Expected::Signature(signature), root, evidence, eutl)
 }
 
 fn verify(
@@ -311,7 +343,8 @@ fn verify(
     expected: Expected<'_>,
     root: Option<&CertificateDer<'_>>,
     evidence: Evidence<'_>,
-) -> Result<(UnixTime, String, bool)> {
+    eutl: Option<&super::eutl::EutlStore>,
+) -> Result<(UnixTime, String, bool, bool)> {
     let content = &data.encap_content_info;
     if content.econtent_type != TST_INFO || data.signer_infos.0.len() != 1 {
         return Err("expected a single timestamp signer".into());
@@ -360,15 +393,16 @@ fn verify(
         }
         let der = CertificateDer::from(cert.to_der()?);
         binding(attrs, der.as_ref())?;
-        leaf = Some((der, tbs.subject()));
+        leaf = Some((der, cert, tbs.subject()));
     }
-    let (leaf, subject) = leaf.ok_or("timestamp signing certificate not found")?;
+    let (leaf, leaf_cert, subject) = leaf.ok_or("timestamp signing certificate not found")?;
     evidence.extend_chain(&mut chain);
     let cert = webpki::EndEntityCert::try_from(&leaf)?;
     let anchor = root.map(webpki::anchor_from_trusted_cert).transpose()?;
+    let leaf_sha256: [u8; 32] = Sha256::digest(leaf.as_ref()).into();
     // An old timestamp can outlive the TSA certificate. For a live response also
     // require the authority to be valid today, even if it reports an earlier time.
-    let check_path = |at| {
+    let check_path = |at: UnixTime| -> std::result::Result<(bool, bool), String> {
         let check = |roots: &[TrustAnchor<'_>]| {
             cert.verify_for_usage(
                 webpki::ALL_VERIFICATION_ALGS,
@@ -386,16 +420,93 @@ fn verify(
                 Err(_) => Ok(false),
             }
         };
+        let check_eutl = |store: &super::eutl::EutlStore| -> Option<std::result::Result<bool, webpki::Error>> {
+            let at_unix = i64::try_from(at.as_secs()).ok()?;
+            let mut subjects = Vec::with_capacity(1 + chain.len());
+            if let Ok(h) = super::eutl::qc::name_sha256(leaf_cert.tbs_certificate().issuer()) {
+                subjects.push(h);
+            }
+            for item in &chain {
+                if let Ok(parsed) = x509_cert::Certificate::from_der(item.as_ref())
+                    && let Ok(h) = super::eutl::qc::name_sha256(parsed.tbs_certificate().issuer())
+                {
+                    subjects.push(h);
+                }
+            }
+            if let Some(rec) = store.find_by_cert_sha256(super::eutl::ServiceKind::TsaQtst, &leaf_sha256)
+                && super::eutl::is_record_granted_at(rec, at_unix)
+                && tsa_leaf_extensions_ok(leaf_cert)
+            {
+                let v = leaf_cert.tbs_certificate().validity();
+                let secs = at.as_secs();
+                if (v.not_before.to_unix_duration().as_secs()..=v.not_after.to_unix_duration().as_secs()).contains(&secs) {
+                    let mut saw_good = false;
+                    if !evidence.crls.is_empty() || !evidence.ocsps.is_empty() {
+                        let check_anchor = |anchor_der: &CertificateDer<'_>| -> Option<std::result::Result<(), webpki::Error>> {
+                            let anchor = webpki::anchor_from_trusted_cert(anchor_der).ok()?;
+                            Some(evidence.check_revocation(&cert, std::slice::from_ref(&anchor), &chain, at, &TIME_STAMPING))
+                        };
+                        for kind in [super::eutl::ServiceKind::TsaQtst, super::eutl::ServiceKind::CaQc] {
+                            for (_, der) in store.anchors_for_subjects(kind, &subjects) {
+                                let der = CertificateDer::from(der);
+                                match check_anchor(&der) {
+                                    Some(Ok(())) => saw_good = true,
+                                    Some(Err(webpki::Error::CertRevoked)) => return Some(Err(webpki::Error::CertRevoked)),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        for item in &chain {
+                            match check_anchor(item) {
+                                Some(Ok(())) => saw_good = true,
+                                Some(Err(webpki::Error::CertRevoked)) => return Some(Err(webpki::Error::CertRevoked)),
+                                _ => {}
+                            }
+                        }
+                        match evidence.check_revocation(&cert, webpki_roots::TLS_SERVER_ROOTS, &chain, at, &TIME_STAMPING) {
+                            Ok(()) => saw_good = true,
+                            Err(webpki::Error::CertRevoked) => return Some(Err(webpki::Error::CertRevoked)),
+                            Err(_) => {}
+                        }
+                    }
+                    return Some(Ok(saw_good));
+                }
+            }
+            for (idx, der) in store.anchors_for_subjects(super::eutl::ServiceKind::TsaQtst, &subjects) {
+                if !super::eutl::is_record_granted_at(store.record(idx), at_unix) {
+                    continue;
+                }
+                let der = CertificateDer::from(der);
+                let Ok(ta) = webpki::anchor_from_trusted_cert(&der) else { continue };
+                match check(&[ta]) {
+                    Ok(covered) => return Some(Ok(covered)),
+                    Err(webpki::Error::CertRevoked) => return Some(Err(webpki::Error::CertRevoked)),
+                    Err(_) => {}
+                }
+            }
+            None
+        };
         // A saved timestamp carries no server URL. Try the preset's pin on reopen,
         // but never fall back from an explicitly chosen root.
         let result = match &anchor {
-            Some(root) => check(std::slice::from_ref(root)),
-            None => check(webpki_roots::TLS_SERVER_ROOTS).or_else(|err| match err {
-                webpki::Error::UnknownIssuer if !matches!(expected, Expected::Request(_)) => {
-                    check(&[webpki::anchor_from_trusted_cert(&DIGICERT_G4)?])
-                }
-                _ => Err(err),
+            Some(root) => check(std::slice::from_ref(root)).map(|c| {
+                let q = eutl.and_then(check_eutl).is_some_and(|r| r.is_ok());
+                (c, q)
             }),
+            None => {
+                if let Some(res) = eutl.and_then(check_eutl) {
+                    res.map(|c| (c, true))
+                } else {
+                    check(webpki_roots::TLS_SERVER_ROOTS)
+                        .or_else(|err| match err {
+                            webpki::Error::UnknownIssuer if !matches!(expected, Expected::Request(_)) => {
+                                check(&[webpki::anchor_from_trusted_cert(&DIGICERT_G4)?])
+                            }
+                            _ => Err(err),
+                        })
+                        .map(|c| (c, false))
+                }
+            }
         };
         result.map_err(|e| format!("untrusted timestamp certificate ({e}), check the timestamp authority root"))
     };
@@ -406,14 +517,14 @@ fn verify(
     if issued.as_secs() > now.as_secs() + 300 || (live && issued.as_secs() + 300 < now.as_secs()) {
         return Err("timestamp is inconsistent with the system clock".into());
     }
-    let covered = check_path(issued)?;
+    let (covered, qualified) = check_path(issued)?;
     if live && now != issued {
         check_path(now)?;
     }
     verify_signature(&cert, signer, &attrs.to_der()?)?;
     // A saved token carries a signer certificate, not the server URL used to fetch it.
     let provider = subject.common_name().ok().flatten().map(String::from).unwrap_or_else(|| subject.to_string());
-    Ok((issued, provider, covered))
+    Ok((issued, provider, covered, qualified))
 }
 
 pub(crate) fn verify_signature(cert: &webpki::EndEntityCert<'_>, signer: &SignerInfo, attrs: &[u8]) -> Result<()> {
@@ -482,7 +593,7 @@ pub fn document_timestamp(server: &TimestampServer, parts: &[&[u8]]) -> Result<V
 pub fn verify_document_timestamp(cms: &[u8], parts: &[&[u8]], trust: &crate::Trust) -> crate::Verification {
     let checked = (|| -> Result<_> {
         let data = decode_cms(cms, true)?;
-        let (time, provider, _) = verify(&data, Expected::Document(parts), trust.timestamp.as_ref(), trust.evidence())?;
+        let (time, provider, _, _) = verify(&data, Expected::Document(parts), trust.timestamp.as_ref(), trust.evidence(), trust.eutl.as_deref())?;
         let date = der::DateTime::from_unix_duration(Duration::from_secs(time.as_secs()))?;
         Ok((date.to_string(), provider))
     })();

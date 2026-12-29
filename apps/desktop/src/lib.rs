@@ -316,6 +316,8 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     whats_new::dialog(s, k, &mut layer);
     // Connect OpenCode, as it goes (agents/connect.rs).
     agents::connect::dialog(s, k, cx.is_reduced_motion(), &mut layer);
+    #[cfg(feature = "agents")]
+    agents::handoff::dialog(s, k, &mut layer);
     recovery::dialog(s, k, &mut layer);
     recovery::failed_dialog(s, k, &mut layer);
     recovery::changed_dialog(s, k, &mut layer);

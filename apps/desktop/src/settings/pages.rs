@@ -10,6 +10,8 @@ use rune::{Align, Color, Cursor, El, Key, KeyEvent, TextStyle, Tx, col, el, icon
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Switch, TextInput};
 use rune_theme_opencode::icons as ic;
 
+#[cfg(feature = "fs")]
+pub(super) const SIGNATURES: Page = Page { id: "signatures", title: t::settings_signatures, icon: &ic::SHIELD, shown: |_| true, view: signatures };
 pub(super) const GENERAL: Page = Page { id: "general", title: t::general, icon: &ic::SLIDERS, shown: |_| true, view: general };
 pub(super) const APPEARANCE: Page = Page { id: "appearance", title: t::mobile_appearance, icon: &ic::APPEARANCE, shown: |_| true, view: appearance };
 pub(super) const TEXT_RECOGNITION: Page = Page { id: "text-recognition", title: t::ocr_models, icon: &ic::OUTLINE_TEXT, shown: |_| cfg!(any(feature = "ocr-native", target_arch = "wasm32")), view: text_recognition };
@@ -82,6 +84,100 @@ fn ocr_models(_: &Kit) -> Option<El> {
     None
 }
 
+/// Signatures settings: the EU Trusted List check and any saved cloud signing providers.
+#[cfg(feature = "fs")]
+fn signatures(s: &App, k: &Kit) -> El {
+    use crate::signatures::{EutlError, cancel_eutl, eutl_date_text, eutl_status, refresh_eutl, set_eutl_enabled};
+    let status = eutl_status(s);
+    let on = status.enabled;
+    let switch = Switch::new(on)
+        .label(t::sig_eutl_toggle())
+        .hide_label()
+        .on_toggle(move |s: &mut App| set_eutl_enabled(s, !on))
+        .build(crate::chrome::switch_kit(k.dark))
+        .key("settings-eutl-toggle");
+    let mut about = col()
+        .w_full()
+        .gap(4.0)
+        .child(text(t::sig_eutl_about()).font(k.ty.small).color(k.c.text_muted).wrap_anywhere().w_full().min_w(0.0));
+    if let Some(error) = status.error {
+        let words = match error {
+            EutlError::Failed => t::sig_eutl_failed().to_string(),
+            EutlError::FailedCached => t::sig_eutl_failed_cached().to_string(),
+        };
+        about = about.child(crate::chrome::inline_error("settings-eutl-error", words, k).w_full());
+        if error == EutlError::Failed {
+            about = about.child(
+                Button::new(t::sig_eutl_try_again())
+                    .variant(ButtonVariant::Outline)
+                    .control_size(ControlSize::Regular)
+                    .on_press(|s: &mut App| set_eutl_enabled(s, true))
+                    .build(k)
+                    .key("settings-eutl-try-again"),
+            );
+        }
+    }
+    let mut rows = vec![super::setting_with(k, "settings-eutl", t::sig_eutl_toggle(), Some(about), Some(switch))];
+    if status.busy {
+        rows.push(
+            row().py(12.0)
+                .key("settings-eutl-busy")
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(rune_kit::Spinner::new().size(14.0).color(crate::chrome::progress(k, k.c.text_muted)).build(k))
+                .child(text(t::sig_eutl_downloading()).font(k.ty.small).color(k.c.text_muted).grow(1.0).min_w(0.0).wrap())
+                .child(
+                    Button::new(t::cancel())
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Regular)
+                        .on_press(cancel_eutl)
+                        .build(k)
+                        .key("settings-eutl-cancel"),
+                ),
+        );
+    } else if status.enabled {
+        let mut info = col().gap(4.0).grow(1.0).min_w(0.0).shrink();
+        if let Some(meta) = &status.meta {
+            info = info.child(
+                text(t::sig_eutl_updated(eutl_date_text(meta.updated_at)))
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .w_full()
+                    .wrap(),
+            );
+            info = info.child(
+                text(t::sig_eutl_partial(meta.territories_ok.to_string(), meta.territories_total.to_string()))
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .w_full()
+                    .wrap(),
+            );
+        } else {
+            info = info.child(text(t::sig_eutl_not_downloaded()).font(k.ty.small).color(k.c.text_muted).w_full().wrap());
+        }
+        rows.push(
+            row().py(12.0)
+                .key("settings-eutl-status")
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(info)
+                .child(
+                    Button::new(t::sig_eutl_update())
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Regular)
+                        .on_press(refresh_eutl)
+                        .build(k)
+                        .key("settings-eutl-update"),
+                ),
+        );
+    }
+    col().w_full().gap(24.0)
+        .child(section(k, "signatures", Some(t::settings_verification()), rows))
+        .child(super::providers::section(s, k))
+}
+
 fn general(s: &App, k: &Kit) -> El {
     let language = Button::new(crate::i18n::choice_name())
         .variant(ButtonVariant::Neutral)
@@ -134,12 +230,12 @@ fn general(s: &App, k: &Kit) -> El {
             .key("open-3d-switch");
         active.push(setting(k, "open-3d", t::settings_3d_open(), Some(t::settings_3d_open_about()), Some(auto_3d)));
     }
-    col()
+    let page = col()
         .w_full()
         .gap(24.0)
         .child(section(k, "general", None, rows))
-        .child(section(k, "active-content", Some(t::settings_active_content()), active))
-        .children(crate::synctex::settings(s, k))
+        .child(section(k, "active-content", Some(t::settings_active_content()), active));
+    page.children(crate::synctex::settings(s, k))
         .children(crate::updater::view::settings(s, k))
         .child(crate::edit::stamping::settings(s, k))
 }

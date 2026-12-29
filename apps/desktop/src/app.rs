@@ -964,6 +964,10 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     }
     changed |= crate::edit::poll(s, tx);
     changed |= crate::signatures::poll(s, tx);
+    #[cfg(feature = "fs")]
+    {
+        changed |= crate::settings::poll_provider(s);
+    }
     changed |= crate::export::poll(s);
     changed |= crate::image_export::poll(s);
     changed |= crate::snapshot::poll(s);

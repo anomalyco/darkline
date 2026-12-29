@@ -1091,6 +1091,12 @@ fn tab_menu(s: &mut App, id: u64, p: PointerPress, _tx: &mut Tx) {
         .item_if(other, Item::new("compare", t::compare_with_current_tab()).icon(&ic::OUTLINE_PAIR))
         // A file on disk to show; the browser's are held in the page.
         .item_if(cfg!(feature = "fs") && !s.tabs[i].start, Item::new("reveal", reveal).icon(&ic::FOLDER));
+    #[cfg(feature = "agents")]
+    let rows = if let Some(c) = crate::commands::by_id("ask-opencode").filter(|_| crate::agents::handoff::for_tab(&s.tabs[i])) {
+        rows.group().item(Item::new(c.id(), c.title()).icon(&ic::MCP))
+    } else {
+        rows
+    };
     let rows = crate::groups::tab_items(s, id, rows).group()
         .item(Item::new("orientation", crate::rail::orientation_label(s)).shortcut_of("toggle-vertical-tabs"))
         .done();
@@ -1105,6 +1111,14 @@ fn tab_menu(s: &mut App, id: u64, p: PointerPress, _tx: &mut Tx) {
             ("close", Some(_)) => vec![id],
             ("others", Some(_)) => s.tabs.iter().map(|t| t.id).filter(|t| *t != id).collect(),
             ("right", Some(i)) => s.tabs[i + 1..].iter().map(|t| t.id).collect(),
+            ("ask-opencode", Some(i)) => {
+                if let Some(c) = crate::commands::by_id(picked) {
+                    crate::settings::close(s);
+                    s.activate(i);
+                    c.run(s, tx);
+                }
+                Vec::new()
+            }
             ("duplicate", Some(_)) => {
                 crate::settings::close(s);
                 s.duplicate_tab(id);
@@ -1535,7 +1549,7 @@ fn zoom_menu(s: &mut App, _tx: &mut Tx) {
 /// The selection's menu, in groups: what's done with the text, then each a registry command
 /// (its words, icon and keys from there, left out when it can't run now). Desktop has no bar over
 /// the selection; this is where its actions are, from a right-click or the keyboard.
-const SELECTION: [&[&str]; 4] = [&["copy", "copy-as-markdown"], &["highlight", "underline", "strike-through", "note"], &["redact", "edit-text"], &["select-all"]];
+const SELECTION: [&[&str]; 4] = [&["copy", "copy-as-markdown", "ask-opencode-selection"], &["highlight", "underline", "strike-through", "note"], &["redact", "edit-text"], &["select-all"]];
 
 /// The page's right-click menu: a link's Open in split view, then with text selected the
 /// selection's commands (`SELECTION`, Highlight's colours beside it), else Edit text where it was
@@ -1590,9 +1604,11 @@ fn open_page_menu(s: &mut App, at: crate::own_menu::At, edit_at: Option<(usize, 
                 let icon = match *id {
                     "copy" => Some(&ic::OUTLINE_COPY),
                     "copy-as-markdown" => Some(&ic::CODE),
+                    "ask-opencode-selection" => Some(&ic::MCP),
                     _ => c.tool.map(|(_, i)| i),
                 };
-                let item = Item::new(*id, c.name()).shortcut_of(id);
+                let label = if *id == "ask-opencode-selection" { c.title().to_string() } else { c.name() };
+                let item = Item::new(*id, label).shortcut_of(id);
                 rows = rows.item(match icon {
                     Some(i) => item.icon(i),
                     None => item,
@@ -2930,7 +2946,7 @@ pub fn caption(k: &Kit) -> Color {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A popover asked for beside something on the page stays beside it while one side of it has
@@ -3799,7 +3815,7 @@ mod tests {
         }
     }
 
-    fn open_text_pdf(rt: &mut rune::Runtime<App>) {
+    pub(crate) fn open_text_pdf(rt: &mut rune::Runtime<App>) {
         rt.update(|s, _| {
             let doc = reader_core::Document::from_bytes(text_link_pdf(), None).expect("open text pdf");
             let sizes = std::sync::Arc::new(doc.page_sizes_quick(&[]).0);

@@ -494,3 +494,106 @@ fn ber_indefinite_cades_envelope_verifies() {
         serde_json::from_slice(&output.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&output.stderr)));
     assert_eq!(report["signatures"][0]["integrity"], "invalid", "{report}");
 }
+
+#[test]
+fn csc_rejects_cleartext_http_urls() {
+    for url in ["http://example.com", "http://127.0.0.1:8080"] {
+        let output = run(&["sign", "--list", "--csc-url", url, "--csc-token-env", "READER_TEST_CSC_TOKEN"]);
+        assert_eq!(output.status.code(), Some(2), "{url}: {}", String::from_utf8_lossy(&output.stderr));
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("HTTPS"), "{url}: {stderr}");
+    }
+}
+
+#[test]
+fn eutl_offline_and_missing_cache_fail_closed() {
+    let dir = tmp("eutl-offline");
+    let input = fixture(&dir);
+    let empty = dir.join("empty-eutl");
+    fs::create_dir_all(&empty).unwrap();
+    let missing = dir.join("missing-eutl");
+    for cache in [&empty, &missing] {
+        let output = run(&["verify", s(&input), "--eutl-dir", s(cache), "--json"]);
+        assert_eq!(output.status.code(), Some(2), "{cache:?}: {}", String::from_utf8_lossy(&output.stderr));
+        let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap_or_else(|e| {
+            panic!("{e}: {}", String::from_utf8_lossy(&output.stderr))
+        });
+        assert_eq!(error["error"]["code"], "eutl", "{cache:?}: {error}");
+    }
+    let corrupt = dir.join("corrupt-eutl");
+    fs::create_dir_all(&corrupt).unwrap();
+    fs::write(corrupt.join("eutl-v1.bin"), b"not a trust list").unwrap();
+    let output = run(&["verify", s(&input), "--eutl-dir", s(&corrupt), "--json"]);
+    assert_eq!(output.status.code(), Some(2), "{}", String::from_utf8_lossy(&output.stderr));
+    let error: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap_or_else(|e| {
+        panic!("{e}: {}", String::from_utf8_lossy(&output.stderr))
+    });
+    assert_eq!(error["error"]["code"], "eutl", "{error}");
+
+    // Without --eutl, an unsigned file fails verification cleanly and a sample-signed file
+    // verifies with no qualification key when the certificate carries no qcStatements.
+    let unsigned = run(&["verify", s(&input), "--json"]);
+    assert_eq!(unsigned.status.code(), Some(1), "{}", String::from_utf8_lossy(&unsigned.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&unsigned.stdout).unwrap();
+    assert_eq!(report["verified"], false, "{report}");
+    assert_eq!(report["signatures"], serde_json::json!([]), "{report}");
+
+    let keys = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/signing");
+    let pem = keys.join("test.pem");
+    let signed = dir.join("signed.pdf");
+    ok(&["sign", "--pem", s(&pem), s(&input), "-o", s(&signed)]);
+    let verified = json(&["verify", s(&signed), "--trust-root", s(&pem)]);
+    assert_eq!(verified["verified"], true, "{verified}");
+    let signature = &verified["signatures"][0];
+    assert_eq!(signature["integrity"], "valid", "{verified}");
+    assert_eq!(signature["trust"], "trusted", "{verified}");
+    assert!(signature.get("qualification").is_none(), "{verified}");
+
+    let signed_input = json(&["signatures", s(&signed), "--trust-root", s(&pem)]);
+    assert!(signed_input["signatures"][0].get("qualification").is_none(), "{signed_input}");
+}
+
+#[test]
+fn mcp_verify_rejects_eutl_and_network_args() {
+    use serde_json::json;
+
+    let dir = tmp("mcp-verify-eutl");
+    let input = fixture(&dir);
+    let keys = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/signing");
+    let signed = dir.join("signed.pdf");
+    ok(&["sign", "--pem", s(&keys.join("test.pem")), s(&input), "-o", s(&signed)]);
+    let messages = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "verify", "arguments": {"file": s(&signed), "eutl_refresh": true}}}),
+        json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "verify", "arguments": {"file": s(&signed), "eutl_dir": "/tmp"}}}),
+    ]
+    .iter()
+    .map(|m| m.to_string() + "\n")
+    .collect::<String>();
+    let output = run_stdin(&["mcp", "--root", s(&dir)], messages.as_bytes());
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let replies: Vec<serde_json::Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let reply = |id: i64| replies.iter().find(|r| r["id"] == id).unwrap();
+    let tools = reply(2)["result"]["tools"].as_array().unwrap();
+    let verify = tools.iter().find(|t| t["name"] == "verify").unwrap();
+    let schema = &verify["inputSchema"];
+    let properties = schema["properties"].as_object().unwrap();
+    for forbidden in ["eutl", "eutl_refresh", "eutl_dir"] {
+        assert!(!properties.contains_key(forbidden), "{forbidden} advertised: {verify}");
+    }
+    assert_eq!(schema["additionalProperties"], false, "{verify}");
+    for id in [3, 4] {
+        let result = &reply(id)["result"];
+        assert_eq!(result["isError"], true, "{result}");
+        assert!(
+            result["content"][0]["text"].as_str().is_some_and(|text| text.contains("takes only file, signed_version and output")),
+            "{result}"
+        );
+    }
+}

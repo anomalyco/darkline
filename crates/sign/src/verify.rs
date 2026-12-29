@@ -32,6 +32,7 @@ enum Roots {
 pub struct Trust {
     signer: Option<Roots>,
     pub(crate) timestamp: Option<CertificateDer<'static>>,
+    pub(crate) eutl: Option<std::sync::Arc<super::eutl::EutlStore>>,
     intermediates: Vec<CertificateDer<'static>>,
     crls: Vec<Vec<u8>>,
     ocsps: Vec<super::ocsp::Response>,
@@ -90,6 +91,12 @@ impl Trust {
         Self { intermediates, crls, ocsps, ..self.clone() }
     }
 
+    /// Attach an opt-in, already-verified EU Trusted List store for eIDAS trust and qualification.
+    pub fn with_eutl(mut self, store: Option<std::sync::Arc<super::eutl::EutlStore>>) -> Self {
+        self.eutl = store;
+        self
+    }
+
     pub fn for_signing(server: Option<&TimestampServer>) -> Self {
         Self { signer: None, timestamp: server.and_then(|s| s.root.clone()), ..Self::default() }
     }
@@ -134,6 +141,10 @@ pub struct Verification {
     pub timestamp: String,
     pub timestamp_time: Option<String>,
     pub timestamp_provider: Option<String>,
+    /// eIDAS qualification when checked against an EU Trusted List, or unchecked
+    /// `qcStatements` claims when the certificate carries them and EUTL is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qualification: Option<super::eutl::Qualification>,
     pub error: Option<String>,
 }
 
@@ -162,6 +173,7 @@ impl Verification {
             timestamp: "not_checked".into(),
             timestamp_time: None,
             timestamp_provider: None,
+            qualification: None,
             error,
         }
     }
@@ -331,16 +343,24 @@ fn check(
     let mut at = None;
     let evidence = trust.evidence();
     let mut timestamp_covered = false;
+    let mut qualified_timestamp = false;
     if let Some(unsigned) = &signer.unsigned_attrs
         && unsigned.iter().any(|a| a.oid == SIGNATURE_TIMESTAMP)
     {
         let stamp = (|| -> Result<_> {
             let raw = require(unsigned, SIGNATURE_TIMESTAMP)?.to_der()?;
-            verify_signature_timestamp(&decode_cms(&raw, false)?, signer.signature.as_bytes(), trust.timestamp.as_ref(), evidence)
+            verify_signature_timestamp(
+                &decode_cms(&raw, false)?,
+                signer.signature.as_bytes(),
+                trust.timestamp.as_ref(),
+                evidence,
+                trust.eutl.as_deref(),
+            )
         })();
         match stamp {
-            Ok((when, provider, covered)) => {
+            Ok((when, provider, covered, qualified)) => {
                 timestamp_covered = covered;
+                qualified_timestamp = qualified;
                 report.timestamp = "valid".into();
                 report.timestamp_time = Some(DateTime::from_unix_duration(Duration::from_secs(when.as_secs()))?.to_string());
                 report.timestamp_provider = Some(provider);
@@ -381,26 +401,149 @@ fn check(
     report.certificate_time_source = Some(source.into());
     report.certificate_valid =
         Some((valid.not_before.to_unix_duration().as_secs()..=valid.not_after.to_unix_duration().as_secs()).contains(&when.as_secs()));
-    let Some((anchors, source)) = trust.signer_roots() else { return allowed.map(drop) };
+    let valid_at_trusted =
+        (valid.not_before.to_unix_duration().as_secs()..=valid.not_after.to_unix_duration().as_secs()).contains(&trusted_time.as_secs());
+    let eutl_store = trust.eutl.as_deref();
+    if eutl_store.is_none()
+        && super::eutl::qc::has_qc_statements_ext(cert)
+        && let Ok(profile) = super::eutl::qc::inspect_cert(cert, der.as_ref())
+    {
+        report.qualification = super::eutl::unchecked_from_cert(&profile);
+    }
+    let signer_roots = trust.signer_roots();
+    if signer_roots.is_none() && eutl_store.is_none() {
+        return allowed.map(drop);
+    }
     report.trust = "untrusted".into();
-    let allowed = allowed.inspect_err(|_| report.trust_reason = Some("invalid_usage".into()))?;
+    let profile = eutl_store.and_then(|_| super::eutl::qc::inspect_cert(cert, der.as_ref()).ok());
+    let allowed = match allowed {
+        Ok(list) => list.collect::<Vec<_>>(),
+        Err(err) => {
+            report.trust_reason = Some("invalid_usage".into());
+            if let (Some(store), Some(profile)) = (eutl_store, profile.as_ref()) {
+                report.qualification = Some(super::eutl::evaluate(&super::eutl::QualifyInput {
+                    profile,
+                    store,
+                    matched_record: None,
+                    best_sig_time_unix: i64::try_from(trusted_time.as_secs()).unwrap_or(i64::MAX),
+                    integrity_valid: true,
+                    cert_valid: valid_at_trusted,
+                    cert_usage_valid: false,
+                    revoked: false,
+                    cades,
+                    trusted: false,
+                    qualified_timestamp,
+                }));
+            }
+            return Err(err);
+        }
+    };
     evidence.extend_chain(&mut chain);
     let mut failure = None;
-    for usage in allowed {
-        match end.verify_for_usage(
-            webpki::ALL_VERIFICATION_ALGS,
-            anchors,
-            &chain,
-            trusted_time,
-            webpki::KeyUsage::required_if_present(usage.as_bytes()),
-            None,
-            None,
-        ) {
-            Ok(_) => {
+    let mut matched_eutl_idx: Option<usize> = None;
+    let explicit_root = matches!(trust.signer, Some(Roots::Explicit(_)));
+    let best_sig_unix = i64::try_from(trusted_time.as_secs()).unwrap_or(i64::MAX);
+
+    if let (Some(store), Some(profile)) = (eutl_store, profile.as_ref()) {
+        let mut chain_pairs: Vec<([u8; 32], [u8; 32])> = Vec::new();
+        for item in &chain {
+            if let Ok(parsed) = Certificate::from_der(item.as_ref()) {
+                let tbs = parsed.tbs_certificate();
+                if let (Ok(subject), Ok(issuer)) = (
+                    super::eutl::qc::name_sha256(tbs.subject()),
+                    super::eutl::qc::name_sha256(tbs.issuer()),
+                ) {
+                    chain_pairs.push((subject, issuer));
+                }
+            }
+        }
+        let mut tiers: Vec<Vec<[u8; 32]>> = vec![vec![profile.issuer_sha256]];
+        let mut visited = std::collections::HashSet::new();
+        visited.insert(profile.issuer_sha256);
+        let mut current = profile.issuer_sha256;
+        for _ in 0..12 {
+            let Some(&(_, issuer)) = chain_pairs.iter().find(|(subject, _)| *subject == current)
+            else {
+                break;
+            };
+            if issuer == current || !visited.insert(issuer) {
+                break;
+            }
+            tiers.push(vec![issuer]);
+            current = issuer;
+        }
+        let mut remaining: Vec<[u8; 32]> = Vec::new();
+        for (subject, issuer) in &chain_pairs {
+            for hash in [subject, issuer] {
+                if !tiers.iter().any(|tier| tier.contains(hash)) && !remaining.contains(hash) {
+                    remaining.push(*hash);
+                }
+            }
+        }
+        if !remaining.is_empty() {
+            tiers.push(remaining);
+        }
+        type EutlBest = (usize, bool, (u8, u8), &'static Oid, Vec<u8>);
+        'tiers: for tier in &tiers {
+            let mut best: Option<EutlBest> = None;
+            for (idx, anchor_bytes) in
+                store.anchors_for_subjects(super::eutl::ServiceKind::CaQc, tier)
+            {
+                let anchor_der = CertificateDer::from(anchor_bytes.as_slice());
+                let Ok(anchor) = webpki::anchor_from_trusted_cert(&anchor_der) else { continue };
+                let rec = store.record(idx);
+                let granted = super::eutl::is_record_granted_at(rec, profile.not_before_unix)
+                    && super::eutl::is_record_granted_at(rec, best_sig_unix);
+                let score = eutl_record_preference(rec, granted, profile);
+                for usage in &allowed {
+                    match end.verify_for_usage(
+                        webpki::ALL_VERIFICATION_ALGS,
+                        std::slice::from_ref(&anchor),
+                        &chain,
+                        trusted_time,
+                        webpki::KeyUsage::required_if_present(usage.as_bytes()),
+                        None,
+                        None,
+                    ) {
+                        Ok(_) => {
+                            let usage_oid: &'static Oid = usage;
+                            if best
+                                .as_ref()
+                                .is_none_or(|(_, _, best_score, _, _)| score > *best_score)
+                            {
+                                best = Some((
+                                    idx,
+                                    granted,
+                                    score,
+                                    usage_oid,
+                                    anchor_bytes.clone(),
+                                ));
+                            }
+                            break;
+                        }
+                        Err(webpki::Error::RequiredEkuNotFoundContext(_)) => {}
+                        Err(error) => failure = Some(error),
+                    }
+                }
+            }
+            let Some((idx, granted, _, usage_oid, anchor_bytes)) = best else {
+                continue;
+            };
+            matched_eutl_idx = Some(idx);
+            if granted && !explicit_root {
                 report.trust = "trusted".into();
-                report.trust_reason = Some(source.into());
-                if !trust.crls.is_empty() || !trust.ocsps.is_empty() {
-                    match evidence.check_revocation(&end, anchors, &chain, trusted_time, usage) {
+                report.trust_reason = Some("eutl".into());
+                let anchor_der = CertificateDer::from(anchor_bytes.as_slice());
+                if let Ok(anchor) = webpki::anchor_from_trusted_cert(&anchor_der)
+                    && (!trust.crls.is_empty() || !trust.ocsps.is_empty())
+                {
+                    match evidence.check_revocation(
+                        &end,
+                        std::slice::from_ref(&anchor),
+                        &chain,
+                        trusted_time,
+                        usage_oid,
+                    ) {
                         Ok(_) => {
                             report.revocation = "good".into();
                             report.ltv = cades && timestamp_covered;
@@ -409,25 +552,124 @@ fn check(
                         Err(_) => report.revocation = "unknown".into(),
                     }
                 }
-                return Ok(());
             }
-            // Prefer the path error for a permitted purpose over failures
-            // caused by trying alternative document-signing OIDs.
-            Err(webpki::Error::RequiredEkuNotFoundContext(_)) => {}
-            Err(error) => failure = Some(error),
+            break 'tiers;
         }
     }
-    let reason = match failure {
-        None => "invalid_usage",
-        Some(webpki::Error::CertExpired { .. }) => "expired",
-        Some(webpki::Error::CertNotValidYet { .. }) => "not_yet_valid",
-        Some(webpki::Error::UnknownIssuer | webpki::Error::CaUsedAsEndEntity) if self_signed(cert).unwrap_or(false) => "self_signed",
-        Some(webpki::Error::UnknownIssuer) if anchors.is_empty() => "no_system_roots",
-        Some(webpki::Error::UnknownIssuer) => issuer_reason(cert, embedded),
-        Some(_) => "invalid_chain",
-    };
-    report.trust_reason = Some(reason.into());
+
+    if report.trust != "trusted"
+        && let Some((anchors, source)) = signer_roots
+    {
+        for usage in &allowed {
+            match end.verify_for_usage(
+                webpki::ALL_VERIFICATION_ALGS,
+                anchors,
+                &chain,
+                trusted_time,
+                webpki::KeyUsage::required_if_present(usage.as_bytes()),
+                None,
+                None,
+            ) {
+                Ok(_) => {
+                    report.trust = "trusted".into();
+                    report.trust_reason = Some(source.into());
+                    if !trust.crls.is_empty() || !trust.ocsps.is_empty() {
+                        match evidence.check_revocation(&end, anchors, &chain, trusted_time, usage) {
+                            Ok(_) => {
+                                report.revocation = "good".into();
+                                report.ltv = cades && timestamp_covered;
+                            }
+                            Err(webpki::Error::CertRevoked) => report.revocation = "revoked".into(),
+                            Err(_) => report.revocation = "unknown".into(),
+                        }
+                    }
+                    break;
+                }
+                // Prefer the path error for a permitted purpose over failures
+                // caused by trying alternative document-signing OIDs.
+                Err(webpki::Error::RequiredEkuNotFoundContext(_)) => {}
+                Err(error) => failure = Some(error),
+            }
+        }
+    }
+
+    if report.trust != "trusted" {
+        let anchors_empty = signer_roots.is_none_or(|(a, _)| a.is_empty());
+        let reason = match failure {
+            None if signer_roots.is_none() && matched_eutl_idx.is_none() => issuer_reason(cert, embedded),
+            None => "invalid_usage",
+            Some(webpki::Error::CertExpired { .. }) => "expired",
+            Some(webpki::Error::CertNotValidYet { .. }) => "not_yet_valid",
+            Some(webpki::Error::UnknownIssuer | webpki::Error::CaUsedAsEndEntity) if self_signed(cert).unwrap_or(false) => "self_signed",
+            Some(webpki::Error::UnknownIssuer) if anchors_empty && eutl_store.is_none() => "no_system_roots",
+            Some(webpki::Error::UnknownIssuer) => issuer_reason(cert, embedded),
+            Some(_) => "invalid_chain",
+        };
+        report.trust_reason = Some(reason.into());
+    }
+
+    if let (Some(store), Some(profile)) = (eutl_store, profile.as_ref()) {
+        let matched_record = if !explicit_root || report.trust == "trusted" {
+            matched_eutl_idx.map(|idx| store.record(idx))
+        } else {
+            None
+        };
+        report.qualification = Some(super::eutl::evaluate(&super::eutl::QualifyInput {
+            profile,
+            store,
+            matched_record,
+            best_sig_time_unix: best_sig_unix,
+            integrity_valid: report.integrity == "valid",
+            cert_valid: valid_at_trusted,
+            cert_usage_valid: true,
+            revoked: report.revocation == "revoked",
+            cades,
+            trusted: report.trust == "trusted",
+            qualified_timestamp,
+        }));
+    }
     Ok(())
+}
+
+fn eutl_record_preference(
+    rec: &super::eutl::TrustRecord,
+    granted: bool,
+    profile: &super::eutl::CertProfile,
+) -> (u8, u8) {
+    let mut type_match = 0u8;
+    let kinds = &profile.qc.qc_types;
+    if let Some(kind) = kinds.first().copied()
+        && kinds.iter().all(|other| *other == kind)
+    {
+        let (asi, qualifier) = match kind {
+            super::eutl::QcType::ESign => {
+                (super::eutl::parse::ASI_ESIG, super::eutl::parse::Q_FOR_ESIG)
+            }
+            super::eutl::QcType::ESeal => {
+                (super::eutl::parse::ASI_ESEAL, super::eutl::parse::Q_FOR_ESEAL)
+            }
+            super::eutl::QcType::Web => {
+                (super::eutl::parse::ASI_WEB, super::eutl::parse::Q_FOR_WSA)
+            }
+            super::eutl::QcType::Unknown => (0, 0),
+        };
+        if let Some(slice) = rec
+            .slices
+            .iter()
+            .find(|slice| slice.start_unix <= profile.not_before_unix)
+        {
+            let asi_hit = asi != 0 && slice.asi_flags & asi != 0;
+            let qualifier_hit = qualifier != 0
+                && slice
+                    .rules
+                    .iter()
+                    .any(|rule| rule.qualifiers & qualifier != 0 && rule.criteria.matches(profile));
+            if asi_hit || qualifier_hit {
+                type_match = 1;
+            }
+        }
+    }
+    (type_match, u8::from(granted))
 }
 
 impl Trust {

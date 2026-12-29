@@ -516,6 +516,13 @@ class Edit private constructor(private var handle: Long) : Closeable {
     /** How many digital signatures the document has (0: not signed); a reduced copy is a rewrite, so it has none. */
     fun signatures(): Int = Native.editSignatures(handle)
 
+    /**
+     * Verifies the saved document's digital signatures offline: a JSON array of reports
+     * (reader.signatures/1, including eIDAS qualification when [eutlDir] holds a verified local EU
+     * Trusted List cache), or null on failure. Call off the main thread.
+     */
+    fun verifySignaturesJson(eutlDir: String? = null): String? = Native.editVerifySignatures(handle, eutlDir)
+
     override fun close() {
         if (handle != 0L) Native.editEnd(handle)
         handle = 0L

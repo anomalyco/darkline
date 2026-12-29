@@ -53,6 +53,9 @@ const KNOWN: &[(&str, Kind)] = &[
     // Off: colour images invert on dark pages too. Omitted when on (the default).
     ("preserve-images", Kind::Switch),
     ("show-notes", Kind::Switch),
+    // Off by default: checks EU qualified signatures and seals against the downloaded EU Trusted
+    // List (signatures.rs).
+    ("signatures.eutl", Kind::Switch),
     ("print.auto-orientation", Kind::Switch),
     ("scripts", Kind::Switch),
     ("media", Kind::Switch),

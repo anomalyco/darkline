@@ -428,6 +428,8 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     // choice field whose options show, where a signature goes.
     val certified by model.certified.collectAsStateWithLifecycle()
     val signatures by model.signatures.collectAsStateWithLifecycle()
+    val signatureCount by model.signatureCount.collectAsStateWithLifecycle()
+    val signatureCheck by model.signatureCheck.collectAsStateWithLifecycle()
     var view by remember { mutableStateOf<PageView?>(null) }
     // The playing clip's page across the view (pixels), where it last settled: the video's bar goes under that page,
     // not across a spread's gutter (a tablet's two pages) or past the page's sides.
@@ -2028,13 +2030,24 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
         }, onDismiss = model::dismissRemote)
     }
     signing?.let { at ->
+        val viewSignatures: (() -> Unit)? = if (signatureCount > 0) {
+            {
+                signing = null
+                model.verifySignatures()
+            }
+        } else {
+            null
+        }
         SignSheet(signatures, onPlace = { sig ->
             signing = null
             model.sign(sig, at.page, at.rect, at.middle)
         }, onKeep = { sig ->
             signing = null
             model.keepSignature(sig, at.page, at.rect, at.middle)
-        }, onForget = model::forgetSignature, onDismiss = { signing = null })
+        }, onForget = model::forgetSignature, onDismiss = { signing = null }, onViewSignatures = viewSignatures)
+    }
+    signatureCheck?.let { state ->
+        SignatureDetailsSheet(state, onRetry = model::verifySignatures, onDismiss = model::closeSignatures)
     }
 
     fileLocked?.let { l ->

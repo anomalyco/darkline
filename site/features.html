@@ -225,8 +225,11 @@ pre .c{color:var(--soft);}
       <dl class="list">
         <div><dt>Forms</dt><dd>Type straight into the fields. Create new fields, or flatten a finished form into the page.</dd></div>
         <div><dt>Handwritten</dt><dd>Draw a signature or type one in a handwriting style, and keep it for next time.</dd></div>
-        <div><dt>Certificates</dt><dd>Sign with a certificate from a file, the macOS Keychain, the Windows certificate store or a smart card. Darkline signs a copy and keeps earlier signatures valid. <a href="../sign-pdf/">More on signing</a>.</dd></div>
-        <div><dt>Verifying</dt><dd>The Signatures panel shows who signed, when, whether the certificate is trusted, and what changed after each signature. Open the signed version next to the current one in Split View.</dd></div>
+        <div><dt>Certificates</dt><dd>Sign with a certificate from a file, the macOS Keychain, the Windows certificate store, a smart card, or a cloud certificate service through CSC API v2 (ETSI TS 119 432) on desktop and the CLI. Darkline signs a copy and keeps earlier signatures valid. <a href="../sign-pdf/">More on signing</a>.</dd></div>
+        <div><dt>Cloud signing</dt><dd>Sign over HTTPS with OAuth 2.0 (PKCE, client credentials or an access token) and approve with a PIN, a one-time code or in the browser. Only the signature digest and sign-in or approval details are sent; the PDF stays on your device.</dd></div>
+        <div><dt>Verifying</dt><dd>The Signatures panel shows who signed, when, whether the certificate is trusted, and what changed after each signature. Open the signed version next to the current one in Split View. iOS and Android inspect and verify signatures and show eIDAS qualification details, including parsed qcStatements.</dd></div>
+        <div><dt>Signature settings</dt><dd>On desktop, add or remove cloud signing providers in Settings &gt; Signatures. The same page controls EU Trusted List verification.</dd></div>
+        <div><dt>Qualification</dt><dd>Optionally check signatures against the EU Trusted List (EUTL, ETSI TS 119 612) to classify QES, QESeal, AdES-QC, AdESeal-QC and AdES alongside X.509 qcStatements. Off by default, with no network traffic until you opt in; the CLI adds <code>--eutl</code>, <code>--eutl-refresh</code> and offline <code>--eutl-dir</code>.</dd></div>
         <div><dt>PAdES</dt><dd>Signatures follow PAdES, from a basic signature to long term validation with revocation data from CRL and OCSP files. A timestamp server is contacted only when you choose one.</dd></div>
       </dl>
     </section>

@@ -60,6 +60,14 @@ fn track(delta: isize) {
     });
 }
 
+/// Held by tests that measure what a thread's caches keep or need a display list recorded, and by
+/// those that trim every thread's caches or shrink the display list budget: `LIVE` counts a free
+/// on the thread that makes it, so caches another test trims stay counted as kept here.
+pub(crate) fn shared_caches() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Runs `f`: the most this thread had allocated at once while it ran, in bytes.
 fn peak(f: impl FnOnce()) -> usize {
     LIVE.with(|l| l.set((0, 0)));
@@ -866,6 +874,7 @@ fn icc_per_image(n: usize) -> Vec<u8> {
 /// What drawing `bytes`' page leaves held on the thread that drew it (its render caches), in
 /// bytes, after the profile's first transform was made there for another document.
 fn kept_after_render(bytes: Vec<u8>) -> isize {
+    let _caches = shared_caches();
     std::thread::spawn(move || {
         let warm = open(icc_per_image(1));
         let _ = warm.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
@@ -916,6 +925,7 @@ fn type3_layer(pages: usize, fonts: usize) -> Vec<u8> {
 /// What drawing and reading the text of the first `n` pages of `bytes`, one after another,
 /// leaves held on the thread that did it, in bytes; each page's text is checked as it goes.
 fn kept_after_pages(bytes: Vec<u8>, n: usize, fonts: usize) -> isize {
+    let _caches = shared_caches();
     std::thread::spawn(move || {
         let doc = open(bytes);
         let before = LIVE.with(|l| l.get().0);
@@ -1425,6 +1435,7 @@ fn off_tile_form_xobject_is_culled_before_decoding() {
 /// whole-page region does not record a display list.
 #[test]
 fn display_list_recording_respects_budget_and_floored_whole_page() {
+    let _caches = shared_caches();
     struct Restore(usize);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -1470,6 +1481,7 @@ fn display_list_recording_respects_budget_and_floored_whole_page() {
 #[cfg(feature = "threads")]
 #[test]
 fn trim_caches_releases_pooled_render_context() {
+    let _caches = shared_caches();
     let mut content = String::new();
     for i in 0..10_000 {
         let x = (i % 50) * 10;

@@ -6,7 +6,8 @@
 //! pixels and polarity, clamping and bounds, gutter hiding, metadata/details/artwork edits,
 //! Escape and tab-switch cancellation, and exact parity with the saved copy's signature widget.
 //! By --bug-name, desktop-ui-cert-preview-missing simulates the pre-fix crosshair-only placement
-//! (no preview) and desktop-ui-cert-preview-bounds shifts the preview rect from the click rect.
+//! (no preview), desktop-ui-cert-preview-bounds shifts the preview rect from the click rect, and
+//! desktop-ui-eutl-badge-when-off keeps the QES badge visible while the EU Trusted List is off.
 use super::{Desktop, FRAME, Pdf, Rt, Snap, field_index, page, page_text, settle, stream};
 use crate::common;
 use crate::ui_geometry;
@@ -24,6 +25,7 @@ const HOST: &str = "desktop-ui-signatures";
 const BUG: &str = "desktop-ui-signed-copy-in-background";
 const BUG_PREVIEW_MISSING: &str = "desktop-ui-cert-preview-missing";
 const BUG_PREVIEW_BOUNDS: &str = "desktop-ui-cert-preview-bounds";
+const BUG_EUTL_BADGE_WHEN_OFF: &str = "desktop-ui-eutl-badge-when-off";
 const ORIGINAL: &str = "approval.pdf";
 const FILLED: &str = "filled.pdf";
 const COPY: &str = "approved.pdf";
@@ -72,6 +74,9 @@ pub(super) enum Action {
     RetryAfterPlacing,
     EncryptedRefused,
     InvalidDetailsError,
+    // Fixed checks for Cloud provider validation and the Signature Inspector's EU Trusted List.
+    CloudCertificate,
+    EutlInspector,
     // A randomized certificate placement preview scenario from the initial document screen.
     PreviewPlacement(PreviewCase),
 }
@@ -242,7 +247,7 @@ impl Test for Signatures {
             }
         }
         if m.screen == Screen::Document && !m.saved && !m.rewritten && !m.failed {
-            choices.extend([RetryAfterPlacing, EncryptedRefused, InvalidDetailsError].map(Choice::exact));
+            choices.extend([RetryAfterPlacing, EncryptedRefused, InvalidDetailsError, CloudCertificate, EutlInspector].map(Choice::exact));
             choices.push(
                 Choice::generated(
                     "preview-placement",
@@ -304,7 +309,7 @@ impl Test for Signatures {
             ClearRoot | Close | HideSignatures => m.root = false,
             ViewVersion => m.second_page = false,
             TurnPage => m.second_page = !m.second_page,
-            RetryAfterPlacing | EncryptedRefused | InvalidDetailsError | PreviewPlacement(_) => m.scenario = Some(action),
+            RetryAfterPlacing | EncryptedRefused | InvalidDetailsError | CloudCertificate | EutlInspector | PreviewPlacement(_) => m.scenario = Some(action),
             _ => {}
         }
         m.screen = match action {
@@ -318,7 +323,7 @@ impl Test for Signatures {
             ViewVersion | TurnPage => Screen::Version,
             Back if m.screen == Screen::Details => Screen::List,
             Back => Screen::Details,
-            RetryAfterPlacing | EncryptedRefused | InvalidDetailsError | PreviewPlacement(_) => Screen::Document,
+            RetryAfterPlacing | EncryptedRefused | InvalidDetailsError | CloudCertificate | EutlInspector | PreviewPlacement(_) => Screen::Document,
         };
         w.send(HOST, (action, *w.state));
         Ok(())
@@ -369,6 +374,7 @@ impl Host for Signatures {
         let empty_pane = ctx.bug.as_deref() == Some("signature-empty-pane");
         let preview_missing = ctx.bug.as_deref() == Some(BUG_PREVIEW_MISSING);
         let preview_bounds = ctx.bug.as_deref() == Some(BUG_PREVIEW_BOUNDS);
+        let eutl_badge_when_off = ctx.bug.as_deref() == Some(BUG_EUTL_BADGE_WHEN_OFF);
         let fail_label = match action {
             Action::PreviewPlacement(_) => format!("{HOST}/PreviewPlacement"),
             _ => format!("{HOST}/{action:?}"),
@@ -379,6 +385,8 @@ impl Host for Signatures {
                 Action::EncryptedRefused => encrypted_refused(rt, &dir)?,
                 Action::InvalidDetailsError => invalid_details_error(rt, &dir)?,
                 Action::PreviewPlacement(case) => preview_placement(rt, &dir, case, preview_missing, preview_bounds)?,
+                Action::CloudCertificate => cloud_certificate(rt, &dir)?,
+                Action::EutlInspector => eutl_inspector(rt, &dir, eutl_badge_when_off)?,
                 _ => perform(rt, action, &dir, empty_pane)?,
             }
             if planted && matches!(action, Action::SaveCopy) {
@@ -627,7 +635,7 @@ fn perform(rt: &mut Rt, a: Action, dir: &Path, planted: bool) -> Result<(), Stri
         Back if rt.find("signature-split").is_some() => click(rt, "signature-version-tools/signature-back"),
         Back => click(rt, "signature-back"),
         Close => click(rt, "signature-close"),
-        RetryAfterPlacing | EncryptedRefused | InvalidDetailsError | PreviewPlacement(_) => Err("a scenario runs on its own".into()),
+        RetryAfterPlacing | EncryptedRefused | InvalidDetailsError | CloudCertificate | EutlInspector | PreviewPlacement(_) => Err("a scenario runs on its own".into()),
     }
 }
 
@@ -637,6 +645,8 @@ fn check(rt: &Rt, dir: &Path, action: Action, m: Model) -> Result<(), String> {
         Some(Action::RetryAfterPlacing) => return check_retry(rt, dir),
         Some(Action::EncryptedRefused) => return check_encrypted(rt, dir),
         Some(Action::InvalidDetailsError) => return check_invalid_details(rt, dir),
+        Some(Action::CloudCertificate) => return check_cloud_certificate(rt, dir),
+        Some(Action::EutlInspector) => return check_eutl_inspector(rt, dir),
         Some(Action::PreviewPlacement(case)) => return check_preview_clean(rt, dir, case),
         _ => {}
     }
@@ -1830,6 +1840,589 @@ fn check_encrypted(rt: &Rt, dir: &Path) -> Result<(), String> {
     check_tabs(rt, dir, &[ORIGINAL, SECRET], 1)?;
     if dir.join(SIGNED).exists() || rt.find("cert-cancel").is_some() {
         return Err("the encrypted document was signed or its dialog left open".into());
+    }
+    Ok(())
+}
+
+// ---- Certificate Signing Cloud and Signature Inspector EUTL checks ----------------------------
+
+const PRIVACY_NOTE_TEXT: &str = "Your PDF stays on this device.";
+const HTTPS_ONLY_TEXT: &str = "https://";
+const URL_NEEDED_TEXT: &str = "Enter a server address";
+const NOT_CHECKED_TEXT: &str = "Not checked against EU Trusted List";
+const ADES_QC_TEXT: &str = "Advanced signature, qualified certificate";
+const QES_TEXT: &str = "Qualified electronic signature";
+const QESEAL_TEXT: &str = "Qualified electronic seal";
+const EUTL_ABOUT_TEXT: &str = "Checks European qualified signatures";
+const EUTL_UPDATED_TEXT: &str = "Updated";
+const EUTL_DOWNLOADING_TEXT: &str = "Downloading EU Trusted List";
+
+fn live_element(rt: &Rt, key: &str) -> Option<reader_desktop::rune::ElementInfo> {
+    rt.elements().into_iter().find(|e| {
+        !e.exiting
+            && e.key.as_deref() == Some(key)
+            && e.opacity > 0.01
+            && e.layer_opacity > 0.01
+            && e.rect.iter().all(|v| v.is_finite())
+            && e.rect[2] > 1.0
+            && e.rect[3] > 1.0
+    })
+}
+
+fn require_visible(rt: &Rt, key: &str, label: &str) -> Result<(), String> {
+    if live_element(rt, key).is_some() {
+        return Ok(());
+    }
+    if let Some(e) = rt.elements().into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)) {
+        return Err(format!(
+            "{label} ({key}) is not visible: rect {:?}, opacity {:.2}, layer opacity {:.2}, inert {}, disabled {}",
+            e.rect, e.opacity, e.layer_opacity, e.inert, e.disabled
+        ));
+    }
+    Err(format!("{label} ({key}) is missing"))
+}
+
+fn require_clickable(rt: &Rt, key: &str, label: &str) -> Result<(), String> {
+    let Some(e) = live_element(rt, key) else {
+        return Err(format!("{label} ({key}) is missing, hidden or zero-size"));
+    };
+    if e.inert || e.disabled {
+        return Err(format!("{label} ({key}) is greyed out (inert {}, disabled {})", e.inert, e.disabled));
+    }
+    Ok(())
+}
+
+fn texts_in(rt: &Rt, scope: &str) -> Vec<String> {
+    rt.elements()
+        .into_iter()
+        .filter(|e| {
+            !e.exiting
+                && e.opacity > 0.01
+                && e.layer_opacity > 0.01
+                && e.role == "text"
+                && e.path.contains(scope)
+        })
+        .filter_map(|e| e.text)
+        .collect()
+}
+
+fn has_text(rt: &Rt, scope: &str, needle: &str) -> bool {
+    rt.elements().into_iter().any(|e| {
+        !e.exiting
+            && e.opacity > 0.01
+            && e.layer_opacity > 0.01
+            && e.role == "text"
+            && e.path.contains(scope)
+            && e.text.as_deref().is_some_and(|text| text.contains(needle))
+    })
+}
+
+fn has_exact_text(rt: &Rt, scope: &str, needle: &str) -> bool {
+    rt.elements().into_iter().any(|e| {
+        !e.exiting
+            && e.opacity > 0.01
+            && e.layer_opacity > 0.01
+            && e.role == "text"
+            && e.path.contains(scope)
+            && e.text.as_deref() == Some(needle)
+    })
+}
+
+fn visible_text(rt: &Rt, needle: &str) -> bool {
+    rt.elements().into_iter().any(|e| {
+        !e.exiting
+            && e.opacity > 0.01
+            && e.layer_opacity > 0.01
+            && e.role == "text"
+            && e.rect[2] > 0.0
+            && e.rect[3] > 0.0
+            && e.text.as_deref().is_some_and(|text| text.contains(needle))
+    })
+}
+
+fn list_label_contains(rt: &Rt, needle: &str) -> bool {
+    rt.elements().into_iter().any(|e| {
+        !e.exiting
+            && !e.inert
+            && e.path.contains("signature-list")
+            && e.label.as_deref().is_some_and(|label| label.contains(needle))
+    })
+}
+
+fn capture_shot(rt: &mut Rt, dir: &Path, key: &str, name: &str) {
+    let Some(setting) = std::env::var_os("READER_CAPTURE_SIG_SHOTS") else {
+        return;
+    };
+    let base = {
+        let value = setting.to_string_lossy();
+        if value.is_empty() || value == "1" {
+            dir.join("signature-shots")
+        } else {
+            PathBuf::from(value.as_ref())
+        }
+    };
+    if std::fs::create_dir_all(&base).is_err() {
+        return;
+    }
+    let Ok(px) = rt.capture_subtree_pixels(key) else {
+        return;
+    };
+    let Some((w, h, rgba)) = px.to_rgba() else {
+        return;
+    };
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, w, h);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    if encoder.write_header().and_then(|mut writer| writer.write_image_data(&rgba)).is_err() {
+        return;
+    }
+    let _ = std::fs::write(base.join(format!("{name}.png")), png);
+}
+
+fn check_cloud_error(rt: &Rt, needle: &str, label: &str) -> Result<(), String> {
+    require_visible(rt, "cert-cloud-url-error", &format!("{label}: inline error"))?;
+    let words = texts_in(rt, "cert-cloud-url-error").join(" ");
+    if !words.contains(needle) {
+        return Err(format!("{label}: inline error {words:?} does not mention {needle:?}"));
+    }
+    if rt.find("cert-error").is_some() {
+        return Err(format!("{label}: URL validation also showed as a failed save (cert-error)"));
+    }
+    if rt.find("cert-cancel").is_none() || rt.find("cert-ok").is_none() {
+        return Err(format!("{label}: certificate dialog closed on an inline URL error"));
+    }
+    if rt.file_dialog().is_some() {
+        return Err(format!("{label}: a file dialog opened for a URL validation error"));
+    }
+    Ok(())
+}
+
+fn check_cloud_step_one(rt: &Rt, label: &str) -> Result<(), String> {
+    for key in ["cert-cloud-provider-row", "cert-cloud-provider-trigger", "cert-cloud-url", "cert-cloud-ca"] {
+        require_visible(rt, key, &format!("{label}: {key}"))?;
+    }
+    for key in ["cert-cloud-sign-in", "cert-cloud-details", "cert-cloud-wait"] {
+        if rt.find(key).is_some() {
+            return Err(format!("{label}: left the Connect step (found {key})"));
+        }
+    }
+    require_clickable(rt, "cert-ok", &format!("{label}: Connect button"))?;
+    if rt.file_dialog().is_some() || rt.state.edit.error.is_some() {
+        return Err(format!("{label}: unexpected picker or action failure: {:?}", rt.state.edit.error));
+    }
+    Ok(())
+}
+
+fn settings_provider(rt: &mut Rt, dir: &Path) -> Result<(), String> {
+    let (_server, url, ca) = crate::signatures::csc_eutl::desktop_provider(dir)?;
+    rt.update(reader_desktop::settings::open);
+    settle(rt);
+    click(rt, "settings-nav-signatures")?;
+    require_clickable(rt, "settings-eutl-toggle", "verification switch")?;
+    click(rt, "settings-cloud-add")?;
+    click(rt, "settings-cloud-preset")?;
+    click(rt, "own-menu-local-bridge")?;
+    require_clickable(rt, "settings-cloud-ca", "the bridge offers a CA immediately")?;
+    click(rt, "settings-cloud-preset")?;
+    click(rt, "own-menu-custom")?;
+    set_ui_text(rt, "settings-cloud-url", "http://example.com")?;
+    click(rt, "settings-cloud-save")?;
+    require_visible(rt, "settings-cloud-error", "reject cleartext before saving")?;
+    if rt.find("settings-cloud-remove-0").is_some() {
+        return Err("a rejected provider was saved".into());
+    }
+    set_ui_text(rt, "settings-cloud-url", &url)?;
+    // Until the service CA is supplied the TLS connection must fail, keeping the draft.
+    click(rt, "settings-cloud-save")?;
+    until(rt, |rt| rt.find("settings-cloud-error").is_some() || rt.find("settings-cloud-remove-0").is_some())?;
+    require_visible(rt, "settings-cloud-error", "reject an untrusted provider")?;
+    set_ui_text(rt, "settings-cloud-client", "desktop-review")?;
+    click(rt, "settings-cloud-ca-open")?;
+    click(rt, "settings-cloud-ca")?;
+    choose(rt, FileDialogKind::Open, "der", Some(ca))?;
+    click(rt, "settings-cloud-save")?;
+    until(rt, |rt| rt.find("settings-cloud-remove-0").is_some() || rt.find("settings-cloud-error").is_some())?;
+    require_visible(rt, "settings-cloud-remove-0", "saved provider")?;
+    capture_shot(rt, dir, "settings-screen", "settings-cloud-saved");
+    click(rt, "settings-back")?;
+    command(rt, "sign-with-a-certificate")?;
+    click(rt, "cert-cloud")?;
+    // This succeeds only if both the URL and private CA were restored from Settings.
+    click(rt, "cert-ok")?;
+    until(rt, |rt| rt.find("cert-cloud-client-id").is_some() || rt.find("cert-cloud-error").is_some())?;
+    require_visible(rt, "cert-cloud-client-id", "sign-in for the saved provider")?;
+    click(rt, "cert-cancel")?;
+    rt.update(reader_desktop::settings::open);
+    settle(rt);
+    click(rt, "settings-cloud-remove-0")?;
+    require_clickable(rt, "settings-cloud-add", "add provider after removal")?;
+    click(rt, "settings-back")
+}
+
+fn cloud_certificate(rt: &mut Rt, dir: &Path) -> Result<(), String> {
+    settings_provider(rt, dir)?;
+    command(rt, "sign-with-a-certificate")?;
+    require_visible(rt, "cert-source", "certificate source screen")?;
+    require_clickable(rt, "cert-local", "Local segment")?;
+    require_clickable(rt, "cert-cloud", "Cloud segment")?;
+    click(rt, "cert-cloud")?;
+
+    for (key, label) in [
+        ("cert-cloud-provider-row", "Cloud provider field"),
+        ("cert-cloud-provider-trigger", "Cloud provider selector"),
+        ("cert-cloud-url", "Cloud server address input"),
+        ("cert-cloud-ca-open", "Custom CA disclosure"),
+        ("cert-ok", "Connect button"),
+        ("cert-cancel", "Cancel button"),
+    ] {
+        require_visible(rt, key, label)?;
+        require_clickable(rt, key, label)?;
+    }
+    if !visible_text(rt, PRIVACY_NOTE_TEXT) {
+        return Err("the Cloud step does not show the privacy note".into());
+    }
+    require_preview_geometry(rt, "certificate-cloud")?;
+    capture_shot(rt, dir, "certificate", "cert-cloud");
+
+    if rt.find("cert-cloud-ca").is_some() {
+        return Err("custom CA picker shown before expansion".into());
+    }
+    click(rt, "cert-cloud-ca-open")?;
+    click(rt, "cert-cloud-ca")?;
+    choose(rt, FileDialogKind::Open, "pem", None)?;
+    if rt.find("cert-cloud-ca").is_none() {
+        return Err("the Cloud CA certificate picker disappeared after cancelling".into());
+    }
+    require_clickable(rt, "cert-cloud-ca", "Cloud CA certificate picker")?;
+
+    set_ui_text(rt, "cert-cloud-url", "http://example.com")?;
+    click(rt, "cert-ok")?;
+    check_cloud_error(rt, HTTPS_ONLY_TEXT, "cleartext http URL")?;
+    check_cloud_step_one(rt, "cleartext http URL")?;
+    capture_shot(rt, dir, "certificate", "cert-cloud-https-only");
+
+    set_ui_text(rt, "cert-cloud-url", "")?;
+    if rt.find("cert-cloud-url-error").is_some() {
+        return Err("editing the server address did not clear the inline error".into());
+    }
+    click(rt, "cert-ok")?;
+    check_cloud_error(rt, URL_NEEDED_TEXT, "empty URL")?;
+    check_cloud_step_one(rt, "empty URL")?;
+
+    click(rt, "cert-local")?;
+    require_visible(rt, "cert-local-name", "Local signer name input")?;
+    if rt.find("cert-cloud-provider-trigger").is_some()
+        || rt.find("cert-cloud-url").is_some()
+        || rt.find("cert-cloud-ca").is_some()
+    {
+        return Err("switching to Local kept the Cloud fields".into());
+    }
+    require_clickable(rt, "cert-local", "Local segment")?;
+
+    click(rt, "cert-cancel")?;
+    if rt.find("cert-source").is_some() || rt.find("cert-cancel").is_some() || rt.find("cert-ok").is_some() {
+        return Err("closing the certificate dialog left it open".into());
+    }
+    Ok(())
+}
+
+fn check_cloud_certificate(rt: &Rt, dir: &Path) -> Result<(), String> {
+    if rt.find("cert-cancel").is_some()
+        || rt.find("cert-ok").is_some()
+        || rt.find("cert-source").is_some()
+        || rt.find("cert-cloud-provider-trigger").is_some()
+    {
+        return Err("the Cloud signing dialog stayed open".into());
+    }
+    if std::fs::read(dir.join(ORIGINAL)).map_err(|e| e.to_string())? != approval() {
+        return Err("the original changed during the Cloud signing check".into());
+    }
+    if rt.file_dialog().is_some() || rt.state.edit.error.is_some() {
+        return Err(format!("unexpected picker or action failure: {:?}", rt.state.edit.error));
+    }
+    if rt.state.edit.sg.placing.is_some() {
+        return Err("Cloud signing left placement armed".into());
+    }
+    check_tabs(rt, dir, &[ORIGINAL], 0)?;
+    Ok(())
+}
+
+fn prepare_eutl_fixtures(rt: &mut Rt, dir: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let samples = dir.join("eutl-samples");
+    let _ = std::fs::remove_dir_all(&samples);
+    crate::signatures::csc_eutl::write_sample_eutl_and_pdfs(&samples)?;
+    let cache_dir = rt
+        .state
+        .dirs
+        .as_ref()
+        .ok_or("the app has no configuration folders")?
+        .cache()
+        .join("eutl");
+    let cache_path = cache_dir.join(certificate::eutl::CACHE_FILE);
+    std::fs::create_dir_all(&cache_dir).map_err(|e| format!("create EUTL cache folder: {e}"))?;
+    let built = samples.join(certificate::eutl::CACHE_FILE);
+    if !built.is_file() {
+        return Err(format!("the sample writer did not produce {}", built.display()));
+    }
+    std::fs::copy(&built, &cache_path).map_err(|e| format!("copy EUTL cache into the app folders: {e}"))?;
+    let store = certificate::eutl::EutlStore::open_file(&cache_path)
+        .map_err(|e| format!("open prepared EUTL cache: {e}"))?;
+    if store.meta().service_count == 0 || store.is_territory_missing("RO") {
+        return Err("the prepared EUTL cache has no RO services".into());
+    }
+    Ok((samples, cache_path))
+}
+
+fn open_tab(rt: &mut Rt, path: &Path) -> Result<(), String> {
+    rt.state.open_path(path.to_path_buf());
+    settle(rt);
+    let start = Instant::now();
+    while rt.state.tab().is_none_or(|tab| tab.path.as_path() != path || tab.doc.is_none()) {
+        if let Some(e) = &rt.state.edit.error {
+            return Err(e.clone());
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            return Err(format!("{} did not open", path.display()));
+        }
+        std::thread::yield_now();
+        rt.frame(FRAME);
+    }
+    settle(rt);
+    Ok(())
+}
+
+fn wait_signature(rt: &mut Rt, what: &str, done: impl Fn(&Rt) -> bool) -> Result<(), String> {
+    let start = Instant::now();
+    while !done(rt) {
+        if let Some(e) = &rt.state.edit.error {
+            return Err(e.clone());
+        }
+        if rt.find("signature-error").is_some() {
+            let words = texts_in(rt, "signature-error").join(" ");
+            return Err(format!("{what}: signature panel reported a failure: {words}"));
+        }
+        if rt.find("sig-eutl-error").is_some() {
+            let words = texts_in(rt, "sig-eutl-error").join(" ");
+            return Err(format!("{what}: EUTL failed: {words}"));
+        }
+        if rt.find("sig-eutl-cancel").is_some() || has_text(rt, "signature-eutl", EUTL_DOWNLOADING_TEXT) {
+            return Err(format!("{what}: EUTL started a download instead of using the cached list"));
+        }
+        if start.elapsed() > Duration::from_secs(10) {
+            return Err(format!("{what}: timed out"));
+        }
+        std::thread::yield_now();
+        rt.frame(FRAME);
+    }
+    settle(rt);
+    Ok(())
+}
+
+fn open_inspector(rt: &mut Rt) -> Result<(), String> {
+    if rt.find("signature-panel").is_some() {
+        click(rt, "signature-close")?;
+    }
+    command(rt, "signatures")?;
+    wait_signature(rt, "opening the Signature Inspector", |rt| rt.find("signature-row-0").is_some())
+}
+
+fn close_inspector(rt: &mut Rt) -> Result<(), String> {
+    if rt.find("signature-panel").is_some() {
+        click(rt, "signature-close")?;
+        if rt.find("signature-panel").is_some() {
+            return Err("the Signature Inspector did not close".into());
+        }
+    }
+    Ok(())
+}
+
+fn require_inspector_toggle(rt: &Rt, off: bool) -> Result<(), String> {
+    require_clickable(rt, "sig-eutl-toggle", "EU Trusted List switch")?;
+    if rt.find("signature-eutl").is_none() {
+        return Err("the Signature Inspector has no EU Trusted List section".into());
+    }
+    if off {
+        if !has_text(rt, "signature-eutl", EUTL_ABOUT_TEXT) {
+            return Err("the EU Trusted List switch does not look off".into());
+        }
+        if rt.find("sig-eutl-update").is_some() {
+            return Err("the EU Trusted List switch is off but shows Update".into());
+        }
+    } else {
+        if rt.find("sig-eutl-update").is_none() {
+            return Err("the EU Trusted List switch is on but shows no Update control".into());
+        }
+        if !has_text(rt, "signature-eutl", EUTL_UPDATED_TEXT) {
+            return Err("the cached EU Trusted List is not shown as loaded".into());
+        }
+    }
+    Ok(())
+}
+
+fn check_eutl_used_cache(rt: &Rt, cache_path: &Path, cache_before: &[u8], label: &str) -> Result<(), String> {
+    if rt.find("sig-eutl-cancel").is_some() || has_text(rt, "signature-eutl", EUTL_DOWNLOADING_TEXT) {
+        return Err(format!("{label}: started a network download despite the cached list"));
+    }
+    if rt.find("sig-eutl-error").is_some() || rt.find("sig-eutl-try-again").is_some() {
+        return Err(format!("{label}: EUTL refresh failed instead of using the cached list"));
+    }
+    if rt.find("sig-eutl-update").is_none() || !has_text(rt, "signature-eutl", EUTL_UPDATED_TEXT) {
+        return Err(format!("{label}: cached list metadata was not loaded"));
+    }
+    let after = std::fs::read(cache_path).map_err(|e| format!("{label}: read EUTL cache: {e}"))?;
+    if after.as_slice() != cache_before {
+        return Err(format!("{label}: the cached list changed during an offline check"));
+    }
+    Ok(())
+}
+
+fn eutl_inspector(rt: &mut Rt, dir: &Path, bug_badge_when_off: bool) -> Result<(), String> {
+    let (samples, cache_path) = prepare_eutl_fixtures(rt, dir)?;
+    let cache_before = std::fs::read(&cache_path).map_err(|e| format!("read EUTL cache: {e}"))?;
+    reader_desktop::config::set("signatures.eutl", None::<bool>);
+    settle(rt);
+
+    let qes = samples.join("qes.pdf");
+    open_tab(rt, &qes)?;
+    open_inspector(rt)?;
+    require_inspector_toggle(rt, true)?;
+    let mut qes_off_badge = has_exact_text(rt, "signature-list", "QES");
+    if bug_badge_when_off {
+        // The planted fault keeps the QES badge from the old cached-list view on screen.
+        qes_off_badge = true;
+    }
+    if qes_off_badge {
+        return Err("QES badge shown while the EU Trusted List is off".into());
+    }
+    if has_exact_text(rt, "signature-list", "QESeal") {
+        return Err("QESeal badge shown while the EU Trusted List is off".into());
+    }
+    if !list_label_contains(rt, NOT_CHECKED_TEXT) {
+        return Err(format!("off list row does not say {NOT_CHECKED_TEXT:?}"));
+    }
+    capture_shot(rt, dir, "signature-panel", "sig-eutl-off");
+    click(rt, "signature-row-0")?;
+    require_visible(rt, "signature-details", "signature details")?;
+    if !has_exact_text(rt, "signature-details", NOT_CHECKED_TEXT) {
+        return Err(format!("off details do not show {NOT_CHECKED_TEXT:?}"));
+    }
+    if has_exact_text(rt, "signature-details", "QES") || has_exact_text(rt, "signature-details", "QESeal") {
+        return Err("off details show a qualified badge".into());
+    }
+    click(rt, "signature-back")?;
+    wait_signature(rt, "returning to the signature list", |rt| rt.find("signature-row-0").is_some())?;
+
+    click(rt, "sig-eutl-toggle")?;
+    wait_signature(rt, "re-verifying with the EU Trusted List on", |rt| {
+        has_exact_text(rt, "signature-list", "QES") && list_label_contains(rt, QES_TEXT)
+    })?;
+    require_inspector_toggle(rt, false)?;
+    check_eutl_used_cache(rt, &cache_path, &cache_before, "after re-verifying with EUTL on")?;
+    capture_shot(rt, dir, "signature-panel", "sig-eutl-qes");
+    click(rt, "signature-row-0")?;
+    require_visible(rt, "signature-details", "QES signature details")?;
+    if !has_exact_text(rt, "signature-details", QES_TEXT) {
+        return Err(format!("on details do not show {QES_TEXT:?}"));
+    }
+    if !has_exact_text(rt, "signature-details", "QES") {
+        return Err("on details do not show the QES badge".into());
+    }
+    click(rt, "signature-back")?;
+    wait_signature(rt, "returning to the signature list", |rt| rt.find("signature-row-0").is_some())?;
+
+    click(rt, "sig-eutl-toggle")?;
+    wait_signature(rt, "re-verifying with the EU Trusted List off", |rt| {
+        !has_exact_text(rt, "signature-list", "QES") && list_label_contains(rt, NOT_CHECKED_TEXT)
+    })?;
+    require_inspector_toggle(rt, true)?;
+    if std::fs::read(&cache_path).map_err(|e| e.to_string())?.as_slice() != cache_before {
+        return Err("toggling EUTL changed the cached list without a download".into());
+    }
+
+    click(rt, "sig-eutl-toggle")?;
+    wait_signature(rt, "re-verifying QES with the EU Trusted List on", |rt| {
+        has_exact_text(rt, "signature-list", "QES") && list_label_contains(rt, QES_TEXT)
+    })?;
+    check_eutl_used_cache(rt, &cache_path, &cache_before, "re-enabling EUTL")?;
+    close_inspector(rt)?;
+
+    let qeseal = samples.join("qeseal.pdf");
+    open_tab(rt, &qeseal)?;
+    open_inspector(rt)?;
+    require_inspector_toggle(rt, false)?;
+    if !has_exact_text(rt, "signature-list", "QESeal") {
+        return Err("QESeal PDF does not show the QESeal badge with the EU Trusted List on".into());
+    }
+    if has_exact_text(rt, "signature-list", "QES") {
+        return Err("QESeal PDF shows the QES badge".into());
+    }
+    if !list_label_contains(rt, QESEAL_TEXT) {
+        return Err(format!("QESeal PDF list row does not say {QESEAL_TEXT:?}"));
+    }
+    capture_shot(rt, dir, "signature-panel", "sig-eutl-qeseal");
+    click(rt, "signature-row-0")?;
+    require_visible(rt, "signature-details", "QESeal signature details")?;
+    if !has_exact_text(rt, "signature-details", QESEAL_TEXT) {
+        return Err(format!("QESeal details do not show {QESEAL_TEXT:?}"));
+    }
+    click(rt, "signature-back")?;
+    wait_signature(rt, "returning to the QESeal signature list", |rt| rt.find("signature-row-0").is_some())?;
+    close_inspector(rt)?;
+
+    let ades = samples.join("ades-qc.pdf");
+    open_tab(rt, &ades)?;
+    open_inspector(rt)?;
+    require_inspector_toggle(rt, false)?;
+    if has_exact_text(rt, "signature-list", "QES") || has_exact_text(rt, "signature-list", "QESeal") {
+        return Err("AdES-QC PDF shows a qualified badge".into());
+    }
+    if !list_label_contains(rt, ADES_QC_TEXT) {
+        return Err(format!("AdES-QC list row does not say {ADES_QC_TEXT:?}"));
+    }
+    capture_shot(rt, dir, "signature-panel", "sig-eutl-ades-qc");
+    click(rt, "signature-row-0")?;
+    require_visible(rt, "signature-details", "AdES-QC signature details")?;
+    if !has_exact_text(rt, "signature-details", ADES_QC_TEXT) {
+        return Err(format!("AdES-QC details do not say {ADES_QC_TEXT:?}"));
+    }
+    if has_exact_text(rt, "signature-details", "QES") || has_exact_text(rt, "signature-details", "QESeal") {
+        return Err("AdES-QC details show a qualified badge".into());
+    }
+
+    click(rt, "sig-eutl-toggle")?;
+    wait_signature(rt, "turning the EU Trusted List off on AdES-QC", |rt| {
+        has_exact_text(rt, "signature-details", NOT_CHECKED_TEXT)
+            && !has_exact_text(rt, "signature-details", ADES_QC_TEXT)
+    })?;
+    require_inspector_toggle(rt, true)?;
+    close_inspector(rt)?;
+    Ok(())
+}
+
+fn check_eutl_inspector(rt: &Rt, dir: &Path) -> Result<(), String> {
+    if rt.find("signature-panel").is_some() || rt.find("signature-root").is_some() {
+        return Err("the Signature Inspector stayed open".into());
+    }
+    if reader_desktop::config::switch("signatures.eutl").unwrap_or(false) {
+        return Err("the EU Trusted List switch stayed on after the check".into());
+    }
+    if std::fs::read(dir.join(ORIGINAL)).map_err(|e| e.to_string())? != approval() {
+        return Err("the original changed during the EU Trusted List check".into());
+    }
+    if rt.file_dialog().is_some() || rt.state.edit.error.is_some() {
+        return Err(format!("unexpected picker or action failure: {:?}", rt.state.edit.error));
+    }
+    if rt.state.edit.sg.placing.is_some() {
+        return Err("the EU Trusted List check left placement armed".into());
+    }
+    for tab in &rt.state.tabs {
+        if tab.edit.dirty() {
+            return Err(format!("{} is dirty after the EU Trusted List check", tab.path.display()));
+        }
+        if let Some(why) = unsigned_edit(tab) {
+            return Err(format!("EU Trusted List check left an edit on {}: {why}", tab.path.display()));
+        }
     }
     Ok(())
 }

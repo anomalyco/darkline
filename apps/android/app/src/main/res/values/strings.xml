@@ -1457,6 +1457,34 @@
     <string name="group_yellow">Yellow</string>
     <!-- All apps, tab group colour. -->
     <string name="group_green">Green</string>
+    <!-- All apps, the heading over a document's digital signatures. -->
+    <string name="signatures_title">Signatures</string>
+    <!-- All apps, shown when a document has no signatures. -->
+    <string name="signature_empty">This document has no signatures.</string>
+    <!-- All apps, shown when the signatures couldn't be checked. -->
+    <string name="signature_read_failed">Couldn’t check the signatures. Reopen the saved PDF and try again.</string>
+    <!-- All apps, the signature's integrity is intact. -->
+    <string name="signature_intact">Signed content is intact</string>
+    <!-- All apps, the signed content changed after signing. -->
+    <string name="signature_tampered">Signed content has changed</string>
+    <!-- All apps, signature verification failed. -->
+    <string name="signature_invalid">Signature verification failed</string>
+    <!-- All apps, the signer's name or certificate subject. -->
+    <string name="signature_signer">Signer</string>
+    <!-- All apps, when the signature was made. -->
+    <string name="signature_time">Signing time</string>
+    <!-- All apps, the signer's certificate was not checked. -->
+    <string name="signature_unchecked">Not checked</string>
+    <!-- All apps, the heading for whether the signer's certificate is trusted. -->
+    <string name="signature_trust">Signer trust</string>
+    <!-- All apps, the signer's certificate is trusted. -->
+    <string name="signature_trusted">Trusted</string>
+    <!-- All apps, the signer's certificate is not trusted. -->
+    <string name="signature_untrusted">Untrusted</string>
+    <!-- All apps, the certificate issuer's name. -->
+    <string name="signature_issuer">Issuer</string>
+    <!-- All apps, shown when a signing certificate is revoked. -->
+    <string name="sig_panel_revoked">Revoked</string>
     <!-- All apps: menu and button to convert a read-only document to an editable PDF copy. -->
     <string name="convert_to_pdf">Convert to PDF…</string>
     <!-- All apps: shown when converting a document to PDF fails. -->
@@ -1477,4 +1505,104 @@
     <string name="open_damaged_document">This document is damaged or incomplete and couldn’t be read.</string>
     <!-- All apps: heading for the built-in document formats section in Settings. -->
     <string name="plugins_builtin_formats">Built-in formats</string>
+    <!-- All apps, shown under a signature verified through the EU Trusted List. -->
+    <string name="sig_panel_eutl">Trusted through the EU Trusted List</string>
+    <!-- All apps, the qualification group's heading in signature details. -->
+    <string name="sig_qual_label">Qualification</string>
+    <!-- All apps, short badge for a qualified electronic signature. -->
+    <string name="sig_qual_badge_qes">QES</string>
+    <!-- All apps, short badge for a qualified electronic seal. -->
+    <string name="sig_qual_badge_qeseal">QESeal</string>
+    <!-- All apps, full wording for a qualified electronic signature. -->
+    <string name="sig_qual_qes">Qualified electronic signature</string>
+    <!-- All apps, full wording for a qualified electronic seal. -->
+    <string name="sig_qual_qeseal">Qualified electronic seal</string>
+    <!-- All apps, full wording for an advanced signature on a qualified certificate. -->
+    <string name="sig_qual_ades_qc">Advanced signature, qualified certificate</string>
+    <!-- All apps, full wording for an advanced seal on a qualified certificate. -->
+    <string name="sig_qual_adeseal_qc">Advanced seal, qualified certificate</string>
+    <!-- All apps, full wording for an advanced electronic signature. -->
+    <string name="sig_qual_ades">Advanced electronic signature</string>
+    <!-- All apps, qualification status when checking is turned off. -->
+    <string name="sig_qual_not_checked">Not checked against EU Trusted List</string>
+    <!-- All apps, qualification status when the issuer is not listed. -->
+    <string name="sig_qual_not_listed">Not in EU Trusted List</string>
+    <!-- All apps, qualification status when the list cannot be read. -->
+    <string name="sig_qual_unknown">Could not determine qualification</string>
+    <!-- All apps, reason when the issuer is granted and the device is qualified; $country is the country code. -->
+    <string name="sig_qual_reason_granted_qscd">Qualified certificate on a qualified device. Issuer is granted in the EU Trusted List (%1$s).</string>
+    <!-- All apps, reason when the issuer is granted without a qualified signing device; $country is the country code. -->
+    <string name="sig_qual_reason_granted_no_qscd">Qualified certificate without a qualified signing device. Issuer is granted in the EU Trusted List (%1$s).</string>
+    <!-- All apps, reason when the issuer was withdrawn before the signing time; $country is the country code. -->
+    <string name="sig_qual_reason_withdrawn_signing">Issuer was withdrawn from the EU Trusted List (%1$s) before this signature was made.</string>
+    <!-- All apps, reason when the issuer was not granted at issuance time; $country is the country code. -->
+    <string name="sig_qual_reason_withdrawn_issuance">Issuer wasn’t granted in the EU Trusted List (%1$s) when this certificate was issued.</string>
+    <!-- All apps, reason when the issuer is not in the list. -->
+    <string name="sig_qual_reason_not_in_list">Issuer isn’t listed in the EU Trusted List.</string>
+    <!-- All apps, reason when the country's list is unavailable; $country is the country code. -->
+    <string name="sig_qual_reason_list_unavailable">Couldn’t check the issuer. The list for %1$s isn’t available.</string>
+    <!-- All apps, reason when the issuer is marked not qualified; $country is the country code. -->
+    <string name="sig_qual_reason_not_qualified">Marked as not qualified in the EU Trusted List (%1$s).</string>
+    <!-- All apps, reason when the certificate declares a non-EU legal framework. -->
+    <string name="sig_qual_reason_non_eu">Certificate declares a non-EU legal framework.</string>
+    <!-- All apps, reason when the certificate is for website authentication. -->
+    <string name="sig_qual_reason_web">Website authentication certificate, not for signing documents.</string>
+    <!-- All apps, reason when the EUTL check is off but the certificate has EU qualified statements. -->
+    <string name="sig_qual_reason_disabled">This certificate includes EU qualified statements. Turn on the EU Trusted List to check its issuer.</string>
+    <!-- All apps, reason when the EUTL check did not run for the certificate. -->
+    <string name="sig_qual_reason_unavailable">This certificate includes EU qualified statements. They haven’t been checked against the EU Trusted List.</string>
+    <!-- All apps, reason when the certificate has no EU qualified statements. -->
+    <string name="sig_qual_reason_no_qc">Certificate doesn’t include EU qualified statements.</string>
+    <!-- All apps, reason when the certificate type does not match the list entry. -->
+    <string name="sig_qual_reason_type_mismatch">Certificate type doesn’t match the EU Trusted List entry.</string>
+    <!-- All apps, reason when the signature or certificate is not valid. -->
+    <string name="sig_qual_reason_invalid">Qualification couldn’t be confirmed because the signature or certificate isn’t valid.</string>
+    <!-- All apps, reason when the certificate is revoked. -->
+    <string name="sig_qual_reason_revoked">Qualification couldn’t be confirmed because the certificate is revoked.</string>
+    <!-- All apps, reason when the list data is not enough to decide. -->
+    <string name="sig_qual_reason_indeterminate">Qualification couldn’t be confirmed from the available trust list data.</string>
+    <!-- All apps, the trust service provider's name. -->
+    <string name="sig_qual_tsp">Trust service provider</string>
+    <!-- All apps, the certificate type row label. -->
+    <string name="sig_qual_type">Certificate type</string>
+    <!-- All apps, certificate type: electronic signature. -->
+    <string name="sig_qual_type_esign">Electronic signature</string>
+    <!-- All apps, certificate type: electronic seal. -->
+    <string name="sig_qual_type_eseal">Electronic seal</string>
+    <!-- All apps, certificate type: website authentication. -->
+    <string name="sig_qual_type_web">Website authentication</string>
+    <!-- All apps, the signing device row label. -->
+    <string name="sig_qual_device">Signing device</string>
+    <!-- All apps, signing device: qualified device. -->
+    <string name="sig_qual_device_qscd">Qualified device (QSCD)</string>
+    <!-- All apps, signing device: not a qualified device. -->
+    <string name="sig_qual_device_other">Not a qualified device</string>
+    <!-- All apps, the qualified timestamp row label. -->
+    <string name="sig_qual_timestamp">Qualified timestamp</string>
+    <!-- All apps, the retention period row label. -->
+    <string name="sig_qual_retention">Retention period</string>
+    <!-- All apps, retention period length in years; $years is the number of years. -->
+    <string name="sig_qual_retention_years">%1$s years</string>
+    <!-- All apps, a Settings switch that turns on EU Trusted List checks. -->
+    <string name="sig_eutl_toggle">Check EU Trusted List</string>
+    <!-- All apps, the description under that switch. -->
+    <string name="sig_eutl_about">Checks European qualified signatures and seals. Downloads about 31 MB. Your documents stay here.</string>
+    <!-- All apps, the button that updates the downloaded list. -->
+    <string name="sig_eutl_update">Update</string>
+    <!-- All apps, status while the list downloads. -->
+    <string name="sig_eutl_downloading">Downloading EU Trusted List…</string>
+    <!-- All apps, status with the date of the last update; $date is the localized date. -->
+    <string name="sig_eutl_updated">Updated %1$s</string>
+    <!-- All apps, status when the list was never downloaded. -->
+    <string name="sig_eutl_not_downloaded">Not downloaded yet</string>
+    <!-- All apps, status when only some country lists are available; $ok and $total are counts. -->
+    <string name="sig_eutl_partial">%1$s of %2$s lists available</string>
+    <!-- All apps, error when the first download fails. -->
+    <string name="sig_eutl_failed">Couldn’t download the EU Trusted List. Check your connection and try again.</string>
+    <!-- All apps, error when an update fails but a saved copy is used. -->
+    <string name="sig_eutl_failed_cached">Couldn’t update the EU Trusted List. Using the saved copy.</string>
+    <!-- All apps, button that retries a failed list download. -->
+    <string name="sig_eutl_try_again">Try again</string>
+    <!-- Both apps, opens the Signature details sheet. -->
+    <string name="sig_view">View signatures</string>
 </resources>

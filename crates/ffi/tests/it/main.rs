@@ -17,6 +17,7 @@ mod media;
 mod model3d;
 mod presentation;
 mod scan;
+mod signatures;
 mod stamps;
 mod theme;
 

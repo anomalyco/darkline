@@ -1904,8 +1904,8 @@ impl Worker {
         restore_formats();
         let _guard = FormatRestoreGuard::hold();
         let abi = reader::reader_abi_version();
-        if abi != 54 || reader::READER_ABI_VERSION != 54 {
-            return Err(format!("ABI version {abi}/{} != 54", reader::READER_ABI_VERSION));
+        if abi != 55 || reader::READER_ABI_VERSION != 55 {
+            return Err(format!("ABI version {abi}/{} != 55", reader::READER_ABI_VERSION));
         }
         let bit = FormatRegistry::FORMAT_BIT_TEST;
         let registered = reader::reader_registered_formats();

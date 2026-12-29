@@ -130,7 +130,7 @@ pub enum Command {
     /// List signing identities or create a local test certificate and private key.
     Certs(cmd::sign::CertsArgs),
     /// Sign an incremental copy of an unencrypted PDF with a certificate, or list the available identities.
-    Sign(cmd::sign::SignArgs),
+    Sign(Box<cmd::sign::SignArgs>),
     // Transform
     /// Convert a document to PDF: PDFs as a clean copy, other formats as pages with a text layer, links, outline and metadata.
     Convert(cmd::convert::ConvertArgs),

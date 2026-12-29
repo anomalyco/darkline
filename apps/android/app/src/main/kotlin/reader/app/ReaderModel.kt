@@ -937,6 +937,9 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         _edits.value = null
         _annot.value = null
         _certified.value = 0
+        _signatureCount.value = 0
+        signatureCheckSeq++
+        _signatureCheck.value = null
         readOnly = false
         // Everything said about the document before goes with it (a new intent reuses the reader):
         // its notices, alerts, sheet and the pages just scanned in.
@@ -1181,6 +1184,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                 val n = e.recoverable()
                 val s = e.state()
                 val cert = e.certified()
+                val sigCount = e.signatures()
                 // The catalog's word on scripts: a few dictionary lookups, no VM.
                 val hints = d.scriptHints()
                 withContext(Dispatchers.Main) {
@@ -1206,6 +1210,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                         addScans(it)
                     }
                     _certified.value = cert
+                    _signatureCount.value = sigCount
                     if (n == 0 && kept == null) scripts.begun(hints)
                 }
             } finally {
@@ -2516,6 +2521,45 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     private val _certified = MutableStateFlow(0)
     /** 0, or the document's certification level (1: filling breaks it): the pill while a field is filled. */
     val certified: StateFlow<Int> = _certified
+
+    private val _signatureCount = MutableStateFlow(0)
+    /** The open document's digital signature count (0: not signed). */
+    val signatureCount: StateFlow<Int> = _signatureCount
+
+    /** The open document's signatures being checked, or their reports (null: Signature details is closed). */
+    sealed interface SignatureCheck {
+        /** Verification is under way. */
+        data object Loading : SignatureCheck
+        /** Verified reports, as a JSON array (reader.signatures/1). */
+        data class Loaded(val json: String) : SignatureCheck
+        /** Verification couldn't run. */
+        data object Failed : SignatureCheck
+    }
+
+    private val _signatureCheck = MutableStateFlow<SignatureCheck?>(null)
+    /** The signature check while Signature details shows, or null when it's closed. */
+    val signatureCheck: StateFlow<SignatureCheck?> = _signatureCheck
+    private var signatureCheckSeq = 0
+
+    /** Verifies the saved document's signatures offline on the editor's thread, for Signature details. */
+    fun verifySignatures() {
+        val e = edit ?: return
+        val seq = ++signatureCheckSeq
+        _signatureCheck.value = SignatureCheck.Loading
+        viewModelScope.launch(editor) {
+            val json = runCatching { e.verifySignaturesJson() }.getOrNull()
+            withContext(Dispatchers.Main) {
+                if (edit === e && seq == signatureCheckSeq && _signatureCheck.value != null) {
+                    _signatureCheck.value = if (json == null) SignatureCheck.Failed else SignatureCheck.Loaded(json)
+                }
+            }
+        }
+    }
+
+    fun closeSignatures() {
+        signatureCheckSeq++
+        _signatureCheck.value = null
+    }
 
     /** The page view's: a page's fields as filled now. */
     var onFields: ((Int, List<Field>) -> Unit)? = null

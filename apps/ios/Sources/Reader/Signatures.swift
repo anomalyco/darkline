@@ -147,6 +147,8 @@ struct SignSheet: View {
     @State private var library = SignatureLibrary.shared
     @State private var startEmpty = SignatureLibrary.shared.saved.isEmpty
     @State private var making = false
+    @State private var signatureCount = 0
+    @State private var showingSignatures = false
 
     var body: some View {
         NavigationStack {
@@ -154,11 +156,21 @@ struct SignSheet: View {
                 if startEmpty { NewSignature(session: session, library: library) } else { kept }
             }
             .navigationDestination(isPresented: $making) { NewSignature(session: session, library: library) }
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(Strings.cancel) { session.signing = nil } } }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button(Strings.cancel) { session.signing = nil } }
+                if signatureCount > 0 {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button(Strings.sigView) { showingSignatures = true }
+                            .accessibilityIdentifier("signature-details")
+                    }
+                }
+            }
         }
         .presentationDetents([.large])
         // A drag on the pad draws; it doesn't close the sheet.
         .interactiveDismissDisabled(startEmpty || making)
+        .sheet(isPresented: $showingSignatures) { SignatureDetailsSheet(session: session) }
+        .task { session.editing?.signatures { n in signatureCount = n } }
     }
 
     private var kept: some View {

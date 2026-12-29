@@ -14,7 +14,7 @@ import reader.engine.BuildConfig
  */
 object Native {
     /** The C interface version this app reads (READER_ABI_VERSION). */
-    const val ABI = 54
+    const val ABI = 55
     /** Per-tab audio indicator states (READER_TAB_AUDIO_*). */
     const val TAB_AUDIO_NONE = 0
     const val TAB_AUDIO_PLAYING = 1
@@ -607,6 +607,8 @@ object Native {
     external fun editReduceToTarget(edit: Long, maxBytes: Long, path: String?, fd: Int, cancel: Long, report: LongArray?): Int
     /** How many digital signatures the document has (0: not signed); a reduced copy has none. */
     external fun editSignatures(edit: Long): Int
+    /** Verifies the saved document's signatures offline: a JSON array of signature reports, null on failure; eutlDir: local EU Trusted List folder (null: none). */
+    external fun editVerifySignatures(edit: Long, eutlDir: String?): String?
 
     // Forms and signatures (crates/ffi/src/edit/forms.rs), through the edit session.
     /** A page's form fields, a record per widget: fieldsItems, fieldsOptions, fieldsStrings, fieldsFree. */

@@ -74,7 +74,7 @@
           "name": "Can Darkline run without internet access?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "Yes. Opening, editing, forms, signing, redaction, text recognition with system or installed models, export and the CLI all work offline. Update checks can be turned off."
+            "text": "Yes. Opening, editing, forms, signing, redaction, text recognition with system or installed models, export and the CLI all work offline. Cloud certificate signing and EU Trusted List checks are opt-in. Update checks can be turned off."
           }
         },
         {
@@ -197,7 +197,7 @@ pre .c{color:var(--soft);}
       <dl class="list">
         <div><dt>Documents</dt><dd>Opening, editing, signing, redacting, recognising text and exporting happen in the app or in the browser tab. There is no server that processes PDFs.</dd></div>
         <div><dt>No AI, no analytics</dt><dd>No AI features, no ads, no usage analytics and no crash uploads. Errors go to a log file that only you can share.</dd></div>
-        <div><dt>Signatures</dt><dd>Signing and verifying run on your device. Long term signatures take their revocation data from CRL and OCSP files you provide, so Darkline fetches nothing for them.</dd></div>
+        <div><dt>Signatures</dt><dd>Signing and verifying run on your device. Long term signatures take their revocation data from CRL and OCSP files you provide, so Darkline fetches nothing for them. With cloud certificate signing through CSC API v2, only the signature digest and sign-in or approval details are sent; the PDF stays on your device.</dd></div>
         <div><dt>Passwords</dt><dd>PDFs can be protected with 256 bit AES and a password. Passwords for the CLI can come from a file or standard input instead of the command line.</dd></div>
       </dl>
     </section>
@@ -217,6 +217,8 @@ pre .c{color:var(--soft);}
         <div><dt>Update checks</dt><dd><p>On computers, shortly after start and then every hour. Sends the app’s name, channel and version.</p><p>Turn off with <code>READER_DISABLE_UPDATES=1</code> or the <code>DisableUpdates</code> policy.</p></dd></div>
         <div><dt>Text recognition models</dt><dd><p>Once, on Windows, Android and in the browser, when first needed. Nothing about your pages is sent.</p><p>In the browser, only after you agree.</p></dd></div>
         <div><dt>Timestamps</dt><dd><p>Only when you sign with a timestamp server you chose. Sends a hash of the signature, never the document.</p></dd></div>
+        <div><dt>Cloud certificate signing</dt><dd><p>Only when you choose a cloud certificate and sign with it, on desktop or with the CLI. Sends the signature digest and sign-in or approval details over HTTPS, never the PDF.</p><p>Uses OAuth 2.0 with PKCE, client credentials or an access token, and an optional custom CA certificate for local TLS bridges.</p></dd></div>
+        <div><dt>EU Trusted List</dt><dd><p>Off by default, with no network traffic when off. When you opt in, Darkline downloads the signed EU LOTL and national trusted lists and caches a compact local index. It verifies the EU LOTL against pinned Official Journal of the EU C/2026/1944 certificates.</p><p><code>--eutl-refresh</code> downloads a fresh copy; <code>--eutl-dir</code> uses a local directory offline.</p></dd></div>
         <div><dt>Google Drive</dt><dd><p>Only in the browser app, when you open a file from Drive or choose Save as (Drive). Files go between your browser and Google.</p><p>The access token stays in the page’s memory and is never stored.</p></dd></div>
         <div><dt>Agents</dt><dd><p>Off until you switch them on. The connection stays on your computer.</p></dd></div>
       </dl>
@@ -233,7 +235,7 @@ pre .c{color:var(--soft);}
     <section class="qa">
       <h2>Questions</h2>
       <h3>Can Darkline run without internet access?</h3>
-      <p>Yes. Opening, editing, forms, signing, redaction, text recognition with system or installed models, export and the CLI all work offline. Update checks can be turned off.</p>
+      <p>Yes. Opening, editing, forms, signing, redaction, text recognition with system or installed models, export and the CLI all work offline. Cloud certificate signing and EU Trusted List checks are opt-in. Update checks can be turned off.</p>
       <h3>How does the browser app handle Google Drive?</h3>
       <p>It loads nothing from Google unless you use Drive. It asks only for access to the files you open or create with Darkline, and keeps the access token in memory, never in storage.</p>
       <h3>Does Darkline run scripts in PDFs?</h3>

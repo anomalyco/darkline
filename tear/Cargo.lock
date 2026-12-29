@@ -2894,7 +2894,7 @@ dependencies = [
 
 [[package]]
 name = "reader-desktop"
-version = "1.8.4"
+version = "1.9.0"
 dependencies = [
  "embed-resource",
  "js-sys",
@@ -3219,11 +3219,13 @@ dependencies = [
 name = "reader-sign"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "cms",
  "cryptoki",
  "cryptoki-sys",
  "der",
  "ed25519-dalek",
+ "form_urlencoded",
  "getrandom 0.2.17",
  "getrandom 0.4.4",
  "hex",
@@ -3235,6 +3237,7 @@ dependencies = [
  "pem-rfc7468",
  "pkcs8",
  "rand",
+ "roxmltree",
  "rsa",
  "rustls-native-certs",
  "rustls-pki-types",
@@ -3242,11 +3245,13 @@ dependencies = [
  "schemars",
  "security-framework",
  "serde",
+ "serde_json",
  "sha1",
  "sha2",
  "signature",
  "time",
  "ureq",
+ "url",
  "web-time",
  "webpki-roots",
  "windows-sys 0.61.2",
@@ -3259,15 +3264,18 @@ dependencies = [
 name = "reader-tear"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "cms",
  "der",
  "ed25519-dalek",
  "flate2",
+ "getrandom 0.4.4",
  "hayro-interpret",
  "hayro-syntax",
  "jpeg-encoder",
  "libc",
  "p256",
+ "p384",
  "png",
  "reader-3d",
  "reader-core",
@@ -3286,7 +3294,10 @@ dependencies = [
  "reader-rune-view",
  "reader-scan",
  "reader-win-shell",
+ "roxmltree",
+ "rsa",
  "rune-gpu",
+ "rustls",
  "serde",
  "serde_json",
  "sha2",
@@ -3294,6 +3305,7 @@ dependencies = [
  "tear-host",
  "tear-pbt",
  "x509-cert",
+ "zeroize",
  "zip",
 ]
 

@@ -885,6 +885,29 @@ final class DocumentEdit: @unchecked Sendable {
     /// so it has none: the Reduce file size sheet says so.
     var signatures: Int { Int(reader_edit_signatures(handle)) }
 
+    /// Verifies the saved document's digital signatures offline: integrity, signer trust, revocation
+    /// and any eIDAS qualification. When `eutlDir` holds a verified local EU Trusted List cache,
+    /// qualifications are checked against it; no network requests are made. Off the main thread.
+    func verifySignatures(eutlDir: URL? = nil) throws -> [SignatureReport] {
+        var out: OpaquePointer?
+        let status: ReaderStatus
+        if let eutlDir {
+            status = eutlDir.withUnsafeFileSystemRepresentation { dir in
+                reader_edit_verify_signatures(handle, dir, &out)
+            }
+        } else {
+            status = reader_edit_verify_signatures(handle, nil, &out)
+        }
+        guard status == READER_STATUS_OK else { throw Failure(status: status, detail: FfiDocument.lastError) }
+        guard let out else { return [] }
+        defer { reader_string_free(out) }
+        var n = 0
+        guard let p = reader_string_utf8(out, &n) else { return [] }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode([SignatureReport].self, from: Data(bytes: p, count: n))
+    }
+
     /// Writes the document as edited to a new file at `url`, as `save(as:)` writes it, without the
     /// session going on from it: its undo steps and journal stay (a copy to be put somewhere).
     func writeCopy(to url: URL) throws {
@@ -947,4 +970,67 @@ final class DocumentEdit: @unchecked Sendable {
     private static func ffi(_ r: CGRect) -> ReaderRect {
         ReaderRect(x0: Float(r.minX), y0: Float(r.minY), x1: Float(r.maxX), y1: Float(r.maxY))
     }
+}
+
+/// A digital signature's verification report (the core's `SignatureReport`): the PDF signature's
+/// fields with the core's `Verification` fields flattened alongside them, snake_case in JSON.
+struct SignatureReport: Codable, Sendable {
+    let field: String
+    let documentTimestamp: Bool
+    let subfilter: String?
+    let byteRange: [UInt64]?
+    let signedBytes: UInt64?
+    let coverage: String
+    let laterRevision: Bool?
+    let trailingBytes: UInt64?
+    let docMdp: UInt8?
+    let reason: String?
+    let location: String?
+    let contact: String?
+    let integrity: String
+    let contentChanged: Bool?
+    let signer: String?
+    let fingerprint: String?
+    let signingTime: String?
+    let signingTimeSource: String?
+    let certificate: SignatureCertificate?
+    let certificateValid: Bool?
+    let certificateUsage: Bool?
+    let certificateTimeSource: String?
+    let trust: String
+    let revocation: String
+    let ltv: Bool?
+    let trustReason: String?
+    let chain: [String]?
+    let timestamp: String?
+    let timestampTime: String?
+    let timestampProvider: String?
+    let qualification: SignatureQualification?
+    let error: String?
+}
+
+/// The signer's certificate fields as the core reports them.
+struct SignatureCertificate: Codable, Sendable {
+    let subject: String
+    let commonName: String?
+    let issuer: String
+    let serial: String
+    let notBefore: String
+    let notAfter: String
+}
+
+/// eIDAS qualification from the EU Trusted List, or unchecked qualified statements when it is off.
+struct SignatureQualification: Codable, Sendable {
+    let level: String
+    let reason: String
+    let eutlChecked: Bool
+    let qcCompliance: Bool
+    let qscd: Bool
+    let qcType: String?
+    let tspName: String?
+    let territory: String?
+    let serviceStatus: String?
+    let retentionYears: UInt32?
+    let pdsUrl: String?
+    let qualifiedTimestamp: Bool
 }

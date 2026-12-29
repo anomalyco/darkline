@@ -2,14 +2,18 @@
 use crate::{
     Global, confine,
     input::Input,
-    out::{Fail, line, print_json, schema},
+    out::{Fail, line, note, print_json, schema},
     secret::PasswordArgs,
 };
 use clap::Args;
-use reader_ops::edit::certificate::{self, SignatureReport, Trust};
+use reader_ops::edit::certificate::{
+    self, SignatureReport, Trust,
+    eutl::{self, EutlStore, RefreshOptions},
+};
 use schemars::JsonSchema;
 use serde::Serialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Args)]
 pub struct SignaturesArgs {
@@ -23,6 +27,15 @@ pub struct SignaturesArgs {
     /// Verify timestamps against this PEM or DER root instead of the bundled roots.
     #[arg(long, value_name = "FILE")]
     timestamp_root: Option<String>,
+    /// Check signatures against the cached EU Trusted List. Offline unless --eutl-refresh is given.
+    #[arg(long)]
+    eutl: bool,
+    /// Download and verify the signed EU LOTL and national TSLs into the cache before verifying.
+    #[arg(long)]
+    eutl_refresh: bool,
+    /// Directory holding a verified EU Trusted List cache (eutl-v1.bin, or signed eu-lotl.xml with national TSLs). Implies --eutl; never uses the network unless --eutl-refresh is given.
+    #[arg(long, value_name = "DIR")]
+    eutl_dir: Option<PathBuf>,
     /// Extract the exact revision covered by signature NUMBER, starting at 1 in report order.
     /// Requires intact signed bytes. Extraction does not establish signer trust.
     #[arg(long, value_name = "NUMBER", requires = "output")]
@@ -53,6 +66,80 @@ struct Extracted {
     bytes: u64,
 }
 
+fn eutl_store(a: &SignaturesArgs) -> Result<Option<Arc<EutlStore>>, Fail> {
+    if !a.eutl && !a.eutl_refresh && a.eutl_dir.is_none() {
+        return Ok(None);
+    }
+    let dir = if let Some(dir) = &a.eutl_dir {
+        dir.clone()
+    } else {
+        let base = reader_core::store::app_cache_dir(crate::brand::BUNDLE_ID).ok_or_else(|| {
+            Fail::new("eutl", 2, "no folder for the EU Trusted List cache").hint("set XDG_CACHE_HOME or HOME, or pass --eutl-dir DIR")
+        })?;
+        let sub = base.join("eutl");
+        if a.eutl_refresh || sub.join(eutl::CACHE_FILE).is_file() || sub.join("eu-lotl.xml").is_file() {
+            sub
+        } else if base.join(eutl::CACHE_FILE).is_file() || base.join("eu-lotl.xml").is_file() {
+            base
+        } else {
+            sub
+        }
+    };
+    let name = dir.to_string_lossy().into_owned();
+    if a.eutl_refresh {
+        confine::write(&name)?;
+        let report = eutl::refresh(&dir, &RefreshOptions::default()).map_err(|e| {
+            Fail::new("eutl", 2, format!("EU Trusted List refresh failed: {e}"))
+                .hint("check the network connection, or pass --eutl-dir with a prepared trust list")
+        })?;
+        if !report.failed.is_empty() {
+            let codes = report.failed.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>().join(", ");
+            note(format!("EU Trusted List: {} of {} territories could not be updated ({codes})", report.failed.len(), report.meta.territories_total));
+        }
+        let cache = dir.join(eutl::CACHE_FILE);
+        confine::read(&cache.to_string_lossy())?;
+        return eutl::cached_open(&cache).map(Some).map_err(|e| Fail::new("eutl", 2, format!("EU Trusted List cache: {e}")));
+    }
+    let real_dir = std::fs::symlink_metadata(&dir)
+        .map(|meta| meta.file_type().is_dir() && !meta.file_type().is_symlink())
+        .unwrap_or(false);
+    if !real_dir {
+        return Err(Fail::new("eutl", 2, format!("{name}: no EU Trusted List cache directory"))
+            .hint("pass --eutl-refresh to download it first, or --eutl-dir with a prepared directory"));
+    }
+    confine::read(&name)?;
+    let entries = std::fs::read_dir(&dir)
+        .map_err(|e| Fail::new("eutl", 2, format!("{name}: {e}")))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| Fail::new("eutl", 2, format!("{name}: {e}")))?;
+        let path = entry.path();
+        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let lower = file_name.to_ascii_lowercase();
+        if lower != eutl::CACHE_FILE && !lower.ends_with(".xml") {
+            continue;
+        }
+        let meta = std::fs::symlink_metadata(&path)
+            .map_err(|e| Fail::new("eutl", 2, format!("{}: {e}", path.display())))?;
+        if meta.file_type().is_symlink() {
+            return Err(Fail::new("eutl", 2, format!("{}: symbolic links are not allowed in the EU Trusted List directory", path.display())));
+        }
+        confine::read(&path.to_string_lossy())?;
+    }
+    let cache = dir.join(eutl::CACHE_FILE);
+    if cache.is_file() {
+        confine::read(&cache.to_string_lossy())?;
+        return eutl::cached_open(&cache).map(Some).map_err(|e| Fail::new("eutl", 2, format!("EU Trusted List cache: {e}")));
+    }
+    let lotl = dir.join("eu-lotl.xml");
+    if !lotl.is_file() {
+        return Err(Fail::new("eutl", 2, format!("{name}: no EU Trusted List cache ({} or eu-lotl.xml) found", eutl::CACHE_FILE))
+            .hint("pass --eutl-refresh to download it first, or --eutl-dir with a prepared directory"));
+    }
+    confine::read(&lotl.to_string_lossy())?;
+    let store = EutlStore::load_dir(&dir, None).map_err(|e| Fail::new("eutl", 2, format!("EU Trusted List: {e}")))?;
+    Ok(Some(Arc::new(store)))
+}
+
 pub fn run(a: &SignaturesArgs, g: &Global, strict: bool) -> Result<(), Fail> {
     for path in a.trust_root.iter().chain(&a.timestamp_root) {
         confine::read(path)?;
@@ -64,6 +151,7 @@ pub fn run(a: &SignaturesArgs, g: &Global, strict: bool) -> Result<(), Fail> {
         Trust::new(a.trust_root.as_deref().map(Path::new), timestamp_root)
     }
     .map_err(|e| Fail::usage(format!("verification root: {e}")))?;
+    let trust = trust.with_eutl(eutl_store(a)?);
     let password = a.password.get()?;
     let input = Input::open(&a.file, password)?;
     let signatures = certificate::verify_bytes(input.bytes.clone(), password, &trust).map_err(|e| Fail::from(e).file(&a.file))?;
@@ -181,6 +269,21 @@ fn show(number: usize, s: &SignatureReport) -> Result<(), Fail> {
     detail("Signer trust", if v.trust == "not_checked" { "not checked" } else { &v.trust })?;
     if let Some(reason) = &v.trust_reason {
         detail("Trust reason", reason)?;
+    }
+    if let Some(qualification) = &v.qualification {
+        detail("Qualification", &qualification.level)?;
+        detail("Qualification reason", &qualification.reason)?;
+        if let Some(value) = &qualification.tsp_name {
+            detail("Trust provider", value)?;
+        }
+        if let Some(value) = &qualification.territory {
+            detail("Territory", value)?;
+        }
+        if let Some(value) = &qualification.qc_type {
+            detail("Certificate type", value)?;
+        }
+        detail("QSCD", if qualification.qscd { "yes" } else { "no" })?;
+        detail("Qualified timestamp", if qualification.qualified_timestamp { "yes" } else { "no" })?;
     }
     if v.trust != "not_checked" {
         detail("Chain checked at", if v.timestamp == "valid" { "timestamp" } else { "current time" })?;
