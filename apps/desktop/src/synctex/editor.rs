@@ -326,11 +326,14 @@ fn find_program(name: &str, mac_fallback: &str, win_install: Option<(&str, &str)
     PathBuf::from(name)
 }
 
-/// Open `file` (checked by `check_source`) at `line` in the editor `editor` names.
-pub fn launch(editor: &str, program: &str, template: &[String], file: &Path, line: u32, column: Option<u32>) -> Result<(), String> {
+fn build_command(editor: &str, program: &str, template: &[String], file: &Path, line: u32, column: Option<u32>) -> Result<(PathBuf, Command), String> {
     let (program, args) = resolve_command(editor, program, template, file, line, column)?;
     let mut c = Command::new(&program);
+    // Electron-based editors run extensions in a host with `ELECTRON_RUN_AS_NODE=1`. A viewer
+    // started from that host for forward search inherits it; passing it back to an Electron editor
+    // on inverse search makes it run as Node instead of opening the source file.
     c.args(&args)
+        .env_remove("ELECTRON_RUN_AS_NODE")
         .env(env_name("FILE"), file)
         .env(env_name("LINE"), line.to_string())
         .env(env_name("COLUMN"), column.unwrap_or(0).to_string())
@@ -345,6 +348,12 @@ pub fn launch(editor: &str, program: &str, template: &[String], file: &Path, lin
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         c.creation_flags(CREATE_NO_WINDOW);
     }
+    Ok((program, c))
+}
+
+/// Open `file` (checked by `check_source`) at `line` in the editor `editor` names.
+pub fn launch(editor: &str, program: &str, template: &[String], file: &Path, line: u32, column: Option<u32>) -> Result<(), String> {
+    let (program, mut c) = build_command(editor, program, template, file, line, column)?;
     let mut child = c.spawn().map_err(|e| format!("{}: {e}", program.display()))?;
     // Reaped when it ends, so a short-lived launcher (`code`, `emacsclient`) leaves no zombie.
     let _ = std::thread::Builder::new().name("synctex-editor".into()).spawn(move || child.wait());
@@ -413,5 +422,102 @@ mod tests {
             assert_eq!(check_source("escape.tex", &link, &pdf), Ok(Source::Outside(canon(&outside))));
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn editor_commands_strip_electron_run_as_node() {
+        let f = Path::new("/proj/main.tex");
+        let check = |cmd: &Command, label: &str| {
+            let envs: Vec<_> = cmd.get_envs().collect();
+            assert!(
+                envs.iter().any(|(k, v)| *k == OsStr::new("ELECTRON_RUN_AS_NODE") && v.is_none()),
+                "{label} must remove ELECTRON_RUN_AS_NODE from the child environment"
+            );
+            assert!(envs.iter().any(|(k, v)| *k == OsStr::new(&env_name("FILE")) && *v == Some(f.as_os_str())));
+            assert!(envs.iter().any(|(k, v)| *k == OsStr::new(&env_name("LINE")) && *v == Some(OsStr::new("42"))));
+            assert!(envs.iter().any(|(k, v)| *k == OsStr::new(&env_name("COLUMN")) && *v == Some(OsStr::new("7"))));
+        };
+        for &(id, _) in PRESETS {
+            let (_, cmd) = build_command(id, "", &[], f, 42, Some(7)).unwrap();
+            check(&cmd, id);
+        }
+        let (_, custom) = build_command(CUSTOM, "my-editor", &["+%line".into(), "%file".into()], f, 42, Some(7)).unwrap();
+        check(&custom, CUSTOM);
+    }
+
+    // Issue #1092: when an Electron-based editor starts the viewer from its extension host with
+    // `ELECTRON_RUN_AS_NODE=1`, inverse search must clear that variable before spawning the editor.
+    #[test]
+    fn launch_clears_electron_run_as_node_in_child_process() {
+        const OUT_VAR: &str = "READER_SYNCTEX_TEST_OUT";
+        const FILE_VAR: &str = "READER_SYNCTEX_TEST_FILE";
+        let module = module_path!().split_once("::").map_or(module_path!(), |(_, rest)| rest);
+        let test_name = format!("{module}::launch_clears_electron_run_as_node_in_child_process");
+
+        // Stage 2: spawned as the editor process; record the environment it received.
+        if let (Some(out), Some(file)) = (std::env::var_os(OUT_VAR), std::env::var_os(env_name("FILE"))) {
+            let electron = std::env::var_os("ELECTRON_RUN_AS_NODE").map_or_else(|| "UNSET".to_string(), |v| v.to_string_lossy().into_owned());
+            let line = std::env::var(env_name("LINE")).unwrap_or_default();
+            let col = std::env::var(env_name("COLUMN")).unwrap_or_default();
+            let body = format!("electron={electron}\nfile={}\nline={line}\ncolumn={col}\n", Path::new(&file).display());
+            std::fs::write(PathBuf::from(out), body).unwrap();
+            return;
+        }
+
+        // Stage 1: simulates the viewer started with `ELECTRON_RUN_AS_NODE=1`; spawns the command
+        // constructed by `build_command` and waits synchronously for it to finish.
+        if let (Some(out), Some(file)) = (std::env::var_os(OUT_VAR), std::env::var_os(FILE_VAR)) {
+            assert_eq!(std::env::var_os("ELECTRON_RUN_AS_NODE").as_deref(), Some(OsStr::new("1")));
+            let me = std::env::current_exe().unwrap();
+            let me_str = me.to_string_lossy().into_owned();
+            let template = vec!["--exact".into(), test_name, "--".into(), "%file".into()];
+            let (_, mut cmd) = build_command(CUSTOM, &me_str, &template, Path::new(&file), 42, Some(7)).unwrap();
+            let output = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).output().unwrap();
+            let out = PathBuf::from(out);
+            assert!(
+                output.status.success() && out.exists(),
+                "stage 2 subprocess failed: {} (wrote output: {})\nstdout: {}\nstderr: {}",
+                output.status,
+                out.exists(),
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        // Stage 0: spawns Stage 1 with `ELECTRON_RUN_AS_NODE=1` without mutating this process's env.
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let root = std::env::temp_dir().join(format!("reader-synctex-env-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let _cleanup = Cleanup(root.clone());
+        let src = root.join("main.tex");
+        let out = root.join("child.env");
+        std::fs::write(&src, b"% test\n").unwrap();
+
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test_name])
+            .env("ELECTRON_RUN_AS_NODE", "1")
+            .env(OUT_VAR, &out)
+            .env(FILE_VAR, &src)
+            .env_remove(env_name("FILE"))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "stage 1 subprocess failed: {}\nstdout: {}\nstderr: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        let got = std::fs::read_to_string(&out).unwrap();
+        let expected = format!("electron=UNSET\nfile={}\nline=42\ncolumn=7\n", src.display());
+        assert_eq!(got, expected);
     }
 }
