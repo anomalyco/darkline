@@ -496,4 +496,105 @@ mod tests {
         }
         assert_eq!(request.url(Some(&dir)), format!("{}?directory={}&prompt=a%20%26b%3D%E4%B8%89%23%3F%0A", route::NEW, route::encode(dir.to_str().unwrap())));
     }
+
+    #[test]
+    fn handoff_entries_hidden_by_default_and_after_disconnect_across_all_surfaces() {
+        config::with_test("", || {
+            let size = (1280.0, 820.0);
+            let mut rt = crate::build_headless_app(size).headless_runtime(size, Env::new(false, 2.0));
+            frame(&mut rt);
+            crate::chrome::tests::open_text_pdf(&mut rt);
+
+            // Select a real word on page 0 so selection-menu gating is exercised directly.
+            let tab_id = {
+                let tab = rt.state.tab_mut().expect("active pdf tab");
+                let doc = tab.doc.as_ref().expect("opened pdf");
+                let page = doc.text_page(0).expect("page 0 text");
+                tab.view.selection = Some(reader_core::Selection::start(&page, 0, reader_core::Granularity::Word));
+                tab.id
+            };
+            frame(&mut rt);
+
+            let check_all_surfaces = |rt: &mut Runtime<App>, expected: bool, ctx: &str| {
+                // 1. More (⋯) menu
+                rt.try_click("more").unwrap_or_else(|e| panic!("{ctx}: click more: {e}"));
+                frame(rt);
+                assert!(rt.find("more-all-tools").is_some(), "{ctx}: More menu failed to open");
+                assert_eq!(rt.find("more-ask-opencode").is_some(), expected, "{ctx}: More menu ask-opencode visibility mismatch");
+                rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+                frame(rt);
+
+                // 2. PDF tab right-click menu
+                let tab_key = format!("t-{tab_id}");
+                let (tx, ty) = rt.find(&tab_key).unwrap_or_else(|| panic!("{ctx}: missing tab key {tab_key}"));
+                rt.secondary_down(tx, ty);
+                rt.secondary_up(tx, ty);
+                frame(rt);
+                let tab_ids = rt.state.own_menu.as_ref().unwrap_or_else(|| panic!("{ctx}: tab menu did not open")).item_ids();
+                assert!(tab_ids.contains(&"close"), "{ctx}: unexpected tab menu items: {tab_ids:?}");
+                assert_eq!(tab_ids.contains(&"ask-opencode"), expected, "{ctx}: tab menu ask-opencode mismatch: {tab_ids:?}");
+                assert_eq!(rt.find("own-menu-ask-opencode").is_some(), expected, "{ctx}: rendered tab menu ask-opencode mismatch");
+                rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+                frame(rt);
+
+                // 3. Text-selection right-click menu
+                rt.update(crate::chrome::selection_menu);
+                frame(rt);
+                let sel_ids = rt.state.own_menu.as_ref().unwrap_or_else(|| panic!("{ctx}: selection menu did not open")).item_ids();
+                assert!(sel_ids.contains(&"copy"), "{ctx}: unexpected selection menu items: {sel_ids:?}");
+                assert_eq!(sel_ids.contains(&"ask-opencode-selection"), expected, "{ctx}: selection menu ask-opencode-selection mismatch: {sel_ids:?}");
+                assert_eq!(rt.find("own-menu-ask-opencode-selection").is_some(), expected, "{ctx}: rendered selection menu ask-opencode-selection mismatch");
+                rt.key(rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() });
+                frame(rt);
+
+                // 4. Command Palette (real rendered UI: empty, "OpenCode", "Ask")
+                for query in ["", "OpenCode", "Ask"] {
+                    rt.update(crate::palette::open);
+                    frame(rt);
+                    assert!(rt.find("palette-input").is_some(), "{ctx}: palette did not open");
+                    for ch in query.chars() {
+                        rt.key(rune::KeyEvent { key: rune::Key::Text(ch.to_string()), mods: rune::Mods::default() });
+                    }
+                    frame(rt);
+                    assert_eq!(rt.find("cmd-ask-opencode").is_some(), expected && !query.is_empty() || (expected && rt.find("cmd-ask-opencode").is_some()), "{ctx}: palette({query:?}) cmd-ask-opencode mismatch");
+                    if !expected {
+                        assert!(rt.find("cmd-ask-opencode").is_none(), "{ctx}: palette({query:?}) leaked cmd-ask-opencode");
+                        assert!(rt.find("cmd-ask-opencode-selection").is_none(), "{ctx}: palette({query:?}) leaked cmd-ask-opencode-selection");
+                    } else if !query.is_empty() {
+                        assert!(rt.find("cmd-ask-opencode").is_some(), "{ctx}: palette({query:?}) missing cmd-ask-opencode");
+                        assert!(rt.find("cmd-ask-opencode-selection").is_some(), "{ctx}: palette({query:?}) missing cmd-ask-opencode-selection");
+                    }
+                    rt.update(|s, _| crate::palette::close(s));
+                    frame(rt);
+                }
+            };
+
+            // A. Never connected (fresh default config): zero entries on all four surfaces.
+            assert!(!super::super::pref(super::super::PREF_OPENCODE));
+            check_all_surfaces(&mut rt, false, "default / never connected");
+
+            // B. Connected: all four surfaces show the handoff entries and open the draft cleanly.
+            super::super::set_pref(super::super::PREF_OPENCODE, true);
+            frame(&mut rt);
+            check_all_surfaces(&mut rt, true, "connected");
+            rt.update(|s, tx| commands::by_id("ask-opencode").unwrap().run(s, tx));
+            frame(&mut rt);
+            assert!(rt.state.agents.handoff.draft.is_some(), "handoff dialog should be open");
+            rt.try_click("handoff-cancel").expect("close handoff dialog");
+            frame(&mut rt);
+
+            // C. After clicking real Disconnect in Settings -> Agents: all four surfaces return to
+            //    zero OpenCode entries.
+            rt.state.settings.open = true;
+            rt.state.settings.restore("agents");
+            frame(&mut rt);
+            rt.try_click("agents-opencode-button").expect("click Disconnect in Settings -> Agents");
+            frame(&mut rt);
+            rt.state.settings.open = false;
+            frame(&mut rt);
+            assert!(!super::super::pref(super::super::PREF_OPENCODE));
+            assert!(rt.state.agents.handoff.draft.is_none(), "Disconnect must clear any open handoff draft");
+            check_all_surfaces(&mut rt, false, "after disconnect");
+        });
+    }
 }
