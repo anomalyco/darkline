@@ -396,6 +396,19 @@ impl Command {
     fn on_release_(self) -> Self {
         Self { release: true, ..self }
     }
+    pub fn long_title(&self) -> Option<&'static str> {
+        self.long.map(|m| m.text())
+    }
+    /// The shorter label used in a submenu. The palette accepts both names.
+    pub(crate) fn submenu_title(&self) -> Option<&'static str> {
+        match self.id {
+            "new-from-scanner" => Some(t::insert_scanner()),
+            "create-pdf-from-images" => Some(t::menu_from_images()),
+            "save-as-pdfa" => Some(t::menu_pdfa()),
+            "save-as-pdf" => Some(t::menu_print_pdf()),
+            _ => None,
+        }
+    }
     pub fn title(&self) -> &'static str {
         match self.title {
             _ if self.about => crate::about::title(),
@@ -899,15 +912,15 @@ fn table() -> Vec<Command> {
     use Layer::*;
     #[allow(unused_mut)]
     let mut list = vec![
-        item("File", msg::OPEN, same("mod+o"), |_, tx| open_dialog(tx)),
         // A Start tab, as the tab strip's +: its recent files, Open… and a place to drop PDFs.
         item("File", msg::MOBILE_NEW_TAB, same("mod+t"), |s, _| s.new_start_tab(None)).id_("new-tab"),
+        plain("File", msg::SCAN_NEW, crate::scan::new_document).needs(Needs::Scanner).id_("new-from-scanner").sub_only(msg::MENU_NEW),
+        plain("File", msg::CREATE_PDF_FROM_IMAGES, crate::edit::split_merge::create_from_images).pinned_always("create-pdf-from-images", &crate::toolbox::FROM_IMAGES).sub_only(msg::MENU_NEW),
+        plain("File", msg::MERGE_PDFS, crate::edit::split_merge::open_merge).pinned_always("merge-pdfs", &crate::toolbox::MERGE).sub_only(msg::MENU_NEW),
+        item("File", msg::OPEN, same("mod+o"), |_, tx| open_dialog(tx)),
         // The files closed last, a submenu the menus fill (`menu.rs`); from the palette or a key,
         // the ≡ menu opens on it.
         plain("File", msg::OPEN_RECENT, crate::chrome::open_recent).when(|s| !s.recent.is_empty()),
-        plain("File", msg::SCAN_NEW, crate::scan::new_document).needs(Needs::Scanner),
-        plain("File", msg::MERGE_PDFS, crate::edit::split_merge::open_merge).pinned_always("merge-pdfs", &crate::toolbox::MERGE),
-        plain("File", msg::CREATE_PDF_FROM_IMAGES, crate::edit::split_merge::create_from_images).pinned_always("create-pdf-from-images", &crate::toolbox::FROM_IMAGES),
         item("File", msg::CLOSE_TAB, same("mod+w"), |s, tx| {
             // Split: the focused pane (only its view, for one document split against itself).
             if crate::split::close_focused(s) {
@@ -928,32 +941,30 @@ fn table() -> Vec<Command> {
         // In All commands while Drive is connected: forgets its kept sign-in.
         plain("", msg::DRIVE_DISCONNECT, drive_disconnect).listed().when(drive_connected).needs(Needs::Drive),
         item("File", msg::SAVE_AS, save_as_keys(cfg!(target_arch = "wasm32")), save_as).edit_doc(),
-        plain("File", msg::SAVE_AS_PDFA, crate::edit::pdfa::open).pinned("save-as-pdfa", &crate::toolbox::PDFA).keywords_(msg::KW_PDFA).edit_doc(),
         plain("File", msg::SAVE_REPAIRED_COPY, crate::repair::save_copy_dialog).when(|s| crate::repair::is_repaired(s) && has_editable_document(s)).doc(),
         // Text recognition: the page in view whole when it draws an image (desktop), every
         // scanned page in the document, and saving a copy with the invisible text layer embedded
         // (both desktop and browser).
-        plain("File", msg::OCR_RECOGNIZE_PAGE, |s, _| crate::ocr::recognize_page(s)).keywords_(msg::KW_OCR_PAGE).when(|s| crate::ocr::can_recognize_page(s) && has_ocr_candidate(s)).doc().needs(Needs::NativeOcr),
-        plain("File", msg::OCR_RECOGNIZE_ALL, |s, _| crate::ocr::recognize_all(s)).pinned("recognise-all-pages", &crate::toolbox::RECOGNISE).keywords_(msg::KW_OCR_ALL).when(has_ocr_candidate).needs(Needs::Ocr),
+        plain("Tools", msg::OCR_RECOGNIZE_PAGE, |s, _| crate::ocr::recognize_page(s)).keywords_(msg::KW_OCR_PAGE).when(|s| crate::ocr::can_recognize_page(s) && has_ocr_candidate(s)).doc().needs(Needs::NativeOcr),
+        plain("Tools", msg::OCR_RECOGNIZE_ALL, |s, _| crate::ocr::recognize_all(s)).pinned("recognise-all-pages", &crate::toolbox::RECOGNISE).keywords_(msg::KW_OCR_ALL).when(has_ocr_candidate).needs(Needs::Ocr),
         plain("File", msg::OCR_SAVE_SEARCHABLE, crate::ocr::save_searchable_pdf).pinned("save-searchable-pdf", &crate::toolbox::SEARCHABLE).keywords_(msg::KW_OCR_SAVE).when(|s| has_ocr_layer(s) && has_editable_document(s)).needs(Needs::Ocr),
         separator("File"),
-        plain("File", msg::REDUCE_FILE_SIZE, |s, tx| crate::edit::document::pick(s, "reduce", tx)).edit_tool("reduce", &crate::tools::REDUCE).keywords_(msg::KW_SIZE),
-        plain("File", msg::ENCRYPT, |s, tx| crate::edit::document::pick(s, "encrypt", tx)).edit_tool("encrypt", &ic::LOCK),
-        separator("File"),
-        // Preview's Inspector; Alt+Enter as Explorer's and GNOME's Properties.
-        item("File", msg::PROPERTIES, per("mod+i", "alt+enter", "alt+enter"), |s, tx| crate::edit::document::pick(s, "properties", tx)).tool("properties", &ic::INFO).when(has_pdf_document),
-        plain("File", msg::CHECK_ACCESSIBILITY, |s, tx| crate::edit::accessibility::open(s, crate::edit::accessibility::Pane::Findings, tx)).id_("check-accessibility").edit_tool("check-accessibility", &crate::tools::ACCESSIBILITY).keywords_(msg::CHECK_ACCESSIBILITY_WORDS).doc(),
-        separator("File"),
-        plain("File", msg::SAVE_AS_PDF, crate::print::save_as_pdf).when(has_pdf_document).doc().needs(Needs::Printing),
         plain("File", msg::CONVERT_TO_PDF, crate::export::convert_to_pdf).id_("convert-to-pdf").pinned("convert-to-pdf", &crate::toolbox::TO_PDF).when(can_convert_to_pdf),
         plain("File", msg::EXPORT_MARKDOWN, |s, _| crate::export::open(s, crate::export::Kind::Markdown)).sub_(msg::EXPORT, msg::EXPORT_AS_MARKDOWN).pinned("export-markdown", &crate::toolbox::TO_MARKDOWN),
         plain("File", msg::EXPORT_TEXT, |s, _| crate::export::open(s, crate::export::Kind::Text)).sub_(msg::EXPORT, msg::EXPORT_AS_TEXT).pinned("export-text", &crate::toolbox::TO_TEXT),
         plain("File", msg::EXPORT_WORD, |s, _| crate::export::open(s, crate::export::Kind::Word)).sub_(msg::EXPORT, msg::EXPORT_AS_WORD).pinned("export-word", &crate::toolbox::TO_WORD),
         plain("File", msg::EXPORT_EXCEL, |s, _| crate::export::open(s, crate::export::Kind::Excel)).sub_(msg::EXPORT, msg::EXPORT_AS_EXCEL).pinned("export-excel", &crate::toolbox::TO_EXCEL),
+        separator("File").sub_only(msg::EXPORT),
         plain("File", msg::EXPORT_PAGE_IMAGES, |s, _| crate::image_export::open_pages(s)).sub_(msg::EXPORT, msg::EXPORT_AS_IMAGES).id_("export-images").tool("export-images", &ic::PHOTO).when(has_document).doc(),
         plain("File", msg::EXPORT_EMBEDDED_IMAGES, |s, _| crate::image_export::open_embedded(s)).sub_(msg::EXPORT, msg::EXPORT_AS_EMBEDDED_IMAGES).pinned("export-embedded-images", &crate::toolbox::EMBEDDED_IMAGES).when(has_pdf_document),
+        separator("File").sub_only(msg::EXPORT),
         plain("File", msg::MEASURE_EXPORT_CSV_MENU, crate::edit::measure::export_csv_dialog).sub_(msg::EXPORT, msg::MEASURE_EXPORT_CSV).id_("export-takeoff-csv").edit_tool("export-takeoff-csv", &crate::toolbox::TAKEOFF_CSV),
         plain("File", msg::MARKUPS_EXPORT_SUMMARY_MENU, crate::edit::markups_list::export_summary_dialog).sub_(msg::EXPORT, msg::MARKUPS_EXPORT_SUMMARY).id_("export-markup-summary").edit_tool("export-markup-summary", &crate::toolbox::MARKUP_SUMMARY),
+        separator("File").sub_only(msg::EXPORT),
+        plain("File", msg::SAVE_AS_PDFA, crate::edit::pdfa::open).pinned("save-as-pdfa", &crate::toolbox::PDFA).keywords_(msg::KW_PDFA).edit_doc().sub_only(msg::EXPORT),
+        plain("File", msg::SAVE_AS_PDF, crate::print::save_as_pdf).when(has_pdf_document).doc().needs(Needs::Printing).id_("save-as-pdf").sub_only(msg::EXPORT),
+        item("File", msg::PROPERTIES, per("mod+i", "alt+enter", "alt+enter"), |s, tx| crate::edit::document::pick(s, "properties", tx)).tool("properties", &ic::INFO).when(has_pdf_document),
+        separator("File").needs(Needs::Printing),
         item("File", msg::PRINT, same("mod+p"), crate::print::open).tool("print", &crate::tools::PRINTER).when(can_print_document).needs(Needs::Printing),
         plain("File", msg::PRINT_ALL_TABS, crate::print::open_all).pinned_always("print-all-tabs", &crate::toolbox::PRINT_TABS).keywords_(msg::KW_PRINT_ALL_TABS).when(crate::print::has_printable_tabs).needs(Needs::Printing),
         separator("File").popup_only_(),
@@ -974,6 +985,8 @@ fn table() -> Vec<Command> {
         item("Edit", msg::REDO, per("mod+shift+z", "ctrl+y, ctrl+shift+z", "ctrl+y, ctrl+shift+z"), |s, _| crate::edit::redo(s)).popup_only_().when(|s| crate::edit::can_redo(s) && has_editable_document(s)),
         separator("Edit").popup_only_(),
         item("Edit", msg::COPY, same("mod+c"), |s, _| s.copy()).popup_only_().when(copies_pages),
+        item("Edit", msg::COPY_AS_MARKDOWN, per("mod+alt+c", "ctrl+shift+c", "ctrl+shift+c"), copy_markdown).after_("copy:").when(|s| copies_pages(s) || crate::reading::copy::selected(s).is_some()).doc(),
+        item("Edit", msg::TAKE_SNAPSHOT, per("ctrl+cmd+4", "ctrl+shift+a", "ctrl+shift+a"), |s, _| crate::snapshot::open(s)).after_("copy:").id_("take-snapshot").tool("snapshot", &crate::tools::SNAPSHOT).when(has_document).doc(),
         // A text box copied here (edit/text_box.rs), else an image on the page in view
         // (edit/picture.rs). ⌘V reads the clipboard on purpose, so an image kept here pastes even
         // when the system's clipboard reads back nothing; the browser serves ⌘V with its own paste
@@ -983,32 +996,15 @@ fn table() -> Vec<Command> {
         item("Edit", msg::PASTE, same("mod+v"), crate::edit::text_box::paste_command).popup_only_().when(|s| crate::edit::picture::pastes(s) && has_editable_document(s)),
         #[cfg(target_arch = "wasm32")]
         plain("Edit", msg::PASTE, crate::edit::text_box::paste_command).popup_only_().system_(same("mod+v")).when(|s| crate::edit::picture::pastes(s) && has_editable_document(s)),
-        item("Edit", msg::COPY_AS_MARKDOWN, per("mod+alt+c", "ctrl+shift+c", "ctrl+shift+c"), copy_markdown).after_("copy:").when(|s| copies_pages(s) || crate::reading::copy::selected(s).is_some()).doc(),
-        item("Edit", msg::TAKE_SNAPSHOT, per("ctrl+cmd+4", "ctrl+shift+a", "ctrl+shift+a"), |s, _| crate::snapshot::open(s)).after_("copy:").id_("take-snapshot").tool("snapshot", &crate::tools::SNAPSHOT).when(has_document).doc(),
         item("Edit", msg::SELECT_ALL, same("mod+a"), select_all).popup_only_().when(has_document),
         plain("Edit", msg::SELECT_ODD_PAGES, |s, _| crate::edit::split_merge::select_parity(s, true)).after_("selectAll:").id_("select-odd-pages").edit_doc(),
         plain("Edit", msg::SELECT_EVEN_PAGES, |s, _| crate::edit::split_merge::select_parity(s, false)).after_("selectAll:").id_("select-even-pages").edit_doc(),
         separator("Edit").after_standard(),
-        // Off macOS Ctrl+← and Ctrl+→, as in Evince: Ctrl+Shift+= is Ctrl++ on a US layout, Zoom In's.
-        item("Edit", msg::ROTATE_LEFT, per("mod+l", "ctrl+left", "ctrl+left"), |s, _| crate::edit::rotate(s, -90)).after_standard().edit_tool("rotate-left", &crate::tools::ROTATE_LEFT),
-        item("Edit", msg::ROTATE_RIGHT, per("mod+r", "ctrl+right", "ctrl+right"), |s, _| crate::edit::rotate(s, 90)).after_standard().edit_tool("rotate-right", &ic::OUTLINE_ROTATE_CLOCKWISE),
-        // The page commands (edit/page_commands.rs, which builds the pages' menus by these ids): on
-        // the selection, the pages-selected layer (Rotate's keys stay the document's, since it
-        // turns the page in view with nothing selected); into a gap or on the document, the
-        // document's (an insert with no gap pointed at goes where `page_commands::insert_gap` says).
-        plain("Edit", msg::DUPLICATE_PAGES, |s, _| crate::edit::duplicate(s)).after_standard().layer_(PagesSelected).when(has_editable_document),
-        plain("Edit", msg::REVERSE_PAGES, |s, _| crate::edit::split_merge::reverse_pages(s)).after_standard().pinned("reverse-pages", &crate::tools::REVERSE).when(|s| has_editable_document(s) && s.tab().is_some_and(|t| t.view.layout.len() >= 2)).doc(),
-        plain("Edit", msg::INSERT_BLANK_PAGE, |s, _| crate::edit::insert_blank(s)).after_standard().edit_doc(),
-        // ⇧⌘I, Ctrl+Shift+I off macOS: the chord PDF editors commonly give it.
-        item("Edit", msg::INSERT_FROM_FILE, same("mod+shift+i"), crate::edit::insert_dialog).after_standard().edit_tool("insert", &crate::tools::INSERT),
-        plain("Edit", msg::REPLACE_PAGES_COMMAND, crate::edit::replace_pages::open).after_standard().id_("replace-pages").edit_tool("replace-pages", &crate::toolbox::REPLACE_PAGES).keywords_(msg::REPLACE_PAGES_KEYWORDS).doc(),
-        plain("Edit", msg::SCAN_INSERT, crate::scan::insert).after_standard().edit_tool("scan", &crate::scan::SCANNER).needs(Needs::Scanner),
-        plain("Edit", msg::EXTRACT_PAGES, crate::edit::extract_dialog).after_standard().edit_tool("extract", &crate::tools::EXTRACT).layer_(PagesSelected),
-        plain("Edit", msg::SPLIT_PDF, crate::edit::split_merge::open_split).after_standard().id_("split").edit_tool("split", &crate::tools::SPLIT_PAGES).when(|s| has_editable_document(s) && s.tab().is_some_and(|t| t.view.layout.len() >= 2)).doc(),
-        plain("Edit", msg::CROP, crate::edit::crop::open).after_standard().edit_tool("crop", &crate::edit::crop::ICON),
-        plain("Edit", msg::PAGE_SIZE, crate::edit::crop::open_size).after_standard().pinned("page-size", &crate::toolbox::PAGE_SIZE).when(has_editable_document),
-        plain("Edit", msg::ARRANGE_ON_SHEETS, |s, tx| crate::edit::impose::open(s, crate::edit::impose::Mode::NUp, tx)).after_standard().pinned("arrange-on-sheets", &crate::toolbox::SHEETS).keywords_(msg::KW_ARRANGE).when(has_editable_document),
-        separator("Edit").after_standard(),
+        item("Edit", msg::FIND_MENU, same("mod+f"), open_search).after_standard().doc().id_("find").sub_only(msg::FIND),
+        // Off macOS Ctrl+H is Reading mode's (below); Ctrl+Shift+F, free, instead.
+        item("Edit", msg::REPLACE_MENU, per("cmd+alt+f", "ctrl+shift+f", "ctrl+shift+f"), crate::edit::replace::toggle).after_standard().when(has_editable_document).doc().id_("replace").sub_only(msg::FIND),
+        item("Edit", msg::FIND_NEXT, per("mod+g", "f3", "ctrl+g"), |s, _| s.next_hit(true)).after_standard().doc().id_("find-next").sub_only(msg::FIND),
+        item("Edit", msg::FIND_PREVIOUS, per("mod+shift+g", "shift+f3", "ctrl+shift+g"), |s, _| s.next_hit(false)).after_standard().doc().id_("find-previous").sub_only(msg::FIND),
         // Edit ▸ Mark up: every markup tool a command, with a shortcut (off macOS no Ctrl+Alt, see
         // keymap.rs; Linux keeps Ctrl+Shift+U for typing a character by its code).
         item("Edit", msg::MARKUP_HIGHLIGHT, per("ctrl+cmd+h", "ctrl+shift+h", "ctrl+shift+h"), |s, _| crate::edit::markup::command(s, crate::edit::markup::Tool::Highlight)).after_standard().edit_tool("highlight", &crate::edit::markup::HIGHLIGHT).sub_(msg::MARK_UP, msg::MARKUP_HIGHLIGHT),
@@ -1021,47 +1017,7 @@ fn table() -> Vec<Command> {
         item("Edit", msg::MARKUP_REDACT, per("shift+cmd+r", "ctrl+shift+r", "ctrl+shift+r"), |s, _| crate::edit::markup::command(s, crate::edit::markup::Tool::Redact)).after_standard().edit_tool("redact", &crate::edit::markup::REDACT).sub_(msg::MARK_UP, msg::MARKUP_REDACT),
         item("Edit", msg::EDIT_PAGE, edit_page_keys(cfg!(target_arch = "wasm32")), |s, _| crate::edit::markup::command(s, crate::edit::markup::Tool::Text)).after_standard().edit_tool("edit-text", &crate::edit::text_edit::ICON).sub_(msg::MARK_UP, msg::EDIT_PAGE_LONG),
         item("Edit", msg::MEASURE_TOOL, per("ctrl+cmd+m", "shift+alt+m", "shift+alt+m"), |s, _| crate::edit::measure::open(s)).after_standard().id_("measure").edit_tool("measure", &crate::edit::measure::ICON).sub_(msg::MARK_UP, msg::MEASURE_TOOL).keywords_(msg::MEASURE_KEYWORDS).doc(),
-        item("Edit", msg::SIGN, per("ctrl+cmd+k", "ctrl+shift+k", "ctrl+shift+k"), |s, _| crate::edit::sign::start(s)).after_standard().edit_tool("sign", &crate::edit::sign::SIGN),
-        #[cfg(feature = "fs")]
-        plain("Edit", msg::CERT_COMMAND, |s, _| crate::edit::sign::certificate::open(s)).after_standard().edit_doc(),
-        #[cfg(not(feature = "fs"))]
-        plain("Edit", msg::CERT_COMMAND, |s, _| crate::signatures::sign(s)).after_standard().edit_doc(),
-        item("Edit", msg::STAMPS, per("ctrl+cmd+j", "ctrl+shift+j", "ctrl+shift+j"), |s, _| crate::edit::stamping::start(s)).after_standard().edit_tool("stamps", &crate::edit::stamping::ICON),
-        plain("Edit", msg::STAMP, |s, tx| crate::edit::document::pick(s, "stamp", tx)).after_standard().edit_tool("stamp", &crate::tools::STAMP),
-        plain("Edit", msg::REMOVE_WATERMARKS, crate::edit::watermarks::open).after_standard().pinned("remove-watermarks", &crate::toolbox::NO_WATERMARK).keywords_(msg::KW_WATERMARKS).when(has_editable_document),
-        plain("Edit", msg::HEADER_FOOTER, |s, tx| crate::edit::document::pick(s, "header-footer", tx)).after_standard().edit_tool("header-footer", &crate::tools::HEADER_FOOTER).keywords_(msg::KW_HEADER_FOOTER).doc(),
-        plain("Edit", msg::NUMBER_PAGES, |s, tx| crate::edit::document::pick(s, "number", tx)).after_standard().edit_tool("number", &crate::tools::NUMBER),
         plain("Edit", msg::ADD_IMAGE, crate::edit::picture::add_dialog).after_standard().edit_tool("image", &ic::PHOTO),
-        plain("Edit", msg::FLATTEN_FORMS_AND_MARKUP, crate::edit::flatten::open).after_standard().id_("flatten-forms-and-markup").edit_tool("flatten", &crate::tools::FLATTEN).when(|s| has_editable_document(s) && crate::edit::flatten::can_flatten(s)).doc(),
-        plain("Edit", msg::CONVERT_TO_GREYSCALE, crate::edit::greyscale::open).after_standard().pinned("convert-to-greyscale", &crate::toolbox::GREYSCALE).keywords_(msg::KW_GREYSCALE).when(has_editable_document),
-        // The Tools menu's own: the rest of its groups (`toolbox::GROUPS`) are in File and Edit too.
-        plain("Tools", msg::ALL_TOOLS, crate::toolbox::toggle).pinned(crate::toolbox::ID, &crate::toolbox::TOOLBOX),
-        plain("Tools", msg::REPAIR_ACCESSIBILITY, |s, tx| crate::edit::accessibility::open(s, crate::edit::accessibility::Pane::Repair, tx)).pinned("repair-accessibility", &ic::CHECKLIST).keywords_(msg::REPAIR_ACCESSIBILITY_WORDS).when(has_editable_document),
-        plain("Tools", msg::REMOVE_METADATA_CMD, |s, tx| crate::edit::document::open_properties_tab(s, crate::edit::document::PropsTab::Info, true, tx)).pinned("remove-metadata", &crate::toolbox::NO_METADATA).when(has_editable_document),
-        plain("Tools", msg::RESTRICT_PERMISSIONS_CMD, crate::edit::document::open_encrypt_restrict).pinned("restrict-permissions", &ic::CIRCLE_BAN_SIGN).when(has_editable_document),
-        plain("Tools", msg::CROP_TRIM_MARGINS, |s, _| crate::edit::crop::trim_margins_direct(s)).pinned("trim-margins", &crate::toolbox::TRIM_MARGINS).when(has_editable_document),
-        plain("Tools", msg::SHOW_SECURITY, |s, tx| crate::edit::document::open_properties_tab(s, crate::edit::document::PropsTab::Security, false, tx)).pinned("show-security", &ic::SHIELD).when(has_pdf_document),
-        plain("Tools", msg::SHOW_FONTS, |s, tx| crate::edit::document::open_properties_tab(s, crate::edit::document::PropsTab::Fonts, false, tx)).pinned("show-fonts", &crate::toolbox::FONTS).when(has_pdf_document),
-        plain("Tools", msg::SHOW_ATTACHMENTS, |s, tx| crate::edit::document::open_properties_tab(s, crate::edit::document::PropsTab::Attachments, false, tx)).pinned("show-attachments", &crate::tools::PAPERCLIP).when(has_pdf_document),
-        plain("Tools", msg::SHOW_PAGE_BOXES, |s, tx| crate::edit::document::open_properties_tab(s, crate::edit::document::PropsTab::Pages, false, tx)).pinned("show-page-boxes", &crate::toolbox::PAGE_BOXES).when(has_pdf_document),
-        plain("Tools", msg::MAKE_BOOKLET_CMD, |s, tx| crate::edit::impose::open(s, crate::edit::impose::Mode::Booklet, tx)).pinned("make-booklet", &crate::toolbox::BOOKLET).keywords_(msg::KW_ARRANGE).when(has_editable_document),
-        plain("Tools", msg::ADD_MARGINS_CMD, crate::edit::crop::open_margins).pinned("add-margins", &crate::toolbox::ADD_MARGINS).keywords_(msg::KW_MARGINS).when(has_editable_document),
-        plain("Tools", msg::SHOW_SIZE_BREAKDOWN, |s, tx| crate::edit::document::open_reduce(s, 0, false, tx)).pinned("show-size-breakdown", &crate::toolbox::SIZE_BREAKDOWN).keywords_(msg::KW_SIZE).when(has_editable_document),
-        plain("Tools", msg::SAVE_FAST_WEB_VIEW_COPY, |s, tx| crate::edit::document::open_reduce(s, 0, true, tx)).pinned("save-fast-web-view-copy", &crate::toolbox::FAST_WEB).keywords_(msg::KW_FAST_WEB).when(has_editable_document),
-        plain("Tools", msg::SHOW_COLOUR_SPACES, |s, tx| crate::edit::document::open_properties_section(s, crate::edit::document::PropsTab::Pages, crate::edit::document::PropsSection::Colour, tx)).pinned("show-colour-spaces", &crate::toolbox::COLOUR_SPACES).when(has_pdf_document),
-        plain("Tools", msg::SHOW_ANNOTATION_COUNTS, |s, tx| crate::edit::document::open_properties_section(s, crate::edit::document::PropsTab::Pages, crate::edit::document::PropsSection::Annotations, tx)).pinned("show-annotation-counts", &crate::toolbox::ANNOTATION_COUNTS).when(has_pdf_document),
-        plain("Tools", msg::SHOW_HIDDEN_TEXT, |s, tx| crate::edit::document::open_properties_section(s, crate::edit::document::PropsTab::Pages, crate::edit::document::PropsSection::HiddenText, tx)).pinned("show-hidden-text", &ic::OUTLINE_EYE_SLASH).when(has_pdf_document),
-        separator("Edit").after_standard(),
-        item("Edit", msg::FIND_MENU, same("mod+f"), open_search).after_standard().doc(),
-        // Off macOS Ctrl+H is Reading mode's (below); Ctrl+Shift+F, free, instead.
-        item("Edit", msg::REPLACE_MENU, per("cmd+alt+f", "ctrl+shift+f", "ctrl+shift+f"), crate::edit::replace::toggle).after_standard().when(has_editable_document).doc(),
-        item("Edit", msg::FIND_NEXT, per("mod+g", "f3", "ctrl+g"), |s, _| s.next_hit(true)).after_standard().doc(),
-        item("Edit", msg::FIND_PREVIOUS, per("mod+shift+g", "shift+f3", "ctrl+shift+g"), |s, _| s.next_hit(false)).after_standard().doc(),
-        // Destructive items last, after a separator (DESIGN.md). ⌫ while pages are selected, in
-        // the sidebar or the grid.
-        separator("Edit").after_standard(),
-        item("Edit", msg::DELETE_PAGES, same("backspace, delete"), crate::edit::pages::delete_selected).after_standard().layer_(PagesSelected).when(|s| crate::edit::page_commands::deletable(s) && has_editable_document(s)),
-        separator("Edit").after_standard(),
         // Native only: these need the local MCP connection and the system URL handler.
         #[cfg(feature = "agents")]
         plain("", msg::AGENTS_ASK_PDF, crate::agents::handoff::document).listed().id_("ask-opencode").when(crate::agents::handoff::available).needs(Needs::Agents),
@@ -1112,8 +1068,8 @@ fn table() -> Vec<Command> {
             s.set_keep_image_colours(!s.page_prefs.keep_images);
         }).listed().id_("keep-image-colours"),
         // ⌘+ and ⌘− are these while reading (`App::zoom_step`).
-        plain("View", msg::READING_BIGGER, |s, _| crate::reading::bigger(s)).when(crate::reading::active).layer_(Reading),
-        plain("View", msg::READING_SMALLER, |s, _| crate::reading::smaller(s)).when(crate::reading::active).layer_(Reading),
+        plain("View", msg::READING_BIGGER, |s, _| crate::reading::bigger(s)).when(crate::reading::active).layer_(Reading).id_("bigger-text").sub_only(msg::MOBILE_TEXT_SIZE),
+        plain("View", msg::READING_SMALLER, |s, _| crate::reading::smaller(s)).when(crate::reading::active).layer_(Reading).id_("smaller-text").sub_only(msg::MOBILE_TEXT_SIZE),
         // Full screen, one page at a time, with the document's transitions (src/present.rs).
         item("View", msg::PRESENT, per("mod+alt+p", "f5", "f5"), crate::present::enter).when(presentable).doc(),
         separator("View"),
@@ -1121,43 +1077,38 @@ fn table() -> Vec<Command> {
         // that key with Shift, a + key of its own (German) and the keypad's.
         item("View", msg::ZOOM_IN, same("mod+plus, mod+equal"), |s, _| s.zoom_step(true)).doc(),
         item("View", msg::ZOOM_OUT, same("mod+minus"), |s, _| s.zoom_step(false)).doc(),
-        separator("View"),
         item("View", msg::FIT_WIDTH, per("mod+0", "ctrl+2", "ctrl+0"), |s, _| s.fit(Fit::Width)).doc(),
         item("View", msg::FIT_PAGE, per("mod+alt+0", "ctrl+0", "ctrl+alt+0"), |s, _| s.fit(Fit::Page)).doc(),
         separator("View"),
-        item("View", msg::AUTOMATIC_LAYOUT, per("ctrl+cmd+0", "ctrl+5", "ctrl+shift+0"), |s, _| crate::arrange::set_auto(s)).doc(),
-        item("View", msg::SINGLE_PAGE, per("ctrl+cmd+1", "ctrl+6", "ctrl+shift+1"), |s, _| crate::arrange::set(s, 1)).tool("single-page", &crate::arrange::SINGLE),
-        item("View", msg::TWO_PAGES, per("ctrl+cmd+2", "ctrl+7", "ctrl+shift+2"), |s, _| crate::arrange::set(s, 2)).tool("two-pages", &crate::arrange::TWO),
+        item("View", msg::AUTOMATIC_LAYOUT, per("ctrl+cmd+0", "ctrl+5", "ctrl+shift+0"), |s, _| crate::arrange::set_auto(s)).doc().id_("automatic-layout").sub_only(msg::MENU_LAYOUT),
+        item("View", msg::SINGLE_PAGE, per("ctrl+cmd+1", "ctrl+6", "ctrl+shift+1"), |s, _| crate::arrange::set(s, 1)).tool("single-page", &crate::arrange::SINGLE).sub_only(msg::MENU_LAYOUT),
+        item("View", msg::TWO_PAGES, per("ctrl+cmd+2", "ctrl+7", "ctrl+shift+2"), |s, _| crate::arrange::set(s, 2)).tool("two-pages", &crate::arrange::TWO).sub_only(msg::MENU_LAYOUT),
         // pinned so toggle_grid sees Reading mode before leaving it and shows an underlying grid
         // instead of toggling it closed.
-        item("View", msg::PAGE_GRID, per("ctrl+cmd+3", "ctrl+8", "ctrl+shift+3"), |s, _| crate::arrange::toggle_grid(s)).pinned("page-grid", &crate::arrange::GRID),
-        plain("View", msg::COVER_PAGE_ALONE, |s, _| crate::arrange::toggle_cover(s)).tool("cover-page", &crate::arrange::COVER),
-        plain("View", msg::RIGHT_TO_LEFT, |s, _| crate::arrange::toggle_r2l(s)).tool("right-to-left", &crate::arrange::R2L),
+        item("View", msg::PAGE_GRID, per("ctrl+cmd+3", "ctrl+8", "ctrl+shift+3"), |s, _| crate::arrange::toggle_grid(s)).pinned("page-grid", &crate::arrange::GRID).sub_only(msg::MENU_LAYOUT),
+        separator("View").sub_only(msg::MENU_LAYOUT),
+        plain("View", msg::COVER_PAGE_ALONE, |s, _| crate::arrange::toggle_cover(s)).tool("cover-page", &crate::arrange::COVER).sub_only(msg::MENU_LAYOUT),
+        plain("View", msg::RIGHT_TO_LEFT, |s, _| crate::arrange::toggle_r2l(s)).tool("right-to-left", &crate::arrange::R2L).sub_only(msg::MENU_LAYOUT),
+        item("View", msg::GO_TO_PAGE, per("mod+alt+g", "ctrl+shift+n", "ctrl+l"), open_goto).doc().id_("go-to-page").sub_only(msg::MENU_GO),
+        item("View", msg::BACK, per("mod+bracketleft", "alt+left", "alt+left"), |s, _| crate::nav::back(s)).tool("back", &ic::ARROW_LEFT).when(crate::nav::can_back).sub_only(msg::MENU_GO),
+        item("View", msg::FORWARD, per("mod+bracketright", "alt+right", "alt+right"), |s, _| crate::nav::forward(s)).tool("forward", &ic::ARROW_RIGHT).when(crate::nav::can_forward).sub_only(msg::MENU_GO),
         separator("View"),
-        item("View", msg::GO_TO_PAGE, per("mod+alt+g", "ctrl+shift+n", "ctrl+l"), open_goto).doc(),
-        item("View", msg::BACK, per("mod+bracketleft", "alt+left", "alt+left"), |s, _| crate::nav::back(s)).tool("back", &ic::ARROW_LEFT).when(crate::nav::can_back),
-        item("View", msg::FORWARD, per("mod+bracketright", "alt+right", "alt+right"), |s, _| crate::nav::forward(s)).tool("forward", &ic::ARROW_RIGHT).when(crate::nav::can_forward),
-        item("View", msg::TOGGLE_SIDEBAR, per("mod+alt+1", "f4", "f9"), |s, _| crate::edit::toggle_sidebar(s)).doc(),
-        item("View", msg::PAGES, per("mod+alt+2", "", "ctrl+alt+2"), |s, _| crate::edit::show_panel(s, crate::edit::Panel::Pages)).doc(),
-        item("View", msg::OUTLINE, per("mod+alt+3", "f12", "ctrl+alt+3"), |s, _| crate::edit::show_panel(s, crate::edit::Panel::Outline)).doc(),
+        item("View", msg::TOGGLE_SIDEBAR, per("mod+alt+1", "f4", "f9"), |s, _| crate::edit::toggle_sidebar(s)).doc().id_("toggle-sidebar").sub_only(msg::SIDEBAR),
+        separator("View").sub_only(msg::SIDEBAR),
+        item("View", msg::PAGES, per("mod+alt+2", "", "ctrl+alt+2"), |s, _| crate::edit::show_panel(s, crate::edit::Panel::Pages)).doc().id_("pages").sub_only(msg::SIDEBAR),
+        item("View", msg::OUTLINE, per("mod+alt+3", "f12", "ctrl+alt+3"), |s, _| crate::edit::show_panel(s, crate::edit::Panel::Outline)).doc().id_("outline").sub_only(msg::SIDEBAR),
         // Only for a document with layers, as Next change only while comparing.
-        item("View", msg::LAYERS, per("mod+alt+5", "ctrl+shift+6", "ctrl+alt+5"), |s, _| crate::layers::show(s)).when(crate::layers::available).doc(),
-        item("View", msg::TOOL_PALETTE_TITLE, per("mod+alt+6", "ctrl+shift+8", "ctrl+alt+6"), |s, _| crate::edit::tool_palette::toggle(s)).id_("tool-palette").edit_tool("tool-palette", &crate::edit::tool_palette::ICON).keywords_(msg::TOOL_PALETTE_KEYWORDS).doc(),
+        item("View", msg::LAYERS, per("mod+alt+5", "ctrl+shift+6", "ctrl+alt+5"), |s, _| crate::layers::show(s)).when(crate::layers::available).doc().id_("layers").sub_only(msg::SIDEBAR),
+        item("View", msg::TOOL_PALETTE_TITLE, per("mod+alt+6", "ctrl+shift+8", "ctrl+alt+6"), |s, _| crate::edit::tool_palette::toggle(s)).id_("tool-palette").edit_tool("tool-palette", &crate::edit::tool_palette::ICON).keywords_(msg::TOOL_PALETTE_KEYWORDS).doc().sub_only(msg::SIDEBAR),
         #[cfg(feature = "fs")]
-        plain("View", msg::SIGNATURES_TITLE, |s, _| crate::signatures::open(s)).when(has_signatures_document).doc().id_("signatures"),
+        plain("View", msg::SIGNATURES_TITLE, |s, _| crate::signatures::open(s)).when(has_signatures_document).doc().id_("signatures").sub_only(msg::SIDEBAR),
         #[cfg(not(feature = "fs"))]
-        plain("View", msg::WEB_SIGN_VERIFY, |s, _| crate::signatures::open(s)).when(has_signatures_document).doc().id_("signatures"),
-        // Preview's key for its notes; the list is on the right (edit::notes). Ctrl+Alt types
-        // characters on Windows (AltGr), so Ctrl+Shift there.
-        item("View", msg::NOTES, per("mod+alt+4", "ctrl+shift+4", "ctrl+alt+4"), |s, _| crate::edit::notes::toggle(s)).when(has_editable_document).doc().id_("notes"),
-        item("View", msg::MARKUPS_TITLE, per("mod+alt+7", "ctrl+shift+9", "ctrl+alt+7"), |s, _| crate::edit::markups_list::toggle(s)).id_("markups").edit_tool("markups", &crate::toolbox::MARKUPS).keywords_(msg::MARKUPS_KEYWORDS).doc(),
-        item("View", msg::SHOW_NOTES, per("shift+mod+alt+4", "ctrl+shift+5", "ctrl+alt+shift+4"), |s, _| crate::edit::notes::toggle_markers(s)).when(has_editable_document).doc().id_("show-notes"),
-        // Next/Previous comment as in Pages and Keynote (⌥⌘K, ⇧⌥⌘K) and LibreOffice (Ctrl+Alt+Page Down/Up).
-        item("View", msg::NEXT_NOTE, per("mod+alt+k", "ctrl+alt+pagedown", "ctrl+alt+pagedown"), |s, _| crate::edit::notes::step(s, true)).when(has_editable_document).doc().id_("next-note"),
-        item("View", msg::PREVIOUS_NOTE, per("shift+mod+alt+k", "ctrl+alt+pageup", "ctrl+alt+pageup"), |s, _| crate::edit::notes::step(s, false)).when(has_editable_document).doc().id_("previous-note"),
-        plain("View", msg::CUSTOMIZE_TOOLBAR, |s, _| crate::tools::customize(s)).when(has_document),
-        // VS Code's chord first (the one shown), then ⌘K (Ctrl+K), as web apps and SumatraPDF.
-        item("View", msg::ALL_COMMANDS, same("mod+shift+p, mod+k"), crate::palette::open).always_(),
+        plain("View", msg::WEB_SIGN_VERIFY, |s, _| crate::signatures::open(s)).when(has_signatures_document).doc().id_("signatures").sub_only(msg::SIDEBAR),
+        item("View", msg::NOTES, per("mod+alt+4", "ctrl+shift+4", "ctrl+alt+4"), |s, _| crate::edit::notes::toggle(s)).when(has_editable_document).doc().id_("notes").sub_only(msg::SIDEBAR),
+        item("View", msg::MARKUPS_TITLE, per("mod+alt+7", "ctrl+shift+9", "ctrl+alt+7"), |s, _| crate::edit::markups_list::toggle(s)).id_("markups").edit_tool("markups", &crate::toolbox::MARKUPS).keywords_(msg::MARKUPS_KEYWORDS).doc().sub_only(msg::SIDEBAR),
+        item("View", msg::SHOW_NOTES, per("shift+mod+alt+4", "ctrl+shift+5", "ctrl+alt+shift+4"), |s, _| crate::edit::notes::toggle_markers(s)).when(has_editable_document).doc().id_("show-notes").sub_only(msg::NOTES),
+        item("View", msg::NEXT_NOTE, per("mod+alt+k", "ctrl+alt+pagedown", "ctrl+alt+pagedown"), |s, _| crate::edit::notes::step(s, true)).when(has_editable_document).doc().id_("next-note").sub_only(msg::NOTES),
+        item("View", msg::PREVIOUS_NOTE, per("shift+mod+alt+k", "ctrl+alt+pageup", "ctrl+alt+pageup"), |s, _| crate::edit::notes::step(s, false)).when(has_editable_document).doc().id_("previous-note").sub_only(msg::NOTES),
         separator("View"),
         // Tab strip position and tab groups. The titles of the toggles follow the window's state
         // (`title_for`), so the menu and the palette always say what picking one does now.
@@ -1187,7 +1138,6 @@ fn table() -> Vec<Command> {
         .id_("remove-from-group")
         .sub_only(msg::TABS)
         .when(|s| s.tab().is_some_and(|t| t.group.is_some())),
-        separator("View"),
         item("View", msg::TOGGLE_SPLIT_VIEW, per("mod+alt+n", "shift+alt+n", "shift+alt+n"), |s, _| crate::split::toggle(s)).tool("split-view", &ic::SPLIT).sub_(msg::SPLIT_VIEW, msg::SPLIT_VIEW),
         plain("View", msg::SYNC_SCROLLING, |s, _| crate::split::toggle_sync(s)).sub_(msg::SPLIT_VIEW, msg::SYNC_SCROLLING).when(crate::split::two),
         plain("View", msg::MATCH_PAGES, |s, _| crate::split::match_pages(s)).sub_(msg::SPLIT_VIEW, msg::MATCH_PAGES).when(crate::split::two),
@@ -1201,11 +1151,44 @@ fn table() -> Vec<Command> {
         })
         .sub_(msg::SPLIT_VIEW, msg::CLOSE_PANE)
         .when(crate::split::two),
-        plain("View", msg::COMPARE_WITH, |s, _| crate::split::compare_with(s)).sub_(msg::SPLIT_VIEW, msg::COMPARE_WITH).when(has_document),
-        plain("View", msg::OVERLAY_COMMAND, crate::overlay::open_picker).sub_(msg::SPLIT_VIEW, msg::OVERLAY_COMMAND).id_("overlay-with").edit_tool("overlay-with", &crate::toolbox::OVERLAY).keywords_(msg::OVERLAY_KEYWORDS).doc(),
-        item("View", msg::NEXT_CHANGE, per("mod+alt+down", "f7", "f7"), |s, _| crate::compare::next(s)).when(crate::compare::active).doc(),
-        item("View", msg::PREVIOUS_CHANGE, per("mod+alt+up", "shift+f7", "shift+f7"), |s, _| crate::compare::previous(s)).when(crate::compare::active).doc(),
-        plain("View", msg::STOP_COMPARING, |s, _| crate::compare::stop(s)).when(crate::compare::active).doc(),
+        plain("View", msg::COMPARE_WITH, |s, _| crate::split::compare_with(s)).sub_(msg::COMPARE, msg::COMPARE_WITH).id_("split-view-compare-with").when(has_document),
+        plain("View", msg::OVERLAY_COMMAND, crate::overlay::open_picker).sub_(msg::COMPARE, msg::OVERLAY_COMMAND).id_("overlay-with").edit_tool("overlay-with", &crate::toolbox::OVERLAY).keywords_(msg::OVERLAY_KEYWORDS).doc(),
+        item("View", msg::NEXT_CHANGE, per("mod+alt+down", "f7", "f7"), |s, _| crate::compare::next(s)).when(crate::compare::active).doc().id_("next-change").sub_only(msg::COMPARE),
+        item("View", msg::PREVIOUS_CHANGE, per("mod+alt+up", "shift+f7", "shift+f7"), |s, _| crate::compare::previous(s)).when(crate::compare::active).doc().id_("previous-change").sub_only(msg::COMPARE),
+        plain("View", msg::STOP_COMPARING, |s, _| crate::compare::stop(s)).when(crate::compare::active).doc().id_("stop-comparing").sub_only(msg::COMPARE),
+        separator("View"),
+        plain("View", msg::CUSTOMIZE_TOOLBAR, |s, _| crate::tools::customize(s)).when(has_document),
+        item("View", msg::ALL_COMMANDS, same("mod+shift+p, mod+k"), crate::palette::open).always_(),
+        item("Pages", msg::ROTATE_LEFT, per("mod+l", "ctrl+left", "ctrl+left"), |s, _| crate::edit::rotate(s, -90)).edit_tool("rotate-left", &crate::tools::ROTATE_LEFT),
+        item("Pages", msg::ROTATE_RIGHT, per("mod+r", "ctrl+right", "ctrl+right"), |s, _| crate::edit::rotate(s, 90)).edit_tool("rotate-right", &ic::OUTLINE_ROTATE_CLOCKWISE),
+        separator("Pages"),
+        // The page commands (edit/page_commands.rs, which builds the pages' menus by these ids): on
+        // the selection, the pages-selected layer (Rotate's keys stay the document's, since it
+        // turns the page in view with nothing selected); into a gap or on the document, the
+        // document's (an insert with no gap pointed at goes where `page_commands::insert_gap` says).
+        plain("Pages", msg::INSERT_BLANK_PAGE, |s, _| crate::edit::insert_blank(s)).edit_doc().id_("insert-blank-page").sub_only(msg::MENU_INSERT),
+        // ⇧⌘I, Ctrl+Shift+I off macOS: the chord PDF editors commonly give it.
+        item("Pages", msg::INSERT_FROM_FILE, same("mod+shift+i"), crate::edit::insert_dialog).edit_tool("insert", &crate::tools::INSERT).sub_only(msg::MENU_INSERT),
+        plain("Pages", msg::SCAN_INSERT, crate::scan::insert).edit_tool("scan", &crate::scan::SCANNER).needs(Needs::Scanner).sub_only(msg::MENU_INSERT),
+        plain("Pages", msg::REPLACE_PAGES_COMMAND, crate::edit::replace_pages::open).id_("replace-pages").edit_tool("replace-pages", &crate::toolbox::REPLACE_PAGES).keywords_(msg::REPLACE_PAGES_KEYWORDS).doc(),
+        plain("Pages", msg::DUPLICATE_PAGES, |s, _| crate::edit::duplicate(s)).layer_(PagesSelected).when(has_editable_document),
+        plain("Pages", msg::REVERSE_PAGES, |s, _| crate::edit::split_merge::reverse_pages(s)).pinned("reverse-pages", &crate::tools::REVERSE).when(|s| has_editable_document(s) && s.tab().is_some_and(|t| t.view.layout.len() >= 2)).doc(),
+        plain("Pages", msg::EXTRACT_PAGES, crate::edit::extract_dialog).edit_tool("extract", &crate::tools::EXTRACT).layer_(PagesSelected),
+        plain("Pages", msg::SPLIT_PDF, crate::edit::split_merge::open_split).id_("split").edit_tool("split", &crate::tools::SPLIT_PAGES).when(|s| has_editable_document(s) && s.tab().is_some_and(|t| t.view.layout.len() >= 2)).doc(),
+        separator("Pages"),
+        plain("Pages", msg::CROP, crate::edit::crop::open).edit_tool("crop", &crate::edit::crop::ICON),
+        plain("Pages", msg::PAGE_SIZE, crate::edit::crop::open_size).pinned("page-size", &crate::toolbox::PAGE_SIZE).when(has_editable_document),
+        plain("Pages", msg::ADD_MARGINS_CMD, crate::edit::crop::open_margins).pinned("add-margins", &crate::toolbox::ADD_MARGINS).keywords_(msg::KW_MARGINS).when(has_editable_document).sub_only(msg::MENU_MARGINS),
+        plain("Pages", msg::CROP_TRIM_MARGINS, |s, _| crate::edit::crop::trim_margins_direct(s)).pinned("trim-margins", &crate::toolbox::TRIM_MARGINS).when(has_editable_document).sub_only(msg::MENU_MARGINS),
+        plain("Pages", msg::ARRANGE_ON_SHEETS, |s, tx| crate::edit::impose::open(s, crate::edit::impose::Mode::NUp, tx)).pinned("arrange-on-sheets", &crate::toolbox::SHEETS).keywords_(msg::KW_ARRANGE).when(has_editable_document),
+        plain("Pages", msg::MAKE_BOOKLET_CMD, |s, tx| crate::edit::impose::open(s, crate::edit::impose::Mode::Booklet, tx)).pinned("make-booklet", &crate::toolbox::BOOKLET).keywords_(msg::KW_ARRANGE).when(has_editable_document),
+        separator("Pages"),
+        plain("Pages", msg::HEADER_FOOTER, |s, tx| crate::edit::document::pick(s, "header-footer", tx)).edit_tool("header-footer", &crate::tools::HEADER_FOOTER).keywords_(msg::KW_HEADER_FOOTER).doc(),
+        plain("Pages", msg::NUMBER_PAGES, |s, tx| crate::edit::document::pick(s, "number", tx)).edit_tool("number", &crate::tools::NUMBER),
+        // Destructive items last, after a separator (DESIGN.md). ⌫ while pages are selected, in
+        // the sidebar or the grid.
+        separator("Pages"),
+        item("Pages", msg::DELETE_PAGES, same("backspace, delete"), crate::edit::pages::delete_selected).layer_(PagesSelected).when(|s| crate::edit::page_commands::deletable(s) && has_editable_document(s)),
         item("Bookmarks", msg::ADD_BOOKMARK, same("mod+d"), |s, _| bookmarks::add(s)).edit_tool("bookmark", &ic::PLUS),
         // Return, ⌫, Tab and ⇧Tab while the outline has the keyboard.
         item("Bookmarks", msg::RENAME_BOOKMARK, same("enter"), |s, _| {
@@ -1231,6 +1214,36 @@ fn table() -> Vec<Command> {
         plain("Bookmarks", msg::DISCARD_GENERATED_OUTLINE, |s, _| bookmarks::dismiss(s)).when(|s| bookmarks::preview(s).is_some() && has_editable_document(s)).doc(),
         separator("Bookmarks"),
         item("Bookmarks", msg::DELETE_BOOKMARK, same("backspace, delete"), |s, _| bookmarks::delete(s)).when(|s| bookmarks::has_bookmark(s) && has_editable_document(s)).layer_(Outline),
+        separator("Tools"),
+        item("Tools", msg::SIGN, per("ctrl+cmd+k", "ctrl+shift+k", "ctrl+shift+k"), |s, _| crate::edit::sign::start(s)).edit_tool("sign", &crate::edit::sign::SIGN),
+        #[cfg(feature = "fs")]
+        plain("Tools", msg::CERT_COMMAND, |s, _| crate::edit::sign::certificate::open(s)).edit_doc(),
+        #[cfg(not(feature = "fs"))]
+        plain("Tools", msg::CERT_COMMAND, |s, _| crate::signatures::sign(s)).edit_doc(),
+        item("Tools", msg::STAMPS, per("ctrl+cmd+j", "ctrl+shift+j", "ctrl+shift+j"), |s, _| crate::edit::stamping::start(s)).edit_tool("stamps", &crate::edit::stamping::ICON),
+        plain("Tools", msg::STAMP, |s, tx| crate::edit::document::pick(s, "stamp", tx)).edit_tool("stamp", &crate::tools::STAMP),
+        plain("Tools", msg::REMOVE_WATERMARKS, crate::edit::watermarks::open).pinned("remove-watermarks", &crate::toolbox::NO_WATERMARK).keywords_(msg::KW_WATERMARKS).when(has_editable_document),
+        separator("Tools"),
+        plain("Tools", msg::REDUCE_FILE_SIZE, |s, tx| crate::edit::document::pick(s, "reduce", tx)).edit_tool("reduce", &crate::tools::REDUCE).keywords_(msg::KW_SIZE).sub_only(msg::TOOLS_PROTECT),
+        plain("Tools", msg::SHOW_SIZE_BREAKDOWN, |s, tx| crate::edit::document::open_reduce(s, 0, false, tx)).pinned("show-size-breakdown", &crate::toolbox::SIZE_BREAKDOWN).keywords_(msg::KW_SIZE).when(has_editable_document).sub_only(msg::TOOLS_PROTECT),
+        plain("Tools", msg::SAVE_FAST_WEB_VIEW_COPY, |s, tx| crate::edit::document::open_reduce(s, 0, true, tx)).pinned("save-fast-web-view-copy", &crate::toolbox::FAST_WEB).keywords_(msg::KW_FAST_WEB).when(has_editable_document).sub_only(msg::TOOLS_PROTECT),
+        plain("Tools", msg::CONVERT_TO_GREYSCALE, crate::edit::greyscale::open).pinned("convert-to-greyscale", &crate::toolbox::GREYSCALE).keywords_(msg::KW_GREYSCALE).when(has_editable_document).sub_only(msg::TOOLS_PROTECT),
+        plain("Tools", msg::FLATTEN_FORMS_AND_MARKUP, crate::edit::flatten::open).id_("flatten-forms-and-markup").edit_tool("flatten", &crate::tools::FLATTEN).when(|s| has_editable_document(s) && crate::edit::flatten::can_flatten(s)).doc().sub_only(msg::TOOLS_PROTECT),
+        separator("Tools").sub_only(msg::TOOLS_PROTECT),
+        plain("Tools", msg::ENCRYPT, |s, tx| crate::edit::document::pick(s, "encrypt", tx)).edit_tool("encrypt", &ic::LOCK).sub_only(msg::TOOLS_PROTECT),
+        plain("Tools", msg::RESTRICT_PERMISSIONS_CMD, crate::edit::document::open_encrypt_restrict).pinned("restrict-permissions", &ic::CIRCLE_BAN_SIGN).when(has_editable_document).sub_only(msg::TOOLS_PROTECT),
+        plain("Tools", msg::REMOVE_METADATA_CMD, |s, tx| crate::edit::document::open_properties_tab(s, crate::edit::document::PropsTab::Info, true, tx)).pinned("remove-metadata", &crate::toolbox::NO_METADATA).when(has_editable_document).sub_only(msg::TOOLS_PROTECT),
+        plain("Tools", msg::SHOW_SECURITY, |s, tx| crate::edit::document::open_properties_tab(s, crate::edit::document::PropsTab::Security, false, tx)).pinned("show-security", &ic::SHIELD).when(has_pdf_document).sub_only(msg::TOOLS_INSPECT),
+        plain("Tools", msg::SHOW_FONTS, |s, tx| crate::edit::document::open_properties_tab(s, crate::edit::document::PropsTab::Fonts, false, tx)).pinned("show-fonts", &crate::toolbox::FONTS).when(has_pdf_document).sub_only(msg::TOOLS_INSPECT),
+        plain("Tools", msg::SHOW_ATTACHMENTS, |s, tx| crate::edit::document::open_properties_tab(s, crate::edit::document::PropsTab::Attachments, false, tx)).pinned("show-attachments", &crate::tools::PAPERCLIP).when(has_pdf_document).sub_only(msg::TOOLS_INSPECT),
+        plain("Tools", msg::SHOW_PAGE_BOXES, |s, tx| crate::edit::document::open_properties_tab(s, crate::edit::document::PropsTab::Pages, false, tx)).pinned("show-page-boxes", &crate::toolbox::PAGE_BOXES).when(has_pdf_document).sub_only(msg::TOOLS_INSPECT),
+        plain("Tools", msg::SHOW_COLOUR_SPACES, |s, tx| crate::edit::document::open_properties_section(s, crate::edit::document::PropsTab::Pages, crate::edit::document::PropsSection::Colour, tx)).pinned("show-colour-spaces", &crate::toolbox::COLOUR_SPACES).when(has_pdf_document).sub_only(msg::TOOLS_INSPECT),
+        plain("Tools", msg::SHOW_ANNOTATION_COUNTS, |s, tx| crate::edit::document::open_properties_section(s, crate::edit::document::PropsTab::Pages, crate::edit::document::PropsSection::Annotations, tx)).pinned("show-annotation-counts", &crate::toolbox::ANNOTATION_COUNTS).when(has_pdf_document).sub_only(msg::TOOLS_INSPECT),
+        plain("Tools", msg::SHOW_HIDDEN_TEXT, |s, tx| crate::edit::document::open_properties_section(s, crate::edit::document::PropsTab::Pages, crate::edit::document::PropsSection::HiddenText, tx)).pinned("show-hidden-text", &ic::OUTLINE_EYE_SLASH).when(has_pdf_document).sub_only(msg::TOOLS_INSPECT),
+        plain("Tools", msg::CHECK_ACCESSIBILITY, |s, tx| crate::edit::accessibility::open(s, crate::edit::accessibility::Pane::Findings, tx)).id_("check-accessibility").edit_tool("check-accessibility", &crate::tools::ACCESSIBILITY).keywords_(msg::CHECK_ACCESSIBILITY_WORDS).doc(),
+        plain("Tools", msg::REPAIR_ACCESSIBILITY, |s, tx| crate::edit::accessibility::open(s, crate::edit::accessibility::Pane::Repair, tx)).pinned("repair-accessibility", &ic::CHECKLIST).keywords_(msg::REPAIR_ACCESSIBILITY_WORDS).when(has_editable_document),
+        separator("Tools"),
+        plain("Tools", msg::ALL_TOOLS, crate::toolbox::toggle).pinned(crate::toolbox::ID, &crate::toolbox::TOOLBOX),
         separator("Window"),
         item("Window", msg::SHOW_NEXT_TAB, same("ctrl+tab"), |s, _| step_tab(s, true)).when(more_than_one),
         item("Window", msg::SHOW_PREVIOUS_TAB, same("ctrl+shift+tab"), |s, _| step_tab(s, false)).when(more_than_one),
@@ -1528,17 +1541,17 @@ mod tests {
     }
 
     /// Both native desktop (`ocr-native`) and browser (`wasm32`) expose Recognise all pages and
-    /// Save searchable PDF in the File menu and command palette, gated on an open document.
+    /// Save searchable PDF in the menus and command palette, gated on an open document.
     #[test]
     fn ocr_batch_commands_are_shared_by_desktop_and_web() {
         let expected = cfg!(any(feature = "ocr-native", target_arch = "wasm32"));
         assert_eq!(Needs::Ocr.built(), expected);
         let app = crate::app::init_headless();
-        for msg in [msg::OCR_RECOGNIZE_ALL, msg::OCR_SAVE_SEARCHABLE] {
+        for (msg, home) in [(msg::OCR_RECOGNIZE_ALL, "Tools"), (msg::OCR_SAVE_SEARCHABLE, "File")] {
             let found = all().iter().find(|c| matches!(c.title, Title::Msg(m) if m == msg));
             assert_eq!(found.is_some(), expected, "{}", msg.english());
             if let Some(c) = found {
-                assert_eq!(c.menu, "File");
+                assert_eq!(c.menu, home);
                 assert_eq!(c.needs, Some(Needs::Ocr));
                 assert!(c.in_palette());
                 assert!(!c.is_enabled(&app), "disabled without an open document");

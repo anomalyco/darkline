@@ -1,4 +1,4 @@
-//! File ▸ Export ▸ Images… and Embedded images…: save pages as PNG, JPEG or WebP, or save
+//! File ▸ Export ▸ Pages as images… and Embedded images…: save pages as PNG, JPEG or WebP, or save
 //! the images embedded in them; one image saves to a file, many to a folder (desktop) or as
 //! one ZIP (the browser). Work runs in the background with live progress and a CancelToken.
 
@@ -208,7 +208,7 @@ fn file_target_folder(_target: &crate::files::Target) -> Option<PathBuf> {
     None
 }
 
-/// File ▸ Export ▸ Images…: the pages dialog.
+/// File ▸ Export ▸ Pages as images…: the pages dialog.
 pub fn open_pages(s: &mut App) {
     if s.tab().is_none_or(|t| t.doc.is_none()) || s.image_export.running.is_some() {
         return;
@@ -1151,6 +1151,7 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
                 .min_w(0.0)
                 .py(5.0),
         );
+    let ck = crate::chrome::capsule_kit(k.dark);
     if crate::files::SUPPORTS_FOLDERS && folder.is_some() {
         p = p.child(
             Button::new(t::img_export_show_folder())
@@ -1161,7 +1162,7 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
                         crate::files::open_folder_in_shell(dir);
                     }
                 })
-                .build(k)
+                .build(ck)
                 .key("img-export-show-folder"),
         );
     }
@@ -1171,7 +1172,7 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
                 .variant(IconButtonVariant::GhostMuted)
                 .help(t::close())
                 .on_press(dismiss_done)
-                .build(k)
+                .build(ck)
                 .key("img-export-done-close"),
         )
         .child(timer.line("img-export-done-time", 320.0, 14.0, k))

@@ -1243,7 +1243,7 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
     let capsule = row()
         .key("measure-pill")
         .min_h(44.0)
-        .px(6.0)
+        .padding(8.0)
         .gaps(4.0, 2.0)
         .center_y()
         .shrink()

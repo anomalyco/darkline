@@ -123,7 +123,7 @@ fn color_summary(s: &App) -> (usize, usize) {
     (images, spaces)
 }
 
-/// Edit ▸ Convert to greyscale….
+/// Tools ▸ Optimize and protect ▸ Convert to greyscale….
 pub fn open(s: &mut App, _tx: &mut Tx) {
     if s.tab().is_none_or(|t| t.doc.is_none()) || super::editor(s).is_none() {
         return;

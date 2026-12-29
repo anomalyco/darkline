@@ -944,13 +944,13 @@ pub fn notice(s: &App, k: &Kit) -> Option<El> {
         .min_w(0.0)
         .fill(c.bg_base)
         .child(text(words).font(k.ty.small_medium).color(c.text_muted).wrap().shrink().min_w(0.0))
-        .child(Button::new(t::scripts_turn_on()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(turn_on).build(k).key("scripts-turn-on"))
+        .child(Button::new(t::scripts_turn_on()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(turn_on).build(crate::chrome::capsule_kit(k.dark)).key("scripts-turn-on"))
         .child(close_button("scripts-notice-close", dismiss, k));
     Some(crate::chrome::top_notice(s, p, k))
 }
 
 fn close_button(key: &str, f: fn(&mut App), k: &Kit) -> El {
-    IconButton::new(&ic::XMARK_SMALL).variant(IconButtonVariant::GhostMuted).help(t::close()).on_press(f).build(k).key(key.to_string())
+    IconButton::new(&ic::XMARK_SMALL).variant(IconButtonVariant::GhostMuted).help(t::close()).on_press(f).build(crate::chrome::capsule_kit(k.dark)).key(key.to_string())
 }
 
 /// What a refused request, a send in flight or its outcome says in the pill: the unified refusal
@@ -1003,7 +1003,7 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
         .fill(c.bg_base)
         .child(text(words).font(k.ty.small_medium).color(if failed { c.danger.fg } else { c.text_muted }).wrap_anywhere().shrink().min_w(0.0).py(5.0));
     if resume {
-        p = p.child(Button::new(t::scripts_resume()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(turn_on).build(k).key("scripts-resume"));
+        p = p.child(Button::new(t::scripts_resume()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(turn_on).build(crate::chrome::capsule_kit(k.dark)).key("scripts-resume"));
     }
     let close: fn(&mut App) = if resume {
         // Closed, they stay paused: the notice under the top bar offers Turn on.

@@ -1,11 +1,7 @@
-//! The window's commands as menus: the native menu bar on macOS, and on every OS the ≡ menu at
-//! the titlebar's start (`chrome::tab_bar`), as OpenCode does. Both are built from the commands'
-//! table (`commands::all`), those with a menu. ≡ is the app's: an update, opening and saving
-//! files and the app-wide items (macOS's app menu), and off macOS, where Rune has no menu bar,
-//! File, Edit, View, Bookmarks, Tools (`toolbox::GROUPS`) and Window, and Quit; the toolbar's ⋯ is the document's
-//! (`tools::more`). Menu-bar items are `keys_first`, so the keymap (`keymap::dispatch`) hears
-//! their keys first and an item runs only when it's picked. On macOS Rune adds the standard Edit
-//! and Window items; the pop-up carries its own Edit basics and Quit.
+//! One command registry for the macOS menu bar and the titlebar's ≡ menu. The latter
+//! promotes opening and saving to the first level and omits commands that can't run.
+//! Native items are keys_first so the keymap gets the first chance at each shortcut.
+//! On macOS the system adds the standard Edit and Window items.
 
 use crate::app::App;
 use crate::commands::{self, Command};
@@ -27,6 +23,7 @@ pub fn menu_name(id: &str) -> &'static str {
         "File" => t::menu_file(),
         "Edit" => t::menu_edit(),
         "View" => t::menu_view(),
+        "Pages" => t::pages(),
         "Bookmarks" => t::menu_bookmarks(),
         "Tools" => t::menu_tools(),
         "Window" => t::menu_window(),
@@ -34,14 +31,14 @@ pub fn menu_name(id: &str) -> &'static str {
     }
 }
 
-/// The menus in the order the pop-up shows them (off macOS).
-const MENUS: [&str; 6] = ["File", "Edit", "View", "Bookmarks", "Tools", "Window"];
+/// The order of the menu bar and the sections of the pop-up.
+const MENUS: [&str; 7] = ["File", "Edit", "View", "Pages", "Bookmarks", "Tools", "Window"];
 
 /// The ≡ menu's own commands by id, group by group, with their icons: opening and saving files
 /// above the menus, the app's own below them (macOS's app menu, and View ▸ All commands). The
 /// menus leave these out, and Quit (Exit on Windows) comes last, off macOS.
 const TOP: [&[(&str, Option<&rune::Icon>)]; 3] = [
-    &[("open", Some(&ic::FOLDER)), ("open-recent", Some(&ic::FILE_DOCUMENT)), ("new-from-scanner", Some(&crate::tools::SCANNER))],
+    &[("open", Some(&ic::FOLDER)), ("open-recent", Some(&ic::FILE_DOCUMENT))],
     // Saving at the top, not in File (owner): Save, the browser's Save as (Drive)…, Save as…, and
     // Save searchable PDF…; on a Google Drive file's tab Save (Drive), Save as (Drive)… and
     // Download… (`icon_now`).
@@ -52,6 +49,9 @@ const TOP: [&[(&str, Option<&rune::Icon>)]; 3] = [
 const QUIT: [&str; 2] = ["quit", "exit"];
 
 fn on_top(id: &str) -> bool {
+    if id == "all-commands" && !cfg!(target_os = "macos") {
+        return false;
+    }
     TOP.iter().any(|g| g.iter().any(|(t, _)| *t == id)) || QUIT.contains(&id)
 }
 
@@ -123,19 +123,39 @@ fn equivalent(m: MenuItem<App>, c: &Command) -> MenuItem<App> {
     }
 }
 
-/// Whether a menu item carries its checkmark (the page appearance choices are one radio group).
+fn menu_title(c: &Command, s: Option<&App>) -> &'static str {
+    c.submenu_title().unwrap_or_else(|| s.map_or_else(|| c.title(), |s| c.title_for(s)))
+}
+
+/// Keep ordinary commands in stable positions in the native bar. A temporary
+/// mode's actions only exist while that mode is available, including at startup.
+fn visible(c: &Command, s: Option<&App>) -> bool {
+    match c.id() {
+        "save-searchable-pdf" | "save-repaired-copy" | "convert-to-pdf" | "stop-the-agent" | "resume-the-agent"
+        | "bigger-text" | "smaller-text" | "next-change" | "previous-change" | "stop-comparing" => s.is_some_and(|s| c.is_enabled(s)),
+        _ => true,
+    }
+}
+
+fn checked(id: &str, s: Option<&App>) -> Option<bool> {
+    let preset = s.and_then(App::page_theme_override);
+    Some(match id {
+        "dark-pages" => s.is_some_and(App::dark_pages),
+        "page-grid" => s.is_some_and(crate::arrange::grid_shown),
+        "page-appearance-default" => s.is_some() && preset.is_none(),
+        "page-appearance-original" => preset == Some(PagePreset::Original),
+        "page-appearance-sepia" => preset == Some(PagePreset::Sepia),
+        "page-appearance-sage" => preset == Some(PagePreset::Sage),
+        "page-appearance-dark" => preset == Some(PagePreset::Dark),
+        "page-appearance-custom" => preset == Some(PagePreset::Custom),
+        _ => return None,
+    })
+}
+
 fn checked_menu(m: MenuItem<App>, id: &str, s: Option<&App>) -> MenuItem<App> {
-    let preset = s.and_then(|s| s.page_theme_override());
-    match id {
-        "dark-pages" => m.checked(s.is_some_and(App::dark_pages)),
-        "page-grid" => m.checked(s.is_some_and(crate::arrange::grid_shown)),
-        "page-appearance-default" => m.checked(s.is_some() && preset.is_none()),
-        "page-appearance-original" => m.checked(preset == Some(PagePreset::Original)),
-        "page-appearance-sepia" => m.checked(preset == Some(PagePreset::Sepia)),
-        "page-appearance-sage" => m.checked(preset == Some(PagePreset::Sage)),
-        "page-appearance-dark" => m.checked(preset == Some(PagePreset::Dark)),
-        "page-appearance-custom" => m.checked(preset == Some(PagePreset::Custom)),
-        _ => m,
+    match checked(id, s) {
+        Some(on) => m.checked(on),
+        None => m,
     }
 }
 
@@ -149,12 +169,8 @@ fn name_and_folder(path: &Path) -> (String, String) {
 /// The macOS menu bar, its items enabled as `s` has them (all of them before there's a state).
 pub fn items(s: Option<&App>) -> Vec<MenuItem<App>> {
     let on = |c: &Command| s.is_none_or(|s| c.is_enabled(s));
-    let title = |c: &'static Command| match s {
-        Some(s) => c.title_for(s),
-        None => c.title(),
-    };
     // Picked, it runs as from the palette (`Command::run`): only if it still can.
-    let run = |c: &'static Command| MenuItem::with_action(title(c), move |s: &mut App, tx: &mut Tx| c.run(s, tx)).id(c.id()).keys_first();
+    let run = |c: &'static Command| MenuItem::with_action(menu_title(c, s), move |s: &mut App, tx: &mut Tx| c.run(s, tx)).id(c.id()).keys_first();
     let recent = |c: &'static Command| {
         let files = s.map_or(&[][..], |s| s.recent.as_slice()).iter().enumerate().map(|(i, path)| {
             let open = path.clone();
@@ -192,16 +208,11 @@ pub fn items(s: Option<&App>) -> Vec<MenuItem<App>> {
             });
         }
     };
-    let mut tools = Some(crate::toolbox::menu_bar(s));
-    for c in commands::all().iter().filter(|c| c.is_placed() && !c.is_popup_only() && c.menu() != "Tools") {
-        // Tools comes before Window, as its groups have it.
-        if c.menu() == "Window" {
-            close(&mut open, &mut out);
-            out.extend(tools.take().into_iter().flatten());
-        }
+    let entries = MENUS.iter().flat_map(|name| commands::all().iter().filter(move |c| c.menu() == *name));
+    for c in entries.filter(|c| !c.is_popup_only() && visible(c, s)) {
         match c.sub() {
             Some(sub) => {
-                if open.as_ref().is_none_or(|(s, ..)| *s != sub) {
+                if open.as_ref().is_none_or(|(s, menu, ..)| *s != sub || *menu != c.menu()) {
                     close(&mut open, &mut out);
                     open = Some((sub, c.menu(), c.after(), Vec::new(), false));
                 }
@@ -237,23 +248,19 @@ pub fn popup(s: &App) -> Vec<Row> {
     let item_of = |i: usize, c: &Command| {
         // Undo names an agent's edit while one is next (agents.rs). macOS's Edit ▸ Undo is
         // AppKit's own item, which the table can't retitle: there the strip's Undo its changes does.
-        let title = (c.id() == "undo").then(crate::agents::undo_title_now).flatten().unwrap_or_else(|| c.title_for(s).to_string());
+        let title = (c.id() == "undo").then(crate::agents::undo_title_now).flatten().unwrap_or_else(|| menu_title(c, Some(s)).to_string());
         let item = Item::new(i.to_string(), title).shortcut_of(c.id());
-        let item = match c.tool {
-            Some((_, icon)) => item.icon(icon),
-            None => item,
+        let item = match c.id() {
+            "new-from-scanner" => item.icon(&crate::tools::SCANNER),
+            "delete-pages" | "delete-bookmark" => item.danger(),
+            _ => match c.tool {
+                Some((_, icon)) => item.icon(icon),
+                None => item,
+            },
         };
-        let preset = s.page_theme_override();
-        match c.id() {
-            "dark-pages" => item.checked(s.dark_pages()),
-            "page-grid" => item.checked(crate::arrange::grid_shown(s)),
-            "page-appearance-default" => item.checked(preset.is_none()),
-            "page-appearance-original" => item.checked(preset == Some(PagePreset::Original)),
-            "page-appearance-sepia" => item.checked(preset == Some(PagePreset::Sepia)),
-            "page-appearance-sage" => item.checked(preset == Some(PagePreset::Sage)),
-            "page-appearance-dark" => item.checked(preset == Some(PagePreset::Dark)),
-            "page-appearance-custom" => item.checked(preset == Some(PagePreset::Custom)),
-            _ => item,
+        match checked(c.id(), Some(s)) {
+            Some(on) => item.checked(on),
+            None => item,
         }
     };
     // An update first, with its action (updater/view.rs); Check for updates then stands down.
@@ -269,7 +276,7 @@ pub fn popup(s: &App) -> Vec<Row> {
         }
         for (id, icon) in group.iter() {
             let Some((i, c)) = all.iter().enumerate().find(|(_, c)| c.is_command() && c.id() == *id) else { continue };
-            if !c.is_enabled(s) || (updating && *id == "check-for-updates") {
+            if !on_top(id) || !c.is_enabled(s) || (updating && *id == "check-for-updates") {
                 continue;
             }
             let item = if *id == "open-recent" { recent(s, c) } else { item_of(i, c) };
@@ -315,10 +322,6 @@ fn recent(s: &App, c: &Command) -> Item {
 fn menus(s: &App, rows: Rows, item_of: &dyn Fn(usize, &Command) -> Item) -> Rows {
     let all = commands::all();
     MENUS.iter().fold(rows, |menu, name| {
-        if *name == "Tools" {
-            let sub = crate::toolbox::menu(s, item_of);
-            return menu.item_if(!sub.is_empty(), Item::new(*name, menu_name(name)).submenu(sub));
-        }
         let mine: Vec<(usize, &Command)> = all.iter().enumerate().filter(|(_, c)| c.menu() == *name && !(c.is_app_menu() && !c.is_command()) && !on_top(c.id())).collect();
         let mut sub = Rows::new();
         let mut k = 0;

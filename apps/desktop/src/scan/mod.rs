@@ -1,5 +1,5 @@
-//! Scanning into a document: the scan row. File ▸ New from Scanner… and Insert from Scanner…
-//! (Edit, the thumbnails' menu, a tool) open it in the slot Crop and Markup use; pages land in the
+//! Scanning into a document: the scan row. File ▸ New ▸ From scanner… and Insert from Scanner…
+//! (Pages ▸ Insert, the thumbnails' menu, a tool) open it in the slot Crop and Markup use; pages land in the
 //! document as they come off the scanner, each journaled before it shows (recovery.rs), and a
 //! run is one undo step. The scanner side is `work`'s (reader-scan); nothing here runs until the
 //! row first opens.
@@ -227,7 +227,7 @@ pub struct Scan {
 
 // ---- Opening and closing ----
 
-/// File ▸ New from Scanner…: the row, its pages into a new untitled document.
+/// File ▸ New ▸ From scanner…: the row, its pages into a new untitled document.
 pub fn new_document(s: &mut App, _tx: &mut Tx) {
     open(s, None);
 }
@@ -1748,6 +1748,7 @@ pub fn notice(s: &App, k: &Kit) -> Option<El> {
     if n == 0 || s.scan.run.is_some() {
         return None;
     }
+    let ck = crate::chrome::capsule_kit(k.dark);
     let p = row()
         .key("scan-blanks")
         .h(28.0)
@@ -1758,12 +1759,12 @@ pub fn notice(s: &App, k: &Kit) -> Option<El> {
         .center()
         .fill(k.c.bg_base)
         .child(text(t::scan_blanks(n as u64)).font(k.ty.small_medium).color(k.c.text_muted))
-        .child(Button::new(t::scan_restore()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(restore_blanks).build(k).key("scan-restore"))
+        .child(Button::new(t::scan_restore()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(restore_blanks).build(ck).key("scan-restore"))
         .child(IconButton::new(&ic::XMARK_SMALL).variant(IconButtonVariant::GhostMuted).help(t::close()).on_press(|s: &mut App| {
             if let Some(id) = s.tab().map(|t| t.id) {
                 s.scan.blanks.retain(|b| b.tab != id);
             }
-        }).build(k).key("scan-blanks-close"));
+        }).build(ck).key("scan-blanks-close"));
     Some(row().justify_center().child(k.elevate(p, &k.elevation.floating)))
 }
 

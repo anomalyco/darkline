@@ -342,7 +342,7 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
         .variant(ButtonVariant::Ghost)
         .control_size(ControlSize::Small)
         .on_press(undo_removal)
-        .build(k)
+        .build(chrome::capsule_kit(k.dark))
         .key("wm-undo");
     let p = row()
         .key("wm-pill")

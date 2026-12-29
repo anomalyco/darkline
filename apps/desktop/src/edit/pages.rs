@@ -383,15 +383,16 @@ pub fn strip(s: &App, k: &Kit) -> Option<El> {
         return None;
     }
     use crate::edit::markup::strip_button as b;
+    let ck = crate::chrome::capsule_kit(k.dark);
     let first = page_commands::selected(s).and_then(|sel| sel.first().copied()).unwrap_or(0);
     let mut items = vec![text(t::pages_selected(n as u64)).font(k.ty.small.features(crate::chrome::TNUM)).color(k.c.text_muted).px(8.0), crate::edit::markup::strip_rule(k)];
     for c in page_commands::ALL.iter().filter(|c| c.is_bar() && c.applies(s)) {
-        let mut button = b(k, Some(c.icon()), c.bar_label(), c.danger()).on_press(move |s: &mut App, tx: &mut Tx| c.run(s, tx, None));
+        let mut button = b(ck, Some(c.icon()), c.bar_label(), c.danger()).on_press(move |s: &mut App, tx: &mut Tx| c.run(s, tx, None));
         // Rotate's word is short; its tooltip says which way, with its keys.
         if c.id == "rotate-right" {
             button = button.help(t::rotate_right()).shortcut(crate::keymap::label(c.id));
         }
-        items.push(button.build(k).key(format!("pages-{}", c.id)).preserve_focus_on_press(true));
+        items.push(button.build(ck).key(format!("pages-{}", c.id)).preserve_focus_on_press(true));
     }
     items.push(crate::edit::markup::strip_rule(k));
     // The menu's anchor: its open surface is built in the window's layer (`layers`).
@@ -400,7 +401,7 @@ pub fn strip(s: &App, k: &Kit) -> Option<El> {
         .control_size(rune_kit::ControlSize::Large)
         .help(t::more())
         .on_press(move |s: &mut App| if s.edit.page_menu.is_some() { s.edit.page_menu = None } else { page_menu(s, first, None) })
-        .build(k)
+        .build(ck)
         .key("pages-more")
         .preserve_focus_on_press(true);
     items.push(more_menu(s, Some(more)).build(k, &mut Vec::new()));

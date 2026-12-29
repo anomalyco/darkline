@@ -1177,7 +1177,7 @@ pub fn signed_notice(s: &App, k: &Kit) -> Option<El> {
                 if let Some(tab) = s.tab_mut() {
                     tab.edit.signed_dismissed = true;
                 }
-            }).build(k).key("signed-close"));
+            }).build(crate::chrome::capsule_kit(k.dark)).key("signed-close"));
     Some(crate::chrome::top_notice(s, pill, k))
 }
 

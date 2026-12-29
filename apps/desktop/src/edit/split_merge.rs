@@ -1213,6 +1213,7 @@ pub fn pill(_s: &App, k: &Kit) -> Option<El> {
                     .min_w(0.0)
                     .py(5.0),
             );
+        let ck = chrome::capsule_kit(k.dark);
         if crate::files::SUPPORTS_FOLDERS && folder.is_some() {
             p = p.child(
                 Button::new(t::img_export_show_folder())
@@ -1225,7 +1226,7 @@ pub fn pill(_s: &App, k: &Kit) -> Option<El> {
                             }
                         });
                     })
-                    .build(k)
+                    .build(ck)
                     .key("split-done-folder"),
             );
         }
@@ -1235,7 +1236,7 @@ pub fn pill(_s: &App, k: &Kit) -> Option<El> {
                     .variant(IconButtonVariant::GhostMuted)
                     .help(t::close())
                     .on_press(dismiss_done)
-                    .build(k)
+                    .build(ck)
                     .key("split-done-close"),
             )
             .child(line)

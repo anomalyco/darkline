@@ -222,7 +222,7 @@ fn failed(why: &str, k: &Kit) -> El {
         .gap(2.0)
         .child(text(t::scene3d_error()).font(k.ty.small_medium).color(c.text_base).wrap())
         .child(text(why.to_string()).font(k.ty.small).color(c.text_faint).wrap_anywhere().max_lines(3));
-    let close = IconButton::new(&ic::XMARK_SMALL).variant(IconButtonVariant::GhostMuted).label(t::close()).help(t::close()).on_press(super::deactivate).build(k).key("scene3d-error-close");
+    let close = IconButton::new(&ic::XMARK_SMALL).variant(IconButtonVariant::GhostMuted).label(t::close()).help(t::close()).on_press(super::deactivate).build(crate::chrome::capsule_kit(k.dark)).key("scene3d-error-close");
     let notice = row()
         .key("scene3d-error")
         .role("alert")

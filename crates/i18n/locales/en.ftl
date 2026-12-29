@@ -323,6 +323,14 @@ log-not-written = Not written: there’s no log folder
 # The menu bar's menus.
 menu-file = File
 menu-edit = Edit
+menu-new = New
+menu-from-images = From images…
+menu-print-pdf = Print-ready PDF…
+menu-pdfa = PDF/A…
+menu-layout = Layout
+menu-go = Go
+menu-insert = Insert
+menu-margins = Margins
 menu-view = View
 menu-bookmarks = Bookmarks
 menu-window = Window
@@ -348,7 +356,7 @@ print-all-tabs = Print all tabs…
 # File menu: the submenu that saves the document's text in another format.
 export = Export
 # File ▸ Export item: saves the text as a plain text file.
-export-text = Text…
+export-text = Plain text…
 # File ▸ Export item: saves the text as Markdown (headings, lists, tables, images).
 export-markdown = Markdown…
 # File ▸ Export item: saves the text as a Word document (headings, lists, tables, figures).
@@ -1082,7 +1090,7 @@ text-not-embedded = { $font } (not embedded: readers draw their own)
 text-past-edge = Runs past the edge of the text around it
 
 
-## Stamps: the Stamp tool beside Sign, its library and the New Stamp dialog. A stamp is an annotation (Approved, a company seal) moved, turned and deleted like one; Edit ▸ Stamp… is text written into the page.
+## Stamps: the Stamp tool beside Sign, its library and the New Stamp dialog. A stamp is an annotation (Approved, a company seal) moved, turned and deleted like one; Tools ▸ Watermark… writes directly onto the page.
 
 # Edit menu item and toolbar button: puts a stamp on the page.
 stamps = Stamp
@@ -2990,7 +2998,7 @@ default-app-toast-about = PDF files open in another app now.
 ocr-models = Text recognition
 # Settings ▸ Text recognition: switch for recognising scanned pages automatically as they come into view.
 ocr-auto = Automatic text recognition
-ocr-auto-about = Recognise text in scanned pages as you read. When off, use the File menu to recognise pages on demand.
+ocr-auto-about = Recognise text in scanned pages as you read. When off, use the Tools menu to recognise pages on demand.
 ocr-models-about = Reads scans better. 31 MB, downloaded when first needed.
 # The row on the Text recognition page (not its title again).
 ocr-models-row-title = Recognition models
@@ -4233,7 +4241,7 @@ create-pdf-from-images = Create PDF from images…
 # Start screen drop zone hint: people can drop PDFs or image files; $keys is the shortcut (⌘O).
 start-drop-hint-media = Drop PDFs or images here, or press { $keys }
 # File -> Export submenu: save pages as PNG, JPEG or WebP images.
-export-page-images = Images…
+export-page-images = Pages as images…
 # Command palette and dialog title for export-page-images.
 export-as-images = Export pages as images
 # Page thumbnail context menu: export selected pages as images.
@@ -5314,13 +5322,13 @@ start-from-images = From images…
 all-tools = All tools…
 # A menu’s name, beside File, Edit and View.
 menu-tools = Tools
-# A heading in All tools and the Tools menu: merge, split, crop, number and the like.
+# A heading in All tools: merge, split, crop, number and the like.
 tools-organize = Organize
-# A heading in All tools and the Tools menu: file size, encryption, redaction, metadata, watermarks.
+# A heading in All tools: file size, encryption, redaction, metadata, watermarks.
 tools-protect = Optimize and protect
-# A heading in All tools and the Tools menu: from images, to Word, Excel, text, images, PDF/A and searchable PDF, and printing every tab.
+# A heading in All tools: conversion, export and batch printing.
 tools-convert = Convert and export
-# A heading in All tools and the Tools menu: properties, fonts, attachments, accessibility.
+# A heading in All tools: properties, fonts, attachments, accessibility.
 tools-inspect = Inspect
 # The start screen’s card when the browser app was opened to merge PDFs; the task- messages below it are the same for other tools.
 task-merge = Drop PDFs to merge

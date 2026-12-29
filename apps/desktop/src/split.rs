@@ -393,7 +393,7 @@ pub fn toggle(s: &mut App) {
     s.mark_dirty();
 }
 
-/// View ▸ Compare With…: the chooser, whose pick is old (left) against the current tab (new).
+/// View ▸ Compare ▸ Compare with…: the chooser, whose pick is old (left) against the current tab (new).
 /// Split with two documents already, the comparison starts.
 pub fn compare_with(s: &mut App) {
     if shown(s) && s.split.as_ref().is_some_and(|sp| !sp.choosing() && !sp.same()) {
@@ -711,7 +711,7 @@ fn relock(s: &mut App) {
     }
 }
 
-/// The sync button, View ▸ Sync Scrolling: lock the panes as they are, or let them go.
+/// The sync button, View ▸ Split view ▸ Sync scrolling: lock the panes as they are, or let them go.
 pub fn toggle_sync(s: &mut App) {
     let Some(sp) = &mut s.split else { return };
     if sp.choosing() {

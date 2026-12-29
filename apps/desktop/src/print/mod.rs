@@ -2,7 +2,7 @@
 //! (`reader_ops::print`) and the system's own print path and dialog take it from there; we ask for
 //! the job's orientation first. macOS: the print panel as a sheet on the window, with a small
 //! accessory for our two options (`macos.rs`). Linux: the desktop portal's dialog (`portal.rs`).
-//! File ▸ Save as PDF… writes the same job to a file.
+//! File ▸ Export ▸ Print-ready PDF… writes the same job to a file.
 //!
 //! Nothing is written before a dialog opens: macOS
 //! previews pages made on demand and, on Print, hands the spooler the original (an APFS clone)
@@ -372,7 +372,7 @@ pub fn notice(s: &App, k: &Kit) -> Option<El> {
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Small)
                     .on_press(cancel_batch)
-                    .build(k)
+                    .build(crate::chrome::capsule_kit(k.dark))
                     .key("print-batch-cancel"),
             );
         return Some(row().w_full().px(16.0).justify_center().child(k.elevate(p, &k.elevation.floating)));
@@ -868,7 +868,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     changed
 }
 
-/// File ▸ Save as PDF…: the print-ready PDF of every page (annotations flattened by their Print
+/// File ▸ Export ▸ Print-ready PDF…: the print-ready PDF of every page (annotations flattened by their Print
 /// flag, form values drawn, nothing interactive left) written to a file.
 pub fn save_as_pdf(s: &mut App, tx: &mut Tx) {
     crate::edit::commit_typing(s);

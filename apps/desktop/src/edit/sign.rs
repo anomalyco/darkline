@@ -1097,7 +1097,7 @@ pub fn reset(s: &mut App) {
 
 // ---- Sign's ▾, its menu and the dialog ----
 
-/// Sign (the toolbar, Edit ▸ Sign…): the last-used signature (or the newest kept), to put down
+/// Sign (the toolbar, Tools ▸ Sign…): the last-used signature (or the newest kept), to put down
 /// with a click (again: put away), or New Signature with none kept yet. Sign's ▾ lists them all.
 pub fn start(s: &mut App) {
     if placing(s) {
