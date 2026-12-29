@@ -64,8 +64,8 @@ fn score(query: &str, name: &str) -> Option<i32> {
 /// How well `q` matches `e`'s `name` and menu `title`: its name or menu title, else its
 /// comma-separated keywords at a -150 penalty so title matches always outrank keyword hits.
 fn best_in(e: &Command, q: &str, name: &str, title: &str) -> Option<i32> {
-    let names = [name, title.trim_end_matches('…')].map(str::to_lowercase);
-    let titles = names.iter().filter_map(|n| score(q, n));
+    let titles = [name, title].into_iter().chain(e.submenu_title())
+        .filter_map(|n| score(q, &n.trim_end_matches('…').to_lowercase()));
     let keywords = e.keywords().into_iter().flat_map(|k| k.split(',')).filter_map(|k| {
         let k = k.trim().to_lowercase();
         (!k.is_empty()).then(|| score(q, &k).map(|s| s - 150)).flatten()

@@ -1027,8 +1027,8 @@ fn tab_audio_button(mark: El, density: TabDensity, k: &Kit) -> El {
     }
 }
 
-/// The titlebar's ≡, the main menu: the app's, with or without a document (the toolbar's ⋯ is the
-/// document's). It carries the update's one dot.
+/// The titlebar's ≡ shows quick actions everywhere and the menu bar's sections off macOS.
+/// It carries the update's one dot. The toolbar's ⋯ is for the current document.
 fn menu_button(s: &App, k: &Kit) -> El {
     let button = IconButton::new(&ic::MENU)
         .variant(IconButtonVariant::GhostMuted)

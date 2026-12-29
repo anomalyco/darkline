@@ -1,4 +1,4 @@
-//! File ▸ Export ▸ Text…, Markdown…, Word… and Excel…: a small sheet (pages and a few options), the save
+//! File ▸ Export for text, Markdown, documents and spreadsheets: a small sheet (pages and a few options), the save
 //! panel, then `reader-export` on a worker; and Edit ▸ Copy as Markdown for the selection. The
 //! options are kept for the session, per format.
 

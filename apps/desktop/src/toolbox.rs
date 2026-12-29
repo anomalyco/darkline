@@ -1,17 +1,14 @@
 //! Every PDF tool in one place, sorted by what it's for: the panel under the toolbar's ⋯ (All
-//! tools…), and the Tools menu in ≡ and macOS's menu bar. The tools are commands from the one
-//! table (`commands.rs`), so each runs, is named and shows its keys as everywhere else; what can't
-//! run now is left out, not greyed (DESIGN.md). The toolbar itself gains no button for it: a
-//! person who wants the panel, or any tool in it, there adds it with Customize toolbar….
+//! tools…). Each tool uses the command table for its title, keys and action. The panel omits
+//! unavailable tools. Customize toolbar… can add the panel or an individual tool.
 
 use crate::app::App;
 use crate::commands::{self, Command};
-use crate::own_menu::{Item, Row, Rows};
 use reader_i18n::t;
 use rune::{El, Icon, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::{Kit, Placement, Popover, ScrollBar};
 
-/// One heading of the panel and the menu, and its tools by command id.
+/// One heading of the panel, and its tools by command id.
 pub struct Group {
     pub id: &'static str,
     pub title: fn() -> &'static str,
@@ -101,10 +98,9 @@ pub fn runs(s: &App, g: &Group) -> Vec<&'static Command> {
     g.tools.iter().filter_map(|id| commands::by_id(id)).filter(|c| c.is_enabled(s)).collect()
 }
 
-/// What a tool is called in the panel and the menu, away from its own menu: "Export as Word", not
-/// Export's "Word…".
+/// In the panel, use the full title of commands shortened inside a submenu.
 fn words(c: &Command) -> String {
-    if c.sub().is_some() { c.name() } else { c.title().to_string() }
+    c.long_title().unwrap_or_else(|| c.title()).to_string()
 }
 
 /// All tools…: the panel open, or closed again.
@@ -196,37 +192,4 @@ fn entry(k: &Kit, c: &'static Command, cut: bool) -> El {
         .child(text(name.clone()).font(k.ty.ui).color(k.c.text_base).truncate().grow(1.0).shrink().min_w(0.0).a11y_hidden())
         .children((!keys.is_empty()).then(|| text(keys).font(k.ty.small).color(k.c.text_faint).a11y_hidden()));
     k.interactive(if cut { r.help(name) } else { r })
-}
-
-/// ≡ ▸ Tools: a submenu for each group with a tool that can run now.
-pub fn menu(s: &App, item_of: &dyn Fn(usize, &Command) -> Item) -> Vec<Row> {
-    let all = commands::all();
-    GROUPS
-        .iter()
-        .fold(Rows::new(), |rows, g| {
-            let tools = runs(s, g).into_iter().fold(Rows::new(), |rows, c| match all.iter().position(|x| std::ptr::eq(x, c)) {
-                Some(i) => rows.item(item_of(i, c).titled(words(c))),
-                None => rows,
-            });
-            let tools = tools.done();
-            rows.item_if(!tools.is_empty(), Item::new(g.id, (g.title)()).submenu(tools))
-        })
-        .done()
-}
-
-/// macOS's Tools menu: the same groups. A tool that's in another menu too has its keys there, and
-/// an id of its own here, so an id still names one item.
-pub fn menu_bar(s: Option<&App>) -> Vec<rune::MenuItem<App>> {
-    let on = |c: &Command| s.is_none_or(|s| c.is_enabled(s));
-    GROUPS
-        .iter()
-        .map(|g| {
-            let tools: Vec<&'static Command> = g.tools.iter().filter_map(|id| commands::by_id(id)).collect();
-            let items = tools.iter().map(|&c| {
-                let id = if c.menu() == "Tools" { c.id().to_string() } else { format!("tools-{}", c.id()) };
-                rune::MenuItem::with_action(words(c), move |s: &mut App, tx: &mut Tx| c.run(s, tx)).id(id).enabled(on(c))
-            });
-            rune::MenuItem::submenu((g.title)(), items.collect::<Vec<_>>()).id(g.id).menu("Tools").enabled(tools.iter().any(|c| on(c)))
-        })
-        .collect()
 }

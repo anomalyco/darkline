@@ -9,8 +9,7 @@
 //! - While `auto-ocr` is off, `ocr.auto_enqueued()` never grows and `ocr.auto_busy()` is false.
 //! - Turning `auto-ocr` off persists `auto-ocr = false` in `settings.toml` (and turning it on
 //!   removes the override, keeping the default-on file minimal).
-//! - `OCR_RECOGNIZE_ALL` and `OCR_SAVE_SEARCHABLE` are exposed in `File` and the command palette
-//!   and enabled while a document tab is active.
+//! - Recognise all pages is in Tools. Save searchable PDF appears only after recognition.
 //! - `Settings ▸ Text recognition` is shown on `ocr-native` and mounts `auto-ocr-switch`.
 //! - `cancel_batch` immediately clears any active batch or saving prompt.
 //! - `save_searchable_to` on a document with recognised words writes a valid PDF whose embedded

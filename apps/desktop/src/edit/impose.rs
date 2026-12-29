@@ -278,7 +278,7 @@ fn plan_for(s: &App, st: &State) -> Result<Plan, String> {
     Ok(Plan { spec, pages: pages.len(), sheets, sheet, landscape, mode: st.mode })
 }
 
-/// Edit ▸ Arrange on sheets…, or Booklet from the palette.
+/// Pages ▸ Arrange on sheets… or Make a booklet….
 pub fn open(s: &mut App, mode: Mode, tx: &mut Tx) {
     let _ = tx;
     if s.tab().is_none_or(|t| t.doc.is_none()) || super::editor(s).is_none() {

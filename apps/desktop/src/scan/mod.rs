@@ -1,5 +1,5 @@
-//! Scanning into a document: the scan row. File ▸ New from Scanner… and Insert from Scanner…
-//! (Edit, the thumbnails' menu, a tool) open it in the slot Crop and Markup use; pages land in the
+//! Scanning into a document: the scan row. File ▸ New ▸ From scanner… and Insert from Scanner…
+//! (Pages ▸ Insert, the thumbnails' menu, a tool) open it in the slot Crop and Markup use; pages land in the
 //! document as they come off the scanner, each journaled before it shows (recovery.rs), and a
 //! run is one undo step. The scanner side is `work`'s (reader-scan); nothing here runs until the
 //! row first opens.
@@ -227,7 +227,7 @@ pub struct Scan {
 
 // ---- Opening and closing ----
 
-/// File ▸ New from Scanner…: the row, its pages into a new untitled document.
+/// File ▸ New ▸ From scanner…: the row, its pages into a new untitled document.
 pub fn new_document(s: &mut App, _tx: &mut Tx) {
     open(s, None);
 }

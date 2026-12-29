@@ -148,7 +148,7 @@ impl Default for State {
 
 // ---- The mode ----
 
-/// Edit ▸ Crop…, and ⋯ ▸ Crop pages….
+/// Pages ▸ Crop…, and ⋯ ▸ Crop pages….
 pub fn open(s: &mut App, _tx: &mut Tx) {
     if s.tab().is_none_or(|t| t.doc.is_none()) {
         return;
@@ -675,14 +675,14 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
 
 // ---- Page Size ----
 
-/// Edit ▸ Page Size…
+/// Pages ▸ Page size…
 pub fn open_size(s: &mut App, _tx: &mut Tx) {
     if s.tab().is_some_and(|t| t.doc.is_some()) && super::editor(s).is_some() {
         show_dialog(s, 0);
     }
 }
 
-/// Edit ▸ Add margins…: the Page Size dialog in its Margins mode.
+/// Pages ▸ Margins ▸ Add margins…: the Page Size dialog in its Margins mode.
 pub fn open_margins(s: &mut App, _tx: &mut Tx) {
     show_dialog(s, 1);
 }

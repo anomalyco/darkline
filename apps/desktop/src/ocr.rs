@@ -1487,7 +1487,7 @@ pub fn finished(s: &mut App) -> Vec<(u64, usize)> {
     changed
 }
 
-/// File ▸ Recognise text on this page: the page in view recognised whole, whatever text it has,
+/// Tools ▸ Recognise text on this page: the page in view recognised whole, whatever text it has,
 /// which automatic recognition leaves alone (a screenshot on a text page, a text layer that reads
 /// as nonsense). Its words join the page's text as a scan's do. Works even when `auto-ocr` is off.
 pub fn recognize_page(s: &mut App) {
@@ -1601,7 +1601,7 @@ pub fn toggle_error_details(s: &mut App) {
     }
 }
 
-/// File ▸ Recognise all pages: queue every unrecognised page of the active document across the
+/// Tools ▸ Recognise all pages: queue every unrecognised page of the active document across the
 /// native worker pool, nearest the page in view first. Works even when `auto-ocr` is off.
 pub fn recognize_all(s: &mut App) {
     let Some((doc, centre)) = s.tab().and_then(|t| Some((t.doc.clone()?, t.view.vis.current))) else { return };

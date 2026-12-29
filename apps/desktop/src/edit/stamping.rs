@@ -6,7 +6,7 @@
 //! a /Stamp annotation: moved and resized as any stamp (sign.rs), turned by its round handle
 //! (every 15°; Shift: freely) or R, faded (Opacity…), kept again (Save to my stamps), or repeated
 //! on every other page where it is on its own (Repeat on all pages). Each is one edit, undone like
-//! the others. The library also leads to Edit ▸ Stamp… (Apply to all pages…), which writes words
+//! the others. The library also leads to Tools ▸ Watermark… (Apply to all pages…), which writes words
 //! into the pages.
 
 use super::markup::{self, Tool};
@@ -25,7 +25,7 @@ use rune_theme_opencode::icons as ic;
 use rune::time::Instant;
 use std::time::Duration;
 
-/// A stamp's impression, tilted: the Stamp tool (Edit ▸ Stamp…'s rubber stamp writes text into
+/// A stamp's impression, tilted: the Stamp tool (Tools ▸ Watermark…'s rubber stamp writes text into
 /// the page).
 pub static ICON: Icon = Icon { name: "markup-stamp", view: 16.0, body: r#"<g transform="matrix(0.978 -0.208 0.208 0.978 -1.488 1.84)"><path d="M4 4.5H12C12.8 4.5 13.5 5.2 13.5 6V10C13.5 10.8 12.8 11.5 12 11.5H4C3.2 11.5 2.5 10.8 2.5 10V6C2.5 5.2 3.2 4.5 4 4.5Z" fill="none" stroke="currentColor" stroke-linejoin="round"/><path d="M5 8H11" fill="none" stroke="currentColor" stroke-linecap="square"/></g>"# };
 
@@ -626,7 +626,7 @@ fn opacity_popover(s: &App) -> Popover {
 
 // ---- Stamp's ▾: the library ----
 
-/// Stamp (the toolbar, Edit ▸ Stamp): the library, to pick a stamp from (again: put the one
+/// Stamp (the toolbar, Tools ▸ Stamp): the library, to pick a stamp from (again: put the one
 /// waiting away).
 pub fn start(s: &mut App) {
     if s.edit.sp.placing.take().is_some() {
@@ -655,7 +655,7 @@ fn open_menu(s: &mut App) {
 fn popover(s: &App, k: &Kit) -> Popover {
     let open = s.edit.sp.menu_open;
     let trigger = crate::tools::arrow_button(k, "stamps-arrow", t::stamps_help(), open, open_menu);
-    // Closed for a stamp picked, the New Stamp dialog or Edit ▸ Stamp…, focus doesn't go back to
+    // Closed for a stamp picked, the New Stamp dialog or Tools ▸ Watermark…, focus doesn't go back to
     // the ▾ (`start_placing`): the pages, or the dialog, have it.
     let back = s.edit.sp.placing.is_none() && s.edit.sp.create.is_none() && s.edit.st.open.is_none();
     Popover::new("stamps-menu").label(t::stamps_library()).trigger(trigger).open(open).placement(Placement::BottomStart).focus_return(back).on_close(|s: &mut App| s.edit.sp.menu_open = false)
@@ -739,12 +739,12 @@ fn menu(s: &App, k: &Kit, layer: &mut Vec<El>) {
     }
     let list = col().max_h(460.0).scroll(rune::ScrollSpec::default()).child(list).scroll_bar(k);
     let new = Button::new(t::stamps_new()).variant(ButtonVariant::Ghost).icon(&ic::PLUS).on_press(open_create).build(k).key("stamps-new");
-    // Words on every page: Edit ▸ Stamp…, where people who look for it here miss it.
+    // Words on every page: Tools ▸ Watermark…, where people who look for it here miss it.
     let all = Button::new(t::stamps_apply_all()).variant(ButtonVariant::Ghost).icon(&crate::tools::STAMP).on_press(apply_all).build(k).key("stamps-apply-all");
     let _ = popover(s, k).padding(10.0).child(col().gap(8.0).child(list).child(row().gap(4.0).flex_wrap().child(new).child(all))).build(k, layer);
 }
 
-/// Apply to all pages…: the library closed, Edit ▸ Stamp… open.
+/// Apply to all pages…: the library closed, Tools ▸ Watermark… open.
 fn apply_all(s: &mut App, tx: &mut Tx) {
     s.edit.sp.menu_open = false;
     s.edit.sp.placing = None;

@@ -223,7 +223,7 @@ pub fn shows(s: &App) -> bool {
     s.edit.panel == Panel::Layers && available(s)
 }
 
-/// View ▸ Layers: the sidebar, showing the layers.
+/// View ▸ Sidebar ▸ Layers: the sidebar, showing the layers.
 pub fn show(s: &mut App) {
     if available(s) {
         crate::edit::show_panel(s, Panel::Layers);
