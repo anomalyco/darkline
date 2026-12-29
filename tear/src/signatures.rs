@@ -66,7 +66,8 @@ const BUG_BER_SIGNED_ATTRS: &str = "signatures-ber-indefinite-signed-attrs";
 // CSC API v2 and EUTL/LOTL scenarios and their planted faults live in csc_eutl.rs:
 // csc-allows-cleartext-http, csc-sends-pdf-bytes, csc-skips-pkce-state,
 // csc-duplicate-otp-authdata, eutl-promotes-non-qscd-to-qes,
-// eutl-ignores-withdrawn-service, eutl-fetches-when-disabled, eutl-accepts-tampered-xml.
+// eutl-ignores-withdrawn-service, eutl-fetches-when-disabled, eutl-accepts-tampered-xml,
+// eidas-eku-rejects-aca, eku-accepts-qwac.
 
 const PREVIEW_HOST: &str = "signature-preview";
 const PREVIEW_BUG: &str = "signature-preview-drop-details";

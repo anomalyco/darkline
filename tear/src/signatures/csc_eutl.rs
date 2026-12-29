@@ -77,8 +77,10 @@ pub const BUG_PROMOTES_NON_QSCD: &str = "eutl-promotes-non-qscd-to-qes";
 pub const BUG_IGNORES_WITHDRAWN: &str = "eutl-ignores-withdrawn-service";
 pub const BUG_FETCHES_DISABLED: &str = "eutl-fetches-when-disabled";
 pub const BUG_ACCEPTS_TAMPERED: &str = "eutl-accepts-tampered-xml";
+pub const BUG_EIDAS_EKU_REJECTS_ACA: &str = "eidas-eku-rejects-aca";
+pub const BUG_EKU_ACCEPTS_QWAC: &str = "eku-accepts-qwac";
 
-pub const BUGS: [&str; 8] = [
+pub const BUGS: [&str; 10] = [
     BUG_CLEARTEXT,
     BUG_SENDS_PDF,
     BUG_SKIPS_PKCE,
@@ -87,6 +89,8 @@ pub const BUGS: [&str; 8] = [
     BUG_IGNORES_WITHDRAWN,
     BUG_FETCHES_DISABLED,
     BUG_ACCEPTS_TAMPERED,
+    BUG_EIDAS_EKU_REJECTS_ACA,
+    BUG_EKU_ACCEPTS_QWAC,
 ];
 
 pub fn handles_bug(name: &str) -> bool {
@@ -110,6 +114,9 @@ const OID_SHA256_RSA: &str = "1.2.840.113549.1.1.11";
 const OID_ECDSA_SHA256: &str = "1.2.840.10045.4.3.2";
 const OID_ECDSA_SHA384: &str = "1.2.840.10045.4.3.3";
 const OID_QC_STATEMENTS: &str = "1.3.6.1.5.5.7.1.3";
+const OID_SERVER_AUTH: &str = "1.3.6.1.5.5.7.3.1";
+const OID_CLIENT_AUTH: &str = "1.3.6.1.5.5.7.3.2";
+const OID_EMAIL_PROTECTION: &str = "1.3.6.1.5.5.7.3.4";
 const OID_DOCUMENT_SIGNING: &str = "1.3.6.1.5.5.7.3.36";
 const OID_TIME_STAMPING: &str = "1.3.6.1.5.5.7.3.8";
 const OID_CONTENT_TYPE: &str = "1.2.840.113549.1.9.3";
@@ -432,6 +439,39 @@ fn make_p256_leaf(
     qc: Option<QcSpec>,
 ) -> Result<EutlLeaf, String> {
     make_p256_leaf_with_policies(ca, seed, cn, serial, not_before, qc, &[])
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_p256_leaf_with_eku(
+    ca: &Ca,
+    seed: u8,
+    cn: &str,
+    serial: u8,
+    not_before: u64,
+    ku: der::flagset::FlagSet<KeyUsages>,
+    ekus: &[&str],
+    qc: Option<QcSpec>,
+) -> Result<EutlLeaf, String> {
+    let key = p256::ecdsa::SigningKey::from_slice(&[seed; 32]).map_err(|e| e.to_string())?;
+    let public = SubjectPublicKeyInfo::from_key(key.verifying_key()).map_err(|e| e.to_string())?;
+    let subject: Name = format!("CN={cn}").parse().map_err(|e: der::Error| e.to_string())?;
+    let mut extensions = vec![
+        basic_constraints(false)?,
+        key_usage(ku)?,
+        extended_key_usage(ekus, false)?,
+    ];
+    if let Some(spec) = qc {
+        extensions.push(qc_extension(spec)?);
+    }
+    let (cert, der) = build_cert(&ca.name, &subject, serial, not_before, T_2035, public, &ca.key, extensions)?;
+    Ok(EutlLeaf {
+        key,
+        cert,
+        b64: b64(&der),
+        der,
+        issuer_der: ca.der.clone(),
+        serial,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -4453,6 +4493,204 @@ fn run_eutl(dir: &Path, fx: &'static Fixture, bug: Option<&str>) -> Result<(), F
         false
     );
     expect_eq!("eutl-m10-unknown-qctype-level", m10_qual.level.as_str(), "unknown");
+
+    // Spanish ACA / EU eIDAS profile: EKU lists only clientAuth + emailProtection alongside
+    // KeyUsage digitalSignature + nonRepudiation + keyEncipherment and QcCompliance + eSign.
+    let aca_ekus: &[&str] = if bug == Some(BUG_EIDAS_EKU_REJECTS_ACA) {
+        &[OID_SERVER_AUTH]
+    } else {
+        &[OID_CLIENT_AUTH, OID_EMAIL_PROTECTION]
+    };
+    let aca_leaf = ok(
+        "eutl-aca-leaf",
+        make_p256_leaf_with_eku(
+            &fx.qes_ca,
+            86,
+            "ACA Qualified Signer",
+            46,
+            T_2025_01_15,
+            KeyUsages::DigitalSignature | KeyUsages::NonRepudiation | KeyUsages::KeyEncipherment,
+            aca_ekus,
+            esign_qc,
+        ),
+    )?;
+    let pdf_aca = ok(
+        "eutl-sign-aca-qes",
+        sign_local_pdf(&aca_leaf, None, None, "EUTL ACA QES"),
+    )?;
+    let report_aca = verify_one(pdf_aca, &trust)?;
+    expect_eq!("eutl-aca-integrity", report_aca.verification.integrity.as_str(), "valid");
+    expect_eq!("eutl-aca-valid", report_aca.valid(), true);
+    expect_eq!("eutl-aca-usage", report_aca.verification.certificate_usage, Some(true));
+    expect_eq!("eutl-aca-trust", report_aca.verification.trust.as_str(), "trusted");
+    expect_eq!(
+        "eutl-aca-trust-reason",
+        report_aca.verification.trust_reason.as_deref(),
+        Some("eutl")
+    );
+    let aca_qual = qualification(&report_aca, "eutl-aca-qual")?;
+    expect_eq!("eutl-aca-level", aca_qual.level.as_str(), "qes");
+    expect_eq!("eutl-aca-reason", aca_qual.reason.as_str(), "granted_qscd");
+    expect_eq!("eutl-aca-qc-type", aca_qual.qc_type.as_deref(), Some("esign"));
+
+    // eIDAS QES leaf with clientAuth-only EKU and digitalSignature (no nonRepudiation) exercises
+    // the eIDAS qcStatements EKU path directly end-to-end through signing and EUTL verification.
+    let client_qes_leaf = ok(
+        "eutl-client-qes-leaf",
+        make_p256_leaf_with_eku(
+            &fx.qes_ca,
+            90,
+            "eIDAS ClientAuth QES Signer",
+            50,
+            T_2025_01_15,
+            KeyUsages::DigitalSignature.into(),
+            &[OID_CLIENT_AUTH],
+            esign_qc,
+        ),
+    )?;
+    let pdf_client_qes = ok(
+        "eutl-sign-client-qes",
+        sign_local_pdf(&client_qes_leaf, None, None, "EUTL ClientAuth QES"),
+    )?;
+    let report_client_qes = verify_one(pdf_client_qes, &trust)?;
+    expect_eq!("eutl-client-qes-valid", report_client_qes.valid(), true);
+    expect_eq!("eutl-client-qes-trust", report_client_qes.verification.trust.as_str(), "trusted");
+    let client_qes_qual = qualification(&report_client_qes, "eutl-client-qes-qual")?;
+    expect_eq!("eutl-client-qes-level", client_qes_qual.level.as_str(), "qes");
+
+    // A subordinate CA restricting EKU to serverAuth under a granted EUTL root must fail
+    // with trust_reason = invalid_usage and qualification.reason = signature_invalid.
+    let server_sub_key = ok(
+        "eutl-server-sub-key",
+        p256::ecdsa::SigningKey::from_slice(&[91; 32]).map_err(|e| e.to_string()),
+    )?;
+    let server_sub_name: Name = ok(
+        "eutl-server-sub-name",
+        "C=RO,CN=ServerAuth Only Sub CA".parse().map_err(|e: der::Error| e.to_string()),
+    )?;
+    let server_sub_pub = ok(
+        "eutl-server-sub-pub",
+        SubjectPublicKeyInfo::from_key(server_sub_key.verifying_key()).map_err(|e| e.to_string()),
+    )?;
+    let (server_sub_cert, server_sub_der) = ok(
+        "eutl-server-sub-cert",
+        build_cert(
+            &fx.qes_ca.name,
+            &server_sub_name,
+            51,
+            T_2024,
+            T_2035,
+            server_sub_pub,
+            &fx.qes_ca.key,
+            vec![
+                ok("eutl-server-sub-bc", basic_constraints(true))?,
+                ok("eutl-server-sub-ku", key_usage(KeyUsages::KeyCertSign | KeyUsages::CRLSign))?,
+                ok("eutl-server-sub-eku", extended_key_usage(&[OID_SERVER_AUTH], false))?,
+            ],
+        ),
+    )?;
+    let server_sub_ca = Ca {
+        key: server_sub_key,
+        name: server_sub_name,
+        cert: server_sub_cert,
+        sha: Sha256::digest(&server_sub_der).into(),
+        b64: b64(&server_sub_der),
+        der: server_sub_der,
+    };
+    let server_sub_leaf = ok(
+        "eutl-server-sub-leaf",
+        make_p256_leaf_with_eku(
+            &server_sub_ca,
+            92,
+            "Blocked By Inter EKU",
+            52,
+            T_2025_01_15,
+            KeyUsages::DigitalSignature | KeyUsages::NonRepudiation,
+            &[OID_CLIENT_AUTH, OID_EMAIL_PROTECTION],
+            esign_qc,
+        ),
+    )?;
+    let pdf_server_sub = ok(
+        "eutl-server-sub-sign",
+        sign_local_pdf(&server_sub_leaf, None, None, "Blocked Inter EKU"),
+    )?;
+    let report_server_sub = verify_one(pdf_server_sub, &trust)?;
+    expect_eq!("eutl-server-sub-trust", report_server_sub.verification.trust.as_str(), "untrusted");
+    expect_eq!(
+        "eutl-server-sub-reason",
+        report_server_sub.verification.trust_reason.as_deref(),
+        Some("invalid_usage")
+    );
+    let server_sub_qual = qualification(&report_server_sub, "eutl-server-sub-qual")?;
+    expect_eq!("eutl-server-sub-qual-level", server_sub_qual.level.as_str(), "unknown");
+    expect_eq!("eutl-server-sub-qual-reason", server_sub_qual.reason.as_str(), "signature_invalid");
+
+    // Negative security checks: QWAC with clientAuth+emailProtection or wildcard EKU,
+    // TLS serverAuth, and plain clientAuth-only without qcStatements must remain rejected.
+    let qwac_ekus: &[&str] = if bug == Some(BUG_EKU_ACCEPTS_QWAC) {
+        &[OID_DOCUMENT_SIGNING]
+    } else {
+        &[OID_CLIENT_AUTH, OID_EMAIL_PROTECTION]
+    };
+    let qwac_leaf = ok(
+        "eutl-qwac-eku-leaf",
+        make_p256_leaf_with_eku(
+            &fx.qes_ca,
+            87,
+            "QWAC Website Auth",
+            47,
+            T_2025_01_15,
+            KeyUsages::DigitalSignature | KeyUsages::NonRepudiation,
+            qwac_ekus,
+            Some(QcSpec { compliance: true, sscd: true, kind: Some("web"), legislation: None }),
+        ),
+    )?;
+    expect_eq!("eutl-qwac-eku-rejected", local_identity(&qwac_leaf).is_err(), true);
+
+    let qwac_any_leaf = ok(
+        "eutl-qwac-any-leaf",
+        make_p256_leaf_with_eku(
+            &fx.qes_ca,
+            93,
+            "QWAC Any EKU",
+            53,
+            T_2025_01_15,
+            KeyUsages::DigitalSignature | KeyUsages::NonRepudiation,
+            &["2.5.29.37.0"],
+            Some(QcSpec { compliance: true, sscd: true, kind: Some("web"), legislation: None }),
+        ),
+    )?;
+    expect_eq!("eutl-qwac-any-rejected", local_identity(&qwac_any_leaf).is_err(), true);
+
+    let tls_server_leaf = ok(
+        "eutl-tls-server-leaf",
+        make_p256_leaf_with_eku(
+            &fx.qes_ca,
+            88,
+            "TLS Server",
+            48,
+            T_2025_01_15,
+            KeyUsages::DigitalSignature | KeyUsages::NonRepudiation,
+            &[OID_SERVER_AUTH],
+            None,
+        ),
+    )?;
+    expect_eq!("eutl-tls-server-rejected", local_identity(&tls_server_leaf).is_err(), true);
+
+    let client_only_leaf = ok(
+        "eutl-client-only-leaf",
+        make_p256_leaf_with_eku(
+            &fx.qes_ca,
+            89,
+            "Plain Client Auth",
+            49,
+            T_2025_01_15,
+            KeyUsages::DigitalSignature | KeyUsages::NonRepudiation,
+            &[OID_CLIENT_AUTH],
+            None,
+        ),
+    )?;
+    expect_eq!("eutl-client-only-rejected", local_identity(&client_only_leaf).is_err(), true);
 
     let _ = mock.base();
     Ok(())
