@@ -2060,8 +2060,111 @@ fn settings_provider(rt: &mut Rt, dir: &Path) -> Result<(), String> {
     click(rt, "settings-back")
 }
 
+fn cloud_otp_only_approval(rt: &mut Rt, dir: &Path) -> Result<(), String> {
+    let (_server, url, ca) = crate::signatures::csc_eutl::desktop_otp_only_provider(dir)?;
+    let out = dir.join("cloud-otp-signed.pdf");
+    let _ = std::fs::remove_file(&out);
+
+    command(rt, "sign-with-a-certificate")?;
+    click(rt, "cert-cloud")?;
+    set_ui_text(rt, "cert-cloud-url", &url)?;
+    click(rt, "cert-cloud-ca-open")?;
+    click(rt, "cert-cloud-ca")?;
+    choose(rt, FileDialogKind::Open, "pem", Some(ca))?;
+    click(rt, "cert-ok")?;
+    until(rt, |rt| {
+        rt.find("cert-cloud-sign-in").is_some()
+            || rt.find("cert-cloud-url-error").is_some()
+            || rt.find("cert-cloud-error").is_some()
+    })?;
+    require_visible(rt, "cert-cloud-sign-in", "Cloud sign-in step for OTP-only provider")?;
+
+    // Switch to bearer token sign-in (option 2: external) and authenticate.
+    click(rt, "cert-cloud-auth-trigger")?;
+    click(rt, "cert-cloud-auth-option-2")?;
+    require_visible(rt, "cert-cloud-token", "Cloud bearer token input")?;
+    set_ui_text(rt, "cert-cloud-token", "access-123")?;
+    click(rt, "cert-ok")?;
+    until(rt, |rt| {
+        rt.find("cert-cloud-details").is_some()
+            || rt.find("cert-cloud-token-error").is_some()
+            || rt.find("cert-cloud-error").is_some()
+    })?;
+    require_visible(rt, "cert-cloud-details", "Cloud details step for OTP-only credential")?;
+
+    // Advance to Step 4 (Approve) by picking the output file path.
+    click(rt, "cert-ok")?;
+    choose(rt, FileDialogKind::Save, "pdf", Some(out.clone()))?;
+    until(rt, |rt| rt.find("cert-cloud-approve").is_some())?;
+    require_visible(rt, "cert-cloud-approve", "Cloud approval step for OTP-only credential")?;
+    require_visible(rt, "cert-cloud-otp-row", "OTP row for OTP-only credential")?;
+    require_clickable(rt, "cert-cloud-otp", "OTP input for OTP-only credential")?;
+    if rt.find("cert-cloud-pin").is_some() || rt.find("cert-cloud-pin-row").is_some() {
+        return Err("OTP-only credential with type Password mounted a duplicate PIN field".into());
+    }
+    let otp_focused = {
+        let elems = rt.elements();
+        let mut cur = elems.iter().position(|e| e.focused && !e.exiting);
+        let mut ok = false;
+        while let Some(i) = cur {
+            if elems[i].key.as_deref() == Some("cert-cloud-otp") {
+                ok = true;
+                break;
+            }
+            cur = elems[i].parent;
+        }
+        ok
+    };
+    if !otp_focused {
+        return Err(format!(
+            "Step 4 for OTP-only credential did not focus cert-cloud-otp (focused={:?})",
+            rt.presented_focus_key()
+        ));
+    }
+
+    // Request OTP, fill only the single OTP field, and sign cleanly.
+    require_clickable(rt, "cert-cloud-send-otp", "Send code button for OTP-only credential")?;
+    click(rt, "cert-cloud-send-otp")?;
+    until(rt, |rt| {
+        visible_text(rt, "Resend code")
+            || rt.find("cert-cloud-otp-error").is_some()
+            || rt.find("cert-cloud-error").is_some()
+    })?;
+    if !visible_text(rt, "Resend code") {
+        return Err("Send code did not transition to Resend code for OTP-only credential".into());
+    }
+    set_ui_text(rt, "cert-cloud-otp", "654321")?;
+    let before_tabs = rt.state.tabs.len();
+    click(rt, "cert-ok")?;
+    until(rt, |rt| {
+        rt.state.tabs.len() == before_tabs + 1
+            || rt.find("cert-cloud-otp-error").is_some()
+            || rt.find("cert-cloud-error").is_some()
+    })?;
+    if rt.state.tabs.len() != before_tabs + 1 || !out.exists() {
+        return Err(format!(
+            "OTP-only cloud signing did not produce a signed copy (tabs={}, err={:?})",
+            rt.state.tabs.len(),
+            rt.state.edit.error
+        ));
+    }
+
+    // Clean up the signed copy tab and remembered provider so subsequent checks see clean state.
+    rt.state.close_tab(1);
+    settle(rt);
+    let _ = std::fs::remove_file(&out);
+    rt.update(reader_desktop::settings::open);
+    settle(rt);
+    click(rt, "settings-nav-signatures")?;
+    if rt.find("settings-cloud-remove-0").is_some() {
+        click(rt, "settings-cloud-remove-0")?;
+    }
+    click(rt, "settings-back")
+}
+
 fn cloud_certificate(rt: &mut Rt, dir: &Path) -> Result<(), String> {
     settings_provider(rt, dir)?;
+    cloud_otp_only_approval(rt, dir)?;
     command(rt, "sign-with-a-certificate")?;
     require_visible(rt, "cert-source", "certificate source screen")?;
     require_clickable(rt, "cert-local", "Local segment")?;
