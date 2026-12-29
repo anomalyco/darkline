@@ -3642,3 +3642,15 @@ settings-cloud-remove-named = { $name } を削除
 mobile-sig-view = 署名を表示
 cert-cloud-wait-signing = 署名中…
 cert-cloud-pin-needed = 続行するには署名用 PIN を入力してください。
+
+settings-verification = 検証
+settings-cloud-add = プロバイダを追加…
+settings-cloud-empty = クラウドプロバイダがありません
+settings-cloud-about = リモート証明書で署名するには、CSC v2 プロバイダを追加します。
+settings-cloud-connect = 接続して保存
+settings-cloud-client = クライアント ID（任意）
+settings-cloud-save-failed = プロバイダを保存できませんでした。設定フォルダを確認して再試行してください。
+cert-cloud-ca-custom = カスタム CA 証明書
+cert-cloud-digest = PDF は端末に残り、署名にはハッシュのみが送信されます。
+cert-cloud-unverified = 未検証
+cert-options = オプション

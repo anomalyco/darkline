@@ -11,6 +11,10 @@
 
 mod keys;
 mod pages;
+#[cfg(feature = "fs")]
+mod providers;
+#[cfg(feature = "fs")]
+pub(crate) use providers::poll_provider;
 
 use crate::app::App;
 use reader_i18n::t;
@@ -38,13 +42,15 @@ static GROUPS: &[&[Page]] = &[
     &[pages::GENERAL, pages::APPEARANCE, #[cfg(feature = "agents")] crate::sounds::SETTINGS, keys::PAGE],
     #[cfg(feature = "agents")]
     &[crate::agents::SETTINGS],
-    &[crate::plugins::settings::PAGE, pages::TEXT_RECOGNITION, pages::TROUBLESHOOTING],
+    &[crate::plugins::settings::PAGE, pages::TEXT_RECOGNITION, #[cfg(feature = "fs")] pages::SIGNATURES, pages::TROUBLESHOOTING],
     &[pages::ABOUT],
 ];
 
 #[derive(Default)]
 pub struct Settings {
     pub open: bool,
+    #[cfg(feature = "fs")]
+    provider: Option<providers::Draft>,
     /// The page open (and opened next time); none: the first.
     page: Option<&'static str>,
     /// The shortcuts' search field.
@@ -190,6 +196,8 @@ pub fn leave(s: &mut App, tx: &mut Tx) {
 
 pub fn close(s: &mut App) {
     s.settings.open = false;
+    #[cfg(feature = "fs")]
+    { s.settings.provider = None; }
     s.settings.custom_colours_open = false;
     s.settings.recording = None;
     s.settings.notice = None;
@@ -242,6 +250,8 @@ fn go(s: &mut App, id: &'static str, tx: &mut Tx) -> bool {
     s.settings.recording = None;
     s.settings.notice = None;
     if changed {
+        #[cfg(feature = "fs")]
+        { s.settings.provider = None; }
         tx.scroll_to_instant("settings-scroll", 0.0, 0.0);
     }
     tx.instant();

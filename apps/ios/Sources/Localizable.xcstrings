@@ -81908,7 +81908,7 @@
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Checks European qualified signatures and seals. Turning this on downloads about 31 MB. Your documents are never sent."
+            "value" : "Checks European qualified signatures and seals. Downloads about 31 MB. Your documents stay here."
           }
         },
         "es" : {

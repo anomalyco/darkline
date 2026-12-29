@@ -10,6 +10,8 @@ use rune::{Align, Color, Cursor, El, Key, KeyEvent, TextStyle, Tx, col, el, icon
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Switch, TextInput};
 use rune_theme_opencode::icons as ic;
 
+#[cfg(feature = "fs")]
+pub(super) const SIGNATURES: Page = Page { id: "signatures", title: t::settings_signatures, icon: &ic::SHIELD, shown: |_| true, view: signatures };
 pub(super) const GENERAL: Page = Page { id: "general", title: t::general, icon: &ic::SLIDERS, shown: |_| true, view: general };
 pub(super) const APPEARANCE: Page = Page { id: "appearance", title: t::mobile_appearance, icon: &ic::APPEARANCE, shown: |_| true, view: appearance };
 pub(super) const TEXT_RECOGNITION: Page = Page { id: "text-recognition", title: t::ocr_models, icon: &ic::OUTLINE_TEXT, shown: |_| cfg!(any(feature = "ocr-native", target_arch = "wasm32")), view: text_recognition };
@@ -84,7 +86,7 @@ fn ocr_models(_: &Kit) -> Option<El> {
 
 /// Signatures settings: the EU Trusted List check and any saved cloud signing providers.
 #[cfg(feature = "fs")]
-fn signatures_sections(s: &App, k: &Kit) -> Vec<El> {
+fn signatures(s: &App, k: &Kit) -> El {
     use crate::signatures::{EutlError, cancel_eutl, eutl_date_text, eutl_status, refresh_eutl, set_eutl_enabled};
     let status = eutl_status(s);
     let on = status.enabled;
@@ -115,9 +117,10 @@ fn signatures_sections(s: &App, k: &Kit) -> Vec<El> {
             );
         }
     }
+    let mut rows = vec![super::setting_with(k, "settings-eutl", t::sig_eutl_toggle(), Some(about), Some(switch))];
     if status.busy {
-        about = about.child(
-            row()
+        rows.push(
+            row().py(12.0)
                 .key("settings-eutl-busy")
                 .w_full()
                 .gap(8.0)
@@ -134,7 +137,7 @@ fn signatures_sections(s: &App, k: &Kit) -> Vec<El> {
                 ),
         );
     } else if status.enabled {
-        let mut info = col().grow(1.0).min_w(0.0).shrink();
+        let mut info = col().gap(4.0).grow(1.0).min_w(0.0).shrink();
         if let Some(meta) = &status.meta {
             info = info.child(
                 text(t::sig_eutl_updated(eutl_date_text(meta.updated_at)))
@@ -143,20 +146,18 @@ fn signatures_sections(s: &App, k: &Kit) -> Vec<El> {
                     .w_full()
                     .wrap(),
             );
-            if meta.territories_ok < meta.territories_total {
-                info = info.child(
-                    text(t::sig_eutl_partial(meta.territories_ok.to_string(), meta.territories_total.to_string()))
-                        .font(k.ty.small)
-                        .color(k.c.text_muted)
-                        .w_full()
-                        .wrap(),
-                );
-            }
+            info = info.child(
+                text(t::sig_eutl_partial(meta.territories_ok.to_string(), meta.territories_total.to_string()))
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .w_full()
+                    .wrap(),
+            );
         } else {
             info = info.child(text(t::sig_eutl_not_downloaded()).font(k.ty.small).color(k.c.text_muted).w_full().wrap());
         }
-        about = about.child(
-            row()
+        rows.push(
+            row().py(12.0)
                 .key("settings-eutl-status")
                 .w_full()
                 .gap(8.0)
@@ -172,51 +173,9 @@ fn signatures_sections(s: &App, k: &Kit) -> Vec<El> {
                 ),
         );
     }
-    let eutl = super::setting_with(k, "settings-eutl", t::sig_eutl_toggle(), Some(about), Some(switch));
-    let mut out = vec![section(k, "signatures", Some(t::settings_signatures()), vec![eutl])];
-    let providers = crate::signatures::saved_providers(s.dirs.as_ref());
-    if !providers.is_empty() {
-        let rows = providers
-            .into_iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let name = clean_provider_name(&p.name);
-                let url = p.url.clone();
-                let remove_url = p.url.clone();
-                let title = text(name).font(k.ty.ui_medium).color(k.c.text_strong).truncate_middle().min_w(0.0);
-                let about = text(url.clone())
-                    .font(k.ty.small)
-                    .color(k.c.text_muted)
-                    .truncate_middle()
-                    .help(url)
-                    .w_full()
-                    .min_w(0.0)
-                    .dir(rune::Direction::Ltr);
-                let remove = Button::new(t::settings_cloud_remove())
-                    .variant(ButtonVariant::Ghost)
-                    .control_size(ControlSize::Regular)
-                    .on_press(move |s: &mut App| crate::signatures::remove_provider(s.dirs.as_ref(), &remove_url))
-                    .build(k)
-                    .key(format!("settings-cloud-remove-{i}"))
-                    .label(t::settings_cloud_remove_named(&p.name));
-                super::setting_titled(&format!("cloud-provider-{i}"), title, Some(about), Some(remove))
-            })
-            .collect();
-        out.push(section(k, "cloud-providers", Some(t::settings_cloud_providers()), rows));
-    }
-    out
-}
-
-/// A provider name is data from the saved file: drop controls and bidi marks before showing it.
-#[cfg(feature = "fs")]
-fn clean_provider_name(name: &str) -> String {
-    name.chars()
-        .filter(|&c| {
-            !c.is_control()
-                && !matches!(c as u32, 0x61c | 0x180e | 0x200b..=0x200f | 0x2028..=0x202e | 0x2060..=0x206f | 0xfeff)
-        })
-        .take(2048)
-        .collect()
+    col().w_full().gap(24.0)
+        .child(section(k, "signatures", Some(t::settings_verification()), rows))
+        .child(super::providers::section(s, k))
 }
 
 fn general(s: &App, k: &Kit) -> El {
@@ -271,16 +230,11 @@ fn general(s: &App, k: &Kit) -> El {
             .key("open-3d-switch");
         active.push(setting(k, "open-3d", t::settings_3d_open(), Some(t::settings_3d_open_about()), Some(auto_3d)));
     }
-    #[cfg_attr(not(feature = "fs"), allow(unused_mut))]
-    let mut page = col()
+    let page = col()
         .w_full()
         .gap(24.0)
         .child(section(k, "general", None, rows))
         .child(section(k, "active-content", Some(t::settings_active_content()), active));
-    #[cfg(feature = "fs")]
-    {
-        page = page.children(signatures_sections(s, k));
-    }
     page.children(crate::synctex::settings(s, k))
         .children(crate::updater::view::settings(s, k))
         .child(crate::edit::stamping::settings(s, k))

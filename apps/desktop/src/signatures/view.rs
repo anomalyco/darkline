@@ -287,7 +287,7 @@ fn list_row(report: &SignatureReport, i: usize, k: &Kit) -> El {
         .child(name_line)
         .child(text(field).font(k.ty.small).color(c.text_muted).truncate_middle())
         .child(text(status).font(k.ty.small_medium).color(c.text_base).truncate())
-        .child(text(trust).font(k.ty.small).color(ink).truncate())
+        .child(text(trust).font(k.ty.small).color(ink).w_full().wrap())
         .child(text(coverage).font(k.ty.small).color(coverage_ink).truncate());
     k.interactive(
         row()
@@ -505,7 +505,7 @@ fn qualification(q: &Qualification, v: &Verification, k: &Kit) -> El {
 }
 
 fn fact(k: &Kit, label: &'static str, words: impl Into<String>, ink: Color) -> El {
-    let value = text(words.into()).font(k.ty.ui_medium).color(ink).dir(rune::Direction::Auto).wrap_anywhere().selectable(true);
+    let value = text(words.into()).font(k.ty.ui_medium).color(ink).dir(rune::Direction::Auto).self_start().max_w_frac(1.0).wrap_anywhere().selectable(true);
     labelled(k, label, value)
 }
 
@@ -680,7 +680,7 @@ fn details(st: &State, report: &SignatureReport, k: &Kit) -> El {
         let range = |start: u64, len: u64| format!("{start}–{}", start.saturating_add(len).saturating_sub(1));
         let ranges = format!("{}, {}", range(a, n), range(b, m));
         let value = text(ranges)
-            .font(k.ty.small.features(chrome::TNUM))
+            .font(k.ty.ui.features(chrome::TNUM))
             .color(c.text_base)
             .dir(rune::Direction::Ltr)
             .w_full()

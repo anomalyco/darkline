@@ -3604,3 +3604,15 @@ settings-cloud-remove-named = 移除 { $name }
 mobile-sig-view = 查看签名
 cert-cloud-wait-signing = 正在签名…
 cert-cloud-pin-needed = 请输入签名 PIN 以继续。
+
+settings-verification = 验证
+settings-cloud-add = 添加提供商…
+settings-cloud-empty = 尚无云服务提供商
+settings-cloud-about = 添加 CSC v2 提供商以使用远程证书签名。
+settings-cloud-connect = 连接并保存
+settings-cloud-client = 客户端 ID（可选）
+settings-cloud-save-failed = 无法保存提供商。请检查设置文件夹并重试。
+cert-cloud-ca-custom = 自定义 CA 证书
+cert-cloud-digest = PDF 保留在此设备上，仅发送哈希值用于签名。
+cert-cloud-unverified = 未验证
+cert-options = 选项

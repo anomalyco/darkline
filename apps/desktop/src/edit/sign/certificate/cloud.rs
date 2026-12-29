@@ -15,10 +15,9 @@ use reader_ops::edit::certificate::{
         build_authorize_url,
     },
 };
-use rune::{Direction, El, FileDialogOptions, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune::{Direction, El, FileDialogOptions, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Field, Kit, TextInput};
 use rune_theme_opencode::icons as ic;
-use std::io::Read;
 use std::path::PathBuf;
 use std::sync::{
     Arc, Mutex,
@@ -125,6 +124,7 @@ pub(super) struct State {
     provider: usize,
     url: TextEdit,
     ca_path: Option<PathBuf>,
+    ca_open: bool,
     config: Option<CscConfig>,
     info: Option<ServiceInfo>,
     endpoints: Option<OAuth2Endpoints>,
@@ -258,7 +258,7 @@ impl State {
     }
 }
 
-fn error_text(kind: CscErrorKind) -> &'static str {
+pub(crate) fn error_text(kind: CscErrorKind) -> &'static str {
     match kind {
         CscErrorKind::InvalidUrl | CscErrorKind::InsecureTransport => t::cert_cloud_https_only(),
         CscErrorKind::RedirectRefused => t::cert_cloud_err_redirect(),
@@ -371,15 +371,7 @@ fn provider_name(cloud: &State) -> String {
     let Some(info) = &cloud.info else {
         return t::cert_cloud().to_owned();
     };
-    let cleaned: String = info
-        .name
-        .chars()
-        .filter(|ch| !ch.is_control())
-        .collect::<String>()
-        .trim()
-        .chars()
-        .take(64)
-        .collect();
+    let cleaned = crate::signatures::provider_name(&info.name);
     if !cleaned.is_empty() {
         cleaned
     } else if !cloud.host.is_empty() {
@@ -394,7 +386,7 @@ fn provider_labels(cloud: &State) -> Vec<String> {
         .saved
         .iter()
         .map(|provider| {
-            let name = provider.name.trim();
+            let name = crate::signatures::provider_name(&provider.name);
             if name.is_empty() {
                 provider.url.clone()
             } else {
@@ -403,14 +395,7 @@ fn provider_labels(cloud: &State) -> Vec<String> {
         })
         .collect();
     labels.push(t::cert_cloud_custom().to_owned());
-    for preset in csc::PRESETS {
-        let label = if preset.id == "local-bridge" {
-            t::cert_cloud_local_bridge().to_owned()
-        } else {
-            preset.name.to_owned()
-        };
-        labels.push(label);
-    }
+    labels.extend(csc::PRESETS.iter().map(crate::signatures::preset_name));
     labels
 }
 
@@ -419,6 +404,7 @@ fn choose_provider(s: &mut App, i: usize) {
     let cloud = &mut st.cloud;
     let saved_len = cloud.saved.len();
     cloud.provider = i;
+    cloud.ca_open = false;
     cloud.url_error = None;
     cloud.footer_error = None;
     st.error = None;
@@ -428,9 +414,12 @@ fn choose_provider(s: &mut App, i: usize) {
         cloud.client_id = TextEdit::new(provider.client_id.unwrap_or_default());
         cloud.ca_path = provider.ca_path.map(PathBuf::from);
     } else if i == saved_len {
-        // Custom server keeps what is typed so it can be edited.
+        cloud.url = TextEdit::default();
+        cloud.client_id = TextEdit::default();
+        cloud.ca_path = None;
     } else if let Some(preset) = csc::PRESETS.get(i - saved_len - 1) {
         cloud.url = TextEdit::new(preset.url);
+        cloud.ca_open = preset.needs_ca_hint;
         cloud.client_id = TextEdit::new(String::new());
         cloud.ca_path = None;
     }
@@ -663,23 +652,7 @@ fn connect_action(s: &mut App, tx: &mut Tx) {
     st.error = None;
     let job = move || -> Result<super::Outcome, String> {
         match (|| -> Result<Outcome, CscError> {
-            let mut config = CscConfig::new(raw);
-            if let Some(path) = ca {
-                const MAX_CA_BYTES: u64 = 256 * 1024;
-                let file = std::fs::File::open(&path)
-                    .map_err(|_| CscError::new(CscErrorKind::Protocol, ""))?;
-                let mut bytes = Vec::new();
-                let mut limited = file.take(MAX_CA_BYTES + 1);
-                limited
-                    .read_to_end(&mut bytes)
-                    .map_err(|_| CscError::new(CscErrorKind::Protocol, ""))?;
-                if bytes.len() as u64 > MAX_CA_BYTES {
-                    return Err(CscError::new(CscErrorKind::ResponseTooLarge, ""));
-                }
-                config = config.with_ca_pem_or_der(&bytes)?;
-            }
-            let client = CscClient::new(config.clone())?;
-            let info = client.info()?;
+            let (client, config, info) = crate::signatures::discover_provider(raw, ca)?;
             let host = csc::normalize_csc_base(config.base_url.as_str(), false)
                 .ok()
                 .and_then(|url| url.host_str().map(str::to_owned))
@@ -1125,7 +1098,12 @@ fn sign_action(s: &mut App, tx: &mut Tx) {
         };
         let endpoints = s.edit.sg.cert.cloud.endpoints.clone();
         let client_id = s.edit.sg.cert.cloud.client_id.text.trim().to_owned();
-        let client_secret = s.edit.sg.cert.cloud.sign_secret
+        let client_secret = s
+            .edit
+            .sg
+            .cert
+            .cloud
+            .sign_secret
             .as_ref()
             .map(|secret| Zeroizing::new(secret.to_string()));
         let sg = &s.edit.sg;
@@ -1679,11 +1657,61 @@ pub(super) fn on_outcome(s: &mut App, outcome: Outcome, tab: Option<u64>) {
     }
 }
 
+fn privacy(k: &Kit) -> El {
+    row()
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .help(t::cert_cloud_privacy())
+        .child(rune::icon(&ic::LOCK, 14.0).color(k.c.icon_muted))
+        .child(hint(t::cert_cloud_digest(), k).grow(1.0).min_w(0.0))
+}
+
+fn progress(step: Step, k: &Kit) -> El {
+    let (n, label) = match step {
+        Step::Connect => (1, t::cert_cloud_connect()),
+        Step::SignIn => (2, t::cert_cloud_sign_in()),
+        Step::Details => (3, t::cert_pick()),
+        Step::Approve => (4, t::cert_cloud_approve_title()),
+    };
+    row()
+        .key("cert-cloud-progress")
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(
+            text(t::cert_cloud())
+                .font(k.ty.small_medium)
+                .color(k.c.text_muted),
+        )
+        .child(text("·").font(k.ty.small).color(k.c.text_muted))
+        .child(text(label).font(k.ty.small_medium).color(k.c.text_strong))
+        .child(el().grow(1.0))
+        .child(
+            text(format!("{n} / 4"))
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .dir(Direction::Ltr),
+        )
+        .child(row().gap(3.0).children((1..=4).map(|i| {
+            el().size(14.0, 3.0).radius(1.5).fill(if i <= n {
+                k.c.bg_accent
+            } else {
+                k.c.border_base
+            })
+        })))
+}
+
 fn account_row(cloud: &State, k: &Kit) -> El {
     let name = provider_name(cloud);
     let host = cloud.host.clone();
     row()
         .key("cert-cloud-account")
+        .padding(12.0)
+        .radius(10.0)
+        .fill(k.c.bg_base)
+        .border(1.0, k.c.border_muted)
+        .child(rune::icon(&ic::SHIELD, 20.0).color(k.c.icon_muted))
         .w_full()
         .gap(8.0)
         .center_y()
@@ -1700,24 +1728,33 @@ fn account_row(cloud: &State, k: &Kit) -> El {
                         .w_full(),
                 )
                 .child(
-                    text(host)
-                        .font(k.ty.small)
-                        .color(k.c.text_muted)
-                        .dir(Direction::Ltr)
-                        .truncate_middle()
-                        .w_full(),
+                    row()
+                        .w_full()
+                        .center_y()
+                        .gap(5.0)
+                        .child(el().size(6.0, 6.0).radius(3.0).fill(k.c.success.fg))
+                        .child(
+                            text(host)
+                                .font(k.ty.small)
+                                .color(k.c.text_muted)
+                                .dir(Direction::Ltr)
+                                .truncate_middle()
+                                .min_w(0.0)
+                                .shrink(),
+                        ),
                 ),
         )
         .child(
             Button::new(t::cert_cloud_disconnect())
-                .variant(ButtonVariant::Ghost)
+                .variant(ButtonVariant::Outline)
                 .on_press(disconnect_action)
                 .build(k)
                 .key("cert-cloud-disconnect"),
         )
 }
 
-pub(super) fn source_body(s: &App, k: &Kit, layer: &mut Vec<El>, mut body: El) -> El {
+pub(super) fn source_body(s: &App, k: &Kit, layer: &mut Vec<El>, outer: El) -> El {
+    let mut body = super::card(k);
     let st = &s.edit.sg.cert;
     let cloud = &st.cloud;
     let labels = provider_labels(cloud);
@@ -1740,6 +1777,7 @@ pub(super) fn source_body(s: &App, k: &Kit, layer: &mut Vec<El>, mut body: El) -
         .on_edit(|s: &mut App| &mut s.edit.sg.cert.cloud.url)
         .on_change(|s: &mut App, _: &mut Tx| {
             let st = &mut s.edit.sg.cert;
+            st.cloud.provider = st.cloud.saved.len();
             st.cloud.url_error = None;
             st.cloud.footer_error = None;
             st.error = None;
@@ -1756,23 +1794,31 @@ pub(super) fn source_body(s: &App, k: &Kit, layer: &mut Vec<El>, mut body: El) -
         body = body
             .child(crate::chrome::inline_error("cert-cloud-url-error", error.clone(), k).w_full());
     }
-    let ca = optional_file(
-        k,
-        "cert-cloud-ca",
-        t::cert_cloud_ca_choose(),
-        cloud.ca_path.as_deref(),
-        pick_ca,
-        clear_ca,
-    );
-    body = body.child(
-        Field::new()
-            .label(t::cert_cloud_ca())
-            .control(ca)
-            .build(k)
-            .key("cert-cloud-ca-row"),
-    );
-    body = body.child(hint(t::cert_cloud_privacy(), k));
-    body
+    if cloud.ca_open || cloud.ca_path.is_some() {
+        let ca = optional_file(
+            k,
+            "cert-cloud-ca",
+            t::cert_cloud_ca_choose(),
+            cloud.ca_path.as_deref(),
+            pick_ca,
+            clear_ca,
+        );
+        body = body.child(
+            Field::new()
+                .label(t::cert_cloud_ca())
+                .control(ca)
+                .build(k)
+                .key("cert-cloud-ca-row"),
+        );
+    } else {
+        body = body.child(super::ca_disclosure(k, "cert-cloud-ca-open", |s| {
+            s.edit.sg.cert.cloud.ca_open = true
+        }));
+    }
+    outer
+        .child(progress(Step::Connect, k))
+        .child(body)
+        .child(privacy(k))
 }
 
 fn sign_in_body(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
@@ -1795,11 +1841,7 @@ fn sign_in_body(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .get(method_idx)
         .copied()
         .unwrap_or(AuthMethod::Token);
-    let mut body = col()
-        .key("cert-cloud-sign-in")
-        .w_full()
-        .gap(12.0)
-        .child(account_row(cloud, k));
+    let mut body = super::card(k).key("cert-cloud-sign-in");
     if methods.len() > 1 {
         let labels: Vec<String> = methods
             .iter()
@@ -1909,7 +1951,11 @@ fn sign_in_body(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             }
         }
     }
-    body
+    col()
+        .w_full()
+        .gap(12.0)
+        .child(account_row(cloud, k))
+        .child(body)
 }
 
 fn empty_cloud(cloud: &State, k: &Kit) -> El {
@@ -1965,33 +2011,45 @@ fn details_body(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             .collect(),
         index,
     };
-    body = body.child(picker.build(st, k, layer, choose_credential));
+    let mut identity = super::card(k)
+        .key("cert-holder")
+        .gap(8.0)
+        .child(picker.build(st, k, layer, choose_credential));
     if let Some(error) = &cloud.cred_error {
-        body = body
+        identity = identity
             .child(crate::chrome::inline_error("cert-cloud-cred-error", error.clone(), k).w_full());
     }
-    body = body.child(hint(choice.details.clone(), k).help(choice.fingerprint.clone()));
+    let mut meta = row().w_full().center_y().gap(8.0).child(
+        hint(choice.details.clone(), k)
+            .help(choice.fingerprint.clone())
+            .grow(1.0)
+            .min_w(0.0),
+    );
     if choice
         .cred
         .signature_qualifier
         .as_deref()
         .is_some_and(is_qc_qualifier)
     {
-        body = body.child(hint(t::cert_cloud_qc_claim(), k));
+        meta = meta.child(
+            text(t::cert_cloud_unverified())
+                .font(k.ty.small_medium)
+                .color(k.c.text_muted)
+                .px(6.0)
+                .py(3.0)
+                .radius(5.0)
+                .fill(k.c.layer_02)
+                .help(t::cert_cloud_qc_claim()),
+        );
     }
-    body = body.child(hint(t::cert_cloud_privacy(), k));
-    signing_fields(s, k, layer, body)
+    body = body.child(identity.child(meta));
+    signing_fields(s, k, layer, body).child(privacy(k))
 }
 
 fn approve_body(s: &App, k: &Kit) -> El {
     let st = &s.edit.sg.cert;
     let cloud = &st.cloud;
-    let mut body = col().key("cert-cloud-approve").w_full().gap(12.0).child(
-        text(t::cert_cloud_approve_title())
-            .font(k.ty.ui_medium)
-            .color(k.c.text_strong)
-            .w_full(),
-    );
+    let mut body = super::card(k).key("cert-cloud-approve");
     if let Some(path) = &cloud.pending_save_path {
         let filename = path
             .file_name()
@@ -2071,10 +2129,30 @@ fn approve_body(s: &App, k: &Kit) -> El {
                         st.error = None;
                     })
                     .on_submit(sign_action);
+                let mut controls = row()
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(input.build(k).key("cert-cloud-otp").grow(1.0).min_w(0.0));
+                if cloud.info.as_ref().is_some_and(can_send_otp) {
+                    let sending = cloud.busy == Some(BusyOp::SendOtp) && st.job.is_some();
+                    let send_label = if cloud.otp_sent {
+                        t::cert_cloud_resend_code()
+                    } else {
+                        t::cert_cloud_send_code()
+                    };
+                    let send =
+                        crate::chrome::busy_button(send_label, sending, ButtonVariant::Outline, k)
+                            .control_size(ControlSize::Large)
+                            .on_press(send_otp_action)
+                            .build(k)
+                            .key("cert-cloud-send-otp");
+                    controls = controls.child(send);
+                }
                 body = body.child(
                     Field::new()
                         .label(label)
-                        .control(input.build(k).key("cert-cloud-otp"))
+                        .control(controls)
                         .build(k)
                         .key("cert-cloud-otp-row"),
                 );
@@ -2084,27 +2162,8 @@ fn approve_body(s: &App, k: &Kit) -> El {
                             .w_full(),
                     );
                 }
-                if cloud.info.as_ref().is_some_and(can_send_otp) {
-                    let sending = cloud.busy == Some(BusyOp::SendOtp) && st.job.is_some();
-                    let label = if cloud.otp_sent {
-                        t::cert_cloud_resend_code()
-                    } else {
-                        t::cert_cloud_send_code()
-                    };
-                    let send =
-                        crate::chrome::busy_button(label, sending, ButtonVariant::Outline, k)
-                            .on_press(send_otp_action)
-                            .build(k)
-                            .key("cert-cloud-send-otp");
-                    let mut send_row = row().w_full().gap(8.0).center_y().child(send);
-                    if cloud.otp_sent {
-                        send_row = send_row.child(
-                            text(t::cert_cloud_code_sent())
-                                .font(k.ty.small)
-                                .color(k.c.text_muted),
-                        );
-                    }
-                    body = body.child(send_row);
+                if cloud.otp_sent && cloud.otp_error.is_none() {
+                    body = body.child(hint(t::cert_cloud_code_sent(), k));
                 }
             }
             if !any {
@@ -2112,30 +2171,30 @@ fn approve_body(s: &App, k: &Kit) -> El {
             }
         }
     }
-    body
+    col()
+        .w_full()
+        .gap(12.0)
+        .child(account_row(cloud, k))
+        .child(body)
 }
 
 fn normal_footer(st: &CertState, k: &Kit, busy: bool) -> El {
     let cloud = &st.cloud;
     let mut actions = row().w_full().gap(8.0).center_y();
-    if !busy {
-        if cloud.step == Step::SignIn {
-            actions = actions.child(
-                Button::new(t::back())
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(disconnect_action)
-                    .build(k)
-                    .key("cert-back"),
-            );
-        } else if cloud.step == Step::Approve {
-            actions = actions.child(
-                Button::new(t::back())
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(back_details)
-                    .build(k)
-                    .key("cert-back"),
-            );
-        }
+    let back: Option<fn(&mut App)> = match cloud.step {
+        Step::Connect => None,
+        Step::SignIn => Some(disconnect_action),
+        Step::Details => Some(sign_in_again_action),
+        Step::Approve => Some(back_details),
+    };
+    if !busy && let Some(back) = back {
+        actions = actions.child(
+            Button::new(t::back())
+                .variant(ButtonVariant::Ghost)
+                .on_press(back)
+                .build(k)
+                .key("cert-back"),
+        );
     }
     actions = actions.child(el().grow(1.0));
     actions = actions.child(
@@ -2324,13 +2383,15 @@ pub(super) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
             }
             (Some(BusyOp::Sign), Step::Approve) => {
                 let choice = selected_choice(cloud);
-                Some(if choice.is_some_and(|c| matches!(c.cred.auth.mode, AuthMode::OAuth2Code)) {
-                    WaitKind::Browser
-                } else if choice.is_some_and(|c| c.cred.needs_pin() || c.cred.needs_otp()) {
-                    WaitKind::Signing
-                } else {
-                    WaitKind::Device
-                })
+                Some(
+                    if choice.is_some_and(|c| matches!(c.cred.auth.mode, AuthMode::OAuth2Code)) {
+                        WaitKind::Browser
+                    } else if choice.is_some_and(|c| c.cred.needs_pin() || c.cred.needs_otp()) {
+                        WaitKind::Signing
+                    } else {
+                        WaitKind::Device
+                    },
+                )
             }
             _ => None,
         }
@@ -2343,30 +2404,27 @@ pub(super) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         Step::Details => details_body(s, k, layer),
         Step::Approve => approve_body(s, k),
     };
+    let body = if cloud.step == Step::Connect {
+        body
+    } else {
+        col()
+            .w_full()
+            .gap(12.0)
+            .child(progress(cloud.step, k))
+            .child(body)
+    };
     let footer = if let Some(kind) = wait_kind {
         waiting_footer(st, k, kind)
     } else {
         normal_footer(st, k, busy)
     };
-    let desc = match &st.target {
-        Some(name) => t::cert_about_field(name, &tab.title),
-        None => t::cert_about(&tab.title),
-    };
-    let scroll = col()
-        .w_full()
-        .shrink()
-        .min_h(0.0)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .child(if busy { body.inert() } else { body }.px(16.0).pb(12.0));
-    crate::chrome::dialog("certificate", t::cert_title(), Some(desc), k)
-        .width(480.0)
-        .fit()
-        .open(true)
-        .close_disabled(busy && cloud.signing())
-        .on_close(|s: &mut App| super::close(s))
-        .child(scroll)
-        .child(crate::chrome::dialog_footer(footer, k))
-        .build(k, layer);
+    super::frame(
+        st,
+        &tab.title,
+        k,
+        layer,
+        body,
+        footer,
+        busy && cloud.signing(),
+    );
 }

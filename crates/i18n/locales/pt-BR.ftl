@@ -3907,3 +3907,15 @@ settings-cloud-remove-named = Remover { $name }
 mobile-sig-view = Ver assinaturas
 cert-cloud-wait-signing = Assinando…
 cert-cloud-pin-needed = Digite seu PIN de assinatura para continuar.
+
+settings-verification = Verificação
+settings-cloud-add = Adicionar provedor…
+settings-cloud-empty = Nenhum provedor na nuvem
+settings-cloud-about = Adicione um provedor CSC v2 para assinar com um certificado remoto.
+settings-cloud-connect = Conectar e salvar
+settings-cloud-client = ID do cliente (opcional)
+settings-cloud-save-failed = Não foi possível salvar o provedor. Confira a pasta de configurações e tente de novo.
+cert-cloud-ca-custom = Certificado de AC personalizado
+cert-cloud-digest = O PDF fica neste dispositivo. Só o hash é enviado para assinatura.
+cert-cloud-unverified = Não verificado
+cert-options = Opções

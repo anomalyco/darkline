@@ -3860,3 +3860,15 @@ settings-cloud-remove-named = Quitar { $name }
 mobile-sig-view = Ver firmas
 cert-cloud-wait-signing = Firmando…
 cert-cloud-pin-needed = Introduce tu PIN de firma para continuar.
+
+settings-verification = Verificación
+settings-cloud-add = Añadir proveedor…
+settings-cloud-empty = Aún no hay proveedores en la nube
+settings-cloud-about = Añade un proveedor CSC v2 para firmar con un certificado remoto.
+settings-cloud-connect = Conectar y guardar
+settings-cloud-client = ID de cliente (opcional)
+settings-cloud-save-failed = No se pudo guardar el proveedor. Comprueba la carpeta de ajustes e inténtalo de nuevo.
+cert-cloud-ca-custom = Certificado de CA personalizado
+cert-cloud-digest = El PDF queda en este dispositivo. Solo se envía su hash para firmar.
+cert-cloud-unverified = Sin verificar
+cert-options = Opciones

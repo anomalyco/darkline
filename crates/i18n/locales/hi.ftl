@@ -3836,3 +3836,15 @@ settings-cloud-remove-named = { $name } हटाएँ
 mobile-sig-view = हस्ताक्षर देखें
 cert-cloud-wait-signing = हस्ताक्षर किया जा रहा है…
 cert-cloud-pin-needed = जारी रखने के लिए अपना साइनिंग PIN दर्ज करें।
+
+settings-verification = सत्यापन
+settings-cloud-add = प्रदाता जोड़ें…
+settings-cloud-empty = अभी कोई क्लाउड प्रदाता नहीं है
+settings-cloud-about = रिमोट प्रमाणपत्र से हस्ताक्षर करने के लिए CSC v2 प्रदाता जोड़ें।
+settings-cloud-connect = कनेक्ट करके सहेजें
+settings-cloud-client = क्लाइंट आईडी (वैकल्पिक)
+settings-cloud-save-failed = प्रदाता सहेजा नहीं जा सका। सेटिंग फ़ोल्डर जाँचें और फिर कोशिश करें।
+cert-cloud-ca-custom = कस्टम CA प्रमाणपत्र
+cert-cloud-digest = PDF इसी डिवाइस पर रहती है। हस्ताक्षर के लिए केवल इसका हैश भेजा जाता है।
+cert-cloud-unverified = असत्यापित
+cert-options = विकल्प

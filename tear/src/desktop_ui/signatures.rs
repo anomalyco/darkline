@@ -2014,7 +2014,54 @@ fn check_cloud_step_one(rt: &Rt, label: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn settings_provider(rt: &mut Rt, dir: &Path) -> Result<(), String> {
+    let (_server, url, ca) = crate::signatures::csc_eutl::desktop_provider(dir)?;
+    rt.update(reader_desktop::settings::open);
+    settle(rt);
+    click(rt, "settings-nav-signatures")?;
+    require_clickable(rt, "settings-eutl-toggle", "verification switch")?;
+    click(rt, "settings-cloud-add")?;
+    click(rt, "settings-cloud-preset")?;
+    click(rt, "own-menu-local-bridge")?;
+    require_clickable(rt, "settings-cloud-ca", "the bridge offers a CA immediately")?;
+    click(rt, "settings-cloud-preset")?;
+    click(rt, "own-menu-custom")?;
+    set_ui_text(rt, "settings-cloud-url", "http://example.com")?;
+    click(rt, "settings-cloud-save")?;
+    require_visible(rt, "settings-cloud-error", "reject cleartext before saving")?;
+    if rt.find("settings-cloud-remove-0").is_some() {
+        return Err("a rejected provider was saved".into());
+    }
+    set_ui_text(rt, "settings-cloud-url", &url)?;
+    // Until the service CA is supplied the TLS connection must fail, keeping the draft.
+    click(rt, "settings-cloud-save")?;
+    until(rt, |rt| rt.find("settings-cloud-error").is_some() || rt.find("settings-cloud-remove-0").is_some())?;
+    require_visible(rt, "settings-cloud-error", "reject an untrusted provider")?;
+    set_ui_text(rt, "settings-cloud-client", "desktop-review")?;
+    click(rt, "settings-cloud-ca-open")?;
+    click(rt, "settings-cloud-ca")?;
+    choose(rt, FileDialogKind::Open, "der", Some(ca))?;
+    click(rt, "settings-cloud-save")?;
+    until(rt, |rt| rt.find("settings-cloud-remove-0").is_some() || rt.find("settings-cloud-error").is_some())?;
+    require_visible(rt, "settings-cloud-remove-0", "saved provider")?;
+    capture_shot(rt, dir, "settings-screen", "settings-cloud-saved");
+    click(rt, "settings-back")?;
+    command(rt, "sign-with-a-certificate")?;
+    click(rt, "cert-cloud")?;
+    // This succeeds only if both the URL and private CA were restored from Settings.
+    click(rt, "cert-ok")?;
+    until(rt, |rt| rt.find("cert-cloud-client-id").is_some() || rt.find("cert-cloud-error").is_some())?;
+    require_visible(rt, "cert-cloud-client-id", "sign-in for the saved provider")?;
+    click(rt, "cert-cancel")?;
+    rt.update(reader_desktop::settings::open);
+    settle(rt);
+    click(rt, "settings-cloud-remove-0")?;
+    require_clickable(rt, "settings-cloud-add", "add provider after removal")?;
+    click(rt, "settings-back")
+}
+
 fn cloud_certificate(rt: &mut Rt, dir: &Path) -> Result<(), String> {
+    settings_provider(rt, dir)?;
     command(rt, "sign-with-a-certificate")?;
     require_visible(rt, "cert-source", "certificate source screen")?;
     require_clickable(rt, "cert-local", "Local segment")?;
@@ -2025,7 +2072,7 @@ fn cloud_certificate(rt: &mut Rt, dir: &Path) -> Result<(), String> {
         ("cert-cloud-provider-row", "Cloud provider field"),
         ("cert-cloud-provider-trigger", "Cloud provider selector"),
         ("cert-cloud-url", "Cloud server address input"),
-        ("cert-cloud-ca", "Cloud CA certificate picker"),
+        ("cert-cloud-ca-open", "Custom CA disclosure"),
         ("cert-ok", "Connect button"),
         ("cert-cancel", "Cancel button"),
     ] {
@@ -2038,6 +2085,10 @@ fn cloud_certificate(rt: &mut Rt, dir: &Path) -> Result<(), String> {
     require_preview_geometry(rt, "certificate-cloud")?;
     capture_shot(rt, dir, "certificate", "cert-cloud");
 
+    if rt.find("cert-cloud-ca").is_some() {
+        return Err("custom CA picker shown before expansion".into());
+    }
+    click(rt, "cert-cloud-ca-open")?;
     click(rt, "cert-cloud-ca")?;
     choose(rt, FileDialogKind::Open, "pem", None)?;
     if rt.find("cert-cloud-ca").is_none() {

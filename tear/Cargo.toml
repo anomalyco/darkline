@@ -78,6 +78,7 @@ cms = "0.3.0-rc.2"
 der = { version = "0.8", features = ["derive", "ber"] }
 # CSC API v2 and EUTL/LOTL suite: local HTTP mock servers, X.509 parameters and XML canonicalisation.
 base64 = "0.23"
+rustls = { version = "0.23", default-features = false, features = ["std", "aws_lc_rs"] }
 getrandom = "0.4"
 p384 = "0.14"
 rsa = { version = "0.10", features = ["pkcs1v15"] }

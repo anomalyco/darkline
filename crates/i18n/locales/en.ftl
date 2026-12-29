@@ -5775,7 +5775,7 @@ sig-qual-retention-years = { $years } years
 # All apps, a Settings switch that turns on EU Trusted List checks.
 sig-eutl-toggle = Check EU Trusted List
 # All apps, the description under that switch.
-sig-eutl-about = Checks European qualified signatures and seals. Turning this on downloads about 31 MB. Your documents are never sent.
+sig-eutl-about = Checks European qualified signatures and seals. Downloads about 31 MB. Your documents stay here.
 # All apps, the button that updates the downloaded list.
 sig-eutl-update = Update
 # All apps, status while the list downloads.
@@ -5807,3 +5807,15 @@ settings-cloud-remove-named = Remove { $name }
 mobile-sig-view = View signatures
 cert-cloud-wait-signing = Signing…
 cert-cloud-pin-needed = Enter your signing PIN to continue.
+
+settings-verification = Verification
+settings-cloud-add = Add provider…
+settings-cloud-empty = No cloud providers yet
+settings-cloud-about = Add a CSC v2 provider to sign with a remote certificate.
+settings-cloud-connect = Connect & save
+settings-cloud-client = Client ID (optional)
+settings-cloud-save-failed = Couldn’t save the provider. Check your settings folder and try again.
+cert-cloud-ca-custom = Custom CA certificate
+cert-cloud-digest = Your PDF stays on this device. Only its hash is sent for signing.
+cert-cloud-unverified = Unverified
+cert-options = Options

@@ -4061,3 +4061,15 @@ settings-cloud-remove-named = Удалить { $name }
 mobile-sig-view = Посмотреть подписи
 cert-cloud-wait-signing = Подписание…
 cert-cloud-pin-needed = Введите PIN для подписи, чтобы продолжить.
+
+settings-verification = Проверка
+settings-cloud-add = Добавить провайдера…
+settings-cloud-empty = Облачных провайдеров пока нет
+settings-cloud-about = Добавьте провайдера CSC v2 для подписи удалённым сертификатом.
+settings-cloud-connect = Подключить и сохранить
+settings-cloud-client = ID клиента (необязательно)
+settings-cloud-save-failed = Не удалось сохранить провайдера. Проверьте папку настроек и повторите попытку.
+cert-cloud-ca-custom = Свой сертификат УЦ
+cert-cloud-digest = PDF остаётся на устройстве. Для подписи отправляется только хеш.
+cert-cloud-unverified = Не проверено
+cert-options = Параметры

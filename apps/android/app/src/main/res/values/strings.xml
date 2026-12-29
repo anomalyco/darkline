@@ -1586,7 +1586,7 @@
     <!-- All apps, a Settings switch that turns on EU Trusted List checks. -->
     <string name="sig_eutl_toggle">Check EU Trusted List</string>
     <!-- All apps, the description under that switch. -->
-    <string name="sig_eutl_about">Checks European qualified signatures and seals. Turning this on downloads about 31 MB. Your documents are never sent.</string>
+    <string name="sig_eutl_about">Checks European qualified signatures and seals. Downloads about 31 MB. Your documents stay here.</string>
     <!-- All apps, the button that updates the downloaded list. -->
     <string name="sig_eutl_update">Update</string>
     <!-- All apps, status while the list downloads. -->

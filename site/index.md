@@ -56,7 +56,7 @@ Installs the app and the `darkline` CLI, checked against the release's SHA-256 c
 - Merge PDF: %SITE_URL%/merge-pdf/
 - Split PDF: %SITE_URL%/split-pdf/
 - Reduce PDF file size: %SITE_URL%/compress-pdf/
-- Sign PDF (certificates, cloud CSC signing, EU Trusted List): %SITE_URL%/sign-pdf/
+- Sign PDF (certificates, Settings > Signatures, cloud CSC signing, EU Trusted List): %SITE_URL%/sign-pdf/
 - PDF to Word: %SITE_URL%/pdf-to-word/
 - PDF to Excel: %SITE_URL%/pdf-to-excel/
 - Check a redaction: %SITE_URL%/check-redaction/

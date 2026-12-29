@@ -3622,3 +3622,15 @@ settings-cloud-remove-named = Hapus { $name }
 mobile-sig-view = Lihat tanda tangan
 cert-cloud-wait-signing = Menandatangani…
 cert-cloud-pin-needed = Masukkan PIN penandatanganan untuk melanjutkan.
+
+settings-verification = Verifikasi
+settings-cloud-add = Tambah penyedia…
+settings-cloud-empty = Belum ada penyedia cloud
+settings-cloud-about = Tambahkan penyedia CSC v2 untuk menandatangani dengan sertifikat jarak jauh.
+settings-cloud-connect = Hubungkan dan simpan
+settings-cloud-client = ID klien (opsional)
+settings-cloud-save-failed = Penyedia tidak dapat disimpan. Periksa folder pengaturan dan coba lagi.
+cert-cloud-ca-custom = Sertifikat CA khusus
+cert-cloud-digest = PDF tetap di perangkat ini. Hanya hash yang dikirim untuk ditandatangani.
+cert-cloud-unverified = Belum diverifikasi
+cert-options = Opsi

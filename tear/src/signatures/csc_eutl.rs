@@ -860,7 +860,7 @@ fn find_header_end(buffer: &[u8]) -> Option<usize> {
     buffer.windows(4).position(|window| window == b"\r\n\r\n")
 }
 
-fn read_http_request(stream: &mut TcpStream) -> std::io::Result<Option<HttpReq>> {
+fn read_http_request(stream: &mut impl Read) -> std::io::Result<Option<HttpReq>> {
     let mut buffer = Vec::new();
     let mut chunk = [0u8; 4096];
     let head_end = loop {
@@ -911,7 +911,7 @@ fn read_http_request(stream: &mut TcpStream) -> std::io::Result<Option<HttpReq>>
     }))
 }
 
-fn write_http_response(stream: &mut TcpStream, response: &HttpResponse) -> std::io::Result<()> {
+fn write_http_response(stream: &mut impl Write, response: &HttpResponse) -> std::io::Result<()> {
     let mut out = format!(
         "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: close\r\n",
         response.status,
@@ -927,6 +927,9 @@ fn write_http_response(stream: &mut TcpStream, response: &HttpResponse) -> std::
     stream.write_all(&out)
 }
 
+trait Transport: Read + Write {}
+impl<S: Read + Write> Transport for S {}
+
 struct MockHttp {
     addr: SocketAddr,
     stop: Arc<AtomicBool>,
@@ -936,6 +939,13 @@ struct MockHttp {
 
 impl MockHttp {
     fn start<F>(handler: F) -> std::io::Result<Self>
+    where
+        F: Fn(&HttpReq) -> HttpResponse + Send + Sync + 'static,
+    {
+        Self::serve(handler, None)
+    }
+
+    fn serve<F>(handler: F, tls: Option<Arc<rustls::ServerConfig>>) -> std::io::Result<Self>
     where
         F: Fn(&HttpReq) -> HttpResponse + Send + Sync + 'static,
     {
@@ -955,6 +965,14 @@ impl MockHttp {
                         }
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                         let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                        let mut tls_stream;
+                        let mut stream: &mut dyn Transport = if let Some(config) = &tls {
+                            let Ok(session) = rustls::ServerConnection::new(config.clone()) else { continue };
+                            tls_stream = rustls::StreamOwned::new(session, stream);
+                            &mut tls_stream
+                        } else {
+                            &mut stream
+                        };
                         let Ok(Some(request)) = read_http_request(&mut stream) else {
                             continue;
                         };
@@ -1585,6 +1603,37 @@ fn handle_csc(fx: &Fixture, state: &Arc<Mutex<CscState>>, req: &HttpReq) -> Http
         ("POST", "/csc/v2/signatures/signHash") => handle_csc_sign_hash(fx, &mut st, req),
         _ => csc_error(404, "not_found", "Unknown CSC method"),
     }
+}
+
+// The desktop never permits cleartext, even for loopback. Give the trial its own CA
+// and serve the same CSC endpoints through TLS, with the app's normal validation.
+pub(crate) fn desktop_provider(dir: &Path) -> Result<(impl Drop, String, std::path::PathBuf), String> {
+    use p256::pkcs8::EncodePrivateKey;
+    use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
+    let ca = make_ca(80, "RO", "Test signing service CA", 82)?;
+    let ca_path = dir.join("service-ca.der");
+    fs::write(&ca_path, &ca.der).map_err(|e| e.to_string())?;
+    let key = p256::ecdsa::SigningKey::from_slice(&[81; 32]).map_err(|e| e.to_string())?;
+    let public = SubjectPublicKeyInfo::from_key(key.verifying_key()).map_err(|e| e.to_string())?;
+    let san = GeneralName::IpAddress(OctetString::new(vec![127,0,0,1]).map_err(|e|e.to_string())?);
+    let (_, cert) = build_cert(&ca.name, &"CN=localhost".parse().map_err(|e: der::Error| e.to_string())?,
+        83, T_2024, T_2035, public, &ca.key,
+        vec![basic_constraints(false)?, make_extension("2.5.29.17",false,&vec![san])?])?;
+    let private = key.to_pkcs8_der().map_err(|e|e.to_string())?;
+    let config = rustls::ServerConfig::builder().with_no_client_auth()
+        .with_single_cert(vec![CertificateDer::from(cert)],PrivatePkcs8KeyDer::from(private.as_bytes().to_vec()).into())
+        .map_err(|e|e.to_string())?;
+    let fx = fixture().map_err(|e|e.message)?;
+    let state = Arc::new(Mutex::new(CscState {
+        base: String::new(), fault: CscFault::Normal, ecdsa_raw: false, async_authorize: false,
+        codes: HashMap::new(), pending: HashMap::new(), creds: vec![fx.csc_creds[0].clone()],
+    }));
+    let shared = state.clone();
+    let http = MockHttp::serve(move |req| handle_csc(fx, &shared, req),Some(Arc::new(config)))
+        .map_err(|e|e.to_string())?;
+    let url = format!("https://{}",http.addr());
+    state.lock().unwrap_or_else(|p|p.into_inner()).base = url.clone();
+    Ok((http,url,ca_path))
 }
 
 impl MockCsc {

@@ -3948,3 +3948,15 @@ settings-cloud-remove-named = Supprimer { $name }
 mobile-sig-view = Voir les signatures
 cert-cloud-wait-signing = Signature en cours…
 cert-cloud-pin-needed = Saisissez votre code PIN de signature pour continuer.
+
+settings-verification = Vérification
+settings-cloud-add = Ajouter un prestataire…
+settings-cloud-empty = Aucun prestataire cloud
+settings-cloud-about = Ajoutez un prestataire CSC v2 pour signer avec un certificat distant.
+settings-cloud-connect = Se connecter et enregistrer
+settings-cloud-client = ID client (facultatif)
+settings-cloud-save-failed = Enregistrement impossible. Vérifiez le dossier des réglages et réessayez.
+cert-cloud-ca-custom = Certificat d’AC personnalisé
+cert-cloud-digest = Le PDF reste ici. Seule son empreinte est envoyée pour signature.
+cert-cloud-unverified = Non vérifié
+cert-options = Options

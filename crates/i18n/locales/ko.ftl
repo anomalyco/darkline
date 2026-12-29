@@ -3623,3 +3623,15 @@ settings-cloud-remove-named = { $name } 제거
 mobile-sig-view = 서명 보기
 cert-cloud-wait-signing = 서명하는 중…
 cert-cloud-pin-needed = 계속하려면 서명 PIN을 입력하세요.
+
+settings-verification = 검증
+settings-cloud-add = 공급자 추가…
+settings-cloud-empty = 클라우드 공급자 없음
+settings-cloud-about = 원격 인증서로 서명하려면 CSC v2 공급자를 추가하세요.
+settings-cloud-connect = 연결 및 저장
+settings-cloud-client = 클라이언트 ID(선택 사항)
+settings-cloud-save-failed = 공급자를 저장할 수 없습니다. 설정 폴더를 확인하고 다시 시도하세요.
+cert-cloud-ca-custom = 사용자 지정 CA 인증서
+cert-cloud-digest = PDF는 이 기기에 남습니다. 서명에는 해시만 전송됩니다.
+cert-cloud-unverified = 미검증
+cert-options = 옵션

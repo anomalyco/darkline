@@ -3829,3 +3829,15 @@ settings-cloud-remove-named = { $name } öğesini kaldır
 mobile-sig-view = İmzaları görüntüle
 cert-cloud-wait-signing = İmzalanıyor…
 cert-cloud-pin-needed = Devam etmek için imzalama PIN’inizi girin.
+
+settings-verification = Doğrulama
+settings-cloud-add = Sağlayıcı ekle…
+settings-cloud-empty = Henüz bulut sağlayıcısı yok
+settings-cloud-about = Uzak sertifikayla imzalamak için bir CSC v2 sağlayıcısı ekleyin.
+settings-cloud-connect = Bağlan ve kaydet
+settings-cloud-client = İstemci kimliği (isteğe bağlı)
+settings-cloud-save-failed = Sağlayıcı kaydedilemedi. Ayarlar klasörünü kontrol edip yeniden deneyin.
+cert-cloud-ca-custom = Özel CA sertifikası
+cert-cloud-digest = PDF bu cihazda kalır. İmzalama için yalnızca özeti gönderilir.
+cert-cloud-unverified = Doğrulanmadı
+cert-options = Seçenekler

@@ -2,6 +2,8 @@
 //! its path: another process can replace the file while these pages are still on screen.
 use crate::{app::App, config, edit};
 use reader_core::Document;
+use reader_i18n::t;
+use reader_ops::edit::certificate::csc::{CscClient, CscConfig, CscError, CscErrorKind, ProviderPreset, ServiceInfo};
 use reader_ops::edit::{
     self as ops,
     certificate::{self, eutl::{self, EutlMeta, EutlStore, RefreshReport}, SignatureReport, Trust},
@@ -425,6 +427,33 @@ pub(crate) fn trim_cache() {
     eutl::clear_cache();
 }
 
+pub(crate) fn preset_name(preset: &ProviderPreset) -> String {
+    if preset.id == "local-bridge" { t::cert_cloud_local_bridge().into() } else { preset.name.into() }
+}
+
+// Use exactly the same CA limits and HTTPS discovery in Settings and when signing.
+pub(crate) fn discover_provider(raw: String, ca: Option<PathBuf>) -> Result<(CscClient, CscConfig, ServiceInfo), CscError> {
+    let mut config = CscConfig::new(raw);
+    if let Some(path) = ca {
+        const MAX_CA_BYTES: u64 = 256 * 1024;
+        let file = std::fs::File::open(&path).map_err(|_| CscError::new(CscErrorKind::Protocol, ""))?;
+        let mut bytes = Vec::new();
+        file.take(MAX_CA_BYTES + 1).read_to_end(&mut bytes).map_err(|_| CscError::new(CscErrorKind::Protocol, ""))?;
+        if bytes.len() as u64 > MAX_CA_BYTES {
+            return Err(CscError::new(CscErrorKind::ResponseTooLarge, ""));
+        }
+        config = config.with_ca_pem_or_der(&bytes)?;
+    }
+    let client = CscClient::new(config.clone())?;
+    let info = client.info()?;
+    Ok((client, config, info))
+}
+
+pub(crate) fn provider_name(name: &str) -> String {
+    name.chars().filter(|&c| !c.is_control() && !matches!(c as u32, 0x61c | 0x180e | 0x200b..=0x200f | 0x2028..=0x202e | 0x2060..=0x206f | 0xfeff))
+        .collect::<String>().trim().chars().take(64).collect()
+}
+
 const PROVIDERS_FILE: &str = "csc-providers.json";
 const MAX_PROVIDERS: usize = 32;
 const MAX_PROVIDERS_BYTES: u64 = 64 * 1024;
@@ -460,27 +489,29 @@ fn sanitize_provider(provider: SavedProvider) -> SavedProvider {
     }
 }
 
-fn save_providers(path: &Path, mut list: Vec<SavedProvider>) {
+fn save_providers(path: &Path, mut list: Vec<SavedProvider>) -> bool {
     let mut bytes = match serde_json::to_vec(&list) {
         Ok(bytes) => bytes,
-        Err(_) => return,
+        Err(_) => return false,
     };
     while bytes.len() as u64 > MAX_PROVIDERS_BYTES && !list.is_empty() {
-        list.remove(0);
+        list.pop();
         bytes = match serde_json::to_vec(&list) {
             Ok(bytes) => bytes,
-            Err(_) => return,
+            Err(_) => return false,
         };
     }
     if let Some(parent) = path.parent()
         && let Err(e) = reader_core::private::dir(parent)
     {
         tracing::warn!("can't prepare {}: {e}", path.display());
-        return;
+        return false;
     }
     if let Err(e) = reader_core::private::write(path, &bytes) {
         tracing::warn!("can't save {}: {e}", path.display());
+        return false;
     }
+    true
 }
 
 pub(crate) fn saved_providers(dirs: Option<&rune::dirs::AppDirs>) -> Vec<SavedProvider> {
@@ -502,23 +533,22 @@ pub(crate) fn saved_providers(dirs: Option<&rune::dirs::AppDirs>) -> Vec<SavedPr
         .collect()
 }
 
-pub(crate) fn remember_provider(dirs: Option<&rune::dirs::AppDirs>, provider: SavedProvider) {
-    let Some(path) = providers_path(dirs) else { return };
-    let provider = sanitize_provider(provider);
+pub(crate) fn remember_provider(dirs: Option<&rune::dirs::AppDirs>, provider: SavedProvider) -> bool {
+    let Some(path) = providers_path(dirs) else { return false };
+    let sanitized = sanitize_provider(provider.clone());
+    if sanitized.url != provider.url || sanitized.client_id != provider.client_id || sanitized.ca_path != provider.ca_path {
+        return false;
+    }
+    let provider = sanitized;
     let key = provider_key(&provider.url);
     if key.is_empty() {
-        return;
+        return false;
     }
     let mut list = saved_providers(dirs);
-    if let Some(existing) = list.iter_mut().find(|p| provider_key(&p.url) == key) {
-        *existing = provider;
-    } else {
-        list.push(provider);
-        if list.len() > MAX_PROVIDERS {
-            list.remove(0);
-        }
-    }
-    save_providers(&path, list);
+    list.retain(|p| provider_key(&p.url) != key);
+    list.insert(0, provider);
+    list.truncate(MAX_PROVIDERS);
+    save_providers(&path, list)
 }
 
 pub(crate) fn remove_provider(dirs: Option<&rune::dirs::AppDirs>, url: &str) {

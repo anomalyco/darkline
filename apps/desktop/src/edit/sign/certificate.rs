@@ -21,6 +21,7 @@ use std::sync::{
 use zeroize::{Zeroize, Zeroizing};
 
 mod cloud;
+pub(crate) use cloud::error_text as provider_error;
 
 #[derive(Default)]
 pub(in crate::edit) struct State {
@@ -392,6 +393,11 @@ fn selected_file(k: &Kit, path: &Path, pick: fn(&mut App, &mut Tx)) -> El {
         .into_owned();
     let choose = t::stamps_choose_file();
     let font = k.ty.ui;
+    let align = if crate::i18n::direction() == rune::Direction::Rtl {
+        rune::Align::End
+    } else {
+        rune::Align::Start
+    };
     Button::new(format!("{choose} {name}"))
         .variant(ButtonVariant::Outline)
         .control_size(ControlSize::Large)
@@ -401,6 +407,7 @@ fn selected_file(k: &Kit, path: &Path, pick: fn(&mut App, &mut Tx)) -> El {
                 .font(font)
                 .color(ink)
                 .dir(rune::Direction::Ltr)
+                .align(align)
                 .truncate_middle()
                 .grow(1.0)
                 .shrink()
@@ -412,7 +419,7 @@ fn selected_file(k: &Kit, path: &Path, pick: fn(&mut App, &mut Tx)) -> El {
         .build(k)
 }
 
-fn optional_file(
+pub(crate) fn optional_file(
     k: &Kit,
     key: &'static str,
     label: &'static str,
@@ -904,6 +911,44 @@ fn secret(st: &State, k: &Kit, label: &'static str, submit: fn(&mut App, &mut Tx
         .key("cert-credentials")
 }
 
+pub(crate) fn ca_disclosure(k: &Kit, key: &'static str, open: fn(&mut App)) -> El {
+    k.interactive(
+        row()
+            .key(key)
+            .self_start()
+            .center_y()
+            .gap(6.0)
+            .h(22.0)
+            .role("button")
+            .label(t::cert_cloud_ca_custom())
+            .focusable(true)
+            .press_on_return()
+            .cursor(rune::Cursor::Pointer)
+            .focus_ring(2.0, 2.0, k.c.border_focus)
+            .on_press(open)
+            .child(
+                rune::icon(&ic::CHEVRON_RIGHT, 12.0)
+                    .mirror_in_rtl()
+                    .color(k.c.icon_muted),
+            )
+            .child(
+                text(t::cert_cloud_ca_custom())
+                    .font(k.ty.small_medium)
+                    .color(k.c.text_muted),
+            ),
+    )
+}
+
+fn card(k: &Kit) -> El {
+    col()
+        .w_full()
+        .gap(12.0)
+        .padding(14.0)
+        .radius(10.0)
+        .fill(k.c.bg_base)
+        .border(1.0, k.c.border_muted)
+}
+
 fn hint(words: impl Into<String>, k: &Kit) -> El {
     text(words.into())
         .font(k.ty.small)
@@ -919,7 +964,7 @@ fn unlock(st: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         values: st.tokens.iter().map(|t| t.name.clone()).collect(),
         index: st.token,
     };
-    let mut body = col()
+    let mut body = card(k)
         .key("cert-token-body")
         .w_full()
         .gap(12.0)
@@ -1050,7 +1095,7 @@ fn source(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .map(|(_, label)| (*label).to_owned())
         .collect();
     let seg = SegmentedControl::new(&labels, selected)
-        .width(Some(448.0))
+        .width(Some(456.0))
         .label(t::cert_source())
         .segment_key(2, "cert-local")
         .segment_key(3, "cert-cloud")
@@ -1065,7 +1110,7 @@ fn source(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             .map(|(i, label)| SelectOption::new(i.to_string(), label.clone()));
         let select = Select::options("cert-source", options)
             .appearance(SelectAppearance::Field)
-            .width(448.0)
+            .fill()
             .match_trigger_width()
             .label(t::cert_source())
             .current(Some(&current))
@@ -1091,6 +1136,7 @@ fn source(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             .build(k)
             .key("cert-source-row")
     };
+    #[cfg_attr(not(any(windows, target_os = "macos")), allow(unused_mut))]
     let mut body = col().key("cert-source-body").w_full().gap(12.0).child(pick);
     #[cfg(any(windows, target_os = "macos"))]
     if st.store != Store::Unchecked {
@@ -1099,6 +1145,8 @@ fn source(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     if st.source == Provider::Cloud {
         return cloud::source_body(s, k, layer, body);
     }
+    let outer = body;
+    let mut body = card(k);
     if st.source == Provider::Local {
         let input = TextInput::new(&st.local_name)
             .label(t::sign_name())
@@ -1112,12 +1160,14 @@ fn source(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                     .then(|| t::cert_sign_new_name_limit().to_owned());
             })
             .on_submit(load);
-        return body.child(hint(t::cert_sign_new_local_hint(), k)).child(
-            Field::new()
-                .label(t::sign_name())
-                .control(input.build(k).key("cert-local-name"))
-                .build(k)
-                .key("cert-name-row"),
+        return outer.child(
+            body.child(hint(t::cert_sign_new_local_hint(), k)).child(
+                Field::new()
+                    .label(t::sign_name())
+                    .control(input.build(k).key("cert-local-name"))
+                    .build(k)
+                    .key("cert-name-row"),
+            ),
         );
     }
     if st.source == Provider::Card {
@@ -1152,7 +1202,7 @@ fn source(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             );
         }
     }
-    body
+    outer.child(body)
 }
 
 struct Picker {
@@ -1178,7 +1228,7 @@ impl Picker {
             .map(|(i, label)| SelectOption::new(i.to_string(), label));
         let select = Select::options(key, options)
             .appearance(SelectAppearance::Field)
-            .width(448.0)
+            .fill()
             .match_trigger_width()
             .label(label)
             .current(Some(&index.to_string()))
@@ -1230,10 +1280,10 @@ fn details(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         s.edit.sg.cert.clear_secret();
     });
     let mut body = col().key("cert-details-body").w_full().gap(12.0).child(
-        col()
+        card(k)
             .key("cert-holder")
             .w_full()
-            .gap(4.0)
+            .gap(8.0)
             .child(identity)
             .child(hint(id.details.clone(), k).help(id.fingerprint.clone())),
     );
@@ -1251,6 +1301,7 @@ fn details(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
 
 fn signing_fields(s: &App, k: &Kit, layer: &mut Vec<El>, mut body: El) -> El {
     let st = &s.edit.sg.cert;
+    let mut appearance = row().w_full().gap(12.0);
     if st.can_certify {
         let picker = Picker {
             key: "cert-purpose",
@@ -1265,9 +1316,14 @@ fn signing_fields(s: &App, k: &Kit, layer: &mut Vec<El>, mut body: El) -> El {
             .into(),
             index: usize::from(st.certify.unwrap_or_default()),
         };
-        body = body.child(picker.build(st, k, layer, |s, i| {
-            s.edit.sg.cert.certify = (i != 0).then_some(i as u8)
-        }));
+        appearance = appearance.child(
+            picker
+                .build(st, k, layer, |s, i| {
+                    s.edit.sg.cert.certify = (i != 0).then_some(i as u8)
+                })
+                .grow(1.0)
+                .min_w(0.0),
+        );
     }
     if st.target.is_none() && !st.fields.is_empty() {
         let values = std::iter::once(t::cert_new().to_owned())
@@ -1295,14 +1351,20 @@ fn signing_fields(s: &App, k: &Kit, layer: &mut Vec<El>, mut body: El) -> El {
         values,
         index: st.artwork,
     };
-    body = body.child(picker.build(st, k, layer, |s, i| {
-        if i > library(s).len() {
-            open_create(s);
-        } else {
-            s.edit.sg.cert.artwork = i;
-            s.edit.sg.cert.placed = None;
-        }
-    }));
+    appearance = appearance.child(
+        picker
+            .build(st, k, layer, |s, i| {
+                if i > library(s).len() {
+                    open_create(s);
+                } else {
+                    s.edit.sg.cert.artwork = i;
+                    s.edit.sg.cert.placed = None;
+                }
+            })
+            .grow(1.0)
+            .min_w(0.0),
+    );
+    body = body.child(appearance);
     let mut preview = row()
         .key("cert-appearance-preview")
         .w_full()
@@ -1352,6 +1414,13 @@ fn signing_fields(s: &App, k: &Kit, layer: &mut Vec<El>, mut body: El) -> El {
             .build(k)
             .key("cert-details"),
     );
+    body = body
+        .child(el().h(1.0).w_full().fill(k.c.border_muted))
+        .child(
+            text(t::cert_options())
+                .font(k.ty.small_medium)
+                .color(k.c.text_muted),
+        );
     let mut metadata = row().key("cert-metadata").w_full().gap(12.0);
     for (tag, label, value) in [
         ("cert-reason", t::cert_reason(), &st.reason),
@@ -1383,7 +1452,8 @@ fn signing_fields(s: &App, k: &Kit, layer: &mut Vec<El>, mut body: El) -> El {
                 .control(input.build(k).key(tag))
                 .build(k)
                 .key(format!("{tag}-row"))
-                .w(218.0),
+                .grow(1.0)
+                .min_w(0.0),
         );
     }
     body = body.child(metadata);
@@ -1541,6 +1611,14 @@ pub(super) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     if st.placing || s.edit.sg.create.is_some() {
         return;
     }
+    let mut kit = k.clone();
+    let mut metrics = k
+        .metrics
+        .dialog
+        .unwrap_or_else(|| rune_kit::DialogMetrics::kit(k));
+    metrics.padding = 20.0;
+    kit.metrics.dialog = Some(metrics);
+    let k = &kit;
     if !st.refused && st.source == Provider::Cloud {
         cloud::dialog(s, k, layer);
         return;
@@ -1623,9 +1701,22 @@ pub(super) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .child(crate::chrome::inline_error("cert-error", e.clone(), k).w_full())
             .child(actions);
     }
+    frame(st, &tab.title, k, layer, body, actions, busy && ready);
+}
+
+fn frame(
+    st: &State,
+    title: &str,
+    k: &Kit,
+    layer: &mut Vec<El>,
+    body: El,
+    actions: El,
+    signing: bool,
+) {
+    let busy = st.job.is_some();
     let desc = match &st.target {
-        Some(name) => t::cert_about_field(name, &tab.title),
-        None => t::cert_about(&tab.title),
+        Some(name) => t::cert_about_field(name, title),
+        None => t::cert_about(title),
     };
     let scroll = col()
         .w_full()
@@ -1634,12 +1725,12 @@ pub(super) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
-        .child(if busy { body.inert() } else { body }.px(16.0).pb(12.0));
+        .child(if busy { body.inert() } else { body }.px(20.0).pb(18.0));
     crate::chrome::dialog("certificate", t::cert_title(), Some(desc), k)
-        .width(480.0)
+        .width(496.0)
         .fit()
         .open(true)
-        .close_disabled(busy && ready)
+        .close_disabled(signing)
         .on_close(close)
         .child(scroll)
         .child(crate::chrome::dialog_footer(actions, k))
