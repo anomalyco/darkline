@@ -50,7 +50,7 @@ fn color_name(index: u8) -> &'static str {
     }
 }
 
-fn group_title(group: &TabGroup) -> String {
+pub(crate) fn group_title(group: &TabGroup) -> String {
     if group.name.trim().is_empty() {
         format!("{} {}", t::new_tab_group(), group.id)
     } else {

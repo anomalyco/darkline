@@ -664,14 +664,22 @@ fn disk_hash(path: &Path) -> u64 {
 /// hears at the same time, and in a browser off macOS a first chord Edge's Web Capture takes
 /// (Ctrl+Shift+S). Open stays ⌘O, the Open dialog's, apart from New tab.
 fn shortcut_problems(bug: Option<&str>) -> Vec<String> {
-    use reader_desktop::commands::{self, save_as_keys};
+    use reader_desktop::commands::{self, move_tab_keys, save_as_keys};
     use reader_desktop::keymap;
     use reader_desktop::rune::{Chord, KeyPlatform};
     let mut out = Vec::new();
-    let (Some(save_as), Some(new_tab), Some(open)) = (commands::by_id("save-as"), commands::by_id("new-tab"), commands::by_id("open")) else {
-        return vec!["save-as, new-tab or open is missing".into()];
+    let (Some(save_as), Some(new_tab), Some(open), Some(move_left), Some(move_right)) = (
+        commands::by_id("save-as"),
+        commands::by_id("new-tab"),
+        commands::by_id("open"),
+        commands::by_id("move-tab-left"),
+        commands::by_id("move-tab-right"),
+    ) else {
+        return vec!["save-as, new-tab, open, move-tab-left or move-tab-right is missing".into()];
     };
     let capture: Chord = "ctrl+shift+s".parse().expect("a chord");
+    let move_capture_up: Chord = "ctrl+shift+pageup".parse().expect("a chord");
+    let move_capture_down: Chord = "ctrl+shift+pagedown".parse().expect("a chord");
     for web in [false, true] {
         for p in [KeyPlatform::Mac, KeyPlatform::Windows, KeyPlatform::Linux] {
             let keys = if web && bug == Some(BUG_WEB_CAPTURE) { save_as_keys(false) } else { save_as_keys(web) };
@@ -694,7 +702,21 @@ fn shortcut_problems(bug: Option<&str>) -> Vec<String> {
             if keymap::defaults(open, p).first().map(|c| c.to_string()).as_deref() != Some("mod+o") {
                 out.push(format!("{at}: Open isn't mod+o"));
             }
-            for (cmd, list) in [(save_as, &chords), (new_tab, &new_chords)] {
+            let ml_chords = keymap::parse(move_tab_keys(web, false).on(p)).unwrap_or_default();
+            let mr_chords = keymap::parse(move_tab_keys(web, true).on(p)).unwrap_or_default();
+            for (cmd, list) in [(move_left, &ml_chords), (move_right, &mr_chords)] {
+                let Some(first) = list.first() else {
+                    out.push(format!("{at}: {} has no chord", cmd.id()));
+                    continue;
+                };
+                if p == KeyPlatform::Mac && (first.same_keys(&move_capture_up, p) || first.same_keys(&move_capture_down, p)) {
+                    out.push(format!("{at}: {} shows {first} first, which compact keyboards cannot press without system window tiling", cmd.id()));
+                }
+                if web && list.iter().any(|ch| ch.same_keys(&move_capture_up, p) || ch.same_keys(&move_capture_down, p)) {
+                    out.push(format!("{at}: {} binds a host-browser tab-reorder chord", cmd.id()));
+                }
+            }
+            for (cmd, list) in [(save_as, &chords), (new_tab, &new_chords), (move_left, &ml_chords), (move_right, &mr_chords)] {
                 for ch in list {
                     if let Some(who) = keymap::reserved(ch, p) {
                         out.push(format!("{at}: {} {ch} is the system's ({who})", cmd.id()));
@@ -3829,8 +3851,9 @@ mod tile_cache;
 mod tool_palette;
 mod tools_surface;
 mod handoff;
+mod move_tab;
 mod wheel_glide;
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(DesktopUi), Box::new(direct_editing::DirectEditing), Box::new(ocr_page::OcrPage), Box::new(ocr_parity::OcrParity), Box::new(print_orientation::Printing), Box::new(page_output::Output), Box::new(page_frames::PageFrames), Box::new(present_frame::PresentFrame), Box::new(present_frame::PresentCycle), Box::new(signatures::Signatures), Box::new(TabSwitch), Box::new(ReadingFonts), Box::new(TilePreservation), Box::new(SplitClip), Box::new(tile_cache::TileCacheConvergence), Box::new(image_paste::ImagePaste), Box::new(launch_prefs::LaunchPrefs), Box::new(outline_picks::OutlinePicks), Box::new(pages_ui::PagesUi), Box::new(wheel_glide::WheelGlide), Box::new(linux_touchpad_scroll::LinuxTouchpadScroll), Box::new(autosave::AutoSave), Box::new(markup_ux::MarkupUx), Box::new(markups_list::MarkupsList), Box::new(memory_trim::MemoryTrim), Box::new(scripted_tabs::ScriptedTabs), Box::new(shortcut_scopes::ShortcutScopes), Box::new(synctex::SyncTex), Box::new(text_scale::TextScale), Box::new(tool_palette::ToolPaletteUi), Box::new(tools_surface::ToolsSurface), Box::new(handoff::Handoff)]
+    vec![Box::new(DesktopUi), Box::new(direct_editing::DirectEditing), Box::new(ocr_page::OcrPage), Box::new(ocr_parity::OcrParity), Box::new(print_orientation::Printing), Box::new(page_output::Output), Box::new(page_frames::PageFrames), Box::new(present_frame::PresentFrame), Box::new(present_frame::PresentCycle), Box::new(signatures::Signatures), Box::new(TabSwitch), Box::new(ReadingFonts), Box::new(TilePreservation), Box::new(SplitClip), Box::new(tile_cache::TileCacheConvergence), Box::new(image_paste::ImagePaste), Box::new(launch_prefs::LaunchPrefs), Box::new(outline_picks::OutlinePicks), Box::new(pages_ui::PagesUi), Box::new(wheel_glide::WheelGlide), Box::new(linux_touchpad_scroll::LinuxTouchpadScroll), Box::new(autosave::AutoSave), Box::new(markup_ux::MarkupUx), Box::new(markups_list::MarkupsList), Box::new(memory_trim::MemoryTrim), Box::new(scripted_tabs::ScriptedTabs), Box::new(shortcut_scopes::ShortcutScopes), Box::new(synctex::SyncTex), Box::new(text_scale::TextScale), Box::new(tool_palette::ToolPaletteUi), Box::new(tools_surface::ToolsSurface), Box::new(handoff::Handoff), Box::new(move_tab::MoveTab)]
 }

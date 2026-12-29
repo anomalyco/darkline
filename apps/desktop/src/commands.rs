@@ -29,6 +29,8 @@ enum Title {
     TabRail,
     /// Collapse or expand the current tab's group.
     TabGroup,
+    /// Move the active tab one place left/up (`false`) or right/down (`true`).
+    MoveTab(bool),
 }
 
 /// What a build can do that another can't (Cargo.toml's features, and the browser). A command
@@ -230,6 +232,21 @@ const fn edit_page_keys(web: bool) -> Keys {
     if web { per("ctrl+cmd+e", "shift+alt+e, ctrl+shift+e", "shift+alt+e, ctrl+shift+e") } else { per("ctrl+cmd+e", "ctrl+shift+e", "ctrl+shift+e") }
 }
 
+/// Move tab's chords, in the browser (`web`) or the app. On macOS compact keyboards lack Page Up
+/// and Page Down, Fn+Ctrl+Shift+Up/Down triggers system window tiling, and Ctrl+Shift+Left/Right
+/// are registered for Spaces, so ⇧⌥⌘←/→ comes first (focused text fields still keep it through
+/// `keymap::edits_text`); native macOS keeps Ctrl+Shift+Page Up/Down second for full-size
+/// keyboards. In a browser Ctrl+Shift+Page Up/Down is omitted on every platform so the host
+/// browser cannot also reorder its own tabs; Windows and Linux use Shift+Alt+Page Up/Down there.
+pub const fn move_tab_keys(web: bool, right: bool) -> Keys {
+    match (web, right) {
+        (false, false) => per("cmd+alt+shift+left, ctrl+shift+pageup", "ctrl+shift+pageup", "ctrl+shift+pageup"),
+        (false, true) => per("cmd+alt+shift+right, ctrl+shift+pagedown", "ctrl+shift+pagedown", "ctrl+shift+pagedown"),
+        (true, false) => per("cmd+alt+shift+left", "shift+alt+pageup", "shift+alt+pageup"),
+        (true, true) => per("cmd+alt+shift+right", "shift+alt+pagedown", "shift+alt+pagedown"),
+    }
+}
+
 fn drive_save_as(_s: &mut App, _: &mut Tx) {
     #[cfg(target_arch = "wasm32")]
     crate::drive::save_as(_s);
@@ -407,6 +424,8 @@ impl Command {
             Title::Vertical => msg::SWITCH_VERTICAL_TABS.text(),
             Title::TabRail => msg::COLLAPSE_TAB_RAIL.text(),
             Title::TabGroup => msg::COLLAPSE_TAB_GROUP.text(),
+            Title::MoveTab(false) => msg::MOVE_TAB_LEFT.text(),
+            Title::MoveTab(true) => msg::MOVE_TAB_RIGHT.text(),
             Title::Tab(_) | Title::Colour(_) | Title::AppAppearance(_) => "",
         }
     }
@@ -419,6 +438,8 @@ impl Command {
             Title::TabRail => msg::EXPAND_TAB_RAIL.text(),
             Title::TabGroup if current_group_collapsed(s) => msg::EXPAND_TAB_GROUP.text(),
             Title::TabGroup => msg::COLLAPSE_TAB_GROUP.text(),
+            Title::MoveTab(false) if s.tab_layout.vertical => msg::MOVE_TAB_UP.text(),
+            Title::MoveTab(true) if s.tab_layout.vertical => msg::MOVE_TAB_DOWN.text(),
             _ => self.title(),
         }
     }
@@ -444,7 +465,7 @@ impl Command {
                 };
                 t::page_appearance_named(name)
             }
-            (None, Title::Vertical | Title::TabRail | Title::TabGroup) => self.title().trim_end_matches('…').trim_end().to_string(),
+            (None, Title::Vertical | Title::TabRail | Title::TabGroup | Title::MoveTab(_)) => self.title().trim_end_matches('…').trim_end().to_string(),
             // German sets a space before it ("Signieren …").
             (None, Title::Msg(_)) => self.title().trim_end_matches('…').trim_end().to_string(),
         }
@@ -452,7 +473,7 @@ impl Command {
     /// Its name in `s`, for titles that change with the window's state.
     pub fn name_for(&self, s: &App) -> String {
         match self.title {
-            Title::Vertical | Title::TabRail | Title::TabGroup if self.long.is_none() => self.title_for(s).trim_end_matches('…').trim_end().to_string(),
+            Title::Vertical | Title::TabRail | Title::TabGroup | Title::MoveTab(_) if self.long.is_none() => self.title_for(s).trim_end_matches('…').trim_end().to_string(),
             _ => self.name(),
         }
     }
@@ -586,7 +607,7 @@ pub fn all() -> &'static [Command] {
                 (Some((id, _)), _, _) => id,
                 (None, Some(sub), Title::Msg(m)) => Box::leak(slug(&format!("{} {}", sub.english(), m.english())).into_boxed_str()),
                 (None, None, Title::Msg(m)) => Box::leak(slug(m.english()).into_boxed_str()),
-                (_, _, Title::Vertical | Title::TabRail | Title::TabGroup) => unreachable!("dynamic commands name their ids"),
+                (_, _, Title::Vertical | Title::TabRail | Title::TabGroup | Title::MoveTab(_)) => unreachable!("dynamic commands name their ids"),
                 (_, _, Title::Tab(n)) => Box::leak(format!("show-tab-{n}").into_boxed_str()),
                 (_, _, Title::Colour(n)) => Box::leak(format!("theme-colour-{}", crate::theme_color::id(n.into())).into_boxed_str()),
                 (_, _, Title::AppAppearance(n)) => Box::leak(format!("app-appearance-{}", app_appearance_id(n)).into_boxed_str()),
@@ -731,6 +752,107 @@ fn step_tab(s: &mut App, forward: bool) {
         let next = if forward { (s.active + 1) % n } else { (s.active + n - 1) % n };
         s.activate(next);
     }
+}
+
+/// One keyboard step for the active tab along the strip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TabStep {
+    /// Move the active tab to `to`, keeping its group; unfold `unfold` when moving inside a
+    /// collapsed group so the active tab stays visible.
+    Place { to: usize, unfold: Option<u64> },
+    /// Join an adjacent expanded group at its near edge without changing the tab's index.
+    Join(u64),
+    /// Leave a multi-tab group at its edge without changing the tab's index.
+    Leave(u64),
+}
+
+/// Whether `right` (or down in the vertical rail) advances the tab index. The horizontal strip
+/// runs right-to-left in RTL languages; the vertical rail always runs top-to-bottom.
+fn move_tab_forward(vertical: bool, dir: rune::Direction, right: bool) -> bool {
+    let mirrored = !vertical && dir == rune::Direction::Rtl;
+    right != mirrored
+}
+
+/// The next keyboard move for the active tab in `forward` index order, or `None` at that end.
+/// Group boundaries are their own step so the opposite key reverses a move (except after leaving a
+/// collapsed group, which stays folded and is then stepped over whole) and never traps a tab inside
+/// a group; a group's sole tab carries its group with it instead of deleting it; collapsed
+/// neighbour groups (and any neighbour group for a sole-member tab) are stepped over whole.
+fn plan_tab_step(s: &App, forward: bool) -> Option<TabStep> {
+    let at = s.active;
+    let tab = s.tabs.get(at)?;
+    let own = tab.group;
+    let next = if forward { at.checked_add(1) } else { at.checked_sub(1) }.filter(|&i| i < s.tabs.len());
+    let next_group = next.and_then(|i| s.tabs[i].group);
+    let collapsed = |gid: u64| s.tab_groups.iter().any(|g| g.id == gid && g.collapsed);
+
+    if let Some(g) = own {
+        let multi = s.tabs.iter().filter(|t| t.group == Some(g)).nth(1).is_some();
+        if multi {
+            return if next_group == Some(g) {
+                Some(TabStep::Place { to: next?, unfold: collapsed(g).then_some(g) })
+            } else {
+                Some(TabStep::Leave(g))
+            };
+        }
+    }
+
+    let i = next?;
+    match next_group {
+        None => Some(TabStep::Place { to: i, unfold: None }),
+        Some(h) if collapsed(h) || own.is_some() => {
+            let mut end = i;
+            if forward {
+                while end + 1 < s.tabs.len() && s.tabs[end + 1].group == Some(h) {
+                    end += 1;
+                }
+            } else {
+                while end > 0 && s.tabs[end - 1].group == Some(h) {
+                    end -= 1;
+                }
+            }
+            Some(TabStep::Place { to: end, unfold: None })
+        }
+        Some(h) => Some(TabStep::Join(h)),
+    }
+}
+
+fn can_move_tab(s: &App, right: bool) -> bool {
+    plan_tab_step(s, move_tab_forward(s.tab_layout.vertical, crate::i18n::direction(), right)).is_some()
+}
+
+fn move_tab(s: &mut App, tx: &mut Tx, right: bool) {
+    let forward = move_tab_forward(s.tab_layout.vertical, crate::i18n::direction(), right);
+    let Some(step) = plan_tab_step(s, forward) else { return };
+    let group_name = |s: &App, gid: u64| {
+        s.tab_groups.iter().find(|g| g.id == gid).map(crate::groups::group_title).unwrap_or_default()
+    };
+    let spoken = match step {
+        TabStep::Place { to, unfold } => {
+            s.raw_move_tab(s.active, to);
+            if let Some(gid) = unfold
+                && let Some(g) = s.tab_groups.iter_mut().find(|g| g.id == gid)
+            {
+                g.collapsed = false;
+            }
+            t::tab_moved(to + 1, s.tabs.len())
+        }
+        TabStep::Join(gid) => {
+            s.tabs[s.active].group = Some(gid);
+            t::tab_moved_into_group(group_name(s, gid))
+        }
+        TabStep::Leave(gid) => {
+            let name = group_name(s, gid);
+            s.tabs[s.active].group = None;
+            t::tab_moved_out_of_group(name)
+        }
+    };
+    // Clear any in-flight index-keyed drag state, keep the active tab in view, and mark the
+    // session dirty once after every mutation (headless mode saves synchronously inside it).
+    s.tab_drag = Default::default();
+    s.reveal_tab = true;
+    s.mark_tabs_changed();
+    tx.announce(spoken, rune::LiveRegion::Polite);
 }
 
 /// Another tab, or another pane of a split, to go to.
@@ -1234,6 +1356,14 @@ fn table() -> Vec<Command> {
         separator("Window"),
         item("Window", msg::SHOW_NEXT_TAB, same("ctrl+tab"), |s, _| step_tab(s, true)).when(more_than_one),
         item("Window", msg::SHOW_PREVIOUS_TAB, same("ctrl+shift+tab"), |s, _| step_tab(s, false)).when(more_than_one),
+        dynamic_item("Window", Title::MoveTab(false), move_tab_keys(cfg!(target_arch = "wasm32"), false), |s, tx| move_tab(s, tx, false))
+            .id_("move-tab-left")
+            .keywords_(msg::MOVE_TAB_LEFT)
+            .when(|s| can_move_tab(s, false)),
+        dynamic_item("Window", Title::MoveTab(true), move_tab_keys(cfg!(target_arch = "wasm32"), true), |s, tx| move_tab(s, tx, true))
+            .id_("move-tab-right")
+            .keywords_(msg::MOVE_TAB_RIGHT)
+            .when(|s| can_move_tab(s, true)),
         // ---- In no menu: the keys that move around and work in a part of the window ----
         // A tab by its place: ⌘1–8 and ⌘9 for the last, as browsers; Alt on Windows, as
         // SumatraPDF, where Ctrl+0 and Ctrl+2 fit the page.
@@ -1799,5 +1929,182 @@ mod tests {
         app.tab_mut().unwrap().view.scroll[1] = 23.0;
         screen(&mut app, &mut tx, true);
         assert!(app.tab().unwrap().view.scroll[1] > 23.0, "down reversed from 23 to {}", app.tab().unwrap().view.scroll[1]);
+    }
+
+    fn tabs_app(spec: &[(u64, Option<u64>)], groups: &[(u64, &str, bool)], active: usize) -> App {
+        let mut app = crate::app::init_headless();
+        app.tabs = spec
+            .iter()
+            .map(|&(id, group)| {
+                let mut tab = crate::tab::Tab::new(id, std::path::PathBuf::from(format!("t{id}.pdf")));
+                tab.group = group;
+                tab
+            })
+            .collect();
+        app.tab_groups = groups
+            .iter()
+            .map(|&(id, name, collapsed)| reader_core::tabs::TabGroup { id, name: name.into(), color: 0, collapsed })
+            .collect();
+        app.active = active;
+        app.reveal_tab = false;
+        app
+    }
+
+    fn strip_state(app: &App) -> Vec<(u64, Option<u64>)> {
+        app.tabs.iter().map(|t| (t.id, t.group)).collect()
+    }
+
+    #[test]
+    fn move_tab_direction_and_titles() {
+        use rune::Direction::{Ltr, Rtl};
+        // Horizontal LTR: left = backward, right = forward.
+        assert!(!move_tab_forward(false, Ltr, false));
+        assert!(move_tab_forward(false, Ltr, true));
+        // Horizontal RTL: left = forward (visually left), right = backward (visually right).
+        assert!(move_tab_forward(false, Rtl, false));
+        assert!(!move_tab_forward(false, Rtl, true));
+        // Vertical rail always runs top-to-bottom regardless of text direction.
+        for dir in [Ltr, Rtl] {
+            assert!(!move_tab_forward(true, dir, false));
+            assert!(move_tab_forward(true, dir, true));
+        }
+
+        let left = by_id("move-tab-left").unwrap();
+        let right = by_id("move-tab-right").unwrap();
+        let mut app = tabs_app(&[(1, None), (2, None)], &[], 0);
+        assert_eq!(left.title_for(&app), msg::MOVE_TAB_LEFT.text());
+        assert_eq!(right.title_for(&app), msg::MOVE_TAB_RIGHT.text());
+        assert_eq!(left.name_for(&app), msg::MOVE_TAB_LEFT.text());
+        assert_eq!(right.name_for(&app), msg::MOVE_TAB_RIGHT.text());
+        app.tab_layout.vertical = true;
+        assert_eq!(left.title_for(&app), msg::MOVE_TAB_UP.text());
+        assert_eq!(right.title_for(&app), msg::MOVE_TAB_DOWN.text());
+        assert_eq!(left.name_for(&app), msg::MOVE_TAB_UP.text());
+        assert_eq!(right.name_for(&app), msg::MOVE_TAB_DOWN.text());
+        assert_eq!(left.keywords(), Some(msg::MOVE_TAB_LEFT.text()));
+        assert_eq!(right.keywords(), Some(msg::MOVE_TAB_RIGHT.text()));
+    }
+
+    #[test]
+    fn move_tab_group_rules_and_boundaries() {
+        let mut tx = rune::Tx::default();
+
+        // Empty and single-tab strips (even grouped) cannot move.
+        let empty = tabs_app(&[], &[], 0);
+        assert_eq!(plan_tab_step(&empty, false), None);
+        assert_eq!(plan_tab_step(&empty, true), None);
+        let single = tabs_app(&[(1, Some(10))], &[(10, "Solo", false)], 0);
+        assert_eq!(plan_tab_step(&single, false), None);
+        assert_eq!(plan_tab_step(&single, true), None);
+
+        // Rule 1: swap inside a collapsed multi-tab group unfolds it, keeps active tab,
+        // sets reveal_tab, resets tab_drag, and marks the session dirty.
+        let mut app = tabs_app(&[(1, Some(10)), (2, Some(10))], &[(10, "G", true)], 0);
+        app.tab_drag.width_lock = Some(140.0);
+        app.in_other = Some(false);
+        move_tab(&mut app, &mut tx, true);
+        assert_eq!(strip_state(&app), [(2, Some(10)), (1, Some(10))]);
+        assert_eq!(app.tabs[app.active].id, 1);
+        assert!(!app.tab_groups[0].collapsed);
+        assert!(app.reveal_tab);
+        assert_eq!(app.tab_drag.width_lock, None);
+        assert_eq!(app.in_other, Some(true));
+
+        // Rule 2: leaving a multi-tab group at the strip edge works and keeps the group alive.
+        let mut app = tabs_app(&[(1, Some(10)), (2, Some(10))], &[(10, "G", false)], 0);
+        assert_eq!(plan_tab_step(&app, false), Some(TabStep::Leave(10)));
+        move_tab(&mut app, &mut tx, false);
+        assert_eq!(strip_state(&app), [(1, None), (2, Some(10))]);
+        assert_eq!(app.tab_groups.len(), 1);
+        // Rule 3: now ungrouped at index 0, moving left is disabled.
+        assert_eq!(plan_tab_step(&app, false), None);
+
+        // Rule 6: moving right back into expanded G joins at its near edge (reversible).
+        move_tab(&mut app, &mut tx, true);
+        assert_eq!(strip_state(&app), [(1, Some(10)), (2, Some(10))]);
+
+        // Rule 4: ungrouped swap preserves active tab and clamps at ends.
+        let mut app = tabs_app(&[(1, None), (2, None), (3, None)], &[], 0);
+        move_tab(&mut app, &mut tx, true);
+        assert_eq!(strip_state(&app), [(2, None), (1, None), (3, None)]);
+        assert_eq!(app.active, 1);
+        move_tab(&mut app, &mut tx, true);
+        assert_eq!(strip_state(&app), [(2, None), (3, None), (1, None)]);
+        assert_eq!(plan_tab_step(&app, true), None);
+
+        // Rule 5a: ungrouped tab skips over a collapsed group in both directions without unfolding it.
+        let mut app = tabs_app(&[(1, None), (2, Some(10)), (3, Some(10)), (4, Some(10))], &[(10, "G", true)], 0);
+        move_tab(&mut app, &mut tx, true);
+        assert_eq!(strip_state(&app), [(2, Some(10)), (3, Some(10)), (4, Some(10)), (1, None)]);
+        assert_eq!(app.active, 3);
+        assert!(app.tab_groups[0].collapsed);
+        move_tab(&mut app, &mut tx, false);
+        assert_eq!(strip_state(&app), [(1, None), (2, Some(10)), (3, Some(10)), (4, Some(10))]);
+        assert_eq!(app.active, 0);
+        assert!(app.tab_groups[0].collapsed);
+
+        // Rule 4 & 5b: a sole-member group carries its group past ungrouped tabs and whole groups.
+        let mut app = tabs_app(
+            &[(1, Some(10)), (2, None), (3, Some(20)), (4, Some(20))],
+            &[(10, "Solo", false), (20, "Other", false)],
+            0,
+        );
+        move_tab(&mut app, &mut tx, true);
+        assert_eq!(strip_state(&app), [(2, None), (1, Some(10)), (3, Some(20)), (4, Some(20))]);
+        move_tab(&mut app, &mut tx, true);
+        assert_eq!(strip_state(&app), [(2, None), (3, Some(20)), (4, Some(20)), (1, Some(10))]);
+        assert_eq!(app.tab_groups.len(), 2);
+        move_tab(&mut app, &mut tx, false);
+        assert_eq!(strip_state(&app), [(2, None), (1, Some(10)), (3, Some(20)), (4, Some(20))]);
+
+        // Adjacent multi-tab groups: leave G first (ungrouped between G and H), then join H.
+        let mut app = tabs_app(
+            &[(1, Some(10)), (2, Some(10)), (3, Some(20)), (4, Some(20))],
+            &[(10, "G", false), (20, "H", false)],
+            1,
+        );
+        move_tab(&mut app, &mut tx, true);
+        assert_eq!(strip_state(&app), [(1, Some(10)), (2, None), (3, Some(20)), (4, Some(20))]);
+        move_tab(&mut app, &mut tx, true);
+        assert_eq!(strip_state(&app), [(1, Some(10)), (2, Some(20)), (3, Some(20)), (4, Some(20))]);
+        assert_eq!(app.tab_groups.len(), 2);
+    }
+
+    #[test]
+    fn move_tab_keys_have_no_conflicts_or_browser_capture() {
+        use crate::keymap;
+        use rune::{Chord, KeyPlatform};
+        let left = by_id("move-tab-left").unwrap();
+        let right = by_id("move-tab-right").unwrap();
+        let captured_up: Chord = "ctrl+shift+pageup".parse().unwrap();
+        let captured_down: Chord = "ctrl+shift+pagedown".parse().unwrap();
+        for web in [false, true] {
+            for p in [KeyPlatform::Mac, KeyPlatform::Windows, KeyPlatform::Linux] {
+                for (cmd, is_right) in [(left, false), (right, true)] {
+                    let chords = keymap::parse(move_tab_keys(web, is_right).on(p)).unwrap();
+                    assert!(!chords.is_empty(), "{p:?} web={web} {}", cmd.id());
+                    if p == KeyPlatform::Mac {
+                        let first = &chords[0];
+                        assert!(!first.same_keys(&captured_up, p) && !first.same_keys(&captured_down, p));
+                    }
+                    for ch in &chords {
+                        if web {
+                            assert!(!ch.same_keys(&captured_up, p) && !ch.same_keys(&captured_down, p), "{p:?} web exposes {ch}");
+                        }
+                        assert_eq!(keymap::reserved(ch, p), None, "{p:?} web={web} {ch} reserved");
+                        assert_eq!(keymap::types_instead(ch, p), None, "{p:?} web={web} {ch} types");
+                        for other in all().iter().filter(|c| c.is_command() && c.id() != cmd.id()) {
+                            let other_chords = keymap::defaults(other, p);
+                            assert!(
+                                !other_chords.iter().any(|k| k.same_keys(ch, p) && keymap::clash(other, cmd, ch, p)),
+                                "{p:?} web={web}: {} ({ch}) clashes with {}",
+                                cmd.id(),
+                                other.id()
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }

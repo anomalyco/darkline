@@ -68,6 +68,15 @@ impl Item {
         self.sub = rows;
         self
     }
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+    pub fn children(&self) -> &[Row] {
+        &self.sub
+    }
 }
 
 /// Rows built group by group: a rule only between groups that have rows.

@@ -532,6 +532,20 @@ discard-generated-outline = Discard generated outline
 show-next-tab = Show next tab
 # Window menu item.
 show-previous-tab = Show previous tab
+# Window menu item: moves the active tab one place left along a horizontal strip.
+move-tab-left = Move tab left
+# Window menu item: moves the active tab one place right along a horizontal strip.
+move-tab-right = Move tab right
+# Window menu item: moves the active tab one place up when tabs run down the side.
+move-tab-up = Move tab up
+# Window menu item: moves the active tab one place down when tabs run down the side.
+move-tab-down = Move tab down
+# Spoken by a screen reader after moving the active tab to a new place in the strip.
+tab-moved = Moved tab to { $position } of { $total }
+# Spoken by a screen reader after moving the active tab into an expanded tab group.
+tab-moved-into-group = Moved tab into group { $name }
+# Spoken by a screen reader after moving the active tab out of its tab group.
+tab-moved-out-of-group = Moved tab out of group { $name }
 # File menu item in the ≡ menu (Windows): closes the app.
 exit = Exit
 # File menu item in the ≡ menu (Linux): closes the app.

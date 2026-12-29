@@ -2004,7 +2004,7 @@ impl App {
         self.mark_dirty();
     }
 
-    fn raw_move_tab(&mut self, from: usize, to: usize) {
+    pub(crate) fn raw_move_tab(&mut self, from: usize, to: usize) {
         let active = self.tabs.get(self.active).map(|t| t.id);
         let tab = self.tabs.remove(from);
         self.tabs.insert(to, tab);

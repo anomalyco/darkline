@@ -81,7 +81,7 @@ brew install darkline-cli
 - Interactive ISO 32000 3D annotations supporting ECMA-363 U3D and ISO 14739-1 PRC (PDF 2.0) decoded lazily, plus embedded audio, video, and file attachments.
 
 ### Reading, Tabs & Plugins (1.1 to 1.4)
-- Horizontal or vertical tabs (Settings, the command palette, or Ctrl/Cmd+Shift+V), with named, coloured, collapsible tab groups; Duplicate tab in the tab context menu opens the same file again in a separate tab; Split View side by side or stacked.
+- Horizontal or vertical tabs (Settings, the command palette, or Ctrl/Cmd+Shift+V), with named, coloured, collapsible tab groups; move the active tab from the Window menu, the command palette or the keyboard (Shift+Option+Cmd+Left/Right on macOS, Ctrl+Shift+Page Up/Page Down on Windows and Linux, Shift+Alt+Page Up/Page Down in a browser on Windows and Linux); Duplicate tab in the tab context menu opens the same file again in a separate tab; Split View side by side or stacked.
 - All tools, in the toolbar's menu, and the Tools menu list every PDF tool in four groups (organize, optimize and protect, convert and export, inspect); any of them can be added to the toolbar with Customize toolbar.
 - App appearance: follow the system, or keep the app light or dark, on desktop, web, iOS and Android.
 - Page appearance: follow the app, or show pages as Original, Sepia, Sage, Dark or Custom. Custom sets paper and text hex colours, with six starter pairs and a low-contrast check. Override the page appearance for one tab, and choose whether dark pages keep or invert image colours. Prints and exports keep the original colours.
