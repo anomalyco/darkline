@@ -3,6 +3,16 @@
 <resources>
     <string name="cancel">रद्द करें</string>
     <string name="save">सहेजें</string>
+    <string name="markup_delete_note">नोट हटाएँ</string>
+    <string name="markup_remove_highlight">हाइलाइट हटाएँ</string>
+    <string name="markup_remove_underline">अंडरलाइन हटाएँ</string>
+    <string name="markup_remove_text_mark">टेक्स्ट मार्कअप हटाएँ</string>
+    <string name="markup_delete_drawing">ड्रॉइंग हटाएँ</string>
+    <string name="markup_delete_shape">आकृति हटाएँ</string>
+    <string name="markup_delete_text_box">टेक्स्ट बॉक्स हटाएँ</string>
+    <string name="markup_delete_annotation">एनोटेशन हटाएँ</string>
+    <string name="edit_delete_image">छवि हटाएँ</string>
+    <string name="markup_edit_note">नोट संपादित करें</string>
     <string name="save_changes">क्या “%1$s” में किए गए बदलाव सहेजें?</string>
     <string name="save_changes_about">अगर आप उन्हें नहीं सहेजते, तो आपके बदलाव खो जाएँगे।</string>
     <string name="dont_save">न सहेजें</string>

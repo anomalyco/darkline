@@ -3,6 +3,16 @@
 <resources>
     <string name="cancel">キャンセル</string>
     <string name="save">保存</string>
+    <string name="markup_delete_note">ノートを削除</string>
+    <string name="markup_remove_highlight">ハイライトを解除</string>
+    <string name="markup_remove_underline">下線を解除</string>
+    <string name="markup_remove_text_mark">テキストのマークアップを解除</string>
+    <string name="markup_delete_drawing">描画を削除</string>
+    <string name="markup_delete_shape">図形を削除</string>
+    <string name="markup_delete_text_box">テキストボックスを削除</string>
+    <string name="markup_delete_annotation">注釈を削除</string>
+    <string name="edit_delete_image">画像を削除</string>
+    <string name="markup_edit_note">ノートを編集</string>
     <string name="save_changes">「%1$s」への変更を保存しますか？</string>
     <string name="save_changes_about">保存しないと変更は失われます。</string>
     <string name="dont_save">保存しない</string>

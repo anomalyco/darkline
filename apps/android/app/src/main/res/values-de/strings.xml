@@ -3,6 +3,16 @@
 <resources>
     <string name="cancel">Abbrechen</string>
     <string name="save">Speichern</string>
+    <string name="markup_delete_note">Notiz löschen</string>
+    <string name="markup_remove_highlight">Hervorhebung entfernen</string>
+    <string name="markup_remove_underline">Unterstreichung entfernen</string>
+    <string name="markup_remove_text_mark">Textmarkierung entfernen</string>
+    <string name="markup_delete_drawing">Zeichnung löschen</string>
+    <string name="markup_delete_shape">Form löschen</string>
+    <string name="markup_delete_text_box">Textfeld löschen</string>
+    <string name="markup_delete_annotation">Anmerkung löschen</string>
+    <string name="edit_delete_image">Bild löschen</string>
+    <string name="markup_edit_note">Notiz bearbeiten</string>
     <string name="save_changes">Änderungen an „%1$s“ speichern?</string>
     <string name="save_changes_about">Ohne Speichern gehen die Änderungen verloren.</string>
     <string name="dont_save">Nicht speichern</string>

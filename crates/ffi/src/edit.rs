@@ -298,13 +298,6 @@ fn id_of(r: Ref) -> u64 {
     ((r.src as u64) << 48) | ((r.num as u64) << 16) | r.gn as u64
 }
 
-/// Whether annotation `a` is a signature placed here: a stamp named by `annots::stamp`.
-fn our_signature(d: &EditDoc, a: &PageAnnot) -> bool {
-    a.subtype == "Stamp"
-        && reader_ops::edit::stamps::placed(d, a.annot).is_none()
-        && d.get_dict(a.annot).and_then(|x| x.get(b"NM").cloned()).is_some_and(|n| matches!(n, reader_ops::pdf::Obj::Str(s) if s.starts_with(b"reader-")))
-}
-
 fn kind_of(m: &Option<Markup>) -> (u32, u32) {
     const ALL: u32 = READER_ANNOT_MOVABLE | READER_ANNOT_RESIZABLE | READER_ANNOT_RESTYLABLE;
     match m.as_ref().map(|m| &m.shape) {
@@ -1412,7 +1405,7 @@ pub unsafe extern "C" fn reader_edit_annots(edit: *const ReaderEdit, page: u32, 
             // Media annotations (Screen, RichMedia, Movie, Sound, 3D) are not markup: they never
             // reach the apps' annotation list, so READER_MARKUP_OTHER never describes one.
             let list: Vec<_> = annots::list(&s.doc, page)?.into_iter().filter(|a| !reader_core::media::is_media_subtype(&a.subtype)).collect();
-            let sigs: Vec<Ref> = list.iter().filter(|a| our_signature(&s.doc, a)).map(|a| a.annot).collect();
+            let sigs: Vec<Ref> = list.iter().filter(|a| a.is_signature(&s.doc)).map(|a| a.annot).collect();
             // Stamps placed here, with their words.
             let stamps: Vec<(Ref, String)> = list
                 .iter()
@@ -1514,7 +1507,7 @@ pub unsafe extern "C" fn reader_edit_move_annot(edit: *mut ReaderEdit, page: u32
             let page = s.page(page)?;
             let a = s.annot(page, id)?;
             let to = [rect.x0 as f64, rect.y0 as f64, rect.x1 as f64, rect.y1 as f64];
-            if our_signature(&s.doc, &a) || reader_ops::edit::stamps::placed(&s.doc, a.annot).is_some() {
+            if a.is_signature(&s.doc) || reader_ops::edit::stamps::placed(&s.doc, a.annot).is_some() {
                 // A signature or a stamp placed here is its rectangle: readers fit its appearance to it.
                 return s.apply(vec![Op::SetAnnotRect { page, annot: a.annot, rect: to, date: annots::stamp().1 }]);
             }

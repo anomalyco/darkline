@@ -196,7 +196,7 @@ internal fun NoteBubble(model: ReaderModel, note: PageNote, anchor: RectF) {
                         }
                         Spacer(Modifier.weight(1f))
                         IconButton(onClick = { model.deleteNote(note) }, modifier = Modifier.testTag("note-delete")) {
-                            Icon(painterResource(R.drawable.ic_r_delete), stringResource(R.string.delete), tint = t.danger)
+                            Icon(painterResource(R.drawable.ic_r_delete), stringResource(removalLabel(note.kind)), tint = t.danger)
                         }
                     }
                 }

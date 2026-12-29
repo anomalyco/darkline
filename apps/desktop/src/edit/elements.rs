@@ -1198,7 +1198,7 @@ fn open_menu(s: &mut App, press: Option<(usize, [f64; 2])>, at: crate::own_menu:
         Some(Element::Cell { table, .. }) => (t::edit_table(), table_edit::menu_rows(&table).group().item_if(beneath.is_some(), select_image)),
         Some(Element::Text(_)) => (
             t::markup_edit_text(),
-            Rows::new().item(Item::new("type", t::markup_edit_text()).icon(&text_edit::ICON).shortcut_of("edit-text-box")).item_if(beneath.is_some(), select_image).group().item(gone(t::pages_delete())),
+            Rows::new().item(Item::new("type", t::markup_edit_text()).icon(&text_edit::ICON).shortcut_of("edit-text-box")).item_if(beneath.is_some(), select_image).group().item(gone(t::edit_delete_text())),
         ),
         None => {
             let Some(p) = picture::at_rest(s) else { return };
@@ -1207,7 +1207,7 @@ fn open_menu(s: &mut App, press: Option<(usize, [f64; 2])>, at: crate::own_menu:
                 .item_if(hit.is_some(), Item::new("copy-image", t::image_copy()).icon(&ic::COPY).shortcut_of("copy-picked-image"))
                 .item_if(hit.is_some(), Item::new("save-image", t::image_save()).icon(&ic::DOWNLOAD))
                 .group()
-                .item(gone(t::pages_delete()));
+                .item(gone(t::edit_delete_image()));
             return crate::own_menu::open(s, t::edit_image(), rows.done(), at, move |s, picked, tx| match (picked, &hit) {
                 ("copy-image", Some(h)) => {
                     crate::reading::images::copy_page_image(s, h, tx);

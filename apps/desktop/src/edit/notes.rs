@@ -719,7 +719,8 @@ fn row_el(s: &App, n: &Note, selected: bool, k: &Kit) -> El {
         meta = meta.child(text(by).font(k.ty.small).color(c.text_faint).truncate().shrink());
     }
     if selected && !editing {
-        meta = meta.child(IconButton::new(&ic::TRASH).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).help(t::markup_delete_note()).on_press(move |s: &mut App| delete(s, page, index)).build(k).key("note-row-delete"));
+        let remove = markup::picked_annot(s).map_or_else(t::markup_delete_annotation, |(_, a)| markup::picked_removal_label(s, &a));
+        meta = meta.child(IconButton::new(&ic::TRASH).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Small).help(remove).on_press(move |s: &mut App| delete(s, page, index)).build(k).key("note-row-delete"));
     }
     let mut r = col()
         .key(format!("n-{page}-{index}"))

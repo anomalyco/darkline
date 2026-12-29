@@ -586,6 +586,7 @@ pub fn context_menu(s: &mut App, x: f32, y: f32, at: At) -> bool {
     let Some(annot) = annots::list(&ed.doc, page).ok().and_then(|l| l.into_iter().rev().find(|a| a.subtype == "Stamp" && inside(&a.rect) && engine::placed(&ed.doc, a.annot).is_some()).map(|a| a.annot)) else {
         return false;
     };
+    super::elements::deselect(s);
     s.edit.pi.picked = None;
     s.edit.mk.picked = Some((page, annot));
     open_menu_at(s, at);
@@ -602,14 +603,14 @@ pub fn open_menu_at(s: &mut App, at: At) {
         .item_if(p.keepable, Item::new("keep", t::stamps_save_mine()).icon(&ic::GRID_PLUS))
         .item_if(pages > 1, Item::new("repeat", t::stamps_repeat_all()).icon(&ic::OUTLINE_COPY))
         .group()
-        .item(Item::new("delete", t::pages_delete()).icon(&ic::TRASH).shortcut_of("delete-selected").danger())
+        .item(Item::new("delete", t::mobile_stamps_delete()).icon(&ic::TRASH).shortcut_of("delete-selected").danger())
         .done();
     crate::own_menu::open(s, t::stamps(), rows, at, |s, picked, _tx| match picked {
         "turn" => turn_by(s, 90.0),
         "opacity" => s.edit.sp.opacity_open = true,
         "keep" => keep(s),
         "repeat" => repeat_all(s),
-        "delete" => markup::delete_selected(s),
+        "delete" => markup::delete_picked(s),
         _ => {}
     });
 }

@@ -3,6 +3,16 @@
 <resources>
     <string name="cancel">Batal</string>
     <string name="save">Simpan</string>
+    <string name="markup_delete_note">Hapus catatan</string>
+    <string name="markup_remove_highlight">Hapus sorotan</string>
+    <string name="markup_remove_underline">Hapus garis bawah</string>
+    <string name="markup_remove_text_mark">Hapus penanda teks</string>
+    <string name="markup_delete_drawing">Hapus goresan</string>
+    <string name="markup_delete_shape">Hapus bentuk</string>
+    <string name="markup_delete_text_box">Hapus kotak teks</string>
+    <string name="markup_delete_annotation">Hapus anotasi</string>
+    <string name="edit_delete_image">Hapus gambar</string>
+    <string name="markup_edit_note">Edit catatan</string>
     <string name="save_changes">Simpan perubahan pada “%1$s”?</string>
     <string name="save_changes_about">Perubahan akan hilang jika tidak disimpan.</string>
     <string name="dont_save">Jangan simpan</string>

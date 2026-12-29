@@ -1376,7 +1376,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                 val kind = if (m.kind == Native.MEDIA_3D) open3D else if (m.hasVideo) videoLabel else audioLabel
                                 if (m.title.isEmpty()) kind else "$kind, ${m.title}"
                             }
-                            stampActionLabels = arrayOf(R.string.stamps_turn_right, R.string.stamps_turn_left, R.string.move_left, R.string.move_right, R.string.stamps_move_up, R.string.stamps_move_down, R.string.stamps_bigger, R.string.stamps_smaller, R.string.delete).map(resources::getString).toTypedArray()
+                            stampActionLabels = arrayOf(R.string.stamps_turn_right, R.string.stamps_turn_left, R.string.move_left, R.string.move_right, R.string.stamps_move_up, R.string.stamps_move_down, R.string.stamps_bigger, R.string.stamps_smaller, R.string.stamps_delete).map(resources::getString).toTypedArray()
                             setPages(pages)
                             // A tab shown again: as it was left, its zoom too (1, and the left edge, otherwise).
                             goTo(model.page, model.offset, model.zoom, model.across)
