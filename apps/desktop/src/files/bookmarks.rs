@@ -227,18 +227,18 @@ fn path_variants(path: &Path) -> Vec<PathBuf> {
     out
 }
 
-#[cfg(any(test, all(target_os = "macos", feature = "mas")))]
+#[cfg(any(all(test, unix), all(target_os = "macos", feature = "mas")))]
 fn path_has_prefix(path: &Path, base: &Path) -> bool {
     let bases = path_variants(base);
     path_variants(path).iter().any(|candidate| bases.iter().any(|b| candidate.starts_with(b)))
 }
 
-#[cfg(any(test, all(target_os = "macos", feature = "mas")))]
+#[cfg(any(all(test, unix), all(target_os = "macos", feature = "mas")))]
 fn home_looks_sandbox_container(home: &Path) -> bool {
     home.to_string_lossy().contains("/Library/Containers/")
 }
 
-#[cfg(any(test, all(target_os = "macos", feature = "mas")))]
+#[cfg(any(all(test, unix), all(target_os = "macos", feature = "mas")))]
 fn inside_app_or_container_with(
     abs: &Path,
     container_id: Option<&std::ffi::OsStr>,
@@ -261,7 +261,7 @@ fn inside_app_or_container_with(
     app_dirs.iter().any(|base| path_has_prefix(abs, base))
 }
 
-#[cfg(any(test, all(target_os = "macos", feature = "mas")))]
+#[cfg(any(all(test, unix), all(target_os = "macos", feature = "mas")))]
 fn inside_app_or_container(abs: &Path) -> bool {
     let container = std::env::var_os("APP_SANDBOX_CONTAINER_ID");
     let home = std::env::var_os("HOME").map(PathBuf::from);
