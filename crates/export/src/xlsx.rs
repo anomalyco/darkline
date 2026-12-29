@@ -242,6 +242,7 @@ fn tables(flow: &Flow, join: bool) -> Vec<Table> {
                 last_bounds = bounds;
                 let runs_on = join && !between && !disjoint && out.split_last().is_some_and(|(t, previous)| {
                     t.last + 1 == page && t.rows.iter().map(|r| r.len()).max().unwrap_or(0) == width
+                        && !(t.header_rows == 0 && *header_rows > 0)
                         && (*header_rows != 1 || !new_section(previous, t, rows))
                 });
                 if runs_on && let Some(t) = out.last_mut() {

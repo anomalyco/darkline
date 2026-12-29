@@ -30,12 +30,17 @@ fn finite_rect(r: &Rect) -> bool {
     r.x0.is_finite() && r.y0.is_finite() && r.x1.is_finite() && r.y1.is_finite()
 }
 
-fn check_cancel(cancel: &CancelToken, ops: &mut usize) -> Result<()> {
-    *ops += 1;
-    if (*ops & 1023) == 0 && cancel.is_cancelled() {
+fn check_cancel_work(cancel: &CancelToken, ops: &mut usize, work: usize) -> Result<()> {
+    let prev = *ops;
+    *ops = ops.saturating_add(work.max(1));
+    if (prev == 0 || (*ops >> 10) != (prev >> 10)) && cancel.is_cancelled() {
         return Err(Error::cancelled());
     }
     Ok(())
+}
+
+fn check_cancel(cancel: &CancelToken, ops: &mut usize) -> Result<()> {
+    check_cancel_work(cancel, ops, 1)
 }
 
 /// Edges `[lo, cuts..., hi]` for a table axis, strictly increasing. Degenerate cuts fall
@@ -1025,7 +1030,8 @@ fn lattice(hs: &[Seg], vs: &[Seg], words: &[Word], used: &mut [bool], out: &mut 
         let cols = keep.iter().map(|&c| (xs[c], xs[c + 1])).collect();
         let xs = kept_axis_edges(&xs, &keep);
         let ys = kept_axis_edges(&ys, &kept);
-        out.push(Found { bbox, rows, header_rows: 1, method: TableMethod::Lattice, order: None, cols, spans, widths, xs, ys, chars: Vec::new() });
+        let header_rows = usize::from(!row_looks_like_data(&rows[0], &rows[1..]));
+        out.push(Found { bbox, rows, header_rows, method: TableMethod::Lattice, order: None, cols, spans, widths, xs, ys, chars: Vec::new() });
     }
     *budget.scan_ops = budget.scan_ops.saturating_add(ops);
     Ok(h_used)
@@ -1327,14 +1333,17 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
         let set: Vec<usize> = (i..free.len()).filter(|&j| !taken[j] && (free[j].a - s.a).abs() <= 6.0 && (free[j].b - s.b).abs() <= 6.0).collect();
         // Consecutive rules with words between them, not too far apart.
         let mut run = vec![set[0]];
-        for &j in &set[1..] {
+        let mut pending_empty: Option<usize> = None;
+        for (idx, &j) in set[1..].iter().enumerate() {
             check_cancel(scan.cancel, scan.scan_ops)?;
-            let (top, bottom) = (free[*run.last().unwrap()].at, free[j].at);
+            let prev_rule = pending_empty.unwrap_or(*run.last().unwrap());
+            let (top, bottom) = (free[prev_rule].at, free[j].at);
             if bottom - top > 500.0 {
                 break;
             }
-            let strip: Vec<&Word> = index
-                .y_range(words, top, bottom)
+            let raw_strip = index.y_range(words, top, bottom);
+            check_cancel_work(scan.cancel, scan.scan_ops, raw_strip.len())?;
+            let strip: Vec<&Word> = raw_strip
                 .iter()
                 .filter_map(|&k| (!used[k]).then_some(&words[k]))
                 .filter(|w| {
@@ -1342,8 +1351,6 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
                     y > top && y < bottom
                 })
                 .collect();
-            *scan.scan_ops = scan.scan_ops.saturating_add(strip.len());
-            check_cancel(scan.cancel, scan.scan_ops)?;
             let prose_across = rows_of(strip).into_iter().any(|row| {
                 if row.len() < 6 {
                     return false;
@@ -1374,17 +1381,13 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
             if prose_across {
                 break;
             }
-            let between_words: Vec<&Word> = words
+            let between_words: Vec<&Word> = raw_strip
                 .iter()
-                .enumerate()
-                .filter(|(k, w)| {
-                    !used[*k]
-                        && w.bbox.center().y > top
-                        && w.bbox.center().y < bottom
-                        && w.bbox.center().x > s.a - 2.0
-                        && w.bbox.center().x < s.b + 2.0
+                .filter_map(|&k| (!used[k]).then_some(&words[k]))
+                .filter(|w| {
+                    let c = w.bbox.center();
+                    c.y > top && c.y < bottom && c.x > s.a - 2.0 && c.x < s.b + 2.0
                 })
-                .map(|(_, w)| w)
                 .collect();
             let between = between_words.len();
             // A gap four times the rows' so far (three known) with running text in it (a line of
@@ -1397,11 +1400,99 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
                 let larger: Vec<&Word> = inside(top, bottom).filter(|w| w.bbox.height() > 1.15 * rows).collect();
                 larger.iter().any(|w| larger.iter().filter(|o| o.line == w.line).count() >= 8)
             };
-            if between == 0 || past {
+            if past {
                 break;
             }
-            // A rule run ends at a caption or at running prose between tables, so a caption under
-            // one table's bottom rule keeps the next table's rules out of its run.
+            if between == 0 {
+                // Bridge a narrow empty band (a double rule or a single blank spacer row between
+                // a table's headings and its aligned data rows) while still breaking on wide blank
+                // margins or a completed table's double bottom rule. Keep the rule pending until
+                // the following non-empty band is also accepted so a rejected band cannot leave a
+                // dangling rule in `run`.
+                let mut bridge = false;
+                if pending_empty.is_none()
+                    && run.len() >= 2
+                    && let Some(&next_j) = set.get(idx + 2)
+                {
+                    let next_bottom = free[next_j].at;
+                    if next_bottom - bottom <= 500.0 {
+                        let raw_above = index.y_range(words, free[run[0]].at, top);
+                        check_cancel_work(scan.cancel, scan.scan_ops, raw_above.len())?;
+                        let above_words: Vec<&Word> = raw_above
+                            .iter()
+                            .filter_map(|&k| (!used[k]).then_some(&words[k]))
+                            .filter(|w| {
+                                let c = w.bbox.center();
+                                c.y > free[run[0]].at && c.y < top && c.x > s.a - 2.0 && c.x < s.b + 2.0
+                            })
+                            .collect();
+                        if !above_words.is_empty() {
+                            let row_h = median(above_words.iter().map(|w| w.bbox.height()).collect()).max(4.0);
+                            if bottom - top <= 2.0 * row_h {
+                                let is_double_rule = bottom - top <= 4.0;
+                                let raw_next = index.y_range(words, bottom, next_bottom);
+                                check_cancel_work(scan.cancel, scan.scan_ops, raw_next.len())?;
+                                let next_words: Vec<&Word> = raw_next
+                                    .iter()
+                                    .filter_map(|&k| (!used[k]).then_some(&words[k]))
+                                    .filter(|w| {
+                                        let c = w.bbox.center();
+                                        c.y > bottom && c.y < next_bottom && c.x > s.a - 2.0 && c.x < s.b + 2.0
+                                    })
+                                    .collect();
+                                if !next_words.is_empty() {
+                                    let next_rows = rows_of(next_words);
+                                    let is_data_row = |r: &Vec<&Word>| {
+                                        let nums = word_row_data_numbers(r);
+                                        nums >= 2 || (phrases(r).len() == 2 && nums >= 1)
+                                    };
+                                    let next_first_is_data = next_rows.first().is_some_and(is_data_row);
+                                    let above_header_only = rows_of(above_words).iter().all(|r| word_row_data_numbers(r) == 0);
+                                    let header_to_section_data = if above_header_only
+                                        && next_rows.len() == 1
+                                        && phrases(&next_rows[0]).len() == 1
+                                        && let Some(&after_j) = set.get(idx + 3)
+                                    {
+                                        let after_bottom = free[after_j].at;
+                                        if after_bottom - next_bottom <= 500.0 {
+                                            let raw_after = index.y_range(words, next_bottom, after_bottom);
+                                            check_cancel_work(scan.cancel, scan.scan_ops, raw_after.len())?;
+                                            let after_words: Vec<&Word> = raw_after
+                                                .iter()
+                                                .filter_map(|&k| (!used[k]).then_some(&words[k]))
+                                                .filter(|w| {
+                                                    let c = w.bbox.center();
+                                                    c.y > next_bottom && c.y < after_bottom && c.x > s.a - 2.0 && c.x < s.b + 2.0
+                                                })
+                                                .collect();
+                                            rows_of(after_words).first().is_some_and(is_data_row)
+                                        } else {
+                                            false
+                                        }
+                                    } else {
+                                        false
+                                    };
+                                    bridge = if is_double_rule {
+                                        above_header_only || next_first_is_data
+                                    } else {
+                                        above_header_only
+                                            && (next_first_is_data
+                                                || header_to_section_data
+                                                || next_rows.iter().any(|r| phrases(r).len() >= 2))
+                                    };
+                                }
+                            }
+                        }
+                    }
+                }
+                if !bridge {
+                    break;
+                }
+                pending_empty = Some(j);
+                continue;
+            }
+            // A rule run ends at a caption, an inter-table title flush above the next table's top
+            // rule, or running prose between tables.
             if run.len() >= 2 {
                 let between_rows = rows_of(between_words);
                 let caption_break = !between_rows.iter().any(|r| phrases(r).len() >= 3)
@@ -1414,33 +1505,57 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
                 if caption_break {
                     break;
                 }
-                if run.len() >= 3 && between_rows.len() >= 2 && between_rows.iter().all(|row| phrases(row).len() == 1) {
+                if run.len() >= 3
+                    && !between_rows.is_empty()
+                    && between_rows.iter().all(|row| phrases(row).len() == 1)
+                {
+                    let raw_table = index.y_range(words, free[run[0]].at, top);
+                    check_cancel_work(scan.cancel, scan.scan_ops, raw_table.len())?;
                     let table_h = median(
-                        words
+                        raw_table
                             .iter()
+                            .filter_map(|&k| (!used[k]).then_some(&words[k]))
                             .filter(|w| {
                                 let c = w.bbox.center();
                                 c.y > free[run[0]].at && c.y < top && c.x > s.a - 2.0 && c.x < s.b + 2.0
                             })
                             .map(|w| w.bbox.height())
                             .collect(),
-                    );
-                    let prose_h = median(between_rows.iter().flatten().map(|w| w.bbox.height()).collect());
-                    let prose = between_rows
-                        .iter()
-                        .filter(|row| {
-                            if row.len() < 8 {
-                                return false;
-                            }
-                            let x0 = row.iter().map(|w| w.bbox.x0).fold(f32::MAX, f32::min);
-                            let x1 = row.iter().map(|w| w.bbox.x1).fold(f32::MIN, f32::max);
-                            x1 - x0 >= 0.7 * (s.b - s.a)
-                        })
-                        .count();
-                    if prose >= 2 && prose_h >= 0.9 * table_h {
-                        break;
+                    )
+                    .max(4.0);
+                    // A single-phrase title sitting in a tall whitespace gap below the previous
+                    // table's bottom rule and flush above the next table's top rule belongs to the
+                    // next table, not as a body row of the previous one.
+                    if between_rows.len() <= 3 && between_rows.iter().all(|row| word_row_data_numbers(row) == 0) {
+                        let first_y0 = between_rows.iter().flatten().map(|w| w.bbox.y0).fold(f32::MAX, f32::min);
+                        let last_y1 = between_rows.iter().flatten().map(|w| w.bbox.y1).fold(f32::MIN, f32::max);
+                        let above_gap = first_y0 - top;
+                        let below_gap = bottom - last_y1;
+                        if above_gap >= 1.5 * table_h && above_gap >= 3.0 * below_gap.max(1.0) {
+                            break;
+                        }
+                    }
+                    if between_rows.len() >= 2 {
+                        let prose_h = median(between_rows.iter().flatten().map(|w| w.bbox.height()).collect());
+                        let prose = between_rows
+                            .iter()
+                            .filter(|row| {
+                                if row.len() < 8 {
+                                    return false;
+                                }
+                                let x0 = row.iter().map(|w| w.bbox.x0).fold(f32::MAX, f32::min);
+                                let x1 = row.iter().map(|w| w.bbox.x1).fold(f32::MIN, f32::max);
+                                x1 - x0 >= 0.7 * (s.b - s.a)
+                            })
+                            .count();
+                        if prose >= 2 && prose_h >= 0.9 * table_h {
+                            break;
+                        }
                     }
                 }
+            }
+            if let Some(empty_j) = pending_empty.take() {
+                run.push(empty_j);
             }
             run.push(j);
         }
@@ -1497,56 +1612,60 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
         if rows.len() < 2 && !captioned {
             continue;
         }
-        // The header: the rows above the second rule, when there are three or more.
-        let header_rows = if run.len() >= 3 {
-            let is_year = |s: &str| {
-                let t = s.trim();
-                t.len() == 4
-                    && t.chars().all(|c| c.is_ascii_digit())
-                    && t.parse::<u16>().is_ok_and(|y| (1900..=2199).contains(&y))
+        // The header: the rows above the second rule, when there are three or more. For multi-tier
+        // ruled headers (e.g. group headings, year labels, and a unit/currency line above the first
+        // numeric data band), extend across the intervening non-data header bands.
+        let mut header_rows = if run.len() >= 3 {
+            let band_count = run.len() - 1;
+            let mut band_rows: Vec<Vec<&Vec<&Word>>> = vec![Vec::new(); band_count];
+            for row in &rows {
+                let y = row[0].bbox.center().y;
+                let b = run[1..band_count].partition_point(|&j| free[j].at <= y);
+                band_rows[b].push(row);
+            }
+            let is_data_row = |r: &Vec<&Word>| {
+                let nums = word_row_data_numbers(r);
+                nums >= 2 || (phrases(r).len() == 2 && nums >= 1)
             };
-            let above = rows.iter().filter(|r| r[0].bbox.center().y < free[run[1]].at).count();
-            let num_above = rows[..above.min(rows.len())]
-                .iter()
-                .filter(|row| {
-                    let row_h = median(row.iter().map(|w| w.bbox.height()).collect()).max(4.0);
-                    let mut ws: Vec<&Word> = (*row).clone();
-                    ws.sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
-                    let mut phrases: Vec<Vec<&Word>> = Vec::new();
-                    let mut last_x1 = f32::NEG_INFINITY;
-                    for w in ws {
-                        match phrases.last_mut() {
-                            Some(p) if w.bbox.x0 - last_x1 < 0.5 * row_h => {
-                                last_x1 = last_x1.max(w.bbox.x1);
-                                p.push(w);
-                            }
-                            _ => {
-                                last_x1 = w.bbox.x1;
-                                phrases.push(vec![w]);
-                            }
-                        }
+            let above = band_rows[0].len();
+            let num_above = band_rows[0].iter().filter(|r| is_data_row(r)).count();
+            if above > 1 && num_above >= 2 {
+                1
+            } else if band_rows[0].iter().any(|r| word_row_data_numbers(r) >= 1) {
+                above.max(1)
+            } else if !band_rows[0].is_empty()
+                && let Some(first_data_band) =
+                    (1..band_count).find(|&b| band_rows[b].iter().any(|r| word_row_data_numbers(r) >= 1))
+            {
+                let min_x0 = |rs: &[&Vec<&Word>]| {
+                    rs.iter().flat_map(|r| r.iter()).map(|w| w.bbox.x0).fold(f32::MAX, f32::min)
+                };
+                let data_min_x0 = min_x0(&band_rows[first_data_band]);
+                let mut left_stub_empty = min_x0(&band_rows[0]) > data_min_x0 + 2.0 * size;
+                let mut head_end_band = 1usize;
+                for (b, band) in band_rows.iter().enumerate().take(first_data_band).skip(1) {
+                    if band.is_empty() {
+                        head_end_band = b + 1;
+                        continue;
                     }
-                    let pure_numeric = |p: &[&Word]| -> bool {
-                        if p.len() == 1 {
-                            let w = p[0];
-                            is_numeric_cell(&w.text)
-                                && !is_dash_placeholder(&w.text)
-                                && !is_year(&w.text)
-                                && w.text.chars().any(|c| c.is_ascii_digit())
-                        } else if p.len() == 2 {
-                            let (sign, amount) = (p[0], p[1]);
-                            is_currency_sign(&sign.text)
-                                && is_amount(&amount.text)
-                                && !is_year(&amount.text)
-                                && amount.text.chars().any(|c| c.is_ascii_digit())
-                        } else {
-                            false
-                        }
-                    };
-                    phrases.iter().filter(|p| pure_numeric(p)).count() >= 2
-                })
-                .count();
-            if above > 1 && num_above >= 2 { 1 } else { above.max(1) }
+                    if band.iter().any(|r| word_row_has_dash_placeholder(r)) {
+                        break;
+                    }
+                    if band.iter().any(|r| phrases(r).len() >= 2) {
+                        left_stub_empty &= min_x0(band) > data_min_x0 + 2.0 * size;
+                        head_end_band = b + 1;
+                    } else if left_stub_empty {
+                        left_stub_empty = false;
+                        head_end_band = b + 1;
+                    } else {
+                        break;
+                    }
+                }
+                let h: usize = band_rows[..head_end_band].iter().map(Vec::len).sum();
+                h.clamp(1, rows.len().saturating_sub(1).max(1))
+            } else {
+                above.max(1)
+            }
         } else {
             1
         };
@@ -1567,9 +1686,21 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
             }
             cols.sort_by(|p, q| p.0.total_cmp(&q.0));
         }
-        // Mostly filled rows of short cells: a table, not prose or code between two rules (the
-        // borders of panels).
-        let grid_rows = grid(&rows, &cols, header_rows);
+        // Check headerless numeric first rows on the un-duplicated grid so a wide row-0 cell does
+        // not get phrase-duplicated into a numeric column, and recompute columns over all rows
+        // when row 0 is part of the body.
+        let mut grid_rows = if header_rows == 1 && rows.len() >= 2 {
+            let probe = grid(&rows, &cols, 0);
+            if row_looks_like_data(&probe[0], &probe[1..]) {
+                header_rows = 0;
+                cols = columns(&rows, size, scan.page_w, scan.cancel, scan.scan_ops)?;
+                grid(&rows, &cols, 0)
+            } else {
+                grid(&rows, &cols, 1)
+            }
+        } else {
+            grid(&rows, &cols, header_rows)
+        };
         let filled = grid_rows.iter().filter(|r| r.iter().filter(|c| !c.is_empty()).count() >= 2).count();
         let short = grid_rows.iter().filter(|r| r.iter().all(|c| c.chars().count() <= 50)).count();
         // Prose cut into columns: its cells meet at word spaces, a table's at gutters.
@@ -1674,7 +1805,6 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
         let defer_rows = (defer_middle || partial_trailing).then(|| grid_rows.clone());
         // A label centred down a band of rows between two rules (attention's "(A)" beside its four)
         // is the band's: its first row's, where its group starts.
-        let mut grid_rows = grid_rows;
         let band = |r: &Vec<&Word>| run.iter().filter(|&&j| free[j].at < r[0].bbox.center().y).count();
         let mut bands: Vec<(usize, usize)> = Vec::new();
         let mut i = header_rows;
@@ -1758,7 +1888,11 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
         }
         let starts: Vec<f32> = cols.iter().map(|c| c.0).collect();
         let grid_rows = one_header(grid_rows, header_rows);
-        let mut spans = header_spans(&grid_rows[0], &extent, &starts, 0.5 * size);
+        let mut spans = if header_rows > 0 {
+            header_spans(&grid_rows[0], &extent, &starts, 0.5 * size)
+        } else {
+            Vec::new()
+        };
         spans.extend(bands.iter().map(|&(i, n)| CellSpan { row: i - flat, col: 0, rows: n, cols: 1 }));
         spans.extend(across.iter().map(|&(r, c, n)| CellSpan { row: r - flat, col: c, rows: 1, cols: n }));
         // Row bands for the columns' grid: the header rows collapse into one row in grid_rows.
@@ -1782,7 +1916,8 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
         }
         let xs = x_edges(region, &cols);
         let ys = y_edges(region, &row_bands);
-        let found = Found { bbox: region, rows: grid_rows, header_rows: 1, method: TableMethod::Hybrid, order: None, cols: Vec::new(), spans, widths: Vec::new(), xs, ys, chars: Vec::new() };
+        let out_header_rows = usize::from(header_rows > 0);
+        let found = Found { bbox: region, rows: grid_rows, header_rows: out_header_rows, method: TableMethod::Hybrid, order: None, cols: Vec::new(), spans, widths: Vec::new(), xs, ys, chars: Vec::new() };
         if let Some(enclosed_rows) = defer_rows {
             deferred.push(Deferred { mine, top, bottom, region, enclosed_rows, partial_trailing, found });
         } else {
@@ -1837,7 +1972,8 @@ fn led_by_header(header: &[&Word], body: Vec<Vec<Vec<&Word>>>, bbox: Rect, mine:
     }
     let xs = x_edges(bbox, &cols);
     let ys = y_edges(bbox, &bands);
-    Some(Found { bbox, rows, header_rows: 1, method: TableMethod::Hybrid, order: None, cols: Vec::new(), spans: Vec::new(), widths: Vec::new(), xs, ys, chars: Vec::new() })
+    let header_rows = usize::from(rows.len() < 2 || !row_looks_like_data(&rows[0], &rows[1..]));
+    Some(Found { bbox, rows, header_rows, method: TableMethod::Hybrid, order: None, cols: Vec::new(), spans: Vec::new(), widths: Vec::new(), xs, ys, chars: Vec::new() })
 }
 
 /// A body's rows as text, its words used.
@@ -2036,6 +2172,197 @@ fn is_numeric_cell(s: &str) -> bool {
     let core = strip_outer_currency(core);
     let core = strip_leading_sign(core);
     is_amount(core)
+}
+
+fn strip_trailing_footnote_marks(s: &str) -> &str {
+    s.trim_end_matches(|c: char| {
+        matches!(
+            c,
+            '*' | '†' | '‡' | '§' | '¶'
+                | 'ᵃ' | 'ᵇ' | 'ᶜ' | 'ᵈ' | 'ᵉ'
+                | '¹' | '²' | '³' | '⁴' | '⁵' | '⁶' | '⁷' | '⁸' | '⁹' | '⁰'
+        )
+    })
+    .trim_end()
+}
+
+fn is_year_label(s: &str) -> bool {
+    let t = strip_trailing_footnote_marks(s.trim());
+    t.len() == 4
+        && t.chars().all(|c| c.is_ascii_digit())
+        && t.parse::<u16>().is_ok_and(|y| (1900..=2199).contains(&y))
+}
+
+/// True when `s` is a numeric data value (an amount, signed value, decimal, grouped integer,
+/// or percent), not a dash placeholder and not an unadorned 4-digit calendar year like "2024".
+fn is_data_number(s: &str) -> bool {
+    let t = strip_trailing_footnote_marks(s.trim());
+    if t.is_empty() || is_dash_placeholder(t) || is_year_label(t) {
+        return false;
+    }
+    is_numeric_cell(t) && t.chars().any(|c| c.is_ascii_digit())
+}
+
+/// True when `cells` are sequential column-numbering labels such as `1, 2, 3` or `(1), (2), (3)`,
+/// with consistent parenthesization across all cells.
+fn is_column_numbering(cells: &[&str]) -> bool {
+    if cells.len() < 2 {
+        return false;
+    }
+    let parse_idx = |s: &str| -> Option<(bool, usize)> {
+        let t = s.trim();
+        let (paren, inner) = match t.strip_prefix('(').and_then(|r| r.strip_suffix(')')) {
+            Some(i) => (true, i.trim()),
+            None => (false, t),
+        };
+        if inner.is_empty() || !inner.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        Some((paren, inner.parse::<usize>().ok()?))
+    };
+    let Some((first_paren, 1)) = parse_idx(cells[0]) else {
+        return false;
+    };
+    cells.iter().enumerate().all(|(k, s)| parse_idx(s) == Some((first_paren, k + 1)))
+}
+
+/// Number of numeric data phrases in a word row (excluding bare years, dash placeholders, and
+/// sequential column-numbering headers like `(1) (2) (3)`).
+fn word_row_data_numbers(row: &[&Word]) -> usize {
+    if row.is_empty() {
+        return 0;
+    }
+    let row_h = median(row.iter().map(|w| w.bbox.height()).collect()).max(4.0);
+    let mut ws: Vec<&Word> = row.to_vec();
+    ws.sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
+    let mut parts: Vec<Vec<&Word>> = Vec::new();
+    let mut last_x1 = f32::NEG_INFINITY;
+    for w in ws {
+        match parts.last_mut() {
+            Some(p) if w.bbox.x0 - last_x1 < 0.5 * row_h => {
+                last_x1 = last_x1.max(w.bbox.x1);
+                p.push(w);
+            }
+            _ => {
+                last_x1 = w.bbox.x1;
+                parts.push(vec![w]);
+            }
+        }
+    }
+    let mut numeric_texts: Vec<&str> = Vec::new();
+    let mut has_currency = false;
+    for p in &parts {
+        if p.len() == 1 && is_data_number(&p[0].text) {
+            has_currency |= p[0].text.chars().any(|c| matches!(c, '$' | '£' | '€' | '¥'));
+            numeric_texts.push(p[0].text.as_str());
+        } else if p.len() == 2
+            && is_currency_sign(&p[0].text)
+            && is_data_number(&p[1].text)
+        {
+            has_currency = true;
+            numeric_texts.push(p[1].text.as_str());
+        }
+    }
+    if !has_currency && is_column_numbering(&numeric_texts) {
+        return 0;
+    }
+    numeric_texts.len()
+}
+
+/// True when a word row holds a standalone dash placeholder phrase (a zero-value data cell, not
+/// a column header).
+fn word_row_has_dash_placeholder(row: &[&Word]) -> bool {
+    if row.is_empty() {
+        return false;
+    }
+    let row_h = median(row.iter().map(|w| w.bbox.height()).collect()).max(4.0);
+    let mut ws: Vec<&Word> = row.to_vec();
+    ws.sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
+    let mut start = 0usize;
+    while start < ws.len() {
+        let mut end = start + 1;
+        let mut x1 = ws[start].bbox.x1;
+        while end < ws.len() && ws[end].bbox.x0 - x1 < 0.5 * row_h {
+            x1 = x1.max(ws[end].bbox.x1);
+            end += 1;
+        }
+        if end - start == 1 && is_dash_placeholder(&ws[start].text) {
+            return true;
+        }
+        start = end;
+    }
+    false
+}
+
+/// True when `row` (a table's first row) carries numeric data values in the table's numeric body
+/// columns rather than column headings, so the table has `header_rows == 0`.
+/// Preserves calendar-year headers ("2024", "2023"), sequential numbered headers ("(1)", "(2)"),
+/// and percent-threshold headers above non-percent bodies as headers.
+fn row_looks_like_data(row: &[String], body: &[Vec<String>]) -> bool {
+    if row.is_empty() || body.is_empty() {
+        return false;
+    }
+    let ncols = body.iter().map(Vec::len).chain(std::iter::once(row.len())).max().unwrap_or(0);
+    let mut num_cols = Vec::new();
+    let mut body_has_percent = false;
+    let mut body_all_percent = true;
+    for c in 0..ncols {
+        let mut non_empty = 0usize;
+        let mut numeric = 0usize;
+        let mut has_data_num = false;
+        let mut col_has_percent = false;
+        let mut col_all_percent = true;
+        for br in body {
+            let Some(cell) = br.get(c) else { continue };
+            let t = strip_trailing_footnote_marks(cell.trim());
+            if t.is_empty() {
+                continue;
+            }
+            non_empty += 1;
+            if is_numeric_cell(t) {
+                numeric += 1;
+                if is_data_number(t) {
+                    has_data_num = true;
+                    if t.contains('%') {
+                        col_has_percent = true;
+                    } else {
+                        col_all_percent = false;
+                    }
+                }
+            }
+        }
+        if non_empty > 0 && has_data_num && numeric * 2 >= non_empty {
+            num_cols.push(c);
+            body_has_percent |= col_has_percent;
+            body_all_percent &= col_all_percent;
+        }
+    }
+    if num_cols.is_empty() {
+        return false;
+    }
+    let mut data_vals: Vec<&str> = Vec::new();
+    for &c in &num_cols {
+        let Some(cell) = row.get(c) else { continue };
+        let t = strip_trailing_footnote_marks(cell.trim());
+        if t.is_empty() {
+            continue;
+        }
+        if !is_numeric_cell(t) {
+            return false;
+        }
+        if is_data_number(t) {
+            data_vals.push(t);
+        }
+    }
+    if data_vals.is_empty() || is_column_numbering(&data_vals) {
+        return false;
+    }
+    let row_has_percent = data_vals.iter().any(|v| v.contains('%'));
+    let row_all_percent = data_vals.iter().all(|v| v.contains('%'));
+    if (!body_has_percent && row_all_percent) || (body_all_percent && !row_has_percent) {
+        return false;
+    }
+    true
 }
 
 /// A cell's words reading as one numeric value or dash placeholder: a single amount, a
@@ -3548,7 +3875,12 @@ fn stream<'a>(hs: &[Seg], vs: &[Seg], free: Vec<&'a Word>, used: &mut [bool], ou
                         extent[ncol] = Some(extent[ncol].map_or((token.x0, token.x1), |(a, b)| (a.min(token.x0), b.max(token.x1))));
                     }
                 }
-                let spans = header_spans(&table[0], &extent, &anchors, 0.5 * gap);
+                let header_rows = usize::from(table.len() < 2 || !row_looks_like_data(&table[0], &table[1..]));
+                let spans = if header_rows > 0 {
+                    header_spans(&table[0], &extent, &anchors, 0.5 * gap)
+                } else {
+                    Vec::new()
+                };
                 let mut bands: Vec<(f32, f32)> = Vec::new();
                 for (r, row) in rows.iter().enumerate().take(j).skip(i) {
                     let Some(b) = band_of(row.iter().copied()) else { continue };
@@ -3606,7 +3938,7 @@ fn stream<'a>(hs: &[Seg], vs: &[Seg], free: Vec<&'a Word>, used: &mut [bool], ou
                 let xs = x_edges(bbox, &cols);
                 let ys = y_edges(bbox, &bands);
                 previous = Some((i, j));
-                out.push(Found { bbox, rows: table, header_rows: 1, method: TableMethod::Stream, order, cols: Vec::new(), spans, widths: Vec::new(), xs, ys, chars: Vec::new() });
+                out.push(Found { bbox, rows: table, header_rows, method: TableMethod::Stream, order, cols: Vec::new(), spans, widths: Vec::new(), xs, ys, chars: Vec::new() });
             }
         }
         i = j;
@@ -4201,6 +4533,14 @@ fn append_trailing_columns(
     }
     for row in &mut left.rows {
         row.resize(cols + bounds.len(), String::new());
+    }
+    if left.rows.len() >= 2 {
+        if left.header_rows > 0 && row_looks_like_data(&left.rows[0], &left.rows[1..]) {
+            left.header_rows = 0;
+            left.spans.retain(|s| s.row > 0);
+        } else if left.header_rows == 0 && right.header_rows > 0 && !row_looks_like_data(&left.rows[0], &left.rows[1..]) {
+            left.header_rows = right.header_rows;
+        }
     }
     for k in released {
         used[k] = false;

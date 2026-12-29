@@ -33,6 +33,9 @@ const BUG_TIGHT_MERGE: &str = "tight-numeric-columns-merged";
 /// Planted via `--bug-name`: shifts each detached currency sign onto the preceding column's right
 /// edge so it attaches to the wrong column while the oracle expects it paired with its own amount.
 const BUG_TIGHT_CURRENCY: &str = "detached-currency-shifted";
+/// Planted via `--bug-name`: forces `header_rows = 1` on headerless numeric tables so row 0
+/// opening balances are treated as header text and skipped by numeric sums.
+const BUG_HEADERLESS_HEADER: &str = "headerless-row0-forced-header";
 /// Row labels: words, as a ledger's are (a column of amounts beside one isn't a ledger of its own).
 const LABELS: [&str; 12] = ["North", "South", "East", "West", "Online", "Store", "Retail", "Export", "Import", "Direct", "Partner", "Mail"];
 const HEADS: [[&str; 2]; 2] = [["Region", "Sales"], ["Channel", "Orders"]];
@@ -110,12 +113,19 @@ pub enum TightStyle {
     HalfRules,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HeaderlessStyle {
+    Lattice,
+    Hybrid,
+    Stream,
+}
+
 /// A page: two side-by-side ledgers with a rule between them, one ledger alone on a side, a
 /// three-column section table (new section or continuation), two stacked sections separated by
 /// prose, a weighted holdings summary, a heading beside an open cell border / frame above a
-/// small table, a tight-gap financial/academic numeric table (4-8 numeric columns, 0.60-1.15 em
-/// gaps, optional detached currency signs, dashes, negatives, nested group row, partial rules and
-/// trailing prose), or two consecutive booktabs tables separated by a caption.
+/// small table, a tight-gap financial/academic numeric table, two consecutive booktabs tables, a
+/// headerless numeric rollforward table (lattice, hybrid or stream), or two stacked horizontal-
+/// ruled rollforward tables with multi-tier headers and empty spacer bands.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub enum Page {
     Pair { left: usize, right: usize, at: u32 },
@@ -138,6 +148,16 @@ pub enum Page {
         gap_pct: u8,
         trailing_prose: bool,
     },
+    Headerless {
+        style: HeaderlessStyle,
+        cols: u8,
+        rows: u8,
+    },
+    RollforwardPair {
+        cols: u8,
+        rows_a: u8,
+        rows_b: u8,
+    },
 }
 
 impl Page {
@@ -151,7 +171,9 @@ impl Page {
             | Page::Weighted { .. }
             | Page::Bordered { .. }
             | Page::TightNumeric { .. }
-            | Page::BooktabsPair { .. } => Vec::new(),
+            | Page::BooktabsPair { .. }
+            | Page::Headerless { .. }
+            | Page::RollforwardPair { .. } => Vec::new(),
         }
     }
 }
@@ -369,6 +391,64 @@ fn booktabs_caption(page: usize) -> String {
 
 fn booktabs_prose(page: usize) -> String {
     format!("Note: Segment {} figures exclude intercompany transfers.", page + 1)
+}
+
+fn headerless_rows(page: usize, cols: u8, count: u8) -> Vec<Vec<String>> {
+    let nc = cols as usize;
+    let nr = count as usize;
+    let mut vals: Vec<Vec<i64>> = Vec::with_capacity(nr);
+    let open: Vec<i64> = (0..nc).map(|c| 200 + ((page * 37 + c * 53) % 400) as i64).collect();
+    vals.push(open);
+    for r in 1..nr - 1 {
+        let row: Vec<i64> = (0..nc)
+            .map(|c| {
+                let raw = ((page * 19 + r * 29 + c * 17) % 140) as i64 - 60;
+                if raw == 0 { 15 } else { raw }
+            })
+            .collect();
+        vals.push(row);
+    }
+    let close: Vec<i64> = (0..nc).map(|c| vals.iter().map(|r| r[c]).sum()).collect();
+    vals.push(close);
+    let mut out = Vec::with_capacity(nr);
+    for (r, nums) in vals.into_iter().enumerate() {
+        let label = if r == 0 {
+            "Opening".to_string()
+        } else if r + 1 == nr {
+            "Closing".to_string()
+        } else {
+            format!("Change {r}")
+        };
+        let mut row = Vec::with_capacity(nc + 1);
+        row.push(label);
+        for v in nums {
+            row.push(v.to_string());
+        }
+        out.push(row);
+    }
+    out
+}
+
+fn rollforward_title_b(page: usize) -> String {
+    format!("Exposure breakdown schedule {}", page + 1)
+}
+
+fn rollforward_pair_rows(page: usize, second: bool, cols: u8, body_rows: u8) -> Vec<Vec<String>> {
+    let nc = cols as usize;
+    let mut head = vec!["In units".to_string()];
+    for c in 0..nc {
+        let yr = if c % 2 == 0 { "2024" } else { "2023" };
+        let grp = c / 2 + 1;
+        if c % 2 == 1 {
+            head.push(format!("Group {grp} {yr}"));
+        } else {
+            head.push(yr.to_string());
+        }
+    }
+    let mut out = vec![head];
+    let data = headerless_rows(page + usize::from(second) * 11, cols, body_rows);
+    out.extend(data);
+    out
 }
 
 fn booktabs_rows(page: usize, second: bool, cols: u8) -> Vec<Vec<String>> {
@@ -720,6 +800,94 @@ fn document(pages: &[Page], bug: Option<&str>) -> Vec<u8> {
                 }
                 last = None;
             }
+            Page::Headerless { style, cols, rows: count } => {
+                let lead = format!("Schedule {} for {} balances.", p + 1, CATEGORIES[p % CATEGORIES.len()]);
+                text_at_f(&mut c, TIGHT_SIZE, 40.0, 745.0, &lead);
+                let table = headerless_rows(p, cols, count);
+                let nc = cols as usize;
+                let nr = table.len();
+                let x_label = 40.0_f32;
+                let col_w = 82.0_f32;
+                let x_first = 210.0_f32;
+                let right = x_first + col_w * nc as f32;
+                let top_y = 720.0_f32;
+                let step = 20.0_f32;
+                let bot_y = top_y - step * nr as f32;
+                if matches!(style, HeaderlessStyle::Lattice | HeaderlessStyle::Hybrid) {
+                    for r in 0..=nr {
+                        let y = top_y - step * r as f32;
+                        c += &format!("{x_label:.2} {y:.2} m {right:.2} {y:.2} l S\n");
+                    }
+                }
+                if style == HeaderlessStyle::Lattice {
+                    c += &format!("{x_label:.2} {bot_y:.2} m {x_label:.2} {top_y:.2} l S\n");
+                    for k in 0..=nc {
+                        let x = x_first + col_w * k as f32;
+                        c += &format!("{x:.2} {bot_y:.2} m {x:.2} {top_y:.2} l S\n");
+                    }
+                }
+                for (r, row) in table.iter().enumerate() {
+                    let y = top_y - step * r as f32 - 14.0;
+                    text_at_f(&mut c, TIGHT_SIZE, x_label + 6.0, y, &row[0]);
+                    for k in 0..nc {
+                        let val = &row[k + 1];
+                        let rx = x_first + col_w * (k + 1) as f32 - 6.0;
+                        text_at_f(&mut c, TIGHT_SIZE, rx - helv_width(TIGHT_SIZE, val), y, val);
+                    }
+                }
+                last = None;
+            }
+            Page::RollforwardPair { cols, rows_a, rows_b } => {
+                let nc = cols as usize;
+                let x0 = 40.0_f32;
+                let x_first = 200.0_f32;
+                let col_w = 78.0_f32;
+                let right = x_first + col_w * nc as f32;
+                let col_right: Vec<f32> = (0..nc).map(|k| x_first + col_w * (k + 1) as f32 - 6.0).collect();
+                let draw_rf = |out: &mut String, start_y: f32, title: &str, data: &[Vec<String>]| -> f32 {
+                    let sz = 7.5_f32;
+                    text_at_f(out, 8.0, x0 + 4.0, start_y + 4.0, title);
+                    *out += &format!("{x0:.2} {start_y:.2} m {right:.2} {start_y:.2} l S\n");
+                    // Group heading band (right-aligned over pairs of columns).
+                    for g in 0..(nc / 2) {
+                        let lbl = format!("Group {}", g + 1);
+                        let rx = col_right[g * 2 + 1];
+                        text_at_f(out, sz, rx - helv_width(sz, &lbl), start_y - 10.0, &lbl);
+                    }
+                    let y1 = start_y - 14.0;
+                    *out += &format!("{x0:.2} {y1:.2} m {right:.2} {y1:.2} l S\n");
+                    // Year band.
+                    for (k, &rx) in col_right.iter().enumerate() {
+                        let yr = if k % 2 == 0 { "2024" } else { "2023" };
+                        text_at_f(out, sz, rx - helv_width(sz, yr), y1 - 10.0, yr);
+                    }
+                    let y2 = y1 - 12.0;
+                    *out += &format!("{x0:.2} {y2:.2} m {right:.2} {y2:.2} l S\n");
+                    // Units band.
+                    text_at_f(out, sz, x0 + 4.0, y2 - 10.0, "In units");
+                    let y3 = y2 - 12.0;
+                    *out += &format!("{x0:.2} {y3:.2} m {right:.2} {y3:.2} l S\n");
+                    // 12pt empty spacer band.
+                    let mut y = y3 - 12.0;
+                    *out += &format!("{x0:.2} {y:.2} m {right:.2} {y:.2} l S\n");
+                    for row in data {
+                        text_at_f(out, sz, x0 + 4.0, y - 10.0, &row[0]);
+                        for (k, &rx) in col_right.iter().enumerate() {
+                            let val = &row[k + 1];
+                            text_at_f(out, sz, rx - helv_width(sz, val), y - 10.0, val);
+                        }
+                        y -= 12.0;
+                        *out += &format!("{x0:.2} {y:.2} m {right:.2} {y:.2} l S\n");
+                    }
+                    y
+                };
+                let da = headerless_rows(p, cols, rows_a);
+                let db = headerless_rows(p + 11, cols, rows_b);
+                let bot_a = draw_rf(&mut c, 744.0, &format!("Allowance rollforward schedule {}", p + 1), &da);
+                let bot_b = draw_rf(&mut c, bot_a - 30.0, &rollforward_title_b(p), &db);
+                text_at_f(&mut c, 7.0, x0 + 4.0, bot_b - 16.0, &format!("Note: Figures on page {} are in reporting currency.", p + 1));
+                last = None;
+            }
         }
         objs.push(format!("<< /Type /Page /Parent 2 0 R /Contents {} 0 R >>", 5 + 2 * p));
         objs.push(format!("<< /Length {} >>\nstream\n{c}endstream", c.len()));
@@ -786,6 +954,15 @@ fn want_md(pages: &[Page]) -> Vec<Vec<Vec<String>>> {
                 out.push(booktabs_rows(p, true, cols_b));
                 last_sec = None;
             }
+            Page::Headerless { cols, rows: count, .. } => {
+                out.push(headerless_rows(p, cols, count));
+                last_sec = None;
+            }
+            Page::RollforwardPair { cols, rows_a, rows_b } => {
+                out.push(rollforward_pair_rows(p, false, cols, rows_a));
+                out.push(rollforward_pair_rows(p, true, cols, rows_b));
+                last_sec = None;
+            }
         }
     }
     out
@@ -801,6 +978,8 @@ fn want_page_cols(page: Page) -> Vec<usize> {
         Page::Weighted { .. } | Page::Bordered { .. } => vec![3],
         Page::TightNumeric { cols, .. } => vec![cols as usize + 1],
         Page::BooktabsPair { cols_a, cols_b, .. } => vec![cols_a as usize + 1, cols_b as usize + 1],
+        Page::Headerless { cols, .. } => vec![cols as usize + 1],
+        Page::RollforwardPair { cols, .. } => vec![cols as usize + 1, cols as usize + 1],
     }
 }
 
@@ -867,6 +1046,15 @@ fn want_sheets(pages: &[Page]) -> Vec<usize> {
                 out.push(4);
                 last = None;
             }
+            Page::Headerless { rows: count, .. } => {
+                out.push(count as usize);
+                last = None;
+            }
+            Page::RollforwardPair { rows_a, rows_b, .. } => {
+                out.push(rows_a as usize + 1);
+                out.push(rows_b as usize + 1);
+                last = None;
+            }
         }
     }
     out
@@ -880,15 +1068,30 @@ struct PageSpans {
     spans: Vec<[usize; 4]>,
 }
 
+/// Summary of one exported Excel sheet: row count, whether row 1/2 value cells are numeric, and
+/// whether opening + deltas numerically reconcile to closing in every value column.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct SheetSummary {
+    rows: usize,
+    /// For each 1-based row index present, the parsed numeric values in value columns (col >= B),
+    /// where `None` means the cell was stored as a shared string or missing.
+    row_nums: Vec<Vec<Option<f64>>>,
+    frozen: bool,
+}
+
 /// What the host saw: Markdown's tables found automatically and from alignment only, each page's
-/// `page_tables()` column-edge `xs` arrays and span geometry, and each Excel sheet's row count.
+/// `page_tables()` column-edge `xs` arrays and span geometry, flow `header_rows` per table, and
+/// each Excel sheet's row count and numeric cell summary.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Exported {
     auto: Vec<Vec<Vec<String>>>,
     stream: Vec<Vec<Vec<String>>>,
+    stream_non_rf: Vec<Vec<Vec<String>>>,
     auto_md: String,
     stream_md: String,
     sheets: Vec<usize>,
+    sheet_details: Vec<SheetSummary>,
+    header_rows: Vec<usize>,
     page_xs: Vec<Vec<Vec<f64>>>,
     page_spans: Vec<Vec<PageSpans>>,
 }
@@ -900,16 +1103,103 @@ fn run(doc: &Document, pages: usize, opts: Options) -> Result<Vec<u8>, Failure> 
     Ok(buf)
 }
 
-fn sheets(xlsx: Vec<u8>) -> Result<Vec<usize>, Failure> {
-    let mut zip = common::ok("xlsx-zip", zip::ZipArchive::new(std::io::Cursor::new(xlsx)))?;
+/// Planted-bug XML mutator: converts row-1 numeric cells on unfrozen (headerless) sheets into
+/// `t="s"` text cells so `sheets()` observes the exact symptom of forcing `header_rows = 1`.
+fn force_row1_text_in_xlsx(xlsx: Vec<u8>) -> Result<Vec<u8>, Failure> {
+    use std::io::Write;
+    let mut zin = common::ok("xlsx-zip-in", zip::ZipArchive::new(std::io::Cursor::new(xlsx)))?;
     let mut out = Vec::new();
+    {
+        let mut zout = zip::ZipWriter::new(std::io::Cursor::new(&mut out));
+        for idx in 0..zin.len() {
+            let mut f = common::ok("xlsx-entry", zin.by_index(idx))?;
+            let name = common::ok("xlsx-name", f.name())?.into_owned();
+            let mut data = Vec::new();
+            common::ok("xlsx-read", f.read_to_end(&mut data))?;
+            if name.starts_with("xl/worksheets/sheet") && name.ends_with(".xml") {
+                let xml = String::from_utf8_lossy(&data);
+                if !xml.contains("state=\"frozen\"") {
+                    let mut mutated = String::with_capacity(xml.len() + 64);
+                    let mut rest = xml.as_ref();
+                    while let Some(pos) = rest.find("<c r=\"") {
+                        mutated.push_str(&rest[..pos]);
+                        rest = &rest[pos..];
+                        let Some(gt) = rest.find('>') else {
+                            break;
+                        };
+                        let open = &rest[..gt + 1];
+                        let cell_ref = open
+                            .strip_prefix("<c r=\"")
+                            .and_then(|s| s.split('"').next())
+                            .unwrap_or("");
+                        let col_len = cell_ref.bytes().take_while(|b| b.is_ascii_uppercase()).count();
+                        let row_is_1 = &cell_ref[col_len..] == "1";
+                        let is_value_col = col_len > 0 && &cell_ref[..col_len] != "A";
+                        if row_is_1 && is_value_col && !open.contains(" t=") && !open.ends_with("/>") {
+                            mutated.push_str(&open[..open.len() - 1]);
+                            mutated.push_str(" t=\"s\">");
+                        } else {
+                            mutated.push_str(open);
+                        }
+                        rest = &rest[gt + 1..];
+                    }
+                    mutated.push_str(rest);
+                    data = mutated.into_bytes();
+                }
+            }
+            let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+            common::ok("xlsx-start", zout.start_file(&name, opts))?;
+            common::ok("xlsx-write", zout.write_all(&data))?;
+        }
+        common::ok("xlsx-finish", zout.finish())?;
+    }
+    Ok(out)
+}
+
+fn sheets(xlsx: Vec<u8>) -> Result<(Vec<usize>, Vec<SheetSummary>), Failure> {
+    let mut zip = common::ok("xlsx-zip", zip::ZipArchive::new(std::io::Cursor::new(xlsx)))?;
+    let mut counts = Vec::new();
+    let mut details = Vec::new();
     for i in 1.. {
         let Ok(mut f) = zip.by_name(&format!("xl/worksheets/sheet{i}.xml")) else { break };
         let mut xml = String::new();
         common::ok("xlsx-sheet", f.read_to_string(&mut xml))?;
-        out.push(xml.matches("<row ").count());
+        let row_count = xml.matches("<row ").count();
+        let frozen = xml.contains("state=\"frozen\"");
+        let mut row_nums: Vec<Vec<Option<f64>>> = vec![Vec::new(); row_count];
+        for seg in xml.split("<c r=\"").skip(1) {
+            let Some(end_ref) = seg.find('"') else { continue };
+            let cell_ref = &seg[..end_ref];
+            let col_str: String = cell_ref.chars().take_while(|c| c.is_ascii_uppercase()).collect();
+            let row_1: usize = cell_ref[col_str.len()..].parse().unwrap_or(0);
+            if col_str.is_empty() || row_1 == 0 || row_1 > row_count || col_str == "A" {
+                continue;
+            }
+            let col_idx = col_str.bytes().fold(0usize, |acc, b| acc * 26 + (b - b'A' + 1) as usize).saturating_sub(2);
+            let Some(open_end) = seg.find('>') else { continue };
+            let open = &seg[..open_end];
+            let is_str = open.contains(" t=\"s\"") || open.contains(" t=\"str\"") || open.contains(" t=\"inlineStr\"");
+            let val = if open.ends_with('/') || is_str {
+                None
+            } else {
+                let body = &seg[open_end + 1..];
+                body.find("</c>").and_then(|close| {
+                    let inner = &body[..close];
+                    let v0 = inner.find("<v>")? + 3;
+                    let v1 = inner[v0..].find("</v>")? + v0;
+                    inner[v0..v1].parse::<f64>().ok()
+                })
+            };
+            let entry = &mut row_nums[row_1 - 1];
+            if entry.len() <= col_idx {
+                entry.resize(col_idx + 1, None);
+            }
+            entry[col_idx] = val;
+        }
+        counts.push(row_count);
+        details.push(SheetSummary { rows: row_count, row_nums, frozen });
     }
-    Ok(out)
+    Ok((counts, details))
 }
 
 pub struct ExportHost;
@@ -963,12 +1253,46 @@ impl Host for ExportHost {
             None
         };
         let xdoc = xlsx_doc.as_ref().unwrap_or(&doc);
+        let all_pages: Vec<usize> = (0..pages.len()).collect();
+        let pass = common::ok("pass", reader_export::Pass::sample(&doc, &cancel))?;
+        let flowed = common::ok("flow", reader_export::flow(&doc, &all_pages, &pass, &cancel))?;
+        let header_rows: Vec<usize> = flowed
+            .blocks
+            .iter()
+            .filter_map(|b| match &b.block {
+                reader_export::Block::Table { header_rows, .. } => Some(*header_rows),
+                _ => None,
+            })
+            .collect();
+        let mut xlsx_bytes = run(xdoc, pages.len(), Options { format: Format::Xlsx, ..Default::default() })?;
+        if bug == Some(BUG_HEADERLESS_HEADER) {
+            xlsx_bytes = force_row1_text_in_xlsx(xlsx_bytes)?;
+        }
+        let (sheet_counts, sheet_details) = sheets(xlsx_bytes)?;
+        let non_rf_pages: Vec<usize> = pages
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, p)| (!matches!(p, Page::RollforwardPair { .. })).then_some(idx))
+            .collect();
+        let stream_non_rf = if non_rf_pages.len() == pages.len() {
+            md_tables(&stream_md)
+        } else if non_rf_pages.is_empty() {
+            Vec::new()
+        } else {
+            let mut buf = Vec::new();
+            let opts = Options { tables: Tables::Stream, ..Default::default() };
+            common::ok("export-stream-non-rf", export(&doc, &non_rf_pages, &opts, None, &cancel, &mut buf))?;
+            md_tables(&String::from_utf8_lossy(&buf))
+        };
         Ok(Exported {
             auto: md_tables(&auto_md),
             stream: md_tables(&stream_md),
+            stream_non_rf,
             auto_md,
             stream_md,
-            sheets: sheets(run(xdoc, pages.len(), Options { format: Format::Xlsx, ..Default::default() })?)?,
+            sheets: sheet_counts,
+            sheet_details,
+            header_rows,
             page_xs,
             page_spans,
         })
@@ -1122,6 +1446,41 @@ impl Test for ExportTables {
             )
             .weight(60),
         );
+        c.push(
+            Choice::generated(
+                "headerless",
+                g::object([(
+                    "Headerless",
+                    g::object([
+                        (
+                            "style",
+                            g::frequency(vec![
+                                (1, g::constant(HeaderlessStyle::Lattice)),
+                                (1, g::constant(HeaderlessStyle::Hybrid)),
+                                (1, g::constant(HeaderlessStyle::Stream)),
+                            ]),
+                        ),
+                        ("cols", g::int(2, 4)),
+                        ("rows", g::int(3, 5)),
+                    ]),
+                )]),
+            )
+            .weight(80),
+        );
+        c.push(
+            Choice::generated(
+                "rollforward-pair",
+                g::object([(
+                    "RollforwardPair",
+                    g::object([
+                        ("cols", g::frequency(vec![(1, g::constant(2u8)), (1, g::constant(4u8))])),
+                        ("rows_a", g::int(3, 5)),
+                        ("rows_b", g::int(3, 4)),
+                    ]),
+                )]),
+            )
+            .weight(70),
+        );
         c
     }
 
@@ -1136,8 +1495,177 @@ impl Test for ExportTables {
         let pages = &w.state.pages;
         let want = want_md(pages);
         expect_eq!("markdown-ledgers-whole-and-alone", got.auto, want);
-        expect_eq!("markdown-stream-ledgers-whole-and-alone", got.stream, want);
+        if pages.iter().any(|p| matches!(p, Page::RollforwardPair { .. })) {
+            let want_non_rf: Vec<Vec<Vec<String>>> = pages
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| !matches!(p, Page::RollforwardPair { .. }))
+                .flat_map(|(p, page)| {
+                    let mut single = Vec::new();
+                    let all = want_md(&pages[..=p]);
+                    let prev = if p == 0 { 0 } else { want_md(&pages[..p]).len() };
+                    single.extend_from_slice(&all[prev..]);
+                    let _ = page;
+                    single
+                })
+                .collect();
+            expect_eq!("markdown-stream-non-rollforward", got.stream_non_rf, want_non_rf);
+        } else {
+            expect_eq!("markdown-stream-ledgers-whole-and-alone", got.stream, want);
+        }
         expect_eq!("excel-sheets-join-same-side-only", got.sheets, want_sheets(pages));
+        // Check header_rows and numeric XLSX reconciliation for headerless and rollforward tables.
+        let mut table_cursor = 0usize;
+        let mut sheet_cursor = 0usize;
+        let mut last_join: Option<LastTable> = None;
+        for (p, page) in pages.iter().enumerate() {
+            match *page {
+                Page::Pair { .. } | Page::Alone { .. } => {
+                    for (k, (side, _)) in page.ledgers().into_iter().enumerate() {
+                        table_cursor += 1;
+                        if !(k == 0 && last_join == Some(LastTable::Ledger(side))) {
+                            sheet_cursor += 1;
+                        }
+                        last_join = Some(LastTable::Ledger(side));
+                    }
+                }
+                Page::Section { start, .. } => {
+                    let hr = got.header_rows.get(table_cursor).copied();
+                    if matches!(start, SectionStart::Data { words: false }) {
+                        expect_eq!("section-data-header-rows", hr, Some(0));
+                    }
+                    table_cursor += 1;
+                    match start {
+                        SectionStart::Heading(sec) => {
+                            if last_join != Some(LastTable::Section(sec)) {
+                                sheet_cursor += 1;
+                            }
+                            last_join = Some(LastTable::Section(sec));
+                        }
+                        SectionStart::Continued | SectionStart::Data { .. } => {}
+                    }
+                }
+                Page::Stacked { first, .. } => {
+                    table_cursor += 2;
+                    if last_join != Some(LastTable::Section(first)) {
+                        sheet_cursor += 1;
+                    }
+                    sheet_cursor += 1;
+                    last_join = Some(LastTable::Summary { earlier: first });
+                }
+                Page::Weighted { .. } | Page::Bordered { .. } | Page::TightNumeric { .. } => {
+                    table_cursor += 1;
+                    sheet_cursor += 1;
+                    last_join = None;
+                }
+                Page::BooktabsPair { .. } => {
+                    table_cursor += 2;
+                    sheet_cursor += 2;
+                    last_join = None;
+                }
+                Page::Headerless { cols, rows: count, .. } => {
+                    let hr = got.header_rows.get(table_cursor).copied();
+                    expect_eq!("headerless-header-rows", hr, Some(0));
+                    let sheet = got
+                        .sheet_details
+                        .get(sheet_cursor)
+                        .ok_or_else(|| Failure::assert("headerless-sheet", format!("missing sheet {sheet_cursor} for page {}", p + 1)))?;
+                    if sheet.frozen {
+                        return Err(Failure::assert("headerless-not-frozen", format!("page {}: headerless sheet froze row 1", p + 1)));
+                    }
+                    let nr = count as usize;
+                    for col in 0..cols as usize {
+                        let open = sheet.row_nums.first().and_then(|r| r.get(col)).copied().flatten();
+                        if open.is_none() {
+                            return Err(Failure::assert(
+                                "headerless-row0-numeric",
+                                format!("page {} col {col}: row 1 opening balance stored as text", p + 1),
+                            ));
+                        }
+                        let mut sum = 0.0;
+                        for r in 0..nr - 1 {
+                            let v = sheet
+                                .row_nums
+                                .get(r)
+                                .and_then(|row| row.get(col))
+                                .copied()
+                                .flatten()
+                                .ok_or_else(|| Failure::assert("headerless-body-numeric", format!("page {} row {r} col {col} non-numeric", p + 1)))?;
+                            sum += v;
+                        }
+                        let close = sheet
+                            .row_nums
+                            .get(nr - 1)
+                            .and_then(|row| row.get(col))
+                            .copied()
+                            .flatten()
+                            .ok_or_else(|| Failure::assert("headerless-close-numeric", format!("page {} closing col {col} non-numeric", p + 1)))?;
+                        if (sum - close).abs() > 1e-6 {
+                            return Err(Failure::assert(
+                                "headerless-sum-reconciles",
+                                format!("page {} col {col}: sum {sum} != closing {close}", p + 1),
+                            ));
+                        }
+                    }
+                    table_cursor += 1;
+                    sheet_cursor += 1;
+                    last_join = None;
+                }
+                Page::RollforwardPair { cols, rows_a, rows_b } => {
+                    let title_b = rollforward_title_b(p);
+                    if !has_standalone_line(&got.auto_md, &title_b) {
+                        return Err(Failure::assert(
+                            "rollforward-title-kept",
+                            format!("page {}: title {title_b:?} missing outside tables:\n{}", p + 1, got.auto_md),
+                        ));
+                    }
+                    for (sub, count) in [(0usize, rows_a as usize), (1usize, rows_b as usize)] {
+                        let hr = got.header_rows.get(table_cursor + sub).copied();
+                        expect_eq!("rollforward-header-rows", hr, Some(1));
+                        let sheet = got
+                            .sheet_details
+                            .get(sheet_cursor + sub)
+                            .ok_or_else(|| Failure::assert("rollforward-sheet", format!("missing sheet for page {} sub {sub}", p + 1)))?;
+                        for col in 0..cols as usize {
+                            let open = sheet.row_nums.get(1).and_then(|r| r.get(col)).copied().flatten();
+                            if open.is_none() {
+                                return Err(Failure::assert(
+                                    "rollforward-row1-numeric",
+                                    format!("page {} sub {sub} col {col}: opening balance row non-numeric", p + 1),
+                                ));
+                            }
+                            let mut sum = 0.0;
+                            for r in 1..count {
+                                let v = sheet
+                                    .row_nums
+                                    .get(r)
+                                    .and_then(|row| row.get(col))
+                                    .copied()
+                                    .flatten()
+                                    .ok_or_else(|| Failure::assert("rollforward-body-numeric", format!("page {} sub {sub} row {r} col {col} non-numeric", p + 1)))?;
+                                sum += v;
+                            }
+                            let close = sheet
+                                .row_nums
+                                .get(count)
+                                .and_then(|row| row.get(col))
+                                .copied()
+                                .flatten()
+                                .ok_or_else(|| Failure::assert("rollforward-close-numeric", format!("page {} sub {sub} close col {col} non-numeric", p + 1)))?;
+                            if (sum - close).abs() > 1e-6 {
+                                return Err(Failure::assert(
+                                    "rollforward-sum-reconciles",
+                                    format!("page {} sub {sub} col {col}: sum {sum} != close {close}", p + 1),
+                                ));
+                            }
+                        }
+                    }
+                    table_cursor += 2;
+                    sheet_cursor += 2;
+                    last_join = None;
+                }
+            }
+        }
         expect_eq!("page-tables-spans-pages", got.page_spans.len(), pages.len());
         for (p, tables) in got.page_spans.iter().enumerate() {
             let xs = got.page_xs.get(p).ok_or_else(|| Failure::assert("page-tables-len", format!("missing page {}", p + 1)))?;
