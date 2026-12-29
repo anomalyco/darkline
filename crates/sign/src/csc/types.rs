@@ -430,14 +430,27 @@ pub struct AuthObject {
 }
 
 impl AuthObject {
+    pub(crate) fn effective_id<'a>(&'a self, fallback: &'a str) -> &'a str {
+        let trimmed = self.id.trim();
+        if trimmed.is_empty() { fallback } else { trimmed }
+    }
+
+    fn primary_text(&self) -> String {
+        Self::join_parts([Some(self.kind.as_str()), Some(self.id.as_str()), self.label.as_deref()])
+    }
+
     fn search_text(&self) -> String {
-        let mut text = String::new();
-        for part in [
+        Self::join_parts([
             Some(self.kind.as_str()),
             Some(self.id.as_str()),
             self.label.as_deref(),
             self.description.as_deref(),
-        ] {
+        ])
+    }
+
+    fn join_parts<const N: usize>(parts: [Option<&str>; N]) -> String {
+        let mut text = String::new();
+        for part in parts {
             if let Some(part) = part
                 && !part.is_empty()
             {
@@ -452,9 +465,32 @@ impl AuthObject {
         self.kind.trim().to_ascii_lowercase().contains("oob")
     }
 
-    fn kind_matches(&self, values: &[&str]) -> bool {
-        let kind = self.kind.trim().to_ascii_lowercase();
-        values.contains(&kind.as_str())
+    fn has_generator(&self) -> bool {
+        self.generator.as_deref().is_some_and(|value| {
+            let trimmed = value.trim();
+            !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("none")
+        })
+    }
+
+    fn is_otp_text(text: &str) -> bool {
+        text.contains("otp")
+            || text.contains("one-time")
+            || text.contains("onetime")
+            || text.contains("one time")
+    }
+
+    fn is_challenge_without_pin(text: &str) -> bool {
+        text.contains("challenge") && !text.contains("pin")
+    }
+
+    fn is_otp_candidate(&self) -> bool {
+        let primary = self.primary_text();
+        if Self::is_otp_text(&primary) || self.has_generator() || self.is_oob() {
+            return true;
+        }
+        let text = self.search_text();
+        (Self::is_otp_text(&text) && !primary.contains("pin"))
+            || Self::is_challenge_without_pin(&text)
     }
 }
 
@@ -551,47 +587,54 @@ impl CredentialInfo {
         self.unusable_reason().is_none()
     }
 
-    pub fn pin_object(&self) -> Option<&AuthObject> {
+    fn otp_object_index(&self) -> Option<usize> {
         self.auth
             .objects
             .iter()
-            .find(|object| {
-                let text = object.search_text();
-                (text.contains("pin") || text.contains("password"))
-                    && !text.contains("otp")
-                    && !object.is_oob()
+            .position(|object| {
+                AuthObject::is_otp_text(&object.primary_text()) || object.has_generator()
             })
+            .or_else(|| self.auth.objects.iter().position(AuthObject::is_oob))
             .or_else(|| {
-                self.auth.objects.iter().find(|object| {
-                    object.search_text().contains("pin") && !object.search_text().contains("otp")
+                self.auth.objects.iter().position(|object| {
+                    AuthObject::is_otp_text(&object.search_text())
+                        && !object.primary_text().contains("pin")
                 })
             })
             .or_else(|| {
                 self.auth
                     .objects
                     .iter()
-                    .find(|object| object.kind_matches(&["password", "challengeresponse"]))
+                    .position(|object| AuthObject::is_challenge_without_pin(&object.search_text()))
             })
     }
 
-    pub fn otp_object(&self) -> Option<&AuthObject> {
+    pub fn pin_object(&self) -> Option<&AuthObject> {
+        let otp_idx = self.otp_object_index();
+        let otp_id = otp_idx
+            .and_then(|idx| self.auth.objects.get(idx))
+            .map(|object| object.effective_id("OTP"));
+        let is_eligible = |idx: usize, object: &AuthObject| -> bool {
+            Some(idx) != otp_idx
+                && Some(object.effective_id("PIN")) != otp_id
+                && !object.is_otp_candidate()
+        };
         self.auth
             .objects
             .iter()
-            .find(|object| {
-                let text = object.search_text();
-                text.contains("otp")
-                    || text.contains("one-time")
-                    || text.contains("onetime")
-                    || text.contains("one time")
-            })
-            .or_else(|| self.auth.objects.iter().find(|object| object.is_oob()))
+            .enumerate()
+            .find(|&(idx, object)| is_eligible(idx, object) && object.search_text().contains("pin"))
             .or_else(|| {
-                self.auth.objects.iter().find(|object| {
-                    object.search_text().contains("challenge")
-                        && !object.search_text().contains("pin")
+                self.auth.objects.iter().enumerate().find(|&(idx, object)| {
+                    is_eligible(idx, object) && object.search_text().contains("password")
                 })
             })
+            .map(|(_, object)| object)
+    }
+
+    pub fn otp_object(&self) -> Option<&AuthObject> {
+        self.otp_object_index()
+            .and_then(|idx| self.auth.objects.get(idx))
     }
 
     fn expression_has(&self, token: &str) -> bool {
@@ -710,5 +753,261 @@ impl fmt::Debug for AuthorizeOutcome {
                 .field("handle", &"<redacted>")
                 .finish(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn cred_from_auth(auth: Value) -> CredentialInfo {
+        serde_json::from_value(json!({
+            "credentialID": "cred-1",
+            "auth": auth,
+        }))
+        .expect("valid credential JSON")
+    }
+
+    #[test]
+    fn single_password_otp_is_otp_only() {
+        let cred = cred_from_auth(json!({
+            "mode": "explicit",
+            "expression": "OTP",
+            "objects": [{
+                "type": "Password",
+                "id": "OTP",
+                "label": "OTP",
+                "format": "N",
+                "generator": "totp"
+            }]
+        }));
+        assert!(cred.pin_object().is_none());
+        assert_eq!(cred.otp_object().map(|o| o.id.as_str()), Some("OTP"));
+        assert!(!cred.needs_pin());
+        assert!(cred.needs_otp());
+    }
+
+    #[test]
+    fn single_password_otp_without_generator_is_otp_only() {
+        let cred = cred_from_auth(json!({
+            "mode": "explicit",
+            "objects": [{
+                "type": "Password",
+                "id": "OTP",
+                "label": "OTP"
+            }]
+        }));
+        assert!(cred.pin_object().is_none());
+        assert_eq!(cred.otp_object().map(|o| o.id.as_str()), Some("OTP"));
+        assert!(!cred.needs_pin());
+        assert!(cred.needs_otp());
+    }
+
+    #[test]
+    fn single_onetime_variants_and_totp_generator_are_otp_only() {
+        for (id, label, generator) in [
+            ("ONE_TIME", "One-time code", None),
+            ("ONETIME", "Onetime secret", None),
+            ("CODE", "One time PIN", None),
+            ("AUTH_CODE", "Authenticator", Some("totp")),
+            ("SMS_CODE", "Verification code", Some("sms")),
+        ] {
+            let cred = cred_from_auth(json!({
+                "mode": "explicit",
+                "objects": [{
+                    "type": "Password",
+                    "id": id,
+                    "label": label,
+                    "generator": generator,
+                }]
+            }));
+            assert!(cred.pin_object().is_none(), "expected no pin_object for {id}/{label}");
+            assert_eq!(cred.otp_object().map(|o| o.id.as_str()), Some(id));
+            assert!(!cred.needs_pin(), "expected needs_pin=false for {id}/{label}");
+            assert!(cred.needs_otp(), "expected needs_otp=true for {id}/{label}");
+        }
+    }
+
+    #[test]
+    fn single_challenge_response_and_oob_are_otp_only() {
+        for (kind, id, label) in [
+            ("ChallengeResponse", "CHAL", "Challenge"),
+            ("OOB", "OOB", "Approve on phone"),
+        ] {
+            let cred = cred_from_auth(json!({
+                "mode": "explicit",
+                "objects": [{
+                    "type": kind,
+                    "id": id,
+                    "label": label,
+                }]
+            }));
+            assert!(cred.pin_object().is_none(), "expected no pin_object for {kind}");
+            assert_eq!(cred.otp_object().map(|o| o.id.as_str()), Some(id));
+            assert!(!cred.needs_pin());
+            assert!(cred.needs_otp());
+        }
+    }
+
+    #[test]
+    fn two_otp_objects_without_pin_never_fall_back_to_pin() {
+        let cred = cred_from_auth(json!({
+            "mode": "explicit",
+            "objects": [
+                {"type": "Password", "id": "OTP", "label": "OTP", "generator": "totp"},
+                {"type": "Password", "id": "OTP_SMS", "label": "One-time SMS"}
+            ]
+        }));
+        assert!(cred.pin_object().is_none());
+        assert_eq!(cred.otp_object().map(|o| o.id.as_str()), Some("OTP"));
+        assert!(!cred.needs_pin());
+        assert!(cred.needs_otp());
+    }
+
+    #[test]
+    fn pin_and_otp_combinations_select_distinct_objects() {
+        let cases = [
+            (
+                json!([
+                    {"type": "Password", "id": "PIN", "label": "PIN"},
+                    {"type": "Password", "id": "OTP", "label": "OTP", "generator": "totp"}
+                ]),
+                "PIN",
+                "OTP",
+            ),
+            (
+                json!([
+                    {"type": "Password", "id": "OTP", "label": "OTP", "generator": "totp"},
+                    {"type": "Password", "id": "PIN", "label": "PIN"}
+                ]),
+                "PIN",
+                "OTP",
+            ),
+            (
+                json!([
+                    {"type": "Password", "id": "SECRET", "label": "Signing password"},
+                    {"type": "Password", "id": "AUTH_CODE", "label": "Authenticator", "generator": "totp"}
+                ]),
+                "SECRET",
+                "AUTH_CODE",
+            ),
+            (
+                json!([
+                    {"type": "Password", "id": "PIN", "label": "PIN"},
+                    {"type": "ChallengeResponse", "id": "CHAL", "label": "Challenge"}
+                ]),
+                "PIN",
+                "CHAL",
+            ),
+            (
+                json!([
+                    {"type": "Password", "id": "PIN", "label": "PIN"},
+                    {"type": "OOB", "id": "OOB", "label": "Approve on device"}
+                ]),
+                "PIN",
+                "OOB",
+            ),
+        ];
+        for (objects, expected_pin, expected_otp) in cases {
+            let cred = cred_from_auth(json!({
+                "mode": "explicit",
+                "objects": objects,
+            }));
+            assert_eq!(cred.pin_object().map(|o| o.id.as_str()), Some(expected_pin));
+            assert_eq!(cred.otp_object().map(|o| o.id.as_str()), Some(expected_otp));
+            assert!(cred.needs_pin());
+            assert!(cred.needs_otp());
+        }
+    }
+
+    #[test]
+    fn single_pin_and_generic_password_remain_pin_only() {
+        for (kind, id, label) in [
+            ("Password", "PIN", "PIN"),
+            ("Password", "SECRET", "Signing password"),
+            ("Password", "AUTH1", "Secret"),
+            ("ChallengeResponse", "PIN_CHAL", "PIN Challenge"),
+        ] {
+            let cred = cred_from_auth(json!({
+                "mode": "explicit",
+                "objects": [{
+                    "type": kind,
+                    "id": id,
+                    "label": label,
+                }]
+            }));
+            assert_eq!(cred.pin_object().map(|o| o.id.as_str()), Some(id));
+            assert!(cred.otp_object().is_none());
+            assert!(cred.needs_pin());
+            assert!(!cred.needs_otp());
+        }
+    }
+
+    #[test]
+    fn empty_objects_respect_expression_and_oauth_mode() {
+        let otp_expr = cred_from_auth(json!({
+            "mode": "explicit",
+            "expression": "OTP",
+            "objects": []
+        }));
+        assert!(!otp_expr.needs_pin());
+        assert!(otp_expr.needs_otp());
+
+        let both_expr = cred_from_auth(json!({
+            "mode": "explicit",
+            "expression": "PIN AND OTP",
+            "objects": []
+        }));
+        assert!(both_expr.needs_pin());
+        assert!(both_expr.needs_otp());
+
+        let oauth = cred_from_auth(json!({
+            "mode": "oauth2code",
+            "objects": [{"type": "Password", "id": "OTP", "label": "OTP"}]
+        }));
+        assert!(!oauth.needs_pin());
+        assert!(!oauth.needs_otp());
+    }
+
+    #[test]
+    fn pin_description_mentioning_otp_does_not_steal_otp_slot() {
+        let cred = cred_from_auth(json!({
+            "mode": "explicit",
+            "expression": "PIN AND OTP",
+            "objects": [
+                {
+                    "type": "Password",
+                    "id": "PIN",
+                    "label": "PIN",
+                    "description": "Signing PIN (used with OTP)"
+                },
+                {
+                    "type": "Password",
+                    "id": "OTP",
+                    "label": "OTP",
+                    "generator": "totp"
+                }
+            ]
+        }));
+        assert_eq!(cred.pin_object().map(|o| o.id.as_str()), Some("PIN"));
+        assert_eq!(cred.otp_object().map(|o| o.id.as_str()), Some("OTP"));
+        assert!(cred.needs_pin());
+        assert!(cred.needs_otp());
+    }
+
+    #[test]
+    fn blank_pin_id_does_not_collide_with_otp_using_pin_id() {
+        let cred = cred_from_auth(json!({
+            "mode": "explicit",
+            "objects": [
+                {"type": "Password", "id": "PIN", "label": "One-time code", "generator": "totp"},
+                {"type": "Password", "id": "   ", "label": "Static PIN"}
+            ]
+        }));
+        assert!(cred.pin_object().is_none());
+        assert_eq!(cred.otp_object().map(|o| o.id.as_str()), Some("PIN"));
+        assert!(!cred.needs_pin());
+        assert!(cred.needs_otp());
     }
 }

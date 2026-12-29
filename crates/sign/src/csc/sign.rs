@@ -599,7 +599,7 @@ fn build_auth_data(
     pin: Option<&str>,
     otp: Option<&str>,
 ) -> Result<Vec<AuthData>, CscError> {
-    let mut auth_data = Vec::new();
+    let mut auth_data: Vec<AuthData> = Vec::new();
     if credential.needs_pin() {
         let pin = pin.filter(|value| !value.is_empty()).ok_or_else(|| {
             CscError::new(
@@ -609,8 +609,7 @@ fn build_auth_data(
         })?;
         let id = credential
             .pin_object()
-            .map(|object| object.id.as_str())
-            .filter(|value| !value.is_empty())
+            .map(|object| object.effective_id("PIN"))
             .unwrap_or("PIN");
         auth_data.push(AuthData::new(id, pin));
     }
@@ -623,9 +622,14 @@ fn build_auth_data(
         })?;
         let id = credential
             .otp_object()
-            .map(|object| object.id.as_str())
-            .filter(|value| !value.is_empty())
+            .map(|object| object.effective_id("OTP"))
             .unwrap_or("OTP");
+        if auth_data.iter().any(|entry| entry.id.trim() == id) {
+            return Err(CscError::new(
+                CscErrorKind::Protocol,
+                "duplicate authorization data ID",
+            ));
+        }
         auth_data.push(AuthData::new(id, otp));
     }
     Ok(auth_data)
@@ -1300,6 +1304,9 @@ impl CscClient {
         credential_id: &str,
         auth_object_id: Option<&str>,
     ) -> Result<Option<String>, CscError> {
+        let auth_object_id = auth_object_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
         let use_challenge =
             auth_object_id.is_some() && method_listed(&info.methods, "credentials/getChallenge");
         let method = if use_challenge {
@@ -1399,6 +1406,18 @@ impl CscClient {
                 "authorization data ID is required",
             ));
         }
+        for (index, entry) in request.auth_data.iter().enumerate() {
+            let id = entry.id.trim();
+            if request.auth_data[index + 1..]
+                .iter()
+                .any(|other| other.id.trim() == id)
+            {
+                return Err(CscError::new(
+                    CscErrorKind::Protocol,
+                    "duplicate authorization data ID",
+                ));
+            }
+        }
         let hashes: Vec<String> = request
             .hashes
             .iter()
@@ -1419,7 +1438,7 @@ impl CscClient {
             let auth_data: Vec<Value> = request
                 .auth_data
                 .iter()
-                .map(|entry| json!({"id": entry.id.as_str(), "value": entry.value.as_str()}))
+                .map(|entry| json!({"id": entry.id.trim(), "value": entry.value.as_str()}))
                 .collect();
             body.insert("authData".to_string(), Value::Array(auth_data));
         }
@@ -1953,5 +1972,79 @@ fn map_ureq_error(error: ureq::Error) -> CscError {
             }
         }
         _ => CscError::new(CscErrorKind::Network, "network request failed"),
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn build_auth_data_sends_single_otp_entry_for_password_otp_credential() {
+        let cred: CredentialInfo = serde_json::from_value(json!({
+            "credentialID": "cred-otp",
+            "auth": {
+                "mode": "explicit",
+                "expression": "OTP",
+                "objects": [{
+                    "type": "Password",
+                    "id": "OTP",
+                    "label": "OTP",
+                    "format": "N",
+                    "generator": "totp"
+                }]
+            }
+        }))
+        .expect("valid credential JSON");
+
+        let data = build_auth_data(&cred, None, Some("654321")).expect("OTP-only authData");
+        assert_eq!(data.len(), 1);
+        assert_eq!(data[0].id, "OTP");
+        assert_eq!(data[0].value.as_str(), "654321");
+
+        // Even if a stray PIN value is supplied, an OTP-only credential must emit one entry.
+        let data_with_pin =
+            build_auth_data(&cred, Some("123456"), Some("654321")).expect("OTP-only authData");
+        assert_eq!(data_with_pin.len(), 1);
+        assert_eq!(data_with_pin[0].id, "OTP");
+        assert_eq!(data_with_pin[0].value.as_str(), "654321");
+    }
+
+    #[test]
+    fn build_auth_data_sends_distinct_pin_and_otp_entries() {
+        let cred: CredentialInfo = serde_json::from_value(json!({
+            "credentialID": "cred-both",
+            "auth": {
+                "mode": "explicit",
+                "expression": "PIN AND OTP",
+                "objects": [
+                    {"type": "Password", "id": "PIN", "label": "PIN"},
+                    {"type": "Password", "id": "OTP", "label": "OTP", "generator": "totp"}
+                ]
+            }
+        }))
+        .expect("valid credential JSON");
+
+        let data = build_auth_data(&cred, Some("123456"), Some("654321")).expect("PIN+OTP authData");
+        assert_eq!(data.len(), 2);
+        assert_eq!(data[0].id, "PIN");
+        assert_eq!(data[0].value.as_str(), "123456");
+        assert_eq!(data[1].id, "OTP");
+        assert_eq!(data[1].value.as_str(), "654321");
+    }
+
+    #[test]
+    fn authorize_rejects_duplicate_auth_data_ids() {
+        let config = CscConfig::new("https://example.invalid");
+        let client = CscClient::new(config).expect("client");
+        let digest = [0u8; 32];
+        let hashes = [digest.as_slice()];
+        let mut request = AuthorizeRequest::new("cred-otp", &hashes, "2.16.840.1.101.3.4.2.1");
+        request.auth_data = vec![AuthData::new("OTP", "654321"), AuthData::new("OTP", "654321")];
+        let err = client
+            .authorize("token-123", &request)
+            .expect_err("duplicate authData IDs must be rejected");
+        assert_eq!(err.kind, CscErrorKind::Protocol);
     }
 }

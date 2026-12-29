@@ -72,15 +72,17 @@ use zeroize::Zeroizing;
 pub const BUG_CLEARTEXT: &str = "csc-allows-cleartext-http";
 pub const BUG_SENDS_PDF: &str = "csc-sends-pdf-bytes";
 pub const BUG_SKIPS_PKCE: &str = "csc-skips-pkce-state";
+pub const BUG_DUPLICATE_OTP_AUTHDATA: &str = "csc-duplicate-otp-authdata";
 pub const BUG_PROMOTES_NON_QSCD: &str = "eutl-promotes-non-qscd-to-qes";
 pub const BUG_IGNORES_WITHDRAWN: &str = "eutl-ignores-withdrawn-service";
 pub const BUG_FETCHES_DISABLED: &str = "eutl-fetches-when-disabled";
 pub const BUG_ACCEPTS_TAMPERED: &str = "eutl-accepts-tampered-xml";
 
-pub const BUGS: [&str; 7] = [
+pub const BUGS: [&str; 8] = [
     BUG_CLEARTEXT,
     BUG_SENDS_PDF,
     BUG_SKIPS_PKCE,
+    BUG_DUPLICATE_OTP_AUTHDATA,
     BUG_PROMOTES_NON_QSCD,
     BUG_IGNORES_WITHDRAWN,
     BUG_FETCHES_DISABLED,
@@ -439,6 +441,13 @@ enum CredKey {
     P384,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CscAuthSpec {
+    PinOnly,
+    PinAndOtp,
+    OtpOnlyPassword,
+}
+
 #[derive(Clone)]
 struct CscCredDef {
     id: &'static str,
@@ -446,7 +455,7 @@ struct CscCredDef {
     chain_b64: Vec<String>,
     serial_hint: Option<String>,
     cert_status: &'static str,
-    needs_otp: bool,
+    auth: CscAuthSpec,
     scal2: bool,
 }
 
@@ -577,7 +586,7 @@ fn build_fixture() -> Result<Fixture, String> {
             chain_b64: vec![root_b64.clone(), rsa_b64.clone()],
             serial_hint: None,
             cert_status: "valid",
-            needs_otp: true,
+            auth: CscAuthSpec::PinAndOtp,
             scal2: true,
         },
         CscCredDef {
@@ -586,7 +595,7 @@ fn build_fixture() -> Result<Fixture, String> {
             chain_b64: vec![p256_b64.clone(), root_b64.clone()],
             serial_hint: Some("03".into()),
             cert_status: "valid",
-            needs_otp: false,
+            auth: CscAuthSpec::PinOnly,
             scal2: true,
         },
         CscCredDef {
@@ -595,7 +604,16 @@ fn build_fixture() -> Result<Fixture, String> {
             chain_b64: vec![p384_b64.clone(), root_b64.clone()],
             serial_hint: Some("04".into()),
             cert_status: "valid",
-            needs_otp: false,
+            auth: CscAuthSpec::PinOnly,
+            scal2: true,
+        },
+        CscCredDef {
+            id: "cred-otp-password",
+            key: CredKey::P256,
+            chain_b64: vec![p256_b64.clone(), root_b64.clone()],
+            serial_hint: Some("03".into()),
+            cert_status: "valid",
+            auth: CscAuthSpec::OtpOnlyPassword,
             scal2: true,
         },
         CscCredDef {
@@ -604,7 +622,7 @@ fn build_fixture() -> Result<Fixture, String> {
             chain_b64: vec![p256_b64.clone(), root_b64.clone()],
             serial_hint: Some("03".into()),
             cert_status: "expired",
-            needs_otp: false,
+            auth: CscAuthSpec::PinOnly,
             scal2: true,
         },
         CscCredDef {
@@ -613,7 +631,7 @@ fn build_fixture() -> Result<Fixture, String> {
             chain_b64: vec![p256_b64, root_b64],
             serial_hint: Some("03".into()),
             cert_status: "revoked",
-            needs_otp: false,
+            auth: CscAuthSpec::PinOnly,
             scal2: true,
         },
     ];
@@ -1119,10 +1137,30 @@ fn credential_json(fx: &Fixture, cred: &CscCredDef) -> Value {
         CredKey::P256 => (vec![OID_ECDSA_SHA256], 256, Value::String("P-256".into())),
         CredKey::P384 => (vec![OID_ECDSA_SHA384], 384, Value::String("P-384".into())),
     };
-    let mut objects = vec![json!({"id": "PIN", "type": "pin", "label": "PIN"})];
-    if cred.needs_otp {
-        objects.push(json!({"id": "OTP", "type": "otp", "label": "OTP"}));
-    }
+    let auth = match cred.auth {
+        CscAuthSpec::PinOnly => json!({
+            "mode": "explicit",
+            "objects": [{"id": "PIN", "type": "pin", "label": "PIN"}],
+        }),
+        CscAuthSpec::PinAndOtp => json!({
+            "mode": "explicit",
+            "objects": [
+                {"id": "PIN", "type": "pin", "label": "PIN"},
+                {"id": "OTP", "type": "otp", "label": "OTP"},
+            ],
+        }),
+        CscAuthSpec::OtpOnlyPassword => json!({
+            "mode": "explicit",
+            "expression": "OTP",
+            "objects": [{
+                "type": "Password",
+                "id": "OTP",
+                "label": "OTP",
+                "format": "N",
+                "generator": "totp",
+            }],
+        }),
+    };
     json!({
         "credentialID": cred.id,
         "description": cred.id,
@@ -1132,7 +1170,7 @@ fn credential_json(fx: &Fixture, cred: &CscCredDef) -> Value {
             "certificates": cred.chain_b64,
             "serialNumber": cred.serial_hint,
         },
-        "auth": {"mode": "explicit", "objects": objects},
+        "auth": auth,
         "SCAL": if cred.scal2 { "2" } else { "1" },
         "multisign": 1
     })
@@ -1398,21 +1436,32 @@ fn handle_csc_authorize(st: &mut CscState, req: &HttpReq) -> HttpResponse {
             return csc_error(400, "invalid_request", "Hash length does not match hashAlgorithmOID");
         }
     }
-    let pin = find_auth_value(&value, "PIN");
-    if pin.is_none() {
-        return csc_error(401, "invalid_authentication_data", "Missing PIN authentication data");
+    if let Some(entries) = value.get("authData").and_then(Value::as_array) {
+        let mut seen = std::collections::HashSet::new();
+        for entry in entries {
+            let id = entry.get("id").and_then(Value::as_str).unwrap_or("");
+            if !seen.insert(id) {
+                return csc_error(400, "invalid_request", "Duplicate authData ID");
+            }
+        }
     }
-    let pin = pin.unwrap_or("");
-    if pin == "000000" {
-        return csc_error(401, "invalid_pin", "Invalid PIN");
+    if matches!(cred.auth, CscAuthSpec::PinOnly | CscAuthSpec::PinAndOtp) {
+        let pin = find_auth_value(&value, "PIN");
+        if pin.is_none() {
+            return csc_error(401, "invalid_authentication_data", "Missing PIN authentication data");
+        }
+        let pin = pin.unwrap_or("");
+        if pin == "000000" {
+            return csc_error(401, "invalid_pin", "Invalid PIN");
+        }
+        if pin == "LOCKED" {
+            return csc_error(401, "pin_locked", "PIN locked");
+        }
+        if pin != "123456" {
+            return csc_error(401, "invalid_pin", "Invalid PIN");
+        }
     }
-    if pin == "LOCKED" {
-        return csc_error(401, "pin_locked", "PIN locked");
-    }
-    if pin != "123456" {
-        return csc_error(401, "invalid_pin", "Invalid PIN");
-    }
-    if cred.needs_otp {
+    if matches!(cred.auth, CscAuthSpec::PinAndOtp | CscAuthSpec::OtpOnlyPassword) {
         let otp = find_auth_value(&value, "OTP");
         if otp.is_none() {
             return csc_error(401, "invalid_authentication_data", "Missing OTP authentication data");
@@ -1423,6 +1472,16 @@ fn handle_csc_authorize(st: &mut CscState, req: &HttpReq) -> HttpResponse {
         }
         if otp != "654321" {
             return csc_error(401, "invalid_otp", "Invalid one-time code");
+        }
+    }
+    if cred.auth == CscAuthSpec::OtpOnlyPassword {
+        let count = value
+            .get("authData")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0);
+        if count != 1 {
+            return csc_error(400, "invalid_request", "Expected exactly one authData entry for OTP-only credential");
         }
     }
     if st.async_authorize {
@@ -1607,7 +1666,7 @@ fn handle_csc(fx: &Fixture, state: &Arc<Mutex<CscState>>, req: &HttpReq) -> Http
 
 // The desktop never permits cleartext, even for loopback. Give the trial its own CA
 // and serve the same CSC endpoints through TLS, with the app's normal validation.
-pub(crate) fn desktop_provider(dir: &Path) -> Result<(impl Drop, String, std::path::PathBuf), String> {
+fn desktop_provider_for(dir: &Path, cred_id: &str) -> Result<(impl Drop, String, std::path::PathBuf), String> {
     use p256::pkcs8::EncodePrivateKey;
     use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
     let ca = make_ca(80, "RO", "Test signing service CA", 82)?;
@@ -1624,9 +1683,15 @@ pub(crate) fn desktop_provider(dir: &Path) -> Result<(impl Drop, String, std::pa
         .with_single_cert(vec![CertificateDer::from(cert)],PrivatePkcs8KeyDer::from(private.as_bytes().to_vec()).into())
         .map_err(|e|e.to_string())?;
     let fx = fixture().map_err(|e|e.message)?;
+    let cred = fx
+        .csc_creds
+        .iter()
+        .find(|cred| cred.id == cred_id)
+        .cloned()
+        .ok_or_else(|| format!("missing desktop CSC fixture credential {cred_id}"))?;
     let state = Arc::new(Mutex::new(CscState {
         base: String::new(), fault: CscFault::Normal, ecdsa_raw: false, async_authorize: false,
-        codes: HashMap::new(), pending: HashMap::new(), creds: vec![fx.csc_creds[0].clone()],
+        codes: HashMap::new(), pending: HashMap::new(), creds: vec![cred],
     }));
     let shared = state.clone();
     let http = MockHttp::serve(move |req| handle_csc(fx, &shared, req),Some(Arc::new(config)))
@@ -1634,6 +1699,14 @@ pub(crate) fn desktop_provider(dir: &Path) -> Result<(impl Drop, String, std::pa
     let url = format!("https://{}",http.addr());
     state.lock().unwrap_or_else(|p|p.into_inner()).base = url.clone();
     Ok((http,url,ca_path))
+}
+
+pub(crate) fn desktop_provider(dir: &Path) -> Result<(impl Drop, String, std::path::PathBuf), String> {
+    desktop_provider_for(dir, "cred-rsa-rootfirst")
+}
+
+pub(crate) fn desktop_otp_only_provider(dir: &Path) -> Result<(impl Drop, String, std::path::PathBuf), String> {
+    desktop_provider_for(dir, "cred-otp-password")
 }
 
 impl MockCsc {
@@ -3341,6 +3414,65 @@ fn run_csc(dir: &Path, fx: &'static Fixture, bug: Option<&str>) -> Result<(), Fa
         .any(|report| report.document_timestamp && report.verification.timestamp == "valid");
     expect_eq!("csc-lt-doc-timestamp-report", has_doc_ts_report, true);
 
+    // OTP-only credential using CSC v2.0 type "Password" must not duplicate OTP as PIN.
+    let credential_otp_only = cred(&creds, "cred-otp-password")?;
+    expect_eq!("csc-otp-only-needs-pin", credential_otp_only.needs_pin(), false);
+    expect_eq!("csc-otp-only-needs-otp", credential_otp_only.needs_otp(), true);
+    expect_eq!("csc-otp-only-pin-object-none", credential_otp_only.pin_object().is_none(), true);
+    expect_eq!(
+        "csc-otp-only-otp-object-id",
+        credential_otp_only.otp_object().map(|object| object.id.as_str()),
+        Some("OTP")
+    );
+    let mut dup_request = csc::AuthorizeRequest::new("cred-otp-password", &hash_slice, OID_SHA256);
+    dup_request.auth_data = vec![
+        csc::AuthData::new("OTP", "654321"),
+        csc::AuthData::new("OTP", "654321"),
+    ];
+    expect_err_kind(
+        "csc-authorize-duplicate-id-rejected",
+        client.authorize(access, &dup_request),
+        "Protocol",
+    )?;
+    let explicit_otp_only = csc::CscSignAuth::Explicit {
+        pin: None,
+        otp: Some(Zeroizing::new("654321".to_string())),
+        description: Some("CSC OTP-only".into()),
+        cancel: Arc::new(AtomicBool::new(false)),
+    };
+    let identity_otp_only = ok(
+        "csc-identity-otp-only",
+        client.identity(token.access_token.clone(), &info, credential_otp_only, explicit_otp_only),
+    )?;
+    let signed_otp_only = sign_csc_pdf(&identity_otp_only, None, None, "CSC OTP-only")?;
+    let report_otp_only = verify_one(signed_otp_only, &trust_csc)?;
+    expect_eq!("csc-otp-only-integrity", report_otp_only.verification.integrity.as_str(), "valid");
+    expect_eq!("csc-otp-only-valid", report_otp_only.valid(), true);
+    expect_eq!("csc-otp-only-trust", report_otp_only.verification.trust.as_str(), "trusted");
+    if bug == Some(BUG_DUPLICATE_OTP_AUTHDATA) {
+        let dup_body = serde_json::to_vec(&json!({
+            "credentialID": "cred-otp-password",
+            "numSignatures": 1,
+            "hashes": [b64(&digest32)],
+            "hashAlgorithmOID": OID_SHA256,
+            "authData": [
+                {"id": "OTP", "value": "654321"},
+                {"id": "OTP", "value": "654321"},
+            ],
+        }))
+        .unwrap_or_default();
+        let _ = http_request(
+            server.addr(),
+            "POST",
+            "/csc/v2/credentials/authorize",
+            &[
+                ("Authorization", "Bearer access-123"),
+                ("Content-Type", "application/json"),
+            ],
+            &dup_body,
+        );
+    }
+
     let all_requests = server.requests();
     expect_eq!("csc-request-count", all_requests.is_empty(), false);
     expect_eq!(
@@ -3352,6 +3484,36 @@ fn run_csc(dir: &Path, fx: &'static Fixture, bug: Option<&str>) -> Result<(), Fa
         .iter()
         .any(|request| request.body.windows(5).any(|window| window == b"%PDF-"));
     expect_eq!("csc-no-pdf-bytes-on-wire", leaked_pdf, false);
+    let mut otp_only_auth_seen = false;
+    for request in all_requests
+        .iter()
+        .filter(|request| request.path == "/csc/v2/credentials/authorize")
+    {
+        let value: Value = ok(
+            "csc-authorize-recorded-json",
+            serde_json::from_slice(&request.body),
+        )?;
+        let entries = value
+            .get("authData")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let mut seen_ids = std::collections::HashSet::new();
+        for entry in entries {
+            let id = entry.get("id").and_then(Value::as_str).unwrap_or("");
+            expect_eq!("csc-authorize-no-duplicate-authdata", seen_ids.insert(id), true);
+        }
+        if value.get("credentialID").and_then(Value::as_str) == Some("cred-otp-password") {
+            otp_only_auth_seen = true;
+            expect_eq!("csc-otp-only-authdata-len", entries.len(), 1);
+            expect_eq!(
+                "csc-otp-only-authdata-id",
+                entries[0].get("id").and_then(Value::as_str),
+                Some("OTP")
+            );
+        }
+    }
+    expect_eq!("csc-otp-only-authorize-recorded", otp_only_auth_seen, true);
     for path in [
         "/csc/v2/info",
         "/csc/v2/oauth2/token",
