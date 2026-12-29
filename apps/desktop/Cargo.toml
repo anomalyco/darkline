@@ -126,7 +126,7 @@ reader-ops = { path = "../../crates/ops", default-features = false, features = [
 # of the browser download. Both native compositors compile their own WGSL on Rune's device.
 rune = { git = "https://github.com/anomalyco/rune", rev = "bbbf8f0dfab3c614bce4313426f2678d84707305", default-features = false, features = [
     "accessibility", "audio-decode", "dbus", "desktop-shell", "hunspell", "macos-standard-menus",
-    "metal-backend", "metal-wgsl-compiler", "ogg-audio", "svg", "svg-raster", "tooling",
+    "dx12-backend", "metal-backend", "metal-wgsl-compiler", "ogg-audio", "svg", "svg-raster", "tooling",
     "wayland-csd-title", "windows-media", "x11",
 ] }
 

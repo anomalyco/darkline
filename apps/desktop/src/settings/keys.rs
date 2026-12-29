@@ -289,7 +289,9 @@ mod tests {
         let mut rt = crate::build_headless_app((1180.0, 860.0)).headless_runtime((1180.0, 860.0), rune::Env::new(true, 1.0));
         rt.update(crate::settings::open);
         rt.state.settings.page = Some("shortcuts");
-        for q in ["⌫", "backspace"] {
+        // macOS writes and says the key as ⌫ only (`keymap::spoken_on`).
+        let named = (rune::KeyPlatform::current() != rune::KeyPlatform::Mac).then_some("backspace");
+        for q in std::iter::once("⌫").chain(named) {
             rt.state.settings.search.text = q.to_owned();
             assert!(listed(&rt.state).iter().any(|c| c.id() == "delete-selected"), "query {q:?} missed delete-selected");
         }
