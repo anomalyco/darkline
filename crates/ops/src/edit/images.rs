@@ -26,6 +26,7 @@ pub enum PageSize {
 struct Decoded {
     w: u32,
     h: u32,
+    orientation: u16,
     dpi: Option<f64>,
     /// The vertical resolution, when the file records one apart from `dpi`.
     dpi_y: Option<f64>,
@@ -34,61 +35,121 @@ struct Decoded {
     smask: Option<Vec<u8>>,
 }
 
+/// Marked-content tag wrapping an injected unit-square EXIF orientation `cm` around a `Do`, so
+/// replacing the image later can cleanly swap or remove the orientation transform.
+pub(crate) const EXIF_TAG: &[u8] = b"RdrExif";
+
 // The decoder's allocation limit excludes the caller's output buffer. 256 MiB still admits
 // large scans and photos, while also bounding the copies needed to split off an alpha mask.
 const PNG_MAX_DECODED_BYTES: usize = 256 << 20;
+
+// Only the main image's Orientation (one inline SHORT in IFD0). Offsets are relative to
+// the TIFF header, never to the JPEG, and the thumbnail can have its own orientation.
+fn exif_orientation(seg: &[u8]) -> Option<u16> {
+    let tiff = seg.strip_prefix(b"Exif\0\0")?;
+    let little = match tiff.get(..4)? {
+        b"II*\0" => true,
+        b"MM\0*" => false,
+        _ => return None,
+    };
+    let short = |b: &[u8]| {
+        let n = *b.first_chunk()?;
+        Some(if little { u16::from_le_bytes(n) } else { u16::from_be_bytes(n) })
+    };
+    let long = |b: &[u8]| {
+        let n = *b.first_chunk()?;
+        Some(if little { u32::from_le_bytes(n) } else { u32::from_be_bytes(n) })
+    };
+    let offset = usize::try_from(long(&tiff[4..])?).ok()?;
+    if offset < 8 {
+        return None;
+    }
+    let dir = tiff.get(offset..)?;
+    let count = short(dir)? as usize;
+    let entries = dir[2..].as_chunks::<12>().0;
+    // Bounded by the JPEG APP1 segment (at most 64 KiB -> <= 5461 entries); tolerates a truncated tail.
+    for entry in entries.iter().take(count) {
+        if short(entry)? == 0x0112 && short(&entry[2..])? == 3 && long(&entry[4..])? == 1 {
+            let value = short(&entry[8..])?;
+            return (1..=8).contains(&value).then_some(value);
+        }
+    }
+    None
+}
 
 fn jpeg(b: &[u8]) -> Option<Decoded> {
     if !b.starts_with(&[0xFF, 0xD8]) {
         return None;
     }
-    let (mut i, mut dpi, mut adobe) = (2usize, None, false);
+    let (mut i, mut dpi, mut dpi_y, mut adobe) = (2usize, None, None, false);
+    let mut orientation = None;
+    // APP1 can follow the frame header. Read markers up to the first scan.
+    let mut frame = None;
     while i + 4 <= b.len() {
         if b[i] != 0xFF {
             i += 1;
             continue;
         }
         let m = b[i + 1];
-        if m == 0xD8 || (0xD0..=0xD7).contains(&m) || m == 0x01 || m == 0xFF {
-            i += if m == 0xFF { 1 } else { 2 };
+        if m == 0xFF {
+            i += 1;
+            continue;
+        }
+        if matches!(m, 0xDA | 0xD9) {
+            break;
+        }
+        if m == 0x00 || m == 0x01 || m == 0xD8 || (0xD0..=0xD7).contains(&m) {
+            i += 2;
             continue;
         }
         let len = u16::from_be_bytes([b[i + 2], b[i + 3]]) as usize;
-        let seg = b.get(i + 4..i + 2 + len)?;
+        if len < 2 {
+            break;
+        }
+        let Some(end) = i.checked_add(2).and_then(|n| n.checked_add(len)) else { break };
+        let Some(seg) = b.get(i + 4..end) else { break };
         match m {
             0xE0 if seg.starts_with(b"JFIF\0") && seg.len() >= 12 => {
-                let (unit, x) = (seg[7], u16::from_be_bytes([seg[8], seg[9]]) as f64);
-                dpi = match unit {
-                    1 if x > 1.0 => Some(x),
-                    2 if x > 1.0 => Some(x * 2.54),
-                    _ => dpi,
+                let scale = match seg[7] {
+                    1 => Some(1.0),
+                    2 => Some(2.54),
+                    _ => None,
                 };
-            }
-            0xEE if seg.starts_with(b"Adobe") => adobe = true,
-            0xC0..=0xCF if !matches!(m, 0xC4 | 0xC8 | 0xCC) && seg.len() >= 6 => {
-                let h = u16::from_be_bytes([seg[1], seg[2]]) as u32;
-                let w = u16::from_be_bytes([seg[3], seg[4]]) as u32;
-                let comps = seg[5];
-                let mut d = Dict::new();
-                d.set("ColorSpace", Obj::Name(match comps {
-                    1 => b"DeviceGray".to_vec(),
-                    4 => b"DeviceCMYK".to_vec(),
-                    _ => b"DeviceRGB".to_vec(),
-                }));
-                if comps == 4 && adobe {
-                    // Adobe CMYK JPEGs store inverted values.
-                    d.set("Decode", Obj::Array([1, 0, 1, 0, 1, 0, 1, 0].iter().map(|v| Obj::Int(*v)).collect()));
+                if let Some(s) = scale {
+                    let x = u16::from_be_bytes([seg[8], seg[9]]) as f64;
+                    let y = u16::from_be_bytes([seg[10], seg[11]]) as f64;
+                    if x > 1.0 {
+                        dpi = Some(x * s);
+                    }
+                    if y > 1.0 {
+                        dpi_y = Some(y * s);
+                    }
                 }
-                d.set("BitsPerComponent", Obj::Int(8));
-                d.set("Filter", Obj::Name(b"DCTDecode".to_vec()));
-                return Some(Decoded { w, h, dpi, dpi_y: None, dict: d, data: b.to_vec(), smask: None });
             }
-            0xDA => break,
+            0xE1 if orientation.is_none() => orientation = exif_orientation(seg),
+            0xEE if seg.starts_with(b"Adobe") => adobe = true,
+            0xC0..=0xCF if !matches!(m, 0xC4 | 0xC8 | 0xCC) && seg.len() >= 6 && frame.is_none() => frame = Some(seg),
             _ => {}
         }
-        i += 2 + len;
+        i = end;
     }
-    None
+    let seg = frame?;
+    let h = u16::from_be_bytes([seg[1], seg[2]]) as u32;
+    let w = u16::from_be_bytes([seg[3], seg[4]]) as u32;
+    let comps = seg[5];
+    let mut d = Dict::new();
+    d.set("ColorSpace", Obj::Name(match comps {
+        1 => b"DeviceGray".to_vec(),
+        4 => b"DeviceCMYK".to_vec(),
+        _ => b"DeviceRGB".to_vec(),
+    }));
+    if comps == 4 && adobe {
+        // Adobe CMYK JPEGs store inverted values.
+        d.set("Decode", Obj::Array([1, 0, 1, 0, 1, 0, 1, 0].iter().map(|v| Obj::Int(*v)).collect()));
+    }
+    d.set("BitsPerComponent", Obj::Int(8));
+    d.set("Filter", Obj::Name(b"DCTDecode".to_vec()));
+    Some(Decoded { w, h, orientation: orientation.unwrap_or(1), dpi, dpi_y, dict: d, data: b.to_vec(), smask: None })
 }
 
 fn png(b: &[u8]) -> Option<std::result::Result<Decoded, String>> {
@@ -117,14 +178,21 @@ fn png(b: &[u8]) -> Option<std::result::Result<Decoded, String>> {
         let mut d = Dict::new();
         d.set("ColorSpace", Obj::Name(if gray { b"DeviceGray".to_vec() } else { b"DeviceRGB".to_vec() }));
         d.set("BitsPerComponent", Obj::Int(8));
-        Ok(Decoded { w, h, dpi, dpi_y, dict: d, data, smask })
+        Ok(Decoded { w, h, orientation: 1, dpi, dpi_y, dict: d, data, smask })
     })())
 }
 
 /// The page size, in points, for an image of `w` × `h` pixels recording `dpi` (`PageSize::Natural`).
 pub fn natural_page(w: u32, h: u32, dpi: Option<f64>) -> (f64, f64) {
-    let dpi = dpi.filter(|d| (1.0..=100_000.0).contains(d)).unwrap_or(72.0);
-    let (mut pw, mut ph) = (w as f64 * 72.0 / dpi, h as f64 * 72.0 / dpi);
+    natural_page_xy(w, h, dpi, dpi)
+}
+
+fn natural_page_xy(w: u32, h: u32, dpi_x: Option<f64>, dpi_y: Option<f64>) -> (f64, f64) {
+    let valid = |d: Option<f64>| d.filter(|d| (1.0..=100_000.0).contains(d));
+    let (vx, vy) = (valid(dpi_x), valid(dpi_y));
+    let dx = vx.or(vy).unwrap_or(72.0);
+    let dy = vy.unwrap_or(dx);
+    let (mut pw, mut ph) = (w as f64 * 72.0 / dx, h as f64 * 72.0 / dy);
     let long = pw.max(ph);
     let k = if long > 14_400.0 { 14_400.0 / long } else if long < 72.0 { 72.0 / long } else { 1.0 };
     pw *= k;
@@ -137,24 +205,37 @@ pub fn natural_page(w: u32, h: u32, dpi: Option<f64>) -> (f64, f64) {
 /// inherit from a document's tree changes it.
 fn image_page(doc: &mut EditDoc, name: &str, bytes: &[u8], size: PageSize, parent: crate::pdf::Ref) -> Result<crate::pdf::Ref> {
     let (im, dec) = image_object(doc, name, bytes)?;
+    // Size the page for the upright image. The XObject keeps the original pixels and dimensions.
+    let (iw, ih) = dec.upright_size();
+    let (dx, dy) = dec.upright_dpi();
     let (pw, ph, x, y, dw, dh) = match size {
         PageSize::Fit { dpi } => {
-            let dpi = dpi.or(dec.dpi).unwrap_or(96.0);
-            let (w, h) = (dec.w as f64 * 72.0 / dpi, dec.h as f64 * 72.0 / dpi);
+            let dpi_x = dpi.or(dx).unwrap_or(96.0);
+            let dpi_y = dpi.or(dy).unwrap_or(dpi_x);
+            let (w, h) = (iw as f64 * 72.0 / dpi_x, ih as f64 * 72.0 / dpi_y);
             (w, h, 0.0, 0.0, w, h)
         }
         PageSize::Natural => {
-            let (w, h) = natural_page(dec.w, dec.h, dec.dpi);
+            let (w, h) = natural_page_xy(iw, ih, dx, dy);
             (w, h, 0.0, 0.0, w, h)
         }
         PageSize::Fixed { w, h, margin } => {
             let (aw, ah) = ((w - 2.0 * margin).max(1.0), (h - 2.0 * margin).max(1.0));
-            let k = (aw / dec.w as f64).min(ah / dec.h as f64);
-            let (dw, dh) = (dec.w as f64 * k, dec.h as f64 * k);
+            let (rw, rh) = match (dx.filter(|d| *d > 0.0), dy.filter(|d| *d > 0.0)) {
+                (Some(rx), Some(ry)) if (rx - ry).abs() > 1e-6 => (iw as f64 / rx, ih as f64 / ry),
+                _ => (iw as f64, ih as f64),
+            };
+            let k = (aw / rw).min(ah / rh);
+            let (dw, dh) = (rw * k, rh * k);
             (w, h, (w - dw) / 2.0, (h - dh) / 2.0, dw, dh)
         }
     };
-    let content = format!("q {} 0 0 {} {} {} cm /Im0 Do Q\n", fmt(dw), fmt(dh), fmt(x), fmt(y));
+    let content = if dec.orientation == 1 {
+        format!("q {} 0 0 {} {} {} cm /Im0 Do Q\n", fmt(dw), fmt(dh), fmt(x), fmt(y))
+    } else {
+        let [a, b, c, d, e, f] = dec.orientation_affine().map(fmt);
+        format!("q {} 0 0 {} {} {} cm q /RdrExif BMC {a} {b} {c} {d} {e} {f} cm /Im0 Do EMC Q Q\n", fmt(dw), fmt(dh), fmt(x), fmt(y))
+    };
     let contents = super::stamp::new_stream(doc, content.as_bytes());
     let mut xo = Dict::new();
     xo.set("Im0", im);
@@ -271,12 +352,58 @@ pub(crate) fn fmt(v: f64) -> String {
     if s.is_empty() || s == "-0" { "0".into() } else { s.to_string() }
 }
 
-/// What [`image_object`] made: the image's size in pixels and the resolution its file records.
+/// What [`image_object`] made: the image's size in pixels, its EXIF orientation, and the
+/// resolution its file records.
 pub(crate) struct ImageMade {
     pub(crate) w: u32,
     pub(crate) h: u32,
+    pub(crate) orientation: u16,
     pub(crate) dpi: Option<f64>,
     pub(crate) dpi_y: Option<f64>,
+}
+
+impl ImageMade {
+    /// Upright pixel dimensions after applying EXIF orientation (swapped for 5..=8).
+    pub(crate) fn upright_size(&self) -> (u32, u32) {
+        if self.orientation >= 5 { (self.h, self.w) } else { (self.w, self.h) }
+    }
+
+    /// Upright horizontal and vertical DPI after applying EXIF orientation.
+    pub(crate) fn upright_dpi(&self) -> (Option<f64>, Option<f64>) {
+        if self.orientation >= 5 {
+            (self.dpi_y.or(self.dpi), self.dpi.or(self.dpi_y))
+        } else {
+            (self.dpi.or(self.dpi_y), self.dpi_y.or(self.dpi))
+        }
+    }
+
+    /// Unit-square affine mapping raw image space `[0, 1]^2` to upright image space `[0, 1]^2`.
+    pub(crate) fn orientation_affine(&self) -> [f64; 6] {
+        match self.orientation {
+            2 => [-1.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+            3 => [-1.0, 0.0, 0.0, -1.0, 1.0, 1.0],
+            4 => [1.0, 0.0, 0.0, -1.0, 0.0, 1.0],
+            5 => [0.0, -1.0, -1.0, 0.0, 1.0, 1.0],
+            6 => [0.0, -1.0, 1.0, 0.0, 0.0, 1.0],
+            7 => [0.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+            8 => [0.0, 1.0, -1.0, 0.0, 1.0, 0.0],
+            _ => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        }
+    }
+
+    /// Map the image's unit square into `[x, x + dw] x [y, y + dh]` in PDF's bottom-up coordinates.
+    pub(crate) fn orientation_matrix(&self, x: f64, y: f64, dw: f64, dh: f64) -> [f64; 6] {
+        match self.orientation {
+            2 => [-dw, 0.0, 0.0, dh, x + dw, y],
+            3 => [-dw, 0.0, 0.0, -dh, x + dw, y + dh],
+            4 => [dw, 0.0, 0.0, -dh, x, y + dh],
+            5 => [0.0, -dh, -dw, 0.0, x + dw, y + dh],
+            6 => [0.0, -dh, dw, 0.0, x, y + dh],
+            7 => [0.0, dh, dw, 0.0, x, y],
+            8 => [0.0, dh, -dw, 0.0, x + dw, y],
+            _ => [dw, 0.0, 0.0, dh, x, y],
+        }
+    }
 }
 
 /// An image XObject (and its soft mask) from a JPEG (kept as it is) or a PNG (Flate).
@@ -317,5 +444,5 @@ pub(crate) fn image_object(doc: &mut EditDoc, name: &str, bytes: &[u8]) -> Resul
         crate::pdf::write::deflate(&dec.data, 6)
     };
     let im = doc.add(Obj::Stream(Box::new(StreamObj { dict, data: Data::Bytes(data.into()) })));
-    Ok((im, ImageMade { w: dec.w, h: dec.h, dpi: dec.dpi, dpi_y: dec.dpi_y }))
+    Ok((im, ImageMade { w: dec.w, h: dec.h, orientation: dec.orientation, dpi: dec.dpi, dpi_y: dec.dpi_y }))
 }

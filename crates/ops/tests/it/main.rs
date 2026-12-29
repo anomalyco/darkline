@@ -8,6 +8,7 @@ mod common;
 mod direct_edit;
 mod files;
 mod forms;
+mod image_pages;
 mod journal;
 mod limits;
 mod links_ocg;

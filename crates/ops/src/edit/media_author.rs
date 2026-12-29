@@ -106,10 +106,11 @@ pub fn write_sound_stream(d: &mut EditDoc, wav_bytes: &[u8]) -> Result<Ref> {
 /// `/AP << /N ref >>`. Its `BBox` is the box's size and its content draws the image across it,
 /// so the renderer scales the poster with the annotation.
 pub fn poster_ap(d: &mut EditDoc, rect_user: [f64; 4], poster: &ImageData) -> Result<Ref> {
-    let (im, _) = image_object(d, &poster.name, &poster.bytes)?;
+    let (im, made) = image_object(d, &poster.name, &poster.bytes)?;
     let w = (rect_user[2] - rect_user[0]).abs().max(0.01);
     let h = (rect_user[3] - rect_user[1]).abs().max(0.01);
-    let content = format!("q {w:.3} 0 0 {h:.3} 0 0 cm /Im0 Do Q");
+    let [a, b, c, dd, e, f] = made.orientation_matrix(0.0, 0.0, w, h).map(super::images::fmt);
+    let content = format!("q {a} {b} {c} {dd} {e} {f} cm /Im0 Do Q");
     let mut dict = Dict::new();
     dict.set("Type", Obj::name(b"XObject"));
     dict.set("Subtype", Obj::name(b"Form"));
