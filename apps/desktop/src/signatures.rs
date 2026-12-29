@@ -1,16 +1,19 @@
 //! Verification is scoped to one open PDF and one panel. Never verify a fresh read of
 //! its path: another process can replace the file while these pages are still on screen.
-use crate::{app::App, edit};
+use crate::{app::App, config, edit};
 use reader_core::Document;
 use reader_ops::edit::{
     self as ops,
-    certificate::{self, SignatureReport, Trust},
+    certificate::{self, eutl::{self, EutlMeta, EutlStore, RefreshReport}, SignatureReport, Trust},
 };
 use rune::{FileDialogOptions, Tx};
 use std::{
-    path::PathBuf,
+    collections::HashSet,
+    io::Read,
+    path::{Path, PathBuf},
     sync::{
         Arc,
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver},
     },
 };
@@ -20,10 +23,34 @@ mod preview;
 mod view;
 pub(crate) use view::{dialog, panel};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EutlError {
+    Failed,
+    FailedCached,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct EutlStatus {
+    pub enabled: bool,
+    pub busy: bool,
+    pub meta: Option<EutlMeta>,
+    pub error: Option<EutlError>,
+}
+
+#[derive(Default)]
+struct EutlState {
+    meta: Option<EutlMeta>,
+    meta_loaded: bool,
+    job: Option<Receiver<Result<RefreshReport, String>>>,
+    cancel: Option<Arc<AtomicBool>>,
+    error: Option<EutlError>,
+}
+
 #[derive(Default)]
 pub(crate) struct Viewer {
     state: Option<State>,
     zoom: rune_kit::ImageZoom,
+    eutl: EutlState,
 }
 
 struct State {
@@ -95,10 +122,15 @@ impl State {
         }
     }
 
-    fn check(&mut self, path: PathBuf, root: Option<PathBuf>) {
+    fn check(&mut self, path: PathBuf, root: Option<PathBuf>, cache: Option<PathBuf>) {
         let doc = self.doc.clone();
         self.work(move || {
-            let trust = Trust::new(root.as_deref(), None).map_err(|_| Problem::Root)?;
+            let store = if eutl_enabled() {
+                cache.as_deref().filter(|file| file.exists()).and_then(|file| eutl::cached_open(file).ok())
+            } else {
+                None
+            };
+            let trust = Trust::new(root.as_deref(), None).map_err(|_| Problem::Root)?.with_eutl(store);
             let pdf = snapshot(&doc, &path)?;
             let reports = certificate::verify(&pdf, &trust).map_err(|_| Problem::Read)?;
             Ok(Outcome::Reports(reports, root))
@@ -163,6 +195,7 @@ fn begin(s: &mut App, field: Option<String>) {
     if !doc.capabilities().contains(reader_core::FormatCapabilities::SIGNATURES) {
         return;
     }
+    let cache = eutl_cache_path(s);
     let mut st = State {
         tab: tab.id,
         revision: tab.edit.rev(),
@@ -181,7 +214,7 @@ fn begin(s: &mut App, field: Option<String>) {
     if tab.edit.dirty() {
         st.problem = Some(Problem::Changed);
     } else {
-        st.check(tab.path.clone(), None);
+        st.check(tab.path.clone(), None, cache);
     }
     if edit::notes::shown(s) {
         edit::notes::toggle(s);
@@ -190,19 +223,20 @@ fn begin(s: &mut App, field: Option<String>) {
 }
 
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    let Some(st) = s.signatures.state.as_ref() else { return false };
+    let eutl_changed = poll_eutl(s);
+    let Some(st) = s.signatures.state.as_ref() else { return eutl_changed };
     if !st.current(s) || edit::notes::shown(s) {
         close(s);
         return true;
     }
     let moving = st.preview.is_some() && s.signatures.zoom.poll(tx.clock(), tx);
-    let Some(rx) = &st.job else { return moving };
+    let Some(rx) = &st.job else { return eutl_changed || moving };
     let result = match rx.try_recv() {
         Ok(result) => result,
-        Err(mpsc::TryRecvError::Empty) => return moving,
+        Err(mpsc::TryRecvError::Empty) => return eutl_changed || moving,
         Err(mpsc::TryRecvError::Disconnected) => Err(Problem::Read),
     };
-    let Some(st) = &mut s.signatures.state else { return false };
+    let Some(st) = &mut s.signatures.state else { return eutl_changed };
     st.job = None;
     match result {
         Ok(Outcome::Reports(reports, root)) => {
@@ -220,6 +254,285 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         Err(problem) => st.problem = Some(problem),
     }
     true
+}
+
+fn eutl_dir(s: &App) -> Option<PathBuf> {
+    s.dirs.as_ref().map(|d| d.cache().join("eutl"))
+}
+
+fn eutl_cache_path(s: &App) -> Option<PathBuf> {
+    eutl_dir(s).map(|dir| dir.join(eutl::CACHE_FILE))
+}
+
+pub(crate) fn eutl_enabled() -> bool {
+    config::switch("signatures.eutl").unwrap_or(false)
+}
+
+pub(crate) fn eutl_status(s: &App) -> EutlStatus {
+    let enabled = eutl_enabled();
+    let busy = s.signatures.eutl.job.is_some();
+    let mut meta = s.signatures.eutl.meta.clone();
+    if !s.signatures.eutl.meta_loaded && (enabled || busy) {
+        meta = eutl_cache_path(s).filter(|file| file.exists()).and_then(|file| EutlStore::read_meta(&file).ok());
+    }
+    EutlStatus { enabled, busy, meta, error: s.signatures.eutl.error }
+}
+
+fn stop_eutl_job(eutl: &mut EutlState) {
+    if let Some(cancel) = eutl.cancel.take() {
+        cancel.store(true, Ordering::Relaxed);
+    }
+    eutl.job = None;
+}
+
+fn eutl_failure(s: &mut App) {
+    if let Some(meta) = eutl_cache_path(s).and_then(|file| EutlStore::read_meta(&file).ok()) {
+        s.signatures.eutl.meta = Some(meta);
+        s.signatures.eutl.meta_loaded = true;
+        s.signatures.eutl.error = Some(EutlError::FailedCached);
+    } else {
+        config::set("signatures.eutl", None::<toml_edit::Value>);
+        eutl::clear_cache();
+        s.signatures.eutl.meta = None;
+        s.signatures.eutl.meta_loaded = false;
+        s.signatures.eutl.error = Some(EutlError::Failed);
+        reverify(s);
+    }
+}
+
+pub(crate) fn set_eutl_enabled(s: &mut App, on: bool) {
+    config::set("signatures.eutl", on.then_some(toml_edit::Value::from(true)));
+    if on {
+        s.signatures.eutl.error = None;
+        if let Some(meta) = eutl_cache_path(s).and_then(|file| EutlStore::read_meta(&file).ok()) {
+            s.signatures.eutl.meta = Some(meta);
+            s.signatures.eutl.meta_loaded = true;
+            reverify(s);
+        } else {
+            s.signatures.eutl.meta = None;
+            s.signatures.eutl.meta_loaded = false;
+            refresh_eutl(s);
+        }
+    } else {
+        stop_eutl_job(&mut s.signatures.eutl);
+        s.signatures.eutl.error = None;
+        eutl::clear_cache();
+        reverify(s);
+    }
+}
+
+pub(crate) fn refresh_eutl(s: &mut App) {
+    if s.signatures.eutl.job.is_some() {
+        return;
+    }
+    let Some(dir) = eutl_dir(s) else { return };
+    let cancel = Arc::new(AtomicBool::new(false));
+    let opts = eutl::RefreshOptions { cancel: cancel.clone(), ..Default::default() };
+    let (tx, rx) = mpsc::channel();
+    s.signatures.eutl.error = None;
+    s.signatures.eutl.cancel = Some(cancel);
+    s.signatures.eutl.job = Some(rx);
+    if crate::background::spawn("eutl-refresh", move || {
+        let _ = tx.send(eutl::refresh(&dir, &opts));
+        crate::boot::wake();
+    })
+    .is_err()
+    {
+        s.signatures.eutl.job = None;
+        s.signatures.eutl.cancel = None;
+        eutl_failure(s);
+    }
+}
+
+pub(crate) fn cancel_eutl(s: &mut App) {
+    stop_eutl_job(&mut s.signatures.eutl);
+    s.signatures.eutl.error = None;
+    if let Some(meta) = eutl_cache_path(s).and_then(|file| EutlStore::read_meta(&file).ok()) {
+        s.signatures.eutl.meta = Some(meta);
+        s.signatures.eutl.meta_loaded = true;
+    } else {
+        config::set("signatures.eutl", None::<toml_edit::Value>);
+        eutl::clear_cache();
+        s.signatures.eutl.meta = None;
+        s.signatures.eutl.meta_loaded = false;
+        reverify(s);
+    }
+}
+
+fn poll_eutl(s: &mut App) -> bool {
+    let result = {
+        let Some(rx) = &s.signatures.eutl.job else { return false };
+        match rx.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => Err(String::new()),
+        }
+    };
+    s.signatures.eutl.job = None;
+    s.signatures.eutl.cancel = None;
+    match result {
+        Ok(report) => {
+            let failed_cached =
+                !report.failed.is_empty() && report.meta.missing_territories.is_empty();
+            s.signatures.eutl.meta = Some(report.meta);
+            s.signatures.eutl.meta_loaded = true;
+            s.signatures.eutl.error = failed_cached.then_some(EutlError::FailedCached);
+            eutl::clear_cache();
+            reverify(s);
+        }
+        Err(message) => {
+            if message != "cancelled" {
+                eutl_failure(s);
+            }
+        }
+    }
+    true
+}
+
+fn reverify(s: &mut App) {
+    if !shown(s) {
+        return;
+    }
+    let Some(path) = s.tab().map(|t| t.path.clone()) else { return };
+    let cache = eutl_cache_path(s);
+    if let Some(st) = &mut s.signatures.state {
+        if matches!(st.problem, Some(Problem::Changed)) {
+            return;
+        }
+        st.job = None;
+        let root = st.root.clone();
+        st.check(path, root, cache);
+    }
+}
+
+pub(crate) fn eutl_date_text(unix: i64) -> String {
+    let days = unix.div_euclid(86_400);
+    let z = days + 719_468;
+    let era = (if z >= 0 { z } else { z - 146_096 }) / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { year + 1 } else { year };
+    let iso = format!("{year:04}-{month:02}-{day:02}");
+    crate::edit::document::day_text(&iso)
+}
+
+pub(crate) fn trim_cache() {
+    eutl::clear_cache();
+}
+
+const PROVIDERS_FILE: &str = "csc-providers.json";
+const MAX_PROVIDERS: usize = 32;
+const MAX_PROVIDERS_BYTES: u64 = 64 * 1024;
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SavedProvider {
+    pub name: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_path: Option<String>,
+}
+
+fn providers_path(dirs: Option<&rune::dirs::AppDirs>) -> Option<PathBuf> {
+    dirs.map(|d| d.config().join(PROVIDERS_FILE))
+}
+
+fn provider_key(url: &str) -> String {
+    url.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
+fn trimmed(value: &str, max: usize) -> String {
+    value.trim().chars().take(max).collect()
+}
+
+fn sanitize_provider(provider: SavedProvider) -> SavedProvider {
+    SavedProvider {
+        name: trimmed(&provider.name, 256),
+        url: trimmed(&provider.url, 2048),
+        client_id: provider.client_id.map(|v| trimmed(&v, 1024)).filter(|v| !v.is_empty()),
+        ca_path: provider.ca_path.map(|v| trimmed(&v, 4096)).filter(|v| !v.is_empty()),
+    }
+}
+
+fn save_providers(path: &Path, mut list: Vec<SavedProvider>) {
+    let mut bytes = match serde_json::to_vec(&list) {
+        Ok(bytes) => bytes,
+        Err(_) => return,
+    };
+    while bytes.len() as u64 > MAX_PROVIDERS_BYTES && !list.is_empty() {
+        list.remove(0);
+        bytes = match serde_json::to_vec(&list) {
+            Ok(bytes) => bytes,
+            Err(_) => return,
+        };
+    }
+    if let Some(parent) = path.parent()
+        && let Err(e) = reader_core::private::dir(parent)
+    {
+        tracing::warn!("can't prepare {}: {e}", path.display());
+        return;
+    }
+    if let Err(e) = reader_core::private::write(path, &bytes) {
+        tracing::warn!("can't save {}: {e}", path.display());
+    }
+}
+
+pub(crate) fn saved_providers(dirs: Option<&rune::dirs::AppDirs>) -> Vec<SavedProvider> {
+    let Some(path) = providers_path(dirs) else { return Vec::new() };
+    let Ok(file) = std::fs::File::open(&path) else { return Vec::new() };
+    let mut bytes = Vec::new();
+    if file.take(MAX_PROVIDERS_BYTES + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > MAX_PROVIDERS_BYTES {
+        return Vec::new();
+    }
+    let Ok(list) = serde_json::from_slice::<Vec<SavedProvider>>(&bytes) else { return Vec::new() };
+    let mut seen = HashSet::new();
+    list.into_iter()
+        .map(sanitize_provider)
+        .filter(|provider| {
+            let key = provider_key(&provider.url);
+            !key.is_empty() && seen.insert(key)
+        })
+        .take(MAX_PROVIDERS)
+        .collect()
+}
+
+pub(crate) fn remember_provider(dirs: Option<&rune::dirs::AppDirs>, provider: SavedProvider) {
+    let Some(path) = providers_path(dirs) else { return };
+    let provider = sanitize_provider(provider);
+    let key = provider_key(&provider.url);
+    if key.is_empty() {
+        return;
+    }
+    let mut list = saved_providers(dirs);
+    if let Some(existing) = list.iter_mut().find(|p| provider_key(&p.url) == key) {
+        *existing = provider;
+    } else {
+        list.push(provider);
+        if list.len() > MAX_PROVIDERS {
+            list.remove(0);
+        }
+    }
+    save_providers(&path, list);
+}
+
+pub(crate) fn remove_provider(dirs: Option<&rune::dirs::AppDirs>, url: &str) {
+    let Some(path) = providers_path(dirs) else { return };
+    let key = provider_key(url);
+    if key.is_empty() {
+        return;
+    }
+    let mut list = saved_providers(dirs);
+    let before = list.len();
+    list.retain(|provider| provider_key(&provider.url) != key);
+    if list.len() != before {
+        save_providers(&path, list);
+    }
 }
 
 fn choose_root(s: &mut App, tx: &mut Tx) {
@@ -241,8 +554,9 @@ fn check_with(s: &mut App, root: Option<PathBuf>) {
         return;
     }
     let Some(path) = s.tab().map(|t| t.path.clone()) else { return };
+    let cache = eutl_cache_path(s);
     if let Some(st) = &mut s.signatures.state {
-        st.check(path, root);
+        st.check(path, root, cache);
     }
 }
 

@@ -230,6 +230,7 @@ irm https://anoma.ly/release/darkline/cli/%RELEASE_CHANNEL%/install-ps1 | iex</c
         <div><dt>Arguments</dt><dd>Values from a call are passed as values, so text from a document can’t turn into an option.</dd></div>
         <div><dt>Passwords</dt><dd><code>--password-file</code> reads a document password from a file, so it never passes through the agent.</dd></div>
         <div><dt>Signing</dt><dd>No call can sign until you name one certificate with <code>--allow-signing</code>.</dd></div>
+        <div><dt>Offline</dt><dd>MCP calls stay strictly offline and read-only, and report eIDAS qualification fields when present.</dd></div>
         <div><dt>Scanners</dt><dd>Calls reach only the scanners Darkline found on your network, unless you pass <code>--allow-any-scanner</code>.</dd></div>
         <div><dt>Printing</dt><dd><code>print</code> only writes a print-ready PDF file and <code>printers</code> is hidden unless you pass <code>--allow-printing</code>.</dd></div>
         <div><dt>The open app</dt><dd>The connection to the app stays on your computer, and is off until you switch it on.</dd></div>
@@ -238,6 +239,8 @@ irm https://anoma.ly/release/darkline/cli/%RELEASE_CHANNEL%/install-ps1 | iex</c
     <section>
       <h2>Signing</h2>
       <p><code>darkline sign</code> signs a copy with a certificate from a file, the macOS Keychain, the Windows certificate store or a smart card, and leaves the original untouched. Signing is offline unless you name a timestamp server. For long term signatures, revocation data comes from CRL and OCSP files you provide, and nothing is fetched for it.</p>
+      <p>On desktop and from the CLI, signing can also use a remote certificate service through CSC API v2 (ETSI TS 119 432) over HTTPS. Sign in with OAuth 2.0 using PKCE, client credentials or an access token, and approve with a PIN, a one-time code or in the browser. An optional custom CA certificate supports local TLS bridges. Only the signature digest and sign-in or approval details are sent; the PDF stays on your device.</p>
+      <p>Verification can opt in to the EU Trusted List (EUTL, ETSI TS 119 612), which is off by default with no network traffic when off. It verifies the signed EU LOTL against pinned Official Journal of the EU C/2026/1944 certificates and national TSLs, caches a compact local index, and classifies QES, QESeal, AdES-QC, AdESeal-QC and AdES alongside X.509 qcStatements. <code>--eutl</code> enables the check, <code>--eutl-refresh</code> refreshes it, and <code>--eutl-dir</code> reads an existing directory offline. MCP stays strictly offline and read-only, reporting qualification fields when present.</p>
 <pre><code><span class="c"># Sign a copy for long term validation</span>
 darkline sign contract.pdf --p12 me.p12 --password-file key.txt \
   --pades b-lt --tsa https://timestamp.example \
@@ -245,7 +248,12 @@ darkline sign contract.pdf --p12 me.p12 --password-file key.txt \
 
 <span class="c"># Check every signature, and get the exact signed version</span>
 darkline verify contract-signed.pdf --json
-darkline verify contract-signed.pdf --signed-version 1 -o as-signed.pdf</code></pre>
+darkline verify contract-signed.pdf --signed-version 1 -o as-signed.pdf
+
+<span class="c"># Check against the EU Trusted List (opt-in)</span>
+darkline verify contract-signed.pdf --eutl --json
+darkline verify contract-signed.pdf --eutl --eutl-refresh --json
+darkline verify contract-signed.pdf --eutl-dir ./eutl --json</code></pre>
     </section>
     <section>
       <h2>Many files at once</h2>

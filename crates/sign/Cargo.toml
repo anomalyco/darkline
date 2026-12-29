@@ -10,10 +10,15 @@ description = "Detached CMS signatures with file, system and token identities"
 doctest = false
 
 [features]
-timestamp = ["dep:x509-ocsp", "dep:ureq", "dep:rustls-webpki", "dep:rustls-pki-types", "dep:webpki-roots", "dep:sha1", "dep:serde", "dep:schemars", "dep:time"]
+timestamp = ["dep:x509-ocsp", "dep:ureq", "dep:rustls-webpki", "dep:rustls-pki-types", "dep:webpki-roots", "dep:sha1", "dep:serde", "dep:serde_json", "dep:schemars", "dep:time", "dep:base64", "dep:roxmltree", "dep:url", "dep:form_urlencoded"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+base64 = { version = "0.23", optional = true }
+roxmltree = { version = "0.21", optional = true }
+url = { version = "2", optional = true }
+form_urlencoded = { version = "1", optional = true }
 schemars = { version = "1", optional = true }
 time = { version = "0.3", features = ["parsing"], optional = true }
 rustls-pki-types = { version = "1", optional = true }

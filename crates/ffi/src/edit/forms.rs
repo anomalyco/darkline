@@ -6,6 +6,7 @@
 //! hit-tested, moved, resized and deleted with the annotation calls.
 
 use super::*;
+use reader_ops::edit::certificate;
 use reader_ops::edit::forms::{self as fm, Kind, Value};
 use reader_ops::edit::sign;
 
@@ -269,6 +270,41 @@ pub unsafe extern "C" fn reader_edit_signatures(edit: *const ReaderEdit) -> u32 
         })
     });
     n
+}
+
+/// Verify the saved document's digital signatures offline and write a JSON array of
+/// `SignatureReport` objects (including any eIDAS `qualification`) into `json` (free with
+/// `reader_string_free`). When `eutl_dir` is non-null and non-empty, loads a verified local
+/// EU Trusted List cache (`eutl-v1.bin` or signed `eu-lotl.xml` bundle) from that directory;
+/// never performs network requests.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_edit_verify_signatures(
+    edit: *const ReaderEdit,
+    eutl_dir: *const c_char,
+    json: *mut *mut ReaderString,
+) -> ReaderStatus {
+    call(|| unsafe {
+        let dir = text_arg(eutl_dir, "the EUTL folder")?.filter(|d| !d.is_empty());
+        let eutl = match dir {
+            Some(dir) => {
+                let path = std::path::Path::new(dir);
+                let cache_file = path.join(certificate::eutl::CACHE_FILE);
+                let store = if cache_file.exists() {
+                    certificate::eutl::cached_open(&cache_file).map_err(|e| Fail(ReaderStatus::Io, e))?
+                } else {
+                    std::sync::Arc::new(certificate::eutl::EutlStore::load_dir(path, None).map_err(|e| Fail(ReaderStatus::Io, e))?)
+                };
+                Some(store)
+            }
+            None => None,
+        };
+        let trust = certificate::Trust::new(None, None).map_err(|e| Fail(ReaderStatus::Io, e.to_string()))?.with_eutl(eutl);
+        session(edit, std::ptr::null_mut(), |s| {
+            let reports = certificate::verify(&s.doc, &trust).map_err(Fail::from)?;
+            let utf8 = serde_json::to_vec(&reports).map_err(|e| Fail(ReaderStatus::Internal, e.to_string()))?;
+            out(json, Box::into_raw(Box::new(ReaderString { utf8 })))
+        })
+    })
 }
 
 /// The size in points text widget `widget` shows `text` (UTF-8) at, as its appearance sets it: its

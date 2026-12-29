@@ -5092,26 +5092,34 @@ cert-about-field = Sign “{ $field }” in a copy of “{ $name }”.
 cert-time-privacy = The server receives a hash of the signature and, for an archive timestamp, a hash of the document. The PDF stays on this device.
 
 ## Inspect existing digital signatures.
+# All apps, the heading over a document's digital signatures.
 signatures-title = Signatures
 signature-details = Signature details
 signature-view-cert = View certificate
 signature-view-version = View signed version
 signature-version = Signed version
 signature-checking = Checking signatures…
+# All apps, shown when a document has no signatures.
 signature-empty = This document has no signatures.
+# All apps, shown when the signatures couldn't be checked.
 signature-read-failed = Couldn’t check the signatures. Reopen the saved PDF and try again.
 signature-changed = The document has unsaved changes. Reopen a saved copy to check its signatures.
 signature-preview-failed = Couldn’t display the signed version.
+# All apps, the signature's integrity is intact.
 signature-intact = Signed content is intact
+# All apps, the signed content changed after signing.
 signature-tampered = Signed content has changed
+# All apps, signature verification failed.
 signature-invalid = Signature verification failed
 signature-unsupported = Unsupported signature
 signature-later = Later revisions exist
 signature-latest = No later revisions
 signature-coverage-unknown = Revision coverage unknown
+# All apps, the signer's name or certificate subject.
 signature-signer = Signer
 signature-pdf-time = Time claimed in PDF
 signature-cms-time = Time claimed by signer
+# All apps, when the signature was made.
 signature-time = Signing time
 signature-timestamp = Timestamp
 signature-provider = Timestamp provider
@@ -5120,19 +5128,24 @@ signature-absent = No timestamp
 signature-verified = Verified
 signature-failed = Failed
 signature-unknown = Unknown
+# All apps, the signer's certificate was not checked.
 signature-unchecked = Not checked
 signature-not-supported = Unsupported
 signature-valid-at-timestamp = Valid at timestamp
 signature-valid-at-signing = Valid at claimed time
 signature-valid-now = Valid now
 signature-permitted = Can sign documents
+# All apps, the heading for whether the signer's certificate is trusted.
 signature-trust = Signer trust
+# All apps, the signer's certificate is trusted.
 signature-trusted = Trusted
+# All apps, the signer's certificate is not trusted.
 signature-untrusted = Untrusted
 signature-root = Choose trusted root…
 signature-root-hint = Choose a PEM root you trust for this check only. System trust settings won’t change.
 signature-root-failed = Couldn’t read the root certificate. Choose a PEM certificate.
 signature-revocation = Revocation
+# All apps, the certificate issuer's name.
 signature-issuer = Issuer
 signature-serial = Serial number
 signature-start = Valid from
@@ -5196,6 +5209,7 @@ sig-panel-forbidden = Later changes are not allowed
 sig-panel-permitted = Later changes are allowed
 sig-panel-unclear = Couldn’t confirm whether later changes are allowed
 sig-panel-good = Not revoked
+# All apps, shown when a signing certificate is revoked.
 sig-panel-revoked = Revoked
 sig-panel-ltv = Long-term validation
 sig-panel-root-hint = Choose a trusted PEM or DER root for this check only. System settings won’t change.
@@ -5540,3 +5554,256 @@ plugins-builtin-formats = Built-in formats
 plugins-builtin-formats-about = Built-in document formats open read-only and can be converted to PDF.
 # Description for a built-in read-only format switch row in Settings.
 format-read-only-desc = Open and read { $format } files (read-only).
+
+## Sign with a cloud signing provider (CSC API v2).
+# Certificate source name, kept to one short word.
+cert-cloud = Cloud
+# The heading for choosing a cloud signing provider.
+cert-cloud-provider = Provider
+# Provider choice: a server the person enters below.
+cert-cloud-custom = Custom server
+# Provider choice: a CSC server running on this computer.
+cert-cloud-local-bridge = Local bridge (127.0.0.1)
+# Label of the cloud signing server address field.
+cert-cloud-url = Server address
+# Placeholder example for the server address field.
+cert-cloud-url-placeholder = https://csc.example.eu
+# Shown when the server address is not https.
+cert-cloud-https-only = Use an https:// address to protect your signing session.
+# Label of the optional CA certificate file.
+cert-cloud-ca = CA certificate
+# Button that picks a CA certificate file.
+cert-cloud-ca-choose = Choose CA certificate…
+# Primary action that connects to the cloud signing server.
+cert-cloud-connect = Connect
+# Button that disconnects from the cloud signing server.
+cert-cloud-disconnect = Disconnect
+# Label of the sign-in method choice.
+cert-cloud-auth-method = Sign-in method
+# Sign-in method: sign in through the browser.
+cert-cloud-auth-browser = Browser sign-in
+# Sign-in method: client credentials.
+cert-cloud-auth-client = Client credentials
+# Sign-in method: paste an access token.
+cert-cloud-auth-token = Access token
+# Label of the client ID field.
+cert-cloud-client-id = Client ID
+# Label of the client secret field.
+cert-cloud-client-secret = Client secret
+# Label of the client secret field when it may be left empty.
+cert-cloud-client-secret-optional = Client secret (optional)
+# Label of the access token field.
+cert-cloud-token = Access token
+# Button that signs in to the provider.
+cert-cloud-sign-in = Sign in
+# Button that starts browser sign-in.
+cert-cloud-sign-in-browser = Sign in with browser…
+# Button that signs in again after the session expired.
+cert-cloud-sign-in-again = Sign in again
+# Waiting status while the browser sign-in is open.
+cert-cloud-wait-browser = Continue in your browser.
+# Waiting status while a device approval is pending.
+cert-cloud-wait-device = Waiting for approval on your device…
+# Button that copies the sign-in or approval link.
+cert-cloud-copy-link = Copy link
+# Confirmation after copying the link.
+cert-cloud-link-copied = Link copied
+# Privacy note under the cloud signing source.
+cert-cloud-privacy = Your PDF stays on this device. The provider receives a hash to sign and your sign-in and approval details.
+# Shown when the account has no signing certificates.
+cert-cloud-empty = No signing certificates were found for this account.
+# Note under a certificate that claims to be qualified.
+cert-cloud-qc-claim = The certificate says it is qualified. This hasn’t been checked.
+# Title of the approval step.
+cert-cloud-approve-title = Approve signature
+# Text of the approval step; $file is the output file name.
+cert-cloud-approve-about = Approve signing to save { $file }.
+# Approval note when browser approval is needed.
+cert-cloud-approve-browser = Your browser will open to approve this signature.
+# Approval note when the provider approves during signing.
+cert-cloud-approve-provider = Your provider will approve this signature when you sign.
+# Button that submits the signature approval.
+cert-cloud-sign = Sign
+# Label of the one-time code field.
+cert-cloud-otp = One-time code
+# Button that requests a one-time code.
+cert-cloud-send-code = Send code
+# Button that requests a new one-time code.
+cert-cloud-resend-code = Resend code
+# Status after a one-time code is sent.
+cert-cloud-code-sent = Code sent.
+# Validation error when the one-time code is empty.
+cert-cloud-otp-needed = Enter the one-time code to continue.
+# Validation error when the client ID is empty.
+cert-cloud-client-id-needed = Enter a client ID to continue.
+# Validation error when the client secret is empty.
+cert-cloud-client-secret-needed = Enter a client secret to continue.
+# Validation error when the access token is empty.
+cert-cloud-token-needed = Enter an access token to continue.
+# Validation error when the server address is empty.
+cert-cloud-url-needed = Enter a server address to continue.
+# Heading for the expanded certificate details.
+cert-cloud-details = Details
+# Error when the PIN is rejected.
+cert-cloud-err-pin = That PIN wasn’t accepted. Check it and try again.
+# Error when the PIN is locked.
+cert-cloud-err-pin-locked = This PIN is locked. Unlock it with your signing provider, then try again.
+# Error when the one-time code is rejected.
+cert-cloud-err-otp = That one-time code wasn’t accepted. Enter a new code and try again.
+# Error when the one-time code expired.
+cert-cloud-err-otp-expired = That one-time code expired. Request a new code and try again.
+# Error when the signature activation data expired.
+cert-cloud-err-sad = Your approval expired before signing finished. Approve the signature again.
+# Error when the provider session expired.
+cert-cloud-err-session = Your session expired. Sign in to your provider again.
+# Error when client credentials sign-in fails.
+cert-cloud-err-client = Couldn’t sign in with those client details. Check them and try again.
+# Error when approval is declined.
+cert-cloud-err-denied = Approval was declined. Try again when you’re ready.
+# Error when the certificate has expired.
+cert-cloud-err-expired = This certificate has expired. Choose another certificate.
+# Error when the certificate was revoked.
+cert-cloud-err-revoked = This certificate has been revoked. Choose another certificate.
+# Error when the signing key is disabled.
+cert-cloud-err-disabled = This signing key is disabled. Choose another certificate.
+# Error when the signing request times out.
+cert-cloud-err-timeout = Couldn’t finish in time. Try again.
+# Error when the provider rate limit is hit.
+cert-cloud-err-rate = Too many attempts. Wait a moment and try again.
+# Error when the server does not support CSC API v2.
+cert-cloud-err-version = This server doesn’t support CSC API v2.
+# Error when the server redirects the request.
+cert-cloud-err-redirect = The server redirected the request, which isn’t allowed. Check the server address.
+# Error when the browser sign-in response cannot be verified.
+cert-cloud-err-state = Couldn’t verify the browser sign-in response. Try again.
+# Error when the server does not support the certificate's signing algorithm.
+cert-cloud-err-algo = This certificate uses a signing algorithm the server doesn’t support.
+# Error when the returned signature does not match the certificate.
+cert-cloud-err-sig = The server returned a signature that didn’t match the certificate.
+# Error when the provider cannot be reached.
+cert-cloud-err-reach = Couldn’t reach the signing provider. Check the address and connection, then try again.
+# Error when the provider's response cannot be read.
+cert-cloud-err-response = Couldn’t read the signing provider’s response.
+# Certificate status: expired.
+cert-cloud-status-expired = Expired
+# Certificate status: revoked.
+cert-cloud-status-revoked = Revoked
+# Certificate status: disabled.
+cert-cloud-status-disabled = Disabled
+# Primary action that places a cloud signature field.
+cert-cloud-place = Place signature
+
+## EU Trusted List (eIDAS) verification and qualification details.
+# All apps, shown under a signature verified through the EU Trusted List.
+sig-panel-eutl = Trusted through the EU Trusted List
+# All apps, the qualification group's heading in signature details.
+sig-qual-label = Qualification
+# All apps, short badge for a qualified electronic signature.
+sig-qual-badge-qes = QES
+# All apps, short badge for a qualified electronic seal.
+sig-qual-badge-qeseal = QESeal
+# All apps, full wording for a qualified electronic signature.
+sig-qual-qes = Qualified electronic signature
+# All apps, full wording for a qualified electronic seal.
+sig-qual-qeseal = Qualified electronic seal
+# All apps, full wording for an advanced signature on a qualified certificate.
+sig-qual-ades-qc = Advanced signature, qualified certificate
+# All apps, full wording for an advanced seal on a qualified certificate.
+sig-qual-adeseal-qc = Advanced seal, qualified certificate
+# All apps, full wording for an advanced electronic signature.
+sig-qual-ades = Advanced electronic signature
+# All apps, qualification status when checking is turned off.
+sig-qual-not-checked = Not checked against EU Trusted List
+# All apps, qualification status when the issuer is not listed.
+sig-qual-not-listed = Not in EU Trusted List
+# All apps, qualification status when the list cannot be read.
+sig-qual-unknown = Could not determine qualification
+# All apps, reason when the issuer is granted and the device is qualified; $country is the country code.
+sig-qual-reason-granted-qscd = Qualified certificate on a qualified device. Issuer is granted in the EU Trusted List ({ $country }).
+# All apps, reason when the issuer is granted without a qualified signing device; $country is the country code.
+sig-qual-reason-granted-no-qscd = Qualified certificate without a qualified signing device. Issuer is granted in the EU Trusted List ({ $country }).
+# All apps, reason when the issuer was withdrawn before the signing time; $country is the country code.
+sig-qual-reason-withdrawn-signing = Issuer was withdrawn from the EU Trusted List ({ $country }) before this signature was made.
+# All apps, reason when the issuer was not granted at issuance time; $country is the country code.
+sig-qual-reason-withdrawn-issuance = Issuer wasn’t granted in the EU Trusted List ({ $country }) when this certificate was issued.
+# All apps, reason when the issuer is not in the list.
+sig-qual-reason-not-in-list = Issuer isn’t listed in the EU Trusted List.
+# All apps, reason when the country's list is unavailable; $country is the country code.
+sig-qual-reason-list-unavailable = Couldn’t check the issuer. The list for { $country } isn’t available.
+# All apps, reason when the issuer is marked not qualified; $country is the country code.
+sig-qual-reason-not-qualified = Marked as not qualified in the EU Trusted List ({ $country }).
+# All apps, reason when the certificate declares a non-EU legal framework.
+sig-qual-reason-non-eu = Certificate declares a non-EU legal framework.
+# All apps, reason when the certificate is for website authentication.
+sig-qual-reason-web = Website authentication certificate, not for signing documents.
+# All apps, reason when the EUTL check is off but the certificate has EU qualified statements.
+sig-qual-reason-disabled = This certificate includes EU qualified statements. Turn on the EU Trusted List to check its issuer.
+# All apps, reason when the EUTL check did not run for the certificate.
+sig-qual-reason-unavailable = This certificate includes EU qualified statements. They haven’t been checked against the EU Trusted List.
+# All apps, reason when the certificate has no EU qualified statements.
+sig-qual-reason-no-qc = Certificate doesn’t include EU qualified statements.
+# All apps, reason when the certificate type does not match the list entry.
+sig-qual-reason-type-mismatch = Certificate type doesn’t match the EU Trusted List entry.
+# All apps, reason when the signature or certificate is not valid.
+sig-qual-reason-invalid = Qualification couldn’t be confirmed because the signature or certificate isn’t valid.
+# All apps, reason when the certificate is revoked.
+sig-qual-reason-revoked = Qualification couldn’t be confirmed because the certificate is revoked.
+# All apps, reason when the list data is not enough to decide.
+sig-qual-reason-indeterminate = Qualification couldn’t be confirmed from the available trust list data.
+# All apps, the trust service provider's name.
+sig-qual-tsp = Trust service provider
+# All apps, the certificate type row label.
+sig-qual-type = Certificate type
+# All apps, certificate type: electronic signature.
+sig-qual-type-esign = Electronic signature
+# All apps, certificate type: electronic seal.
+sig-qual-type-eseal = Electronic seal
+# All apps, certificate type: website authentication.
+sig-qual-type-web = Website authentication
+# All apps, the signing device row label.
+sig-qual-device = Signing device
+# All apps, signing device: qualified device.
+sig-qual-device-qscd = Qualified device (QSCD)
+# All apps, signing device: not a qualified device.
+sig-qual-device-other = Not a qualified device
+# All apps, the qualified timestamp row label.
+sig-qual-timestamp = Qualified timestamp
+# All apps, the retention period row label.
+sig-qual-retention = Retention period
+# All apps, retention period length in years; $years is the number of years.
+sig-qual-retention-years = { $years } years
+# All apps, a Settings switch that turns on EU Trusted List checks.
+sig-eutl-toggle = Check EU Trusted List
+# All apps, the description under that switch.
+sig-eutl-about = Checks European qualified signatures and seals. Turning this on downloads about 31 MB. Your documents are never sent.
+# All apps, the button that updates the downloaded list.
+sig-eutl-update = Update
+# All apps, status while the list downloads.
+sig-eutl-downloading = Downloading EU Trusted List…
+# All apps, status with the date of the last update; $date is the localized date.
+sig-eutl-updated = Updated { $date }
+# All apps, status when the list was never downloaded.
+sig-eutl-not-downloaded = Not downloaded yet
+# All apps, status when only some country lists are available; $ok and $total are counts.
+sig-eutl-partial = { $ok } of { $total } lists available
+# All apps, error when the first download fails.
+sig-eutl-failed = Couldn’t download the EU Trusted List. Check your connection and try again.
+# All apps, error when an update fails but a saved copy is used.
+sig-eutl-failed-cached = Couldn’t update the EU Trusted List. Using the saved copy.
+# All apps, button that retries a failed list download.
+sig-eutl-try-again = Try again
+
+## Settings rows for signatures and cloud signing providers.
+# Settings section heading for signatures.
+settings-signatures = Signatures
+# Settings heading for saved cloud signing providers.
+settings-cloud-providers = Cloud signing providers
+# Button that removes a saved cloud signing provider.
+settings-cloud-remove = Remove
+# Button that removes a saved provider, as a screen reader names it; $name is the provider name.
+settings-cloud-remove-named = Remove { $name }
+
+# Both apps, opens the Signature details sheet.
+mobile-sig-view = View signatures
+cert-cloud-wait-signing = Signing…
+cert-cloud-pin-needed = Enter your signing PIN to continue.

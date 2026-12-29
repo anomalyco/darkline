@@ -19,7 +19,7 @@ Darkline is engineered headless-first around shared Rust crates (`reader-core`, 
 - [Merge PDF](%SITE_URL%/merge-pdf/): combine PDFs or page ranges locally, keeping bookmarks, form fields and attachments (`darkline merge`)
 - [Split PDF](%SITE_URL%/split-pdf/): split by page count, at pages or by bookmarks, or extract pages to a new PDF (`darkline split`, `darkline pages`)
 - [Reduce PDF File Size](%SITE_URL%/compress-pdf/): lossless, balanced, smallest or target size compression with a check that every page opens (`darkline compress`, `darkline optimize`)
-- [Sign PDF](%SITE_URL%/sign-pdf/): handwritten signatures, signature fields, and PAdES certificate signing with PKCS#12, PEM, DER, macOS Keychain, Windows Personal store or PKCS#11 cards and tokens; offline verification (`darkline sign`, `darkline verify`)
+- [Sign PDF](%SITE_URL%/sign-pdf/): handwritten signatures, signature fields, and PAdES certificate signing with PKCS#12, PEM, DER, macOS Keychain, Windows Personal store, PKCS#11 cards and tokens, or CSC API v2 cloud certificates on desktop and CLI; opt-in EU Trusted List (EUTL) verification and offline checking (`darkline sign`, `darkline verify`)
 - [PDF to Word](%SITE_URL%/pdf-to-word/): local .docx export with Word heading styles, lists, tables, footnotes, links and figures (`darkline export --to docx`)
 - [PDF to Excel](%SITE_URL%/pdf-to-excel/): local .xlsx table extraction with auto, lattice and stream detection, multi page tables kept together and side by side tables kept apart (`darkline export --to xlsx`)
 - [Check a Redaction](%SITE_URL%/check-redaction/): how to tell whether a black box left text or images in a PDF, check it locally, and redact it properly

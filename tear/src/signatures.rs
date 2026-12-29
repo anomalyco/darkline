@@ -12,6 +12,8 @@
 //! `signature-preview-ignore-theme` renders previews with `PageTheme::Original` instead of the
 //! active theme.
 
+pub(crate) mod csc_eutl;
+
 use crate::common::{ok, pdf, trial_dir};
 use cms::{
     cert::{CertificateChoices, IssuerAndSerialNumber},
@@ -60,6 +62,11 @@ const BUG: &str = "signatures-export-latest";
 /// Planted via `--bug-name`: encodes `signedAttrs` with a BER indefinite length (`A0 80 ... 00 00`)
 /// inside the supposedly valid BER CMS envelope so the verifier rejects it as non-canonical.
 const BUG_BER_SIGNED_ATTRS: &str = "signatures-ber-indefinite-signed-attrs";
+
+// CSC API v2 and EUTL/LOTL scenarios and their planted faults live in csc_eutl.rs:
+// csc-allows-cleartext-http, csc-sends-pdf-bytes, csc-skips-pkce-state,
+// eutl-promotes-non-qscd-to-qes, eutl-ignores-withdrawn-service,
+// eutl-fetches-when-disabled, eutl-accepts-tampered-xml.
 
 const PREVIEW_HOST: &str = "signature-preview";
 const PREVIEW_BUG: &str = "signature-preview-drop-details";
@@ -197,11 +204,18 @@ impl Model {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum SuiteAction {
+    Csc(csc_eutl::Scene),
+    Sign(Sign),
+}
+
 struct Suite;
 
 impl Test for Suite {
     type State = Model;
-    type Action = Sign;
+    type Action = SuiteAction;
 
     fn info(&self) -> TestInfo {
         TestInfo {
@@ -221,50 +235,61 @@ impl Test for Suite {
         Model::default()
     }
 
-    fn choices(&self, w: &World<'_, Model>) -> Vec<Choice<Sign>> {
+    fn choices(&self, w: &World<'_, Model>) -> Vec<Choice<SuiteAction>> {
         let n = w.state.fields.len();
         let mut targets = vec![(3, g::constant(None::<String>))];
         for field in FIELDS {
             let used = w.state.fields.iter().any(|f| f == field);
             targets.push((if used { 1 } else { 6 }, g::constant(field)));
         }
-        vec![Choice::generated(
-            "sign",
-            g::object([
-                ("field", g::frequency(targets)),
-                (
-                    "certify",
-                    g::frequency(vec![(if n == 0 { 4 } else { 24 }, g::constant(None::<u8>)), (3, g::int(1, 3)), (1, g::constant(4))]),
-                ),
-                ("pkcs7", g::boolean()),
-                ("file", g::boolean()),
-                ("trust_fixture", g::boolean()),
-                ("archive", g::frequency(vec![(15, g::constant(false)), (1, g::constant(true))])),
-                ("change", g::int(0, n as i64 + 1)),
-                ("edit", g::int(0, 3)),
-                ("reference", g::int(0, 3)),
-                ("ber_mask", g::int(1, 15)),
-                ("ber_timestamp", g::boolean()),
-                ("ber_mutation", g::int(0, 4)),
-                ("ber_rfc3161", g::boolean()),
-            ]),
-        )]
+        vec![
+            Choice::generated(
+                "sign",
+                g::object([
+                    ("field", g::frequency(targets)),
+                    (
+                        "certify",
+                        g::frequency(vec![(if n == 0 { 4 } else { 24 }, g::constant(None::<u8>)), (3, g::int(1, 3)), (1, g::constant(4))]),
+                    ),
+                    ("pkcs7", g::boolean()),
+                    ("file", g::boolean()),
+                    ("trust_fixture", g::boolean()),
+                    ("archive", g::frequency(vec![(15, g::constant(false)), (1, g::constant(true))])),
+                    ("change", g::int(0, n as i64 + 1)),
+                    ("edit", g::int(0, 3)),
+                    ("reference", g::int(0, 3)),
+                    ("ber_mask", g::int(1, 15)),
+                    ("ber_timestamp", g::boolean()),
+                    ("ber_mutation", g::int(0, 4)),
+                    ("ber_rfc3161", g::boolean()),
+                ]),
+            )
+            .weight(6),
+            Choice::generated("csc-eutl", g::object([("scenario", g::int(0, 2))])).weight(1),
+        ]
     }
 
-    fn act(&self, w: &mut World<'_, Model>, sign: Sign) -> Result<(), Failure> {
-        let accepted = w.state.accepts(&sign);
-        if accepted {
-            if sign.certify.is_some() {
-                w.state.certification = sign.certify;
+    fn act(&self, w: &mut World<'_, Model>, action: SuiteAction) -> Result<(), Failure> {
+        match action {
+            SuiteAction::Sign(sign) => {
+                let accepted = w.state.accepts(&sign);
+                if accepted {
+                    if sign.certify.is_some() {
+                        w.state.certification = sign.certify;
+                    }
+                    let field = sign.field.clone().unwrap_or_else(|| {
+                        let created = w.state.fields.iter().filter(|f| f.starts_with("Signature")).count();
+                        format!("Signature{}", created + 1)
+                    });
+                    w.state.fields.push(field);
+                    w.state.pkcs7.push(sign.pkcs7);
+                }
+                w.send(HOST, (SuiteAction::Sign(sign), accepted, w.state.clone()));
             }
-            let field = sign.field.clone().unwrap_or_else(|| {
-                let created = w.state.fields.iter().filter(|f| f.starts_with("Signature")).count();
-                format!("Signature{}", created + 1)
-            });
-            w.state.fields.push(field);
-            w.state.pkcs7.push(sign.pkcs7);
+            SuiteAction::Csc(scene) => {
+                w.send(HOST, (SuiteAction::Csc(scene), false, w.state.clone()));
+            }
         }
-        w.send(HOST, (sign, accepted, w.state.clone()));
         Ok(())
     }
 }
@@ -343,7 +368,7 @@ fn check_credential_files(dir: &Path, certificates: &Path) -> Result<(), Failure
 
 impl Host for Suite {
     type App = Session;
-    type Action = (Sign, bool, Model);
+    type Action = (SuiteAction, bool, Model);
     type Reply = ();
     type Snap = ();
 
@@ -362,7 +387,17 @@ impl Host for Suite {
         Ok(Session { dir, identity, root, root_with_tsa, tsa_only, tsa, copies: vec![form()] })
     }
 
-    fn act(&self, app: &mut Session, (sign, accepted, model): Self::Action, ctx: &HostCtx) -> Result<(), Failure> {
+    fn act(&self, app: &mut Session, (action, accepted, model): Self::Action, ctx: &HostCtx) -> Result<(), Failure> {
+        if let Some(bug) = ctx.bug.as_deref().filter(|bug| csc_eutl::handles_bug(bug)) {
+            return csc_eutl::run(&app.dir, Some(bug));
+        }
+        let sign = match action {
+            SuiteAction::Sign(sign) => sign,
+            SuiteAction::Csc(scene) => {
+                let _ = scene.scenario;
+                return csc_eutl::run(&app.dir, None);
+            }
+        };
         // Optional independently produced examples exercise historical timestamps
         // without putting an online timestamp service on the replay path.
         if let Some(dir) = std::env::var_os("READER_SIGNATURE_REFERENCES") {

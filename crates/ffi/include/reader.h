@@ -56,7 +56,7 @@
  * The interface's version: bumped when a call or a record changes, so an app can check the
  * library it loaded is the one it was built against.
  */
-#define READER_ABI_VERSION 54
+#define READER_ABI_VERSION 55
 
 /**
  * Don't draw annotation appearances (form fields, stamps): a render flag.
@@ -3931,6 +3931,17 @@ uint32_t reader_edit_is_certified(const struct ReaderEdit *edit);
  * size) removes them: the apps say so before it, as the desktop does.
  */
 uint32_t reader_edit_signatures(const struct ReaderEdit *edit);
+
+/**
+ * Verify the saved document's digital signatures offline and write a JSON array of
+ * `SignatureReport` objects (including any eIDAS `qualification`) into `json` (free with
+ * `reader_string_free`). When `eutl_dir` is non-null and non-empty, loads a verified local
+ * EU Trusted List cache (`eutl-v1.bin` or signed `eu-lotl.xml` bundle) from that directory;
+ * never performs network requests.
+ */
+enum ReaderStatus reader_edit_verify_signatures(const struct ReaderEdit *edit,
+                                                const char *eutl_dir,
+                                                struct ReaderString **json);
 
 /**
  * The size in points text widget `widget` shows `text` (UTF-8) at, as its appearance sets it: its

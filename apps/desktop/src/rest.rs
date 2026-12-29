@@ -96,6 +96,8 @@ fn trim_idle_to(s: &mut App, render_target: usize, list_target: usize) -> (usize
         (0, 0, 0)
     };
     crate::link_preview::trim_cache(s);
+    #[cfg(feature = "fs")]
+    crate::signatures::trim_cache();
     if !s.edit.pi.is_busy() {
         s.edit.pi.clear_caches();
     }

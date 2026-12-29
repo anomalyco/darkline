@@ -6,20 +6,30 @@ use crate::{
     Global,
     input::Input,
     out::{Fail, line, note, print_json, schema},
-    secret::PasswordArgs,
+    secret::{PasswordArgs, Secret},
     write::{self, WriteReport, Written},
 };
 use clap::{ArgGroup, Args, Subcommand, ValueEnum};
 use reader_ops::edit::{
-    certificate::{self, Identity, LongTerm, Options, Placement, Source, TimestampServer},
+    certificate::{
+        self,
+        Identity, LongTerm, Options, Placement, Source, TimestampServer,
+        csc::{self, CredentialInfo, CscAuthSlot, CscClient, CscConfig, CscError, CscSignAuth, LoopbackListener, Pkce, ServiceInfo, build_authorize_url},
+    },
     sign,
 };
 use schemars::JsonSchema;
 use serde::Serialize;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
+type LoadedIdentities<'a> = (Vec<Identity>, Option<&'a str>, Option<CscAuthSlot>);
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
 #[derive(Args)]
-#[command(group(ArgGroup::new("source").args(["cert", "p12", "pem", "pkcs11", "system"])))]
+#[command(group(ArgGroup::new("source").args(["cert", "p12", "pem", "pkcs11", "system", "csc_url"])))]
 #[command(group(ArgGroup::new("key_source").args(["cert", "pem"])))]
 #[command(mut_arg("password_stdin", |a| a.help("Read the signing key password or token PIN from the first line of standard input")))]
 #[command(mut_arg("password_file", |a| a.help("Read the signing key password or token PIN from the first line of a private file (0600)")))]
@@ -50,6 +60,60 @@ struct IdentityArgs {
     /// Log in to --token before discovering private certificates for listing or signing.
     #[arg(long, requires = "token")]
     login: bool,
+    /// Remote signing through CSC API v2 at this HTTPS base URL (root or ending in /csc/v2).
+    #[arg(long, value_name = "URL", group = "source")]
+    csc_url: Option<String>,
+    /// PEM or DER CA certificate for a private TLS bridge or local certificate service.
+    #[arg(long, value_name = "FILE", requires = "csc_url")]
+    csc_ca: Option<PathBuf>,
+    /// CSC credential ID. Optional when listing or when the account has one usable credential.
+    #[arg(long, value_name = "ID", requires = "csc_url")]
+    csc_credential: Option<String>,
+    /// File holding a CSC OAuth 2.0 bearer access token (first line).
+    #[arg(long, value_name = "FILE", requires = "csc_url", conflicts_with_all = ["csc_token_env", "csc_token_stdin", "csc_client_id", "csc_client_secret_file", "csc_client_secret_env", "csc_oauth"])]
+    csc_token_file: Option<String>,
+    /// Environment variable holding a CSC OAuth 2.0 bearer access token.
+    #[arg(long, value_name = "VAR", requires = "csc_url", conflicts_with_all = ["csc_token_file", "csc_token_stdin", "csc_client_id", "csc_client_secret_file", "csc_client_secret_env", "csc_oauth"])]
+    csc_token_env: Option<String>,
+    /// Read a CSC OAuth 2.0 bearer access token from the first line of standard input.
+    #[arg(long, requires = "csc_url", conflicts_with_all = ["csc_token_file", "csc_token_env", "csc_client_id", "csc_client_secret_file", "csc_client_secret_env", "csc_oauth", "password_stdin", "csc_otp_stdin"])]
+    csc_token_stdin: bool,
+    /// OAuth 2.0 client ID for client credentials or browser authorization.
+    #[arg(long, value_name = "ID", requires = "csc_url")]
+    csc_client_id: Option<String>,
+    /// File holding the OAuth 2.0 client secret (first line).
+    #[arg(long, value_name = "FILE", requires_all = ["csc_url", "csc_client_id"], conflicts_with_all = ["csc_client_secret_env", "csc_oauth", "csc_token_file", "csc_token_env", "csc_token_stdin"])]
+    csc_client_secret_file: Option<String>,
+    /// Environment variable holding the OAuth 2.0 client secret.
+    #[arg(long, value_name = "VAR", requires_all = ["csc_url", "csc_client_id"], conflicts_with_all = ["csc_client_secret_file", "csc_oauth", "csc_token_file", "csc_token_env", "csc_token_stdin"])]
+    csc_client_secret_env: Option<String>,
+    /// Sign in with OAuth 2.0 authorization code and PKCE S256 in a browser, printing the URL and waiting on a loopback listener.
+    #[arg(long, requires_all = ["csc_url", "csc_client_id"], conflicts_with_all = ["csc_client_secret_file", "csc_client_secret_env", "csc_token_file", "csc_token_env", "csc_token_stdin"])]
+    csc_oauth: bool,
+    /// File holding the CSC signing PIN (first line). Falls back to --password-file or --password-stdin.
+    #[arg(long, value_name = "FILE", requires = "csc_url", conflicts_with = "csc_pin_env")]
+    csc_pin_file: Option<String>,
+    /// Environment variable holding the CSC signing PIN.
+    #[arg(long, value_name = "VAR", requires = "csc_url", conflicts_with = "csc_pin_file")]
+    csc_pin_env: Option<String>,
+    /// File holding a CSC one-time code (first line).
+    #[arg(long, value_name = "FILE", requires = "csc_url", conflicts_with_all = ["csc_otp_env", "csc_otp_stdin"])]
+    csc_otp_file: Option<String>,
+    /// Environment variable holding a CSC one-time code.
+    #[arg(long, value_name = "VAR", requires = "csc_url", conflicts_with_all = ["csc_otp_file", "csc_otp_stdin"])]
+    csc_otp_env: Option<String>,
+    /// Read a CSC one-time code from the first line of standard input.
+    #[arg(long, requires = "csc_url", conflicts_with_all = ["csc_otp_file", "csc_otp_env", "password_stdin", "csc_token_stdin"])]
+    csc_otp_stdin: bool,
+    /// Ask the CSC service to send a one-time code before reading it.
+    #[arg(long, requires = "csc_url")]
+    csc_send_otp: bool,
+    /// File holding a pre-obtained CSC signature activation data token (first line).
+    #[arg(long, value_name = "FILE", requires = "csc_url", conflicts_with_all = ["csc_sad_env", "csc_pin_file", "csc_pin_env", "csc_otp_file", "csc_otp_env", "csc_otp_stdin", "csc_send_otp"])]
+    csc_sad_file: Option<String>,
+    /// Environment variable holding a pre-obtained CSC signature activation data token.
+    #[arg(long, value_name = "VAR", requires = "csc_url", conflicts_with_all = ["csc_sad_file", "csc_pin_file", "csc_pin_env", "csc_otp_file", "csc_otp_env", "csc_otp_stdin", "csc_send_otp"])]
+    csc_sad_env: Option<String>,
 }
 
 #[derive(Args)]
@@ -218,7 +282,257 @@ pub fn certs(a: &CertsArgs, g: &Global) -> Result<(), Fail> {
     }
 }
 
+struct CscSession {
+    client: CscClient,
+    info: ServiceInfo,
+    token: Secret,
+}
+
+fn csc_fail(error: CscError) -> Fail {
+    let mut message = error.to_string();
+    if let Some(code) = error.code.as_deref().filter(|code| !code.is_empty()) {
+        if !message.is_empty() {
+            message.push_str(": ");
+        }
+        message.push_str(code);
+    }
+    if let Some(status) = error.http_status {
+        message.push_str(&format!(" (HTTP {status})"));
+    }
+    let fail = Fail::new("certificate", 2, message);
+    if matches!(error.kind, csc::CscErrorKind::InsecureTransport) {
+        fail.hint("use an HTTPS CSC URL; plain HTTP is refused")
+    } else {
+        fail
+    }
+}
+
 impl IdentityArgs {
+    fn csc_config(&self) -> Result<CscConfig, Fail> {
+        let url = self.csc_url.as_deref().map(str::trim).filter(|url| !url.is_empty()).ok_or_else(|| Fail::usage("--csc-url requires a URL"))?;
+        let mut config = CscConfig::new(url);
+        if let Some(path) = &self.csc_ca {
+            let name = path.to_string_lossy().into_owned();
+            crate::confine::read(&name)?;
+            let file = crate::input::open_regular(&name)?;
+            let mut bytes = Vec::new();
+            file.take((256 << 10) + 1).read_to_end(&mut bytes).map_err(|e| Fail::io(format!("{name}: {}", e.kind())))?;
+            if bytes.len() > 256 << 10 {
+                return Err(Fail::new("certificate", 2, format!("{name}: CA certificate bundle exceeds 256 KiB")));
+            }
+            config = config.with_ca_pem_or_der(&bytes).map_err(csc_fail)?;
+        }
+        Ok(config)
+    }
+
+    fn csc_token_secret(&self) -> Result<Option<Secret>, Fail> {
+        if let Some(path) = &self.csc_token_file {
+            return crate::secret::from_file_named(path, "CSC token").map(Some);
+        }
+        if let Some(var) = &self.csc_token_env {
+            return crate::secret::from_env(var, "CSC token").map(Some);
+        }
+        if self.csc_token_stdin {
+            return crate::secret::from_stdin_line("CSC token").map(Some);
+        }
+        Ok(None)
+    }
+
+    fn csc_client_secret(&self) -> Result<Option<Secret>, Fail> {
+        if let Some(path) = &self.csc_client_secret_file {
+            return crate::secret::from_file_named(path, "CSC client secret").map(Some);
+        }
+        if let Some(var) = &self.csc_client_secret_env {
+            return crate::secret::from_env(var, "CSC client secret").map(Some);
+        }
+        Ok(None)
+    }
+
+    fn csc_pin(&self) -> Result<Option<Secret>, Fail> {
+        if let Some(path) = &self.csc_pin_file {
+            return crate::secret::from_file_named(path, "CSC PIN").map(Some);
+        }
+        if let Some(var) = &self.csc_pin_env {
+            return crate::secret::from_env(var, "CSC PIN").map(Some);
+        }
+        Ok(self.password.get()?.map(|pin| zeroize::Zeroizing::new(pin.to_string())))
+    }
+
+    fn csc_otp(&self) -> Result<Option<Secret>, Fail> {
+        if let Some(path) = &self.csc_otp_file {
+            return crate::secret::from_file_named(path, "CSC one-time code").map(Some);
+        }
+        if let Some(var) = &self.csc_otp_env {
+            return crate::secret::from_env(var, "CSC one-time code").map(Some);
+        }
+        if self.csc_otp_stdin {
+            return crate::secret::from_stdin_line("CSC one-time code").map(Some);
+        }
+        Ok(None)
+    }
+
+    fn csc_sad(&self) -> Result<Option<Secret>, Fail> {
+        if let Some(path) = &self.csc_sad_file {
+            return crate::secret::from_file_named(path, "CSC authorization token").map(Some);
+        }
+        if let Some(var) = &self.csc_sad_env {
+            return crate::secret::from_env(var, "CSC authorization token").map(Some);
+        }
+        Ok(None)
+    }
+
+    fn csc_connect(&self) -> Result<CscSession, Fail> {
+        let client = CscClient::new(self.csc_config()?).map_err(csc_fail)?;
+        let token_secret = self.csc_token_secret()?;
+        let client_secret = self.csc_client_secret()?;
+        let info = client.info().map_err(csc_fail)?;
+        let token = if let Some(token) = token_secret {
+            token
+        } else {
+            let client_id = self
+                .csc_client_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| {
+                    Fail::usage("CSC signing needs an access token or --csc-client-id")
+                        .hint("pass --csc-token-file/environment/stdin, --csc-client-id with --csc-client-secret-file/environment, or --csc-oauth with --csc-client-id")
+                })?;
+            let endpoints = client.oauth2_endpoints(&info).map_err(csc_fail)?;
+            if let Some(secret) = client_secret {
+                client.client_credentials(&endpoints.token, client_id, secret.as_str(), None).map_err(csc_fail)?.access_token
+            } else if self.csc_oauth {
+                let listener = LoopbackListener::bind().map_err(csc_fail)?;
+                let pkce = Pkce::generate().map_err(csc_fail)?;
+                let redirect = listener.redirect_uri();
+                let lang = (!info.lang.trim().is_empty()).then_some(info.lang.as_str());
+                let url = build_authorize_url(&endpoints.authorize, client_id, &redirect, &pkce, None, lang);
+                note(format!("Open this URL to authorize CSC signing: {url}"));
+                let cancel = AtomicBool::new(false);
+                let code = listener.wait_for_code(&pkce.state, Duration::from_secs(180), &cancel).map_err(csc_fail)?;
+                client.exchange_code(&endpoints.token, client_id, None, code.as_str(), &redirect, pkce.verifier.as_str()).map_err(csc_fail)?.access_token
+            } else {
+                return Err(Fail::usage("CSC signing needs an access token or a client secret, or --csc-oauth")
+                    .hint("pass --csc-token-file/environment/stdin, --csc-client-id with --csc-client-secret-file/environment, or --csc-oauth with --csc-client-id"));
+            }
+        };
+        Ok(CscSession { client, info, token })
+    }
+
+    fn csc_credentials(&self, session: &CscSession) -> Result<Vec<CredentialInfo>, Fail> {
+        if let Some(id) = &self.csc_credential {
+            let id = id.trim();
+            if id.is_empty() {
+                return Err(Fail::usage("--csc-credential requires a credential ID"));
+            }
+            let info = session.client.credential_info(session.token.as_str(), id).map_err(csc_fail)?;
+            return Ok(vec![info]);
+        }
+        session.client.list_credentials(session.token.as_str()).map_err(csc_fail)
+    }
+
+    fn csc_select_otp_target<'a>(&self, creds: &'a [CredentialInfo]) -> Result<&'a CredentialInfo, Fail> {
+        if self.csc_credential.is_some() {
+            return creds.first().ok_or_else(|| Fail::usage("the selected CSC credential was not found"));
+        }
+        let usable = creds.iter().filter(|cred| cred.is_usable()).collect::<Vec<_>>();
+        match usable.as_slice() {
+            [one] => Ok(*one),
+            [] => Err(Fail::usage("no usable CSC credential found").hint("check the account or choose one with --csc-credential")),
+            _ => Err(Fail::usage("several CSC credentials are usable; select one with --csc-credential ID")
+                .hint("run `sign --list` with the same CSC options to see credential IDs")),
+        }
+    }
+
+    fn csc_request_otp(&self, session: &CscSession, credential: &CredentialInfo) -> Result<(), Fail> {
+        if !self.csc_send_otp {
+            return Ok(());
+        }
+        let auth_object_id = credential.otp_object().map(|object| object.id.as_str());
+        let _challenge = session
+            .client
+            .request_otp(session.token.as_str(), &session.info, credential.credential_id.as_str(), auth_object_id)
+            .map_err(csc_fail)?;
+        note("One-time code requested.");
+        Ok(())
+    }
+
+    fn csc_identities(&self) -> Result<LoadedIdentities<'_>, Fail> {
+        let session = self.csc_connect()?;
+        let creds = self.csc_credentials(&session)?;
+        let credential = creds
+            .iter()
+            .find(|cred| Some(cred.credential_id.as_str()) == self.csc_credential.as_deref().map(str::trim))
+            .cloned()
+            .or_else(|| {
+                if self.csc_credential.is_none() {
+                    let usable = creds.iter().filter(|cred| cred.is_usable()).collect::<Vec<_>>();
+                    (usable.len() == 1).then(|| (*usable[0]).clone())
+                } else {
+                    None
+                }
+            })
+            .ok_or_else(|| {
+                if self.csc_credential.is_some() {
+                    Fail::usage("the selected CSC credential was not found")
+                } else {
+                    let usable = creds.iter().filter(|cred| cred.is_usable()).count();
+                    if usable == 0 {
+                        Fail::usage("no usable CSC credential found").hint("check the account or choose one with --csc-credential")
+                    } else {
+                        Fail::usage("several CSC credentials are usable; select one with --csc-credential ID")
+                            .hint("run `sign --list` with the same CSC options to see credential IDs")
+                    }
+                }
+            })?;
+        if let Some(reason) = credential.unusable_reason() {
+            return Err(csc_fail(CscError::new(reason, format!("CSC credential {} is not usable", credential.credential_id))));
+        }
+        self.csc_request_otp(&session, &credential)?;
+        let otp = self.csc_otp()?;
+        let auth = if let Some(sad) = self.csc_sad()? {
+            CscSignAuth::Sad(sad)
+        } else {
+            let pin = self.csc_pin()?;
+            if credential.needs_pin() && pin.as_deref().is_none_or(|pin| pin.is_empty()) {
+                return Err(Fail::usage("this CSC credential requires a PIN")
+                    .hint("give --csc-pin-file, --csc-pin-env, --password-file or --password-stdin"));
+            }
+            if credential.needs_otp() && otp.as_deref().is_none_or(|otp| otp.is_empty()) {
+                return Err(Fail::usage("this CSC credential requires a one-time code")
+                    .hint("give --csc-otp-file, --csc-otp-env or --csc-otp-stdin"));
+            }
+            CscSignAuth::Explicit { pin, otp, description: None, cancel: Arc::new(AtomicBool::new(false)) }
+        };
+        let slot = CscAuthSlot::new(auth);
+        let CscSession { client, info, token } = session;
+        let mut identity = client.identity_with_auth_slot(token, &info, &credential, slot.clone()).map_err(csc_fail)?;
+        identity.token = Some(credential.credential_id.clone());
+        Ok((vec![identity], None, Some(slot)))
+    }
+
+    fn csc_list_identities(&self) -> Result<LoadedIdentities<'_>, Fail> {
+        let session = self.csc_connect()?;
+        let creds = self.csc_credentials(&session)?;
+        if self.csc_send_otp {
+            let target = self.csc_select_otp_target(&creds)?;
+            self.csc_request_otp(&session, target)?;
+            let _ = self.csc_otp()?;
+        }
+        let mut identities = Vec::new();
+        for credential in &creds {
+            match csc::preview_identity(credential) {
+                Ok(mut identity) => {
+                    identity.token = Some(credential.credential_id.clone());
+                    identities.push(identity);
+                }
+                Err(error) if self.csc_credential.is_some() => return Err(csc_fail(error)),
+                Err(_) => {}
+            }
+        }
+        Ok((identities, None, None))
+    }
+
     fn source(&self) -> Result<Source, Fail> {
         if (self.login || self.token.is_some()) && self.pkcs11.is_none() {
             return Err(Fail::usage("--login and --token require --pkcs11"));
@@ -252,10 +566,13 @@ impl IdentityArgs {
         Err(Fail::usage("choose --cert or --pkcs11 on this platform"))
     }
 
-    fn identities(&self, list: bool) -> Result<(Vec<Identity>, Option<&str>), Fail> {
+    fn identities(&self, list: bool) -> Result<LoadedIdentities<'_>, Fail> {
+        if self.csc_url.is_some() {
+            return if list { self.csc_list_identities() } else { self.csc_identities() };
+        }
         #[cfg(not(any(windows, target_os = "macos")))]
         if list && !self.system && self.cert.is_none() && self.p12.is_none() && self.pem.is_none() && self.pkcs11.is_none() {
-            return Ok((Vec::new(), None));
+            return Ok((Vec::new(), None, None));
         }
         let source = self.source()?;
         // Public discovery never needs the signing PIN, even when one was supplied.
@@ -265,7 +582,7 @@ impl IdentityArgs {
         let found = source.identities(credentials);
         #[cfg(any(windows, target_os = "macos"))]
         if list && matches!(source, Source::System) && found.as_ref().is_err_and(|err| err.is::<certificate::NoIdentities>()) {
-            return Ok((Vec::new(), None));
+            return Ok((Vec::new(), None, None));
         }
         let mut ids = found.map_err(|e| {
             let fail = Fail::new("certificate", 2, e.to_string());
@@ -278,11 +595,11 @@ impl IdentityArgs {
         if let Some(token) = &self.token {
             ids.retain(|id| id.token.as_ref() == Some(token));
         }
-        Ok((ids, password))
+        Ok((ids, password, None))
     }
 
     fn list(&self, g: &Global) -> Result<(), Fail> {
-        let (ids, _) = self.identities(true)?;
+        let (ids, _, _) = self.identities(true)?;
         let certificates = ids
             .into_iter()
             .map(|id| Certificate {
@@ -297,7 +614,7 @@ impl IdentityArgs {
             return print_json(&Certificates { schema: schema("certificates"), certificates });
         }
         if certificates.is_empty() {
-            note("no signing identities found; choose --cert FILE or --pkcs11 MODULE");
+            note("no signing identities found; choose --cert FILE, --pkcs11 MODULE or --csc-url URL");
         }
         for id in certificates {
             line(format!("{}  {}  {}  {}  {}", id.fingerprint, id.subject, id.issuer, id.expires, id.token.unwrap_or_default()))?;
@@ -380,7 +697,7 @@ pub fn run(a: &SignArgs, g: &Global) -> Result<(), Fail> {
         return a.identity.list(g);
     }
     let (profile, long_term) = a.profile()?;
-    let (mut ids, password) = a.identity.identities(false)?;
+    let (mut ids, password, csc_slot) = a.identity.identities(false)?;
     if let Some(fp) = &a.certificate {
         ids.retain(|id| id.fingerprint.eq_ignore_ascii_case(fp));
     }
@@ -437,7 +754,13 @@ pub fn run(a: &SignArgs, g: &Global) -> Result<(), Fail> {
         pkcs7: a.pkcs7,
         long_term: long_term.as_ref(),
     };
-    let (field, bytes) = certificate::sign_copy(doc, Path::new(output), options).map_err(Fail::from)?;
+    let (field, bytes) = certificate::sign_copy(doc, Path::new(output), options).map_err(|e| {
+        if let Some(error) = csc_slot.as_ref().and_then(|slot| slot.take_error()) {
+            csc_fail(error)
+        } else {
+            Fail::from(e)
+        }
+    })?;
     let mut report = WriteReport::new("sign", vec![input.into()], false);
     report.outputs.push(Written {
         path: output.into(),

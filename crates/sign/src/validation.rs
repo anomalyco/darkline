@@ -161,7 +161,7 @@ pub fn validation_certs(cms: &[u8], crls: &[Vec<u8>], ocsps: &[Vec<u8>], server:
     let attrs = info.unsigned_attrs.as_ref().ok_or("missing timestamp")?;
     let timestamp = decode_cms(&require(attrs, STAMP)?.to_der()?, false)?;
     let evidence = Evidence { crls, ocsps: &ocsps, ..Evidence::default() };
-    let (at, _, covered) = verify_signature_timestamp(&timestamp, info.signature.as_bytes(), server.root.as_ref(), evidence)?;
+    let (at, _, covered, _) = verify_signature_timestamp(&timestamp, info.signature.as_bytes(), server.root.as_ref(), evidence, None)?;
     if !covered {
         return Err("missing current revocation evidence for the timestamp chain".into());
     }

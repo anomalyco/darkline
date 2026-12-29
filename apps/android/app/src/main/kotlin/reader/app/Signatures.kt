@@ -245,32 +245,46 @@ private fun PaperBox(modifier: Modifier, content: @Composable BoxScope.() -> Uni
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SignSheet(saved: List<Signature>?, onPlace: (Signature) -> Unit, onKeep: (Signature) -> Unit, onForget: (Signature) -> Unit, onDismiss: () -> Unit) {
+internal fun SignSheet(saved: List<Signature>?, onPlace: (Signature) -> Unit, onKeep: (Signature) -> Unit, onForget: (Signature) -> Unit, onDismiss: () -> Unit, onViewSignatures: (() -> Unit)? = null) {
     val t = LocalTokens.current
     var asked by remember { mutableStateOf(false) }
     val creating = asked || saved?.isEmpty() == true
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberOpenSheet(), containerColor = t.bgBase, shape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)) {
-        if (creating) {
-            NewSignature(onCancel = { if (saved.isNullOrEmpty()) onDismiss() else asked = false }, onSave = onKeep)
-        } else {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
-                Text(stringResource(R.string.signatures), style = MaterialTheme.typography.titleMedium, color = t.text)
-                Spacer(Modifier.height(12.dp))
-                saved.orEmpty().forEachIndexed { i, s ->
-                    val name = stringResource(R.string.signature_n, i + 1)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        PaperBox(Modifier.weight(1f).height(56.dp).clickable(role = Role.Button) { onPlace(s) }.semantics { contentDescription = name }) {
-                            SignaturePreview(s, Modifier.padding(horizontal = 12.dp, vertical = 8.dp).fillMaxSize())
+        val body: @Composable () -> Unit = {
+            if (creating) {
+                NewSignature(onCancel = { if (saved.isNullOrEmpty()) onDismiss() else asked = false }, onSave = onKeep)
+            } else {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
+                    Text(stringResource(R.string.signatures), style = MaterialTheme.typography.titleMedium, color = t.text)
+                    Spacer(Modifier.height(12.dp))
+                    saved.orEmpty().forEachIndexed { i, s ->
+                        val name = stringResource(R.string.signature_n, i + 1)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            PaperBox(Modifier.weight(1f).height(56.dp).clickable(role = Role.Button) { onPlace(s) }.semantics { contentDescription = name }) {
+                                SignaturePreview(s, Modifier.padding(horizontal = 12.dp, vertical = 8.dp).fillMaxSize())
+                            }
+                            IconButton(onClick = { onForget(s) }, modifier = Modifier.size(48.dp)) {
+                                Icon(painterResource(R.drawable.ic_trash), stringResource(R.string.delete_signature), Modifier.size(20.dp), tint = t.icon)
+                            }
                         }
-                        IconButton(onClick = { onForget(s) }, modifier = Modifier.size(48.dp)) {
-                            Icon(painterResource(R.drawable.ic_trash), stringResource(R.string.delete_signature), Modifier.size(20.dp), tint = t.icon)
-                        }
+                        Spacer(Modifier.height(8.dp))
                     }
+                    Text(stringResource(R.string.kept_on_device), style = MaterialTheme.typography.bodySmall, color = t.textMuted)
                     Spacer(Modifier.height(8.dp))
+                    TextButton(onClick = { asked = true }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.new_signature), color = t.text) }
                 }
-                Text(stringResource(R.string.kept_on_device), style = MaterialTheme.typography.bodySmall, color = t.textMuted)
-                Spacer(Modifier.height(8.dp))
-                TextButton(onClick = { asked = true }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.new_signature), color = t.text) }
+            }
+        }
+        if (onViewSignatures == null) {
+            body()
+        } else {
+            Column(Modifier.fillMaxWidth()) {
+                body()
+                TextButton(
+                    onClick = onViewSignatures,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp).height(48.dp),
+                    shape = MaterialTheme.shapes.small,
+                ) { Text(stringResource(R.string.sig_view), color = t.text) }
             }
         }
     }

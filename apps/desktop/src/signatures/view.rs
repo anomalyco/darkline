@@ -1,9 +1,11 @@
 use super::{Problem, SignatureReport, State, back, check_with, choose_root, close, preview};
 use crate::{app::App, chrome};
 use reader_i18n::t;
-use reader_ops::edit::certificate::Verification;
+use reader_ops::edit::certificate::{Verification, eutl::Qualification};
 use rune::{Color, Cursor, El, GrowthSpec, Key, KeyEvent, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit, ScrollBar, Spinner};
+#[cfg(feature = "fs")]
+use rune_kit::Switch;
 use rune_theme_opencode::icons as ic;
 
 pub(crate) fn dialog(s: &App, _: &Kit, layer: &mut Vec<El>, size: (f32, f32), insets: rune::ChromeInsets, reduced_motion: bool) {
@@ -95,7 +97,114 @@ pub(crate) fn panel(s: &App, k: &Kit) -> Option<El> {
         .scroll_edge_fade(12.0)
         .child(body.px(if selected.is_some() { 14.0 } else { 8.0 }).py(12.0))
         .scroll_bar(k);
-    Some(panel.child(if busy { content.inert() } else { content }))
+    let content = panel.child(if busy { content.inert() } else { content });
+    #[cfg(feature = "fs")]
+    let content = if let Some(footer) = eutl_footer(s, st, k) {
+        content.child(divider(k)).child(footer)
+    } else {
+        content
+    };
+    Some(content)
+}
+
+#[cfg(feature = "fs")]
+fn eutl_footer(s: &App, st: &State, k: &Kit) -> Option<El> {
+    let status = super::eutl_status(s);
+    if !(status.enabled
+        || status.busy
+        || status.error.is_some()
+        || st.reports.iter().any(|r| r.verification.qualification.is_some()))
+    {
+        return None;
+    }
+    let c = &k.c;
+    let on = status.enabled;
+    let switch = Switch::new(on)
+        .label(t::sig_eutl_toggle())
+        .hide_label()
+        .on_toggle(move |s: &mut App| super::set_eutl_enabled(s, !on))
+        .build(crate::chrome::switch_kit(k.dark))
+        .key("sig-eutl-toggle");
+    let mut footer = col().key("signature-eutl").w_full().gap(8.0).px(14.0).py(12.0).child(
+        row()
+            .w_full()
+            .gap(10.0)
+            .center_y()
+            .child(text(t::sig_eutl_toggle()).font(k.ty.ui_medium).color(c.text_base).grow(1.0).min_w(0.0).wrap())
+            .child(switch),
+    );
+    if let Some(error) = status.error {
+        let words = match error {
+            super::EutlError::Failed => t::sig_eutl_failed().to_string(),
+            super::EutlError::FailedCached => t::sig_eutl_failed_cached().to_string(),
+        };
+        footer = footer.child(chrome::inline_error("sig-eutl-error", words, k).w_full());
+        if error == super::EutlError::Failed {
+            footer = footer.child(
+                Button::new(t::sig_eutl_try_again())
+                    .variant(ButtonVariant::Outline)
+                    .on_press(|s: &mut App| super::set_eutl_enabled(s, true))
+                    .build(k)
+                    .key("sig-eutl-try-again"),
+            );
+        }
+    }
+    if status.busy {
+        footer = footer.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(Spinner::new().size(14.0).color(chrome::progress(k, c.text_muted)).build(k))
+                .child(text(t::sig_eutl_downloading()).font(k.ty.small).color(c.text_muted).grow(1.0).min_w(0.0).wrap())
+                .child(
+                    Button::new(t::cancel())
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(super::cancel_eutl)
+                        .build(k)
+                        .key("sig-eutl-cancel"),
+                ),
+        );
+    } else if status.enabled {
+        let mut info = col().grow(1.0).min_w(0.0).shrink();
+        if let Some(meta) = &status.meta {
+            info = info.child(
+                text(t::sig_eutl_updated(super::eutl_date_text(meta.updated_at)))
+                    .font(k.ty.small)
+                    .color(c.text_muted)
+                    .w_full()
+                    .wrap(),
+            );
+            if meta.territories_ok < meta.territories_total {
+                info = info.child(
+                    text(t::sig_eutl_partial(meta.territories_ok.to_string(), meta.territories_total.to_string()))
+                        .font(k.ty.small)
+                        .color(c.text_muted)
+                        .w_full()
+                        .wrap(),
+                );
+            }
+        } else {
+            info = info.child(text(t::sig_eutl_not_downloaded()).font(k.ty.small).color(c.text_muted).w_full().wrap());
+        }
+        footer = footer.child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(info)
+                .child(
+                    Button::new(t::sig_eutl_update())
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(super::refresh_eutl)
+                        .build(k)
+                        .key("sig-eutl-update"),
+                ),
+        );
+    } else {
+        footer = footer.child(text(t::sig_eutl_about()).font(k.ty.small).color(c.text_muted).w_full().wrap());
+    }
+    Some(footer)
 }
 
 // A field or certificate subject can be arbitrary text. Keep it separate from
@@ -157,13 +266,25 @@ fn list_row(report: &SignatureReport, i: usize, k: &Kit) -> El {
     let (coverage, coverage_ink) = coverage(report, k);
     let (trust, ink) = if report.document_timestamp { status_words(&v.timestamp, k) } else { signer_trust(v, k) };
     let trust = if report.document_timestamp { trust.to_owned() } else { format!("{}: {trust}", t::signature_trust()) };
-    let label = format!("{field}, {signer}, {status}, {trust}, {coverage}");
+    let qualification = v.qualification.as_ref().map(qualification_label);
+    let label = match qualification {
+        Some(q) => format!("{field}, {signer}, {status}, {trust}, {coverage}, {q}"),
+        None => format!("{field}, {signer}, {status}, {trust}, {coverage}"),
+    };
+    let mut name_line = row()
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .child(text(signer).font(k.ty.ui_medium).color(c.text_strong).truncate_middle().grow(1.0).min_w(0.0).shrink());
+    if let Some(badge) = qualified_badge(report) {
+        name_line = name_line.child(qualified_pill(badge, k));
+    }
     let words = col()
         .grow(1.0)
         .min_w(0.0)
         .shrink()
         .gap(3.0)
-        .child(text(signer).font(k.ty.ui_medium).color(c.text_strong).truncate_middle())
+        .child(name_line)
         .child(text(field).font(k.ty.small).color(c.text_muted).truncate_middle())
         .child(text(status).font(k.ty.small_medium).color(c.text_base).truncate())
         .child(text(trust).font(k.ty.small).color(ink).truncate())
@@ -261,8 +382,130 @@ fn status_words(value: &str, k: &Kit) -> (&'static str, Color) {
     }
 }
 
+fn qualification_label(q: &Qualification) -> &'static str {
+    match q.level.as_str() {
+        "qes" => t::sig_qual_qes(),
+        "qeseal" => t::sig_qual_qeseal(),
+        "ades_qc" => t::sig_qual_ades_qc(),
+        "adeseal_qc" => t::sig_qual_adeseal_qc(),
+        "ades" => t::sig_qual_ades(),
+        "not_checked" => t::sig_qual_not_checked(),
+        _ if q.reason == "not_in_list" => t::sig_qual_not_listed(),
+        _ => t::sig_qual_unknown(),
+    }
+}
+
+fn qualified_gated(v: &Verification) -> bool {
+    v.integrity == "valid" && v.trust == "trusted" && v.revocation != "revoked"
+}
+
+fn qualified_badge(report: &SignatureReport) -> Option<&'static str> {
+    let v = &report.verification;
+    if !qualified_gated(v) {
+        return None;
+    }
+    match v.qualification.as_ref()?.level.as_str() {
+        "qes" => Some(t::sig_qual_badge_qes()),
+        "qeseal" => Some(t::sig_qual_badge_qeseal()),
+        _ => None,
+    }
+}
+
+fn qualified_pill(words: &'static str, k: &Kit) -> El {
+    let ink = success_text(k);
+    row()
+        .h(20.0)
+        .px(7.0)
+        .radius(10.0)
+        .center_y()
+        .gap(4.0)
+        .shrink()
+        .dir(rune::Direction::Ltr)
+        .fill(ink.alpha(if k.dark { 0.14 } else { 0.08 }))
+        .border(1.0, ink.alpha(0.32))
+        .child(icon(&ic::CIRCLE_CHECK, 12.0).color(ink).a11y_hidden())
+        .child(text(words).font(k.ty.small_medium).color(ink))
+}
+
+fn qualification_reason(q: &Qualification, country: &str) -> String {
+    match q.reason.as_str() {
+        "granted_qscd" => t::sig_qual_reason_granted_qscd(country),
+        "granted_no_qscd" => t::sig_qual_reason_granted_no_qscd(country),
+        "withdrawn_at_signing" => t::sig_qual_reason_withdrawn_signing(country),
+        "withdrawn_at_issuance" => t::sig_qual_reason_withdrawn_issuance(country),
+        "not_in_list" => t::sig_qual_reason_not_in_list().to_string(),
+        "list_unavailable" => t::sig_qual_reason_list_unavailable(country),
+        "not_qualified" => t::sig_qual_reason_not_qualified(country),
+        "non_eu" => t::sig_qual_reason_non_eu().to_string(),
+        "web_cert" => t::sig_qual_reason_web().to_string(),
+        "eutl_disabled" => {
+            #[cfg(feature = "fs")]
+            {
+                t::sig_qual_reason_disabled().to_string()
+            }
+            #[cfg(not(feature = "fs"))]
+            {
+                t::sig_qual_reason_unavailable().to_string()
+            }
+        }
+        "no_qc" => t::sig_qual_reason_no_qc().to_string(),
+        "type_mismatch" => t::sig_qual_reason_type_mismatch().to_string(),
+        "signature_invalid" => t::sig_qual_reason_invalid().to_string(),
+        "revoked" => t::sig_qual_reason_revoked().to_string(),
+        _ => t::sig_qual_reason_indeterminate().to_string(),
+    }
+}
+
+fn qualification(q: &Qualification, v: &Verification, k: &Kit) -> El {
+    let c = &k.c;
+    let gated = qualified_gated(v);
+    let label = qualification_label(q);
+    let positive = matches!(q.level.as_str(), "qes" | "qeseal" | "ades_qc" | "adeseal_qc" | "ades");
+    let badge = match q.level.as_str() {
+        "qes" => Some(t::sig_qual_badge_qes()),
+        "qeseal" => Some(t::sig_qual_badge_qeseal()),
+        _ => None,
+    };
+    let qualified = gated && badge.is_some();
+    let ink = if qualified { success_text(k) } else if positive { c.text_base } else { c.text_muted };
+    let mut value = row().w_full().gap(6.0).center_y().child(
+        text(label).font(k.ty.ui_medium).color(ink).wrap().shrink().grow(1.0).min_w(0.0),
+    );
+    if qualified && let Some(badge) = badge {
+        value = value.child(qualified_pill(badge, k));
+    }
+    let mut group = col().w_full().gap(8.0).child(labelled(k, t::sig_qual_label(), value));
+    let country = q.territory.as_deref().map(clean).unwrap_or_default();
+    let reason = qualification_reason(q, &country);
+    group = group.child(text(reason).font(k.ty.small).color(c.text_muted).w_full().wrap());
+    if let Some(tsp) = &q.tsp_name {
+        let mut name = clean(tsp);
+        if let Some(territory) = &q.territory {
+            let territory = clean(territory);
+            if !territory.is_empty() {
+                name = format!("{name} ({territory})");
+            }
+        }
+        group = group.child(fact(k, t::sig_qual_tsp(), name, c.text_base));
+    }
+    if let Some(kind) = q.qc_type.as_deref() {
+        let words = match kind {
+            "esign" => t::sig_qual_type_esign(),
+            "eseal" => t::sig_qual_type_eseal(),
+            "web" => t::sig_qual_type_web(),
+            _ => t::signature_unknown(),
+        };
+        group = group.child(fact(k, t::sig_qual_type(), words, c.text_base));
+    }
+    if q.qc_compliance || q.qscd {
+        let words = if q.qscd { t::sig_qual_device_qscd() } else { t::sig_qual_device_other() };
+        group = group.child(fact(k, t::sig_qual_device(), words, c.text_base));
+    }
+    group
+}
+
 fn fact(k: &Kit, label: &'static str, words: impl Into<String>, ink: Color) -> El {
-    let value = text(words.into()).font(k.ty.ui_medium).color(ink).dir(rune::Direction::Auto).w_full().wrap_anywhere().selectable(true);
+    let value = text(words.into()).font(k.ty.ui_medium).color(ink).dir(rune::Direction::Auto).wrap_anywhere().selectable(true);
     labelled(k, label, value)
 }
 
@@ -336,6 +579,7 @@ fn identity(st: &State, v: &Verification, k: &Kit) -> El {
             "untrusted_root" => t::sig_panel_root(),
             "missing_intermediate" => t::sig_panel_intermediate(),
             "unknown_issuer" => t::sig_panel_issuer(),
+            "eutl" => t::sig_panel_eutl(),
             _ => t::sig_panel_invalid(),
         };
         group = group.child(text(words).font(k.ty.small).color(k.c.text_muted).w_full().wrap());
@@ -408,6 +652,9 @@ fn details(st: &State, report: &SignatureReport, k: &Kit) -> El {
         }
     }
     let mut signer = identity(st, v, k);
+    if let Some(q) = &v.qualification {
+        signer = signer.child(qualification(q, v, k));
+    }
     if let Some(cert) = &v.certificate {
         signer = signer.child(fact(k, t::signature_end(), date(&cert.not_after), c.text_base));
     }
@@ -417,6 +664,9 @@ fn details(st: &State, report: &SignatureReport, k: &Kit) -> El {
         && let Some(when) = &v.timestamp_time
     {
         stamp = stamp.child(fact(k, t::signature_verified_time(), date(when), c.text_base));
+    }
+    if v.timestamp == "valid" && v.qualification.as_ref().is_some_and(|q| q.qualified_timestamp) {
+        stamp = stamp.child(fact(k, t::sig_qual_timestamp(), t::signature_verified(), success_text(k)));
     }
     if let Some(provider) = &v.timestamp_provider {
         stamp = stamp.child(fact(k, t::signature_provider(), clean(provider), c.text_base));
@@ -519,6 +769,9 @@ fn certificate(st: &State, v: &Verification, k: &Kit) -> El {
         (t::signature_end(), date(&cert.not_after)),
     ] {
         group = group.child(fact(k, label, value, c.text_base));
+    }
+    if let Some(years) = v.qualification.as_ref().and_then(|q| q.retention_years) {
+        group = group.child(fact(k, t::sig_qual_retention(), t::sig_qual_retention_years(years), c.text_base));
     }
     group = group.child(hexadecimal(st, k, t::signature_serial(), &cert.serial, "signature-copy-serial"));
     if let Some(fingerprint) = &v.fingerprint {

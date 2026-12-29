@@ -230,6 +230,8 @@
 //!     // report: [before, after, target_bytes, smaller, images, met, dpi (rounded), quality]
 //!     external fun editReduceToTarget(edit: Long, maxBytes: Long, path: String?, fd: Int, cancel: Long, report: LongArray?): Int
 //!     external fun editSignatures(edit: Long): Int
+//!     // JSON array of signature reports; eutlDir null: no local EU Trusted List cache
+//!     external fun editVerifySignatures(edit: Long, eutlDir: String?): String?
 //!     // Forms and signatures (edit/forms.rs)
 //!     external fun editFormFields(edit: Long, page: Int): Long   // fieldsItems, fieldsOptions, fieldsStrings, fieldsFree
 //!     external fun fieldsItems(fields: Long): ByteBuffer     // ReaderField records
@@ -1565,6 +1567,21 @@ extern "system" fn edit_signatures(_: *mut JNIEnv, _: jclass, e: jlong) -> jint 
     guard(0, || unsafe { reader_edit_signatures(ed(e)) as jint })
 }
 
+extern "system" fn edit_verify_signatures(env: *mut JNIEnv, _: jclass, e: jlong, eutl_dir: jstring) -> jstring {
+    guard(ptr::null_mut(), || unsafe {
+        let dir = opt_c(env, eutl_dir);
+        let mut t = ptr::null_mut();
+        if handle(reader_edit_verify_signatures(ed(e), opt_ptr(&dir), &mut t), t) == 0 {
+            return ptr::null_mut();
+        }
+        let mut n = 0;
+        let p = reader_string_utf8(t, &mut n);
+        let out = new_string(env, &String::from_utf8_lossy(std::slice::from_raw_parts(p, n)));
+        reader_string_free(t);
+        out
+    })
+}
+
 extern "system" fn edit_reduce(env: *mut JNIEnv, _: jclass, e: jlong, level: jint, path: jstring, fd: jint, cancel: jlong, report: jlongArray) -> jint {
     guard(ReaderStatus::Internal as jint, || unsafe {
         let p = opt_c(env, path);
@@ -2779,6 +2796,7 @@ pub extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void) -> ji
             method(c"editReduce", c"(JILjava/lang/String;IJ[J)I", edit_reduce as *mut c_void),
             method(c"editReduceToTarget", c"(JJLjava/lang/String;IJ[J)I", edit_reduce_to_target as *mut c_void),
             method(c"editSignatures", c"(J)I", edit_signatures as *mut c_void),
+            method(c"editVerifySignatures", c"(JLjava/lang/String;)Ljava/lang/String;", edit_verify_signatures as *mut c_void),
             method(c"editFormFields", c"(JI)J", edit_form_fields as *mut c_void),
             method(c"fieldsItems", c"(J)Ljava/nio/ByteBuffer;", fields_items as *mut c_void),
             method(c"fieldsOptions", c"(J)Ljava/nio/ByteBuffer;", fields_options as *mut c_void),

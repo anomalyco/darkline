@@ -450,6 +450,10 @@ pub use validation::{check_evidence, validation_certs, vri_key};
 #[cfg(feature = "timestamp")]
 mod cms_ber;
 #[cfg(feature = "timestamp")]
+pub mod csc;
+#[cfg(feature = "timestamp")]
+pub mod eutl;
+#[cfg(feature = "timestamp")]
 mod verify;
 #[cfg(feature = "timestamp")]
 pub use verify::{CertificateInfo, DocumentHashes, Trust, Verification, verify};
