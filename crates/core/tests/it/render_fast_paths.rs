@@ -265,6 +265,7 @@ fn cmyk_axial_gradient_renders_smoothly_and_deterministically() {
 
 #[test]
 fn shared_image_with_page_resource_colorspace_does_not_bleed_across_pages() {
+    let _caches = crate::limits::shared_caches();
     // Both pages reference the same indirect image 6 0 R whose /ColorSpace is /CS0,
     // resolved to different /Indexed palettes in each page's /Resources.
     let objs = vec![

@@ -346,6 +346,7 @@ impl Sink for Images {
 // opaque image does, drawn 1:1 from premultiplied pixels that never exceed their alpha.
 #[test]
 fn a_soft_masked_image_reduction_stays_sharp_and_premultiplied() {
+    let _caches = crate::limits::shared_caches();
     let mut data = vec![255; 128 * 32 * 3];
     for row in data.as_chunks_mut::<{ 128 * 3 }>().0 {
         row[63 * 3..64 * 3].fill(0);
@@ -504,6 +505,7 @@ fn a_diagonal_cell_clip_through_a_corner_still_clips_the_child_to_a_triangle() {
 
 #[test]
 fn an_optional_full_size_pattern_texture_cannot_discard_a_compact_display_list() {
+    let _caches = crate::limits::shared_caches();
     // At 40x the fill spans 8000 x 6400 pixels, but the diagonal only needs
     // a ten-pixel texture. Trying the area integrator must not cancel recording.
     let pattern = stream(
@@ -1148,6 +1150,7 @@ fn non_isolated_group_with_opacity_over_translucent_backdrop_keeps_untouched_alp
 
 #[test]
 fn non_isolated_normal_only_group_keeps_display_list() {
+    let _caches = crate::limits::shared_caches();
     let make = |inner_bm: &str| {
         let group = stream(
             &format!("/Type /XObject /Subtype /Form /BBox [0 0 64 64] /Group << /S /Transparency /I false >> /Resources << /ExtGState << /B << /BM /{inner_bm} >> >> >>"),

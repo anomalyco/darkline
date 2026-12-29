@@ -599,6 +599,7 @@ impl Sink for Trace {
 }
 
 fn record_page(bytes: Vec<u8>, theme: PageTheme) -> (Document, reader_core::display::PageList) {
+    let _caches = crate::limits::shared_caches();
     let doc = Document::from_bytes(bytes, None).unwrap();
     let list = doc
         .display_list(0, 1.0, ListOptions { theme, vector_glyphs: false, ..Default::default() })
@@ -765,6 +766,7 @@ fn multi_chunk_page_pdf() -> Vec<u8> {
 
 #[test]
 fn tiled_and_full_page_replay_match_across_chunks_clips_strokes_and_glyphs() {
+    let _caches = crate::limits::shared_caches();
     let doc = Document::from_bytes(multi_chunk_page_pdf(), None).unwrap();
     for theme in [PageTheme::Original, PageTheme::Night] {
         let list = doc
