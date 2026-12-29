@@ -22,7 +22,7 @@
 use super::{Desktop, FRAME, Pdf, settle, snap, stream};
 use crate::common;
 use reader_core::{CancelToken, Document, OcrLine, OcrPage, OcrWord, Point, Quad, SearchOptions};
-use reader_desktop::ocr::{self, WebOcrErrorKind, WebOcrPrompt};
+use reader_desktop::ocr::{self, DoneKind, WebOcrErrorKind, WebOcrPrompt};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -30,6 +30,7 @@ use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 
 const HOST: &str = "desktop-ui-ocr-parity";
 const BUG: &str = "desktop-ui-ocr-parity-auto-leak";
+const BUG_NO_TOAST: &str = "desktop-ui-ocr-parity-no-recognized-toast";
 const PAGES: usize = 3;
 
 /// A 3-page PDF of full-page raster scans (no text layer).
@@ -80,6 +81,7 @@ pub(super) enum Action {
     GoToPage { page: usize },
     RecognizePage,
     RecognizeAll,
+    RecognizeAllDoneToast,
     CancelBatch,
     SaveSearchable,
     OpenSettings,
@@ -111,8 +113,8 @@ impl Host for OcrParity {
                 if rt.state.ocr.auto_enqueued() != before || rt.state.ocr.auto_busy() {
                     return Err(format!("auto OCR fired while off on open: before={before} after={}", rt.state.ocr.auto_enqueued()));
                 }
-                // Both shared commands must be registered in File and enabled with a document open,
-                // and every OCR command must carry the "ocr" palette alias.
+                // Shared OCR commands must be registered with the "ocr" palette alias, and
+                // save-searchable-pdf must stay disabled until an OCR layer is actually available.
                 for id in ["recognise-text-on-this-page", "recognise-all-pages", "save-searchable-pdf"] {
                     let Some(cmd) = reader_desktop::commands::by_id(id) else {
                         return Err(format!("missing command {id}"));
@@ -123,6 +125,9 @@ impl Host for OcrParity {
                     if !cmd.keywords().is_some_and(|kw| kw.split(',').any(|k| k.trim().eq_ignore_ascii_case("ocr"))) {
                         return Err(format!("command {id} missing ocr keyword: {:?}", cmd.keywords()));
                     }
+                    if id == "save-searchable-pdf" && cmd.is_enabled(&rt.state) {
+                        return Err("save-searchable-pdf should stay hidden/disabled before any OCR layer exists".into());
+                    }
                 }
                 Ok(snap(rt))
             })
@@ -132,6 +137,7 @@ impl Host for OcrParity {
 
     fn act(&self, trial: &mut Trial, action: Action, ctx: &HostCtx) -> Result<(), Failure> {
         let planted = ctx.bug.as_deref() == Some(BUG);
+        let planted_no_toast = ctx.bug.as_deref() == Some(BUG_NO_TOAST);
         let dir = trial.dir.clone();
         let save_idx = trial.saves;
         if matches!(action, Action::SaveSearchable) {
@@ -199,6 +205,94 @@ impl Host for OcrParity {
                         ocr::recognize_all(&mut rt.state);
                         rt.invalidate();
                         rt.frame(FRAME);
+                    }
+                    Action::RecognizeAllDoneToast => {
+                        let Some(doc) = rt.state.tab().and_then(|t| t.doc.clone()) else {
+                            return Err("no active document".into());
+                        };
+                        let doc_id = doc.id();
+                        for p in 0..doc.page_count() {
+                            doc.set_ocr(p, synthetic_ocr(&format!("RECDONEP{p}"))).map_err(|e| e.to_string())?;
+                        }
+                        rt.pointer_move(0.0, 0.0);
+                        ocr::dismiss_done(&mut rt.state);
+                        ocr::recognize_all(&mut rt.state);
+                        if planted_no_toast {
+                            ocr::dismiss_done(&mut rt.state);
+                        }
+                        rt.invalidate();
+                        rt.frame(FRAME);
+                        let Some((kind, _, timer)) = ocr::done_toast(&rt.state) else {
+                            return Err("RecognizeAll on recognised scan did not show completion toast".into());
+                        };
+                        if kind != (DoneKind::Recognized { doc_id }) || timer.until.is_none() {
+                            return Err(format!("unexpected done_toast kind={kind:?} until={:?}", timer.until));
+                        }
+                        for key in ["ocr-recognized-pill", "ocr-recognized-save", "ocr-recognized-close", "ocr-recognized-time"] {
+                            if rt.find(key).is_none() {
+                                return Err(format!("recognized toast did not mount {key}"));
+                            }
+                        }
+                        crate::ui_geometry::require_clean(rt, "ocr-recognized-toast")?;
+                        // With an OCR layer present on the active document, Save searchable PDF…
+                        // promotes into the top saving group of the burger menu right after Save as….
+                        let cmd_key = |id: &str| {
+                            reader_desktop::commands::all()
+                                .iter()
+                                .enumerate()
+                                .find(|(_, c)| c.is_command() && c.id() == id)
+                                .map(|(i, _)| format!("own-menu-{i}"))
+                                .unwrap_or_default()
+                        };
+                        let save_as_key = cmd_key("save-as");
+                        let searchable_key = cmd_key("save-searchable-pdf");
+                        rt.try_click("app-menu").map_err(|e| e.to_string())?;
+                        settle(rt);
+                        let sa_pos = rt.find(&save_as_key);
+                        let sp_pos = rt.find(&searchable_key);
+                        if !(sa_pos.is_some() && sp_pos.is_some() && sa_pos.unwrap().1 < sp_pos.unwrap().1) {
+                            return Err(format!("Save searchable PDF ({searchable_key}={sp_pos:?}) not promoted below Save as ({save_as_key}={sa_pos:?}) in burger menu with OCR layer"));
+                        }
+                        rt.key(reader_desktop::rune::KeyEvent { key: reader_desktop::rune::Key::Escape, mods: reader_desktop::rune::Mods::default() });
+                        settle(rt);
+                        rt.pointer_move(0.0, 0.0);
+                        rt.frame(FRAME);
+                        // Hovering the toast pauses its countdown (DESIGN.md).
+                        let (px, py) = rt.find("ocr-recognized-pill").ok_or("missing ocr-recognized-pill")?;
+                        rt.pointer_move(px, py);
+                        rt.frame(FRAME);
+                        if ocr::done_toast(&rt.state).and_then(|(_, _, t)| t.until).is_some() {
+                            return Err("hovering ocr-recognized-pill did not pause countdown".into());
+                        }
+                        rt.pointer_move(0.0, 0.0);
+                        rt.frame(FRAME);
+                        if ocr::done_toast(&rt.state).and_then(|(_, _, t)| t.until).is_none() {
+                            return Err("leaving ocr-recognized-pill did not resume countdown".into());
+                        }
+                        // Switching to the other tab hides the document-scoped toast so its action
+                        // cannot fire on the wrong tab, and switching back restores it cleanly.
+                        let cur = rt.state.active;
+                        let other = (cur + 1) % rt.state.tabs.len();
+                        rt.state.active = other;
+                        rt.invalidate();
+                        rt.frame(FRAME);
+                        if rt.find("ocr-recognized-pill").is_some() {
+                            return Err("recognized toast leaked onto another tab".into());
+                        }
+                        rt.state.active = cur;
+                        rt.invalidate();
+                        rt.frame(FRAME);
+                        if rt.find("ocr-recognized-save").is_none() {
+                            return Err("recognized toast did not reappear on its tab".into());
+                        }
+                        // Clicking close dismisses the toast immediately.
+                        rt.try_click("ocr-recognized-close").map_err(|e| e.to_string())?;
+                        rt.pointer_move(0.0, 0.0);
+                        rt.invalidate();
+                        rt.frame(FRAME);
+                        if ocr::done_toast(&rt.state).is_some() || rt.find("ocr-recognized-pill").is_some() {
+                            return Err("ocr-recognized-close did not dismiss toast".into());
+                        }
                     }
                     Action::CancelBatch => {
                         ocr::cancel_batch(&mut rt.state);
@@ -318,6 +412,7 @@ impl Test for OcrParity {
             Choice::exact(Action::GoToPage { page: 2 }),
             Choice::exact(Action::RecognizePage),
             Choice::exact(Action::RecognizeAll),
+            Choice::exact(Action::RecognizeAllDoneToast).weight(3),
             Choice::exact(Action::CancelBatch),
             Choice::exact(Action::SaveSearchable),
             Choice::exact(Action::OpenSettings),

@@ -651,6 +651,7 @@ ocr-recognize-all = すべてのページを認識
 ocr-recognize-page = このページのテキストを認識
 ocr-save-searchable = 検索可能なPDFとして保存…
 ocr-saved-searchable = 検索可能なPDF「{ $name }」を保存しました
+ocr-recognized-done = テキストを認識しました。ファイルに保存するには検索可能なPDFとして保存してください。
 ocr-models-row-title = 認識モデル
 ocr-models-download = ダウンロード
 ocr-models-try-again = 再試行

@@ -746,6 +746,7 @@ ocr-recognize-all = Распознать все страницы
 ocr-recognize-page = Распознать текст на этой странице
 ocr-save-searchable = Сохранить PDF с поиском…
 ocr-saved-searchable = Сохранён PDF с поиском «{ $name }»
+ocr-recognized-done = Текст распознан. Сохраните как PDF с поиском, чтобы оставить его в файле.
 ocr-models-row-title = Модели распознавания
 ocr-models-download = Загрузить
 ocr-models-try-again = Повторить

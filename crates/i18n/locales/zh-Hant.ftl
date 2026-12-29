@@ -651,6 +651,7 @@ ocr-recognize-all = 辨識所有頁面
 ocr-recognize-page = 辨識此頁的文字
 ocr-save-searchable = 儲存為可搜尋的 PDF…
 ocr-saved-searchable = 已儲存可搜尋的 PDF「{ $name }」
+ocr-recognized-done = 已辨識文字。另存為可搜尋的 PDF 即可保留在檔案中。
 ocr-models-row-title = 辨識模型
 ocr-models-download = 下載
 ocr-models-try-again = 再試一次

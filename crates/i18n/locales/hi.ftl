@@ -694,6 +694,7 @@ ocr-recognize-all = सभी पृष्ठ पहचानें
 ocr-recognize-page = इस पृष्ठ का टेक्स्ट पहचानें
 ocr-save-searchable = खोजने योग्य PDF सहेजें…
 ocr-saved-searchable = खोजने योग्य PDF “{ $name }” सहेजी गई
+ocr-recognized-done = पाठ पहचाना गया। इसे फ़ाइल में रखने के लिए खोजने योग्य PDF के रूप में सहेजें।
 ocr-models-row-title = पहचान मॉडल
 ocr-models-download = डाउनलोड करें
 ocr-models-try-again = फिर से कोशिश करें

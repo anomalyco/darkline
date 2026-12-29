@@ -72,7 +72,7 @@ pub(crate) fn trim_heap() {}
 // -------------------------------------------------------------------------------------------------
 // The browser build's prompt (src/ocr_web.rs): with no recogniser here, there is nothing to ask.
 
-pub use crate::ocr_types::{WebOcrErrorKind, WebOcrPrompt};
+pub use crate::ocr_types::{DoneKind, WebOcrErrorKind, WebOcrPrompt};
 
 pub fn web_prompt(_s: &App) -> Option<WebOcrPrompt> {
     None
@@ -107,11 +107,13 @@ pub fn set_auto_enabled(s: &mut App, on: bool) {
 
 pub fn reread(_s: &mut App) {}
 
-pub fn done_toast(_s: &App) -> Option<(&str, &crate::chrome::Countdown)> {
+pub fn done_toast(_s: &App) -> Option<(DoneKind, &str, &crate::chrome::Countdown)> {
     None
 }
 
 pub fn hover_done(_s: &mut App, _over: bool, _tx: &mut rune::Tx) {}
+
+pub fn dismiss_done(_s: &mut App) {}
 
 pub fn tick(_s: &mut App, _tx: &mut rune::Tx) -> bool {
     false

@@ -712,6 +712,7 @@ ocr-recognize-all = Text auf allen Seiten erkennen
 ocr-recognize-page = Text auf dieser Seite erkennen
 ocr-save-searchable = Durchsuchbares PDF speichern …
 ocr-saved-searchable = Durchsuchbares PDF „{ $name }“ gespeichert
+ocr-recognized-done = Text erkannt. Als durchsuchbares PDF speichern, um ihn in der Datei zu behalten.
 ocr-models-row-title = Erkennungsmodelle
 ocr-models-download = Herunterladen
 ocr-models-try-again = Erneut versuchen

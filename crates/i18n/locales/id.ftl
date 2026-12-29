@@ -652,6 +652,7 @@ ocr-recognize-all = Kenali semua halaman
 ocr-recognize-page = Kenali teks di halaman ini
 ocr-save-searchable = Simpan PDF yang dapat dicari…
 ocr-saved-searchable = PDF yang dapat dicari “{ $name }” disimpan
+ocr-recognized-done = Teks dikenali. Simpan sebagai PDF yang dapat dicari untuk menyimpannya di berkas.
 ocr-models-row-title = Model pengenalan
 ocr-models-download = Unduh
 ocr-models-try-again = Coba lagi

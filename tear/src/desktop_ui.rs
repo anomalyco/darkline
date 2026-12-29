@@ -2630,6 +2630,7 @@ fn verify(m: &mut Model, a: &Action, s: &Snap) -> Result<(), Failure> {
         let open_key = cmd_key("open");
         let save_key = cmd_key("save");
         let save_as_key = cmd_key("save-as");
+        let save_searchable_key = cmd_key("save-searchable-pdf");
         let close_tab_key = cmd_key("close-tab");
         if s.popup {
             return Err(fail("burger-menu/close", "burger menu stayed open after pick/escape"));
@@ -2640,9 +2641,15 @@ fn verify(m: &mut Model, a: &Action, s: &Snap) -> Result<(), Failure> {
         let has_doc = !m.tabs.is_empty();
         let top_save = bm.top_keys.iter().filter(|k| **k == save_key).count();
         let top_save_as = bm.top_keys.iter().filter(|k| **k == save_as_key).count();
+        let top_save_searchable = bm.top_keys.iter().filter(|k| **k == save_searchable_key).count();
         if has_doc {
             if top_save != 1 || top_save_as != 1 || !bm.save_clickable || !bm.save_as_clickable {
                 return Err(fail("burger-menu/top", format!("expected Save ({save_key}) and Save as ({save_as_key}) once and clickable at top level: top [{}]", unfold(&bm.top_keys))));
+            }
+            // Without an OCR layer on the open PDF, Save searchable PDF must not clutter the top
+            // saving group (ocr_parity verifies it promotes there once OCR text exists).
+            if top_save_searchable != 0 {
+                return Err(fail("burger-menu/top-searchable", format!("Save searchable PDF ({save_searchable_key}) shown at top level without OCR layer: top [{}]", unfold(&bm.top_keys))));
             }
             let pos = |k: &str| bm.top_keys.iter().position(|x| x == k);
             let (Some(p_open), Some(p_save), Some(p_save_as)) = (pos(&open_key), pos(&save_key), pos(&save_as_key)) else {
@@ -2663,11 +2670,12 @@ fn verify(m: &mut Model, a: &Action, s: &Snap) -> Result<(), Failure> {
                 }
                 let file_save = bm.after_file_keys.iter().filter(|k| **k == save_key).count();
                 let file_save_as = bm.after_file_keys.iter().filter(|k| **k == save_as_key).count();
-                if file_save != 1 || file_save_as != 1 {
-                    return Err(fail("burger-menu/dup", format!("Save/Save as duplicated inside File submenu: [{}]", unfold(&bm.after_file_keys))));
+                let file_save_searchable = bm.after_file_keys.iter().filter(|k| **k == save_searchable_key).count();
+                if file_save != 1 || file_save_as != 1 || file_save_searchable != 0 {
+                    return Err(fail("burger-menu/dup", format!("Save/Save as duplicated or Save searchable PDF leaked into File submenu without OCR layer: [{}]", unfold(&bm.after_file_keys))));
                 }
             }
-        } else if top_save != 0 || top_save_as != 0 {
+        } else if top_save != 0 || top_save_as != 0 || top_save_searchable != 0 {
             return Err(fail("burger-menu/empty", format!("Save actions shown with no document open: top [{}]", unfold(&bm.top_keys))));
         }
     }

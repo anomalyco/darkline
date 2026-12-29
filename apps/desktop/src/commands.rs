@@ -264,6 +264,11 @@ pub fn has_ocr_candidate(s: &App) -> bool {
     s.tab().and_then(|t| t.doc.as_ref()).is_some_and(|d| d.capabilities().supports_ocr())
 }
 
+/// Whether the open document has at least one recognised OCR page layer ready to embed.
+pub fn has_ocr_layer(s: &App) -> bool {
+    s.tab().and_then(|t| t.doc.as_ref()).is_some_and(|d| d.capabilities().supports_ocr() && (0..d.page_count()).any(|p| d.ocr_page(p).is_some()))
+}
+
 /// Whether the open document supports signatures (inspecting and verifying them).
 pub fn has_signatures_document(s: &App) -> bool {
     s.tab().and_then(|t| t.doc.as_ref()).is_some_and(|d| d.capabilities().contains(FormatCapabilities::SIGNATURES))
@@ -930,7 +935,7 @@ fn table() -> Vec<Command> {
         // (both desktop and browser).
         plain("File", msg::OCR_RECOGNIZE_PAGE, |s, _| crate::ocr::recognize_page(s)).keywords_(msg::KW_OCR_PAGE).when(|s| crate::ocr::can_recognize_page(s) && has_ocr_candidate(s)).doc().needs(Needs::NativeOcr),
         plain("File", msg::OCR_RECOGNIZE_ALL, |s, _| crate::ocr::recognize_all(s)).pinned("recognise-all-pages", &crate::toolbox::RECOGNISE).keywords_(msg::KW_OCR_ALL).when(has_ocr_candidate).needs(Needs::Ocr),
-        plain("File", msg::OCR_SAVE_SEARCHABLE, crate::ocr::save_searchable_pdf).pinned("save-searchable-pdf", &crate::toolbox::SEARCHABLE).keywords_(msg::KW_OCR_SAVE).when(|s| has_ocr_candidate(s) && has_editable_document(s)).needs(Needs::Ocr),
+        plain("File", msg::OCR_SAVE_SEARCHABLE, crate::ocr::save_searchable_pdf).pinned("save-searchable-pdf", &crate::toolbox::SEARCHABLE).keywords_(msg::KW_OCR_SAVE).when(|s| has_ocr_layer(s) && has_editable_document(s)).needs(Needs::Ocr),
         separator("File"),
         plain("File", msg::REDUCE_FILE_SIZE, |s, tx| crate::edit::document::pick(s, "reduce", tx)).edit_tool("reduce", &crate::tools::REDUCE).keywords_(msg::KW_SIZE),
         plain("File", msg::ENCRYPT, |s, tx| crate::edit::document::pick(s, "encrypt", tx)).edit_tool("encrypt", &ic::LOCK),

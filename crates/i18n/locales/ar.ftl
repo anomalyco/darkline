@@ -793,6 +793,7 @@ ocr-recognize-all = التعرف على النص في كل الصفحات
 ocr-recognize-page = التعرف على النص في هذه الصفحة
 ocr-save-searchable = حفظ ملف PDF قابل للبحث…
 ocr-saved-searchable = حُفظ ملف PDF قابل للبحث “{ $name }”
+ocr-recognized-done = تم التعرّف على النص. احفظه كملف PDF قابل للبحث للاحتفاظ به في الملف.
 ocr-models-row-title = نماذج التعرف
 ocr-models-download = تنزيل
 ocr-models-try-again = إعادة المحاولة

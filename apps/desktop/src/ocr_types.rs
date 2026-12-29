@@ -10,6 +10,20 @@ pub const AUTO_SETTING: &str = "auto-ocr";
 #[cfg(any(feature = "ocr-native", target_arch = "wasm32"))]
 pub(crate) const DONE_LIFE: std::time::Duration = std::time::Duration::from_secs(4);
 
+/// How long the post-recognition toast stays while offering a one-click `Save searchable PDF…`
+/// button, unless the pointer rests on it.
+#[cfg(any(feature = "ocr-native", target_arch = "wasm32"))]
+pub(crate) const DONE_RECOGNIZED_LIFE: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// What finished for the OCR completion toast (`ocr_view::done_pill`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DoneKind {
+    /// `Save searchable PDF…` finished writing a searchable copy.
+    Saved,
+    /// `Recognise all pages` finished on `doc_id`; shows an action to save a searchable copy.
+    Recognized { doc_id: u64 },
+}
+
 /// Whether scanned pages in view are recognised automatically in the background.
 pub fn auto_enabled() -> bool {
     crate::config::switch(AUTO_SETTING).unwrap_or(true)

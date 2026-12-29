@@ -651,6 +651,7 @@ ocr-recognize-all = 识别所有页面
 ocr-recognize-page = 识别此页的文本
 ocr-save-searchable = 保存为可搜索的 PDF…
 ocr-saved-searchable = 已保存可搜索的 PDF“{ $name }”
+ocr-recognized-done = 已识别文本。另存为可搜索的 PDF 即可保留在文件中。
 ocr-models-row-title = 识别模型
 ocr-models-download = 下载
 ocr-models-try-again = 重试

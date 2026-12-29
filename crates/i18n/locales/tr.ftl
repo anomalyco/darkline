@@ -697,6 +697,7 @@ ocr-recognize-all = Tüm Sayfaları Tanı
 ocr-recognize-page = Bu Sayfadaki Metni Tanı
 ocr-save-searchable = Aranabilir PDF Olarak Kaydet…
 ocr-saved-searchable = Aranabilir PDF “{ $name }” kaydedildi
+ocr-recognized-done = Metin tanındı. Dosyada tutmak için aranabilir PDF olarak kaydedin.
 ocr-models-row-title = Tanıma modelleri
 ocr-models-download = İndir
 ocr-models-try-again = Yeniden Dene

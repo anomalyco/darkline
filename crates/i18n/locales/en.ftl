@@ -1291,6 +1291,8 @@ ocr-recognize-page = Recognise text on this page
 ocr-save-searchable = Save searchable PDF…
 # Confirmation pill after saving a searchable PDF; $name is the saved file's name.
 ocr-saved-searchable = Saved searchable PDF “{ $name }”
+# Confirmation pill after Recognise all pages finishes, explaining text can be embedded via Save searchable PDF.
+ocr-recognized-done = Text recognised. Save as a searchable PDF to keep it in the file.
 # A link's address in a pill, when it won't be opened.
 link-not-opened = { $address } (not opened)
 # The open dialog's title.

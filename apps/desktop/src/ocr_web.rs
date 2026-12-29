@@ -11,6 +11,7 @@
 //! keeping).
 
 use crate::app::App;
+pub use crate::ocr_types::DoneKind;
 use crate::ocr_types::{WebOcrErrorKind, WebOcrPrompt};
 use reader_core::{CancelToken, Document, OcrLine, OcrPage, OcrRegion, OcrWord, PixelRect, Point, Quad, RenderRequest, Size};
 use rune::time::Instant;
@@ -108,6 +109,11 @@ impl Ocr {
 
     /// Document `old` gave way to `new`: the pages that kept their recognition keep it here too.
     pub fn carry(&mut self, old: u64, new: u64, pages: &[(usize, usize)]) {
+        if let Some((kind, _, _)) = self.web.done.as_mut()
+            && *kind == (DoneKind::Recognized { doc_id: old })
+        {
+            *kind = DoneKind::Recognized { doc_id: new };
+        }
         self.web.forget(old);
         self.web.generation(new);
         let to: HashMap<usize, Vec<usize>> = pages.iter().fold(HashMap::new(), |mut map, &(a, b)| {
@@ -321,7 +327,7 @@ struct Web {
     prepare_gen: u64,
     batch: Option<Batch>,
     error: Option<(WebOcrErrorKind, String, bool)>,
-    done: Option<(String, crate::chrome::Countdown)>,
+    done: Option<(DoneKind, String, crate::chrome::Countdown)>,
     /// Accepted searchable-PDF write currently building or flushing; survives edits and tab close
     /// (its source stays pinned via `referenced_paths`), cancelled only by explicit `stop_batch`.
     saving: Option<ActiveSave>,
@@ -423,6 +429,9 @@ impl Web {
             if matches!(self.error, Some((WebOcrErrorKind::SaveFailed, _, _))) {
                 self.error = None;
             }
+        }
+        if self.done.as_ref().is_some_and(|(k, _, _)| *k == DoneKind::Recognized { doc_id: doc }) {
+            self.done = None;
         }
     }
 
@@ -606,6 +615,11 @@ impl Ocr {
                     }
                     if finished {
                         self.web.batch = None;
+                        self.web.done = Some((
+                            DoneKind::Recognized { doc_id: job.doc_id },
+                            reader_i18n::t::ocr_recognized_done().to_string(),
+                            crate::chrome::Countdown::new(crate::ocr_types::DONE_RECOGNIZED_LIFE, Instant::now()),
+                        ));
                     }
                 } else {
                     self.page_failed(&job, String::new());
@@ -1215,6 +1229,7 @@ impl Ocr {
                                 Ok(()) => {
                                     let name = crate::files::file_name(&save.target);
                                     s.ocr.web.done = Some((
+                                        DoneKind::Saved,
                                         reader_i18n::t::ocr_saved_searchable(name),
                                         crate::chrome::Countdown::new(crate::ocr_types::DONE_LIFE, Instant::now()),
                                     ));
@@ -1402,18 +1417,22 @@ pub fn reread(s: &mut App) {
     wake();
 }
 
-pub fn done_toast(s: &App) -> Option<(&str, &crate::chrome::Countdown)> {
-    s.ocr.web.done.as_ref().map(|(text, timer)| (text.as_str(), timer))
+pub fn done_toast(s: &App) -> Option<(DoneKind, &str, &crate::chrome::Countdown)> {
+    s.ocr.web.done.as_ref().map(|(kind, text, timer)| (*kind, text.as_str(), timer))
 }
 
 pub fn hover_done(s: &mut App, over: bool, tx: &mut rune::Tx) {
-    if let Some((_, timer)) = s.ocr.web.done.as_mut() {
+    if let Some((_, _, timer)) = s.ocr.web.done.as_mut() {
         timer.hover(over, tx);
     }
 }
 
+pub fn dismiss_done(s: &mut App) {
+    s.ocr.web.done = None;
+}
+
 pub fn tick(s: &mut App, tx: &mut rune::Tx) -> bool {
-    let Some(until) = s.ocr.web.done.as_ref().and_then(|(_, t)| t.until) else { return false };
+    let Some(until) = s.ocr.web.done.as_ref().and_then(|(_, _, t)| t.until) else { return false };
     let now = Instant::now();
     if now >= until {
         s.ocr.web.done = None;
@@ -1564,6 +1583,14 @@ fn begin_recognize(s: &mut App, saving: bool) {
         .filter(|&page| doc.ocr_page(page).is_none() && doc.ocr_regions(page).is_ok_and(|regions| !regions.is_empty()))
         .collect();
     if pages.is_empty() {
+        if !saving && (0..doc.page_count()).any(|p| doc.ocr_page(p).is_some()) {
+            s.ocr.web.done = Some((
+                DoneKind::Recognized { doc_id: doc.id() },
+                reader_i18n::t::ocr_recognized_done().to_string(),
+                crate::chrome::Countdown::new(crate::ocr_types::DONE_RECOGNIZED_LIFE, Instant::now()),
+            ));
+            wake();
+        }
         return;
     }
     s.ocr.asked();
