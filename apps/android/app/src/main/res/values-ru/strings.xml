@@ -3,6 +3,11 @@
 <resources>
     <string name="cancel">Отмена</string>
     <string name="save">Сохранить</string>
+    <string name="rotate_view">Повернуть вид</string>
+    <string name="rotate_view_active">Повернуть вид (%1$d°)</string>
+    <string name="rotate_view_right">Повернуть вид вправо</string>
+    <string name="rotate_view_left">Повернуть вид влево</string>
+    <string name="reset_view_rotation">Сбросить поворот вида</string>
     <string name="save_changes">Сохранить изменения в «%1$s»?</string>
     <string name="save_changes_about">Если не сохранить изменения, они будут потеряны.</string>
     <string name="dont_save">Не сохранять</string>
@@ -282,8 +287,8 @@
     <string name="add_note">Добавить примечание</string>
     <string name="add_text_box">Добавить текстовое поле</string>
     <string name="add_image">Добавить изображение…</string>
-    <string name="rotate_left">Повернуть влево</string>
-    <string name="rotate_right">Повернуть вправо</string>
+    <string name="rotate_left">Повернуть страницу влево</string>
+    <string name="rotate_right">Повернуть страницу вправо</string>
     <string name="extract_pages">Извлечь страницы…</string>
     <string name="delete_pages">Удалить страницы</string>
     <string name="duplicate_pages">Дублировать страницы</string>

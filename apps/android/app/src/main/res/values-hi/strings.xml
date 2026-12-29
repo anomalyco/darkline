@@ -3,6 +3,11 @@
 <resources>
     <string name="cancel">रद्द करें</string>
     <string name="save">सहेजें</string>
+    <string name="rotate_view">दृश्य को घुमाएँ</string>
+    <string name="rotate_view_active">दृश्य को घुमाएँ (%1$d°)</string>
+    <string name="rotate_view_right">दृश्य को दाएँ घुमाएँ</string>
+    <string name="rotate_view_left">दृश्य को बाएँ घुमाएँ</string>
+    <string name="reset_view_rotation">दृश्य का घुमाव रीसेट करें</string>
     <string name="save_changes">क्या “%1$s” में किए गए बदलाव सहेजें?</string>
     <string name="save_changes_about">अगर आप उन्हें नहीं सहेजते, तो आपके बदलाव खो जाएँगे।</string>
     <string name="dont_save">न सहेजें</string>
@@ -260,8 +265,8 @@
     <string name="add_note">नोट जोड़ें</string>
     <string name="add_text_box">टेक्स्ट बॉक्स जोड़ें</string>
     <string name="add_image">छवि जोड़ें…</string>
-    <string name="rotate_left">बाएँ घुमाएँ</string>
-    <string name="rotate_right">दाएँ घुमाएँ</string>
+    <string name="rotate_left">पृष्ठ को बाएँ घुमाएँ</string>
+    <string name="rotate_right">पृष्ठ को दाएँ घुमाएँ</string>
     <string name="extract_pages">पृष्ठ निकालें…</string>
     <string name="delete_pages">पृष्ठ हटाएँ</string>
     <string name="duplicate_pages">पृष्ठ डुप्लिकेट करें</string>

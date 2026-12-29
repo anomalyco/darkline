@@ -21,6 +21,13 @@ static STAMP: Icon = Icon {
     body: r#"<path d="M6.5 8.5V6.8C6.5 6 5.5 5.5 5.5 4C5.5 2.9 6.6 2 8 2C9.4 2 10.5 2.9 10.5 4C10.5 5.5 9.5 6 9.5 6.8V8.5M2.5 11.5V10C2.5 9.2 3.2 8.5 4 8.5H12C12.8 8.5 13.5 9.2 13.5 10V11.5H2.5ZM3.5 13.5H12.5" fill="none" stroke="currentColor" stroke-linecap="square" stroke-linejoin="round"/>"#,
 };
 
+// The theme has the clockwise turn only; this is its mirror.
+static ROTATE_LEFT: Icon = Icon {
+    name: "rotate-counterclockwise",
+    view: 16.0,
+    body: r#"<g transform="matrix(-1 0 0 1 16 0)"><path d="M14.1992 8C14.1992 9.18669 13.8473 10.3467 13.188 11.3334C12.5288 12.3201 11.5917 13.0892 10.4953 13.5433C9.39897 13.9974 8.19257 14.1162 7.02868 13.8847C5.86479 13.6532 4.7957 13.0818 3.95658 12.2426C3.11747 11.4035 2.54602 10.3344 2.31451 9.17054C2.083 8.00666 2.20182 6.80026 2.65594 5.7039C3.11007 4.60754 3.87911 3.67047 4.8658 3.01118C5.85249 2.35189 7.01253 2 8.19922 2C9.87922 2 11.4859 2.66667 12.6926 3.82667L14.1992 5.33333M10.866 5.33333L14.1992 5.33333L14.1993 2" stroke="currentColor" stroke-linecap="square" stroke-linejoin="round"/></g>"#,
+};
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HexField {
     Paper,
@@ -473,6 +480,21 @@ impl<H: Host> Ui<'_, H> {
                 .child(text(label.to_owned()).font(self.k.ty.ui).color(text_ink).truncate().min_w(0.).grow(1.)),
         )
     }
+    fn menu_value_row(&self, label: &str, value: Option<&str>, glyph: &'static Icon, action: impl Fn(&mut MobileView) + 'static) -> El {
+        self.button(label, action).w_full().child(
+            row()
+                .w_full()
+                .h(48.)
+                .center_y()
+                .px(8.)
+                .gap(12.)
+                .child(icon(glyph, 22.).color(self.k.c.icon_base))
+                .child(text(label.to_owned()).font(self.k.ty.ui).color(self.k.c.text_base).truncate().min_w(0.).grow(1.))
+                .children(value.map(|v| {
+                    text(v.to_owned()).font(self.k.ty.small).color(self.k.c.text_muted).truncate().shrink().min_w(0.)
+                })),
+        )
+    }
     fn switch(&self, label: &str, on: bool, action: fn(&mut MobileView, bool)) -> El {
         let mut k = self.k.clone();
         k.c.knob_on = k.c.submit_fg;
@@ -818,6 +840,18 @@ impl<H: Host> Ui<'_, H> {
                 }
                 items.push(self.menu_row(t::reading_mode(), &ic::OUTLINE_TEXT, |s| s.show(Some(Read))));
                 if !s.reading {
+                    let rotation = s.view_rotation();
+                    let active = (!rotation.is_zero()).then(|| t::rotate_view_active(rotation.degrees()));
+                    items.push(self.menu_value_row(
+                        t::rotate_view_right(),
+                        active.as_deref(),
+                        &ic::OUTLINE_ROTATE_CLOCKWISE,
+                        |s| s.rotate_view(90),
+                    ));
+                    items.push(self.menu_row(t::rotate_view_left(), &ROTATE_LEFT, |s| s.rotate_view(-90)));
+                    if !rotation.is_zero() {
+                        items.push(self.menu_row(t::reset_view_rotation(), &ic::RESET, |s| s.reset_view_rotation()));
+                    }
                     let current = match s.page_theme_override() {
                         None => t::page_appearance_use_default(),
                         Some(preset) => preset_name(preset),

@@ -131,10 +131,9 @@ final class MediaDriver: NSObject, AVPlayerViewControllerDelegate {
 
     /// The view moved (`visible`, content points at zoom 1): a video whose rect left it pauses.
     func scrolled(visible: CGRect) {
-        guard let c = playback.clip, c.isVideo, playback.playing, fullScreen == nil, let f = host.pageFrame(c.page) else { return }
-        let scale = host.pageScale
-        let r = c.item.rect.applying(.init(scaleX: scale, y: scale)).offsetBy(dx: f.minX, dy: f.minY)
-        if !r.intersects(visible) { playback.pause() }
+        guard let c = playback.clip, c.isVideo, playback.playing, fullScreen == nil else { return }
+        let r = host.pageRectInContent(c.item.rect, page: c.page)
+        if !r.isNull, !r.intersects(visible) { playback.pause() }
     }
 
     func zoomBegan() { stageView?.zooming = true }

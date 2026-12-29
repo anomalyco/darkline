@@ -3,6 +3,11 @@
 <resources>
     <string name="cancel">İptal</string>
     <string name="save">Kaydet</string>
+    <string name="rotate_view">Görünümü Döndür</string>
+    <string name="rotate_view_active">Görünümü Döndür (%1$d°)</string>
+    <string name="rotate_view_right">Görünümü Sağa Döndür</string>
+    <string name="rotate_view_left">Görünümü Sola Döndür</string>
+    <string name="reset_view_rotation">Görünüm Döndürmesini Sıfırla</string>
     <string name="save_changes">“%1$s” içindeki değişiklikler kaydedilsin mi?</string>
     <string name="save_changes_about">Kaydetmezseniz değişiklikleriniz kaybolur.</string>
     <string name="dont_save">Kaydetme</string>
@@ -260,8 +265,8 @@
     <string name="add_note">Not ekle</string>
     <string name="add_text_box">Metin kutusu ekle</string>
     <string name="add_image">Görüntü ekle…</string>
-    <string name="rotate_left">Sola döndür</string>
-    <string name="rotate_right">Sağa döndür</string>
+    <string name="rotate_left">Sayfayı sola döndür</string>
+    <string name="rotate_right">Sayfayı sağa döndür</string>
     <string name="extract_pages">Sayfaları çıkar…</string>
     <string name="delete_pages">Sayfaları sil</string>
     <string name="duplicate_pages">Sayfaları çoğalt</string>

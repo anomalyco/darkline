@@ -123,8 +123,9 @@ fn page_point(s: &App, page: usize, d: &Drag) -> Option<[f64; 2]> {
     let tab = s.tab()?;
     let l = &tab.view.layout;
     let sz = l.sizes.get(page)?;
-    let x = ((tab.view.scroll[0] + d.x - l.lefts[page]) / l.zoom).clamp(0.0, sz.w);
-    let y = ((tab.view.scroll[1] + d.y - l.tops[page]) / l.zoom).clamp(0.0, sz.h);
+    let p = l.to_page_on(page, Point::new(tab.view.scroll[0] + d.x, tab.view.scroll[1] + d.y));
+    let x = p.x.clamp(0.0, sz.w);
+    let y = p.y.clamp(0.0, sz.h);
     Some([x as f64, y as f64])
 }
 
@@ -220,11 +221,11 @@ pub fn on_drag(s: &mut App, d: &mut Drag) -> bool {
     true
 }
 
-fn cursor_for_edges(e: [bool; 4]) -> Cursor {
+fn cursor_for_edges(e: [bool; 4], swaps_axes: bool) -> Cursor {
     if (e[0] || e[2]) && !(e[1] || e[3]) {
-        Cursor::ResizeColumn
+        if swaps_axes { Cursor::ResizeRow } else { Cursor::ResizeColumn }
     } else if (e[1] || e[3]) && !(e[0] || e[2]) {
-        Cursor::ResizeRow
+        if swaps_axes { Cursor::ResizeColumn } else { Cursor::ResizeRow }
     } else {
         Cursor::Crosshair
     }
@@ -237,10 +238,11 @@ pub fn cursor(s: &App, x: f32, y: f32) -> Option<Cursor> {
     if !sn.on {
         return None;
     }
+    let swaps = s.tab().is_some_and(|t| t.view.layout.rotation.swaps_axes());
     if let Some(g) = sn.grab {
         return Some(match g {
             Grab::Move(..) => Cursor::Move,
-            Grab::Edges(e, _) => cursor_for_edges(e),
+            Grab::Edges(e, _) => cursor_for_edges(e, swaps),
             Grab::New(_) => Cursor::Crosshair,
         });
     }
@@ -249,14 +251,12 @@ pub fn cursor(s: &App, x: f32, y: f32) -> Option<Cursor> {
     {
         let l = &tab.view.layout;
         if !l.is_empty() {
-            let (page, _) = l.to_page(Point::new(tab.view.scroll[0] + x, tab.view.scroll[1] + y));
-            if page == sn.page
-                && let (Some(left), Some(top)) = (l.lefts.get(page), l.tops.get(page))
-            {
+            let (page, p) = l.to_page(Point::new(tab.view.scroll[0] + x, tab.view.scroll[1] + y));
+            if page == sn.page {
                 let zoom = l.zoom as f64;
-                let pt = [((tab.view.scroll[0] + x - *left) / l.zoom) as f64, ((tab.view.scroll[1] + y - *top) / l.zoom) as f64];
+                let pt = [p.x as f64, p.y as f64];
                 if let Some(e) = edges_at(r, pt, GRAB / zoom) {
-                    return Some(cursor_for_edges(e));
+                    return Some(cursor_for_edges(e, swaps));
                 }
                 if pt[0] > r[0] && pt[0] < r[2] && pt[1] > r[1] && pt[1] < r[3] {
                     return Some(Cursor::Move);

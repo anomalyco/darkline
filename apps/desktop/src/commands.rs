@@ -1134,6 +1134,13 @@ fn table() -> Vec<Command> {
         plain("View", msg::COVER_PAGE_ALONE, |s, _| crate::arrange::toggle_cover(s)).tool("cover-page", &crate::arrange::COVER),
         plain("View", msg::RIGHT_TO_LEFT, |s, _| crate::arrange::toggle_r2l(s)).tool("right-to-left", &crate::arrange::R2L),
         separator("View"),
+        // Display-only rotation (never edits or dirties the document); separate from Edit's
+        // permanent page rotation. On macOS Shift+Cmd+R is Redact and Opt+Cmd+R is Reading mode,
+        // so these follow the View layout group's Ctrl+Cmd chords (also free in browsers).
+        item("View", msg::ROTATE_VIEW_RIGHT, per("ctrl+cmd+r", "ctrl+shift+right", "ctrl+shift+right"), |s, _| s.rotate_view(90)).id_("rotate-view-right").when(|s| has_document(s) && !crate::reading::active(s) && !crate::overlay::active(s)).doc(),
+        item("View", msg::ROTATE_VIEW_LEFT, per("ctrl+cmd+l", "ctrl+shift+left", "ctrl+shift+left"), |s, _| s.rotate_view(-90)).id_("rotate-view-left").when(|s| has_document(s) && !crate::reading::active(s) && !crate::overlay::active(s)).doc(),
+        plain("View", msg::RESET_VIEW_ROTATION, |s, _| s.reset_view_rotation()).id_("reset-view-rotation").when(|s| has_document(s) && !s.view_rotation().is_zero() && !crate::reading::active(s) && !crate::overlay::active(s)).doc(),
+        separator("View"),
         item("View", msg::GO_TO_PAGE, per("mod+alt+g", "ctrl+shift+n", "ctrl+l"), open_goto).doc(),
         item("View", msg::BACK, per("mod+bracketleft", "alt+left", "alt+left"), |s, _| crate::nav::back(s)).tool("back", &ic::ARROW_LEFT).when(crate::nav::can_back),
         item("View", msg::FORWARD, per("mod+bracketright", "alt+right", "alt+right"), |s, _| crate::nav::forward(s)).tool("forward", &ic::ARROW_RIGHT).when(crate::nav::can_forward),
@@ -1511,6 +1518,47 @@ mod tests {
             assert!(c.in_palette() && matches!(c.title, Title::Msg(m) if m.english().contains("form field")), "{id}");
             assert_eq!((c.layer(), c.default_keys()), (Layer::FormField, same(keys)));
         }
+    }
+
+    /// View rotation's commands: default chords on all three platforms are distinct and free of
+    /// clashes with every other command and the system's reserved keys; Reset is in View and
+    /// enabled only while the active view is turned.
+    #[test]
+    fn view_rotation_commands_have_distinct_clean_chords_and_reset_when_turned() {
+        use rune::KeyPlatform::{Linux, Mac, Windows};
+        let ids = ["rotate-view-right", "rotate-view-left", "rotate-right", "rotate-left"];
+        let cmds: Vec<&'static Command> = ids.iter().map(|id| by_id(id).unwrap_or_else(|| panic!("missing command {id}"))).collect();
+        for p in [Mac, Windows, Linux] {
+            let mut seen: Vec<rune::Chord> = Vec::new();
+            for c in &cmds {
+                let chords = crate::keymap::defaults(c, p);
+                assert!(!chords.is_empty(), "{} has no default chord on {p:?}", c.id());
+                for ch in &chords {
+                    assert!(!seen.iter().any(|s| s.same_keys(ch, p)), "{} reuses a default chord {ch} on {p:?}", c.id());
+                    assert!(crate::keymap::reserved(ch, p).is_none(), "{} uses reserved {ch} on {p:?}", c.id());
+                    for other in all().iter().filter(|o| o.is_command() && o.id() != c.id()) {
+                        if crate::keymap::defaults(other, p).iter().any(|k| k.same_keys(ch, p)) {
+                            assert!(!crate::keymap::clash(c, other, ch, p), "{} clashes with {} on {ch} on {p:?}", c.id(), other.id());
+                        }
+                    }
+                }
+                seen.extend(chords);
+            }
+        }
+        let reset = by_id("reset-view-rotation").expect("reset-view-rotation registered");
+        assert_eq!(reset.menu(), "View");
+        assert!(reset.is_command());
+        assert!(crate::keymap::defaults(reset, Mac).is_empty(), "Reset view rotation has no default chord");
+        let mut app = screen_app(vec![reader_core::Size::new(612.0, 792.0)], [900.0, 700.0], 1.0, crate::layout::Arrange::default(), Fit::Page);
+        assert!(!reset.is_enabled(&app), "no document yet");
+        let doc = reader_core::Document::from_bytes(blank_pdf(1), None).expect("blank pdf opens");
+        app.tab_mut().unwrap().doc = Some(doc);
+        assert!(!reset.is_enabled(&app), "upright: nothing to reset");
+        app.set_view_rotation(crate::layout::Rotation::Cw90);
+        assert!(reset.is_enabled(&app), "turned: Reset view rotation is enabled");
+        assert!(!app.tab().unwrap().edit.dirty(), "view rotation never dirties the document");
+        app.reset_view_rotation();
+        assert!(!reset.is_enabled(&app), "upright again");
     }
 
     /// Redo hears both chords word processors give it off macOS; macOS keeps ⇧⌘Z.

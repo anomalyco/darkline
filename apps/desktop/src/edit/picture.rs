@@ -25,6 +25,7 @@ use super::elements;
 use super::sign::{beyond, dragged, frame, grip_on, grips, moved, resized};
 use crate::app::App;
 use crate::tab::Tab;
+use reader_core::Point;
 use reader_ops::edit::{LiftTarget, Op};
 use reader_ops::edit::page_images::{self, PageImage};
 use reader_ops::edit::picture::{self as engine, ImageData, Placed};
@@ -302,12 +303,13 @@ pub fn add_dialog(s: &mut App, tx: &mut Tx) {
 /// The page in view and the middle of what shows of it (page space).
 fn middle(s: &App) -> Option<(usize, [f64; 2])> {
     let tab = s.tab()?;
-    let page = tab.view.current_page(s.viewport);
-    let size = tab.view.layout.sizes.get(page).copied()?;
     let l = &tab.view.layout;
-    let top = (tab.view.scroll[1] - l.tops[page]) / l.zoom;
-    let mid_y = (top + s.viewport[1] / l.zoom / 2.0).clamp(0.0, size.h);
-    Some((page, [size.w as f64 / 2.0, mid_y as f64]))
+    let page = tab.view.current_page(s.viewport);
+    let size = l.sizes.get(page).copied()?;
+    let center = Point::new(tab.view.scroll[0] + s.viewport[0] * 0.5, tab.view.scroll[1] + s.viewport[1] * 0.5);
+    let (at_page, pt) = l.to_page(center);
+    let pt = if at_page == page { pt } else { l.to_page_on(page, center) };
+    Some((page, [pt.x.clamp(0.0, size.w) as f64, pt.y.clamp(0.0, size.h) as f64]))
 }
 
 /// The picked image, on pages shown with no text selected (⌘C copies the selection then).

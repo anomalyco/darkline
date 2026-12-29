@@ -355,9 +355,40 @@ final class MarkupDriver: NSObject, @preconcurrency UIEditMenuInteractionDelegat
         guard let (page, item) = picked, let v = host.pageView(page) else { return }
         menu.dismissMenu()
         let k = v.scale * host.scrollView.zoomScale
-        let dx = delta.x / k, dy = delta.y / k
+        let d = PageLayout.deltaToPage(CGPoint(x: delta.x / k, y: delta.y / k), rotation: host.pageRotation)
+        let dx = d.x, dy = d.y
         let start = item.rect
         var r = start
+        // The frame's grips are in the displayed, rotated page; the rectangle is in page space.
+        var corner = corner
+        switch PageLayout.normalizedRotation(host.pageRotation) {
+        case 90:
+            corner = switch corner {
+            case .topLeft: .bottomLeft
+            case .topRight: .topLeft
+            case .bottomRight: .topRight
+            case .bottomLeft: .bottomRight
+            case .middle, .turn: corner
+            }
+        case 180:
+            corner = switch corner {
+            case .topLeft: .bottomRight
+            case .topRight: .bottomLeft
+            case .bottomRight: .topLeft
+            case .bottomLeft: .topRight
+            case .middle, .turn: corner
+            }
+        case 270:
+            corner = switch corner {
+            case .topLeft: .topRight
+            case .topRight: .bottomRight
+            case .bottomRight: .bottomLeft
+            case .bottomLeft: .topLeft
+            case .middle, .turn: corner
+            }
+        default:
+            break
+        }
         switch corner {
         case .middle: r = r.offsetBy(dx: dx, dy: dy)
         case .topLeft: r = CGRect(x: r.minX + dx, y: r.minY + dy, width: r.width - dx, height: r.height - dy)
@@ -547,10 +578,18 @@ final class MarkupDriver: NSObject, @preconcurrency UIEditMenuInteractionDelegat
         switch a {
         case .turnRight: turn(by: 15); return true
         case .turnLeft: turn(by: -15); return true
-        case .left: to = r.offsetBy(dx: -10, dy: 0)
-        case .right: to = r.offsetBy(dx: 10, dy: 0)
-        case .up: to = r.offsetBy(dx: 0, dy: -10)
-        case .down: to = r.offsetBy(dx: 0, dy: 10)
+        case .left:
+            let d = PageLayout.deltaToPage(CGPoint(x: -10, y: 0), rotation: host.pageRotation)
+            to = r.offsetBy(dx: d.x, dy: d.y)
+        case .right:
+            let d = PageLayout.deltaToPage(CGPoint(x: 10, y: 0), rotation: host.pageRotation)
+            to = r.offsetBy(dx: d.x, dy: d.y)
+        case .up:
+            let d = PageLayout.deltaToPage(CGPoint(x: 0, y: -10), rotation: host.pageRotation)
+            to = r.offsetBy(dx: d.x, dy: d.y)
+        case .down:
+            let d = PageLayout.deltaToPage(CGPoint(x: 0, y: 10), rotation: host.pageRotation)
+            to = r.offsetBy(dx: d.x, dy: d.y)
         case .bigger, .smaller:
             let k = a == .bigger ? 1.1 : 1 / 1.1
             to = CGRect(x: r.midX - r.width * k / 2, y: r.midY - r.height * k / 2, width: r.width * k, height: r.height * k)

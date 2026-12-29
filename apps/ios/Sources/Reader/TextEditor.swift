@@ -253,9 +253,9 @@ final class TextEditor: NSObject, UITextFieldDelegate {
     @objc private func tapped(_ g: UITapGestureRecognizer) {
         guard let e = entry, let b = e.block, let p = preview, let box else { return }
         let v = g.location(in: box)
-        let r = host.rectInScroll(b.rect, page: e.page)
-        let k = r.width / max(b.rect.width, 1)
-        let point = CGPoint(x: b.rect.minX + (box.frame.minX + v.x - r.minX) / k, y: b.rect.minY + (box.frame.minY + v.y - r.minY) / k)
+        let k = max(host.pageScale * host.pageZoom, 0.01)
+        let origin = drawn?.origin ?? b.rect.origin
+        let point = CGPoint(x: origin.x + v.x / k, y: origin.y + v.y / k)
         let at = Self.caret(p, near: point, size: b.size)
         field?.becomeFirstResponder()
         setCaret(at, anchor: at)
@@ -291,20 +291,19 @@ final class TextEditor: NSObject, UITextFieldDelegate {
     }
 
     private func redraw() {
-        guard let e = entry, let p = paragraph, let area = drawn, let image else { return }
-        let r = host.rectInScroll(area, page: e.page)
-        let k = r.width / max(area.width, 1)
+        guard let p = paragraph, let area = drawn, let image else { return }
+        let k = max(host.pageScale * host.pageZoom, 0.01)
         image.image = p.draw(scale: k * host.traitCollection.displayScale, area: area, theme: host.pageTheme).map { UIImage(cgImage: $0) }
         place()
     }
 
     /// The caret, or the selection line by line, over the drawing.
     private func drawCaret() {
-        guard let e = entry, let b = e.block, let p = preview, let f = field, let caret, let box, let range = f.selectedTextRange else { return }
+        guard let e = entry, let b = e.block, let p = preview, let f = field, let caret, let range = f.selectedTextRange else { return }
         let a = f.offset(from: f.beginningOfDocument, to: range.start), z = f.offset(from: f.beginningOfDocument, to: range.end)
-        let r = host.rectInScroll(b.rect, page: e.page)
-        let k = r.width / max(b.rect.width, 1)
-        let view = { (x: CGFloat, y: CGFloat) in CGPoint(x: r.minX + (x - b.rect.minX) * k - box.frame.minX, y: r.minY + (y - b.rect.minY) * k - box.frame.minY) }
+        let k = max(host.pageScale * host.pageZoom, 0.01)
+        let origin = drawn?.origin ?? b.rect.origin
+        let view = { (x: CGFloat, y: CGFloat) in CGPoint(x: (x - origin.x) * k, y: (y - origin.y) * k) }
         let path = UIBezierPath()
         let span = { (i: Int) -> (CGFloat, CGFloat) in (p.carets[i].baseline - 0.85 * b.size, p.carets[i].baseline + 0.25 * b.size) }
         guard p.carets.indices.contains(a), p.carets.indices.contains(z) else { return }
@@ -347,9 +346,13 @@ final class TextEditor: NSObject, UITextFieldDelegate {
         guard let e = entry, let box else { return }
         if let area = drawn {
             let r = host.rectInScroll(area, page: e.page)
+            let k = max(host.pageScale * host.pageZoom, 0.01)
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            box.frame = r
+            box.transform = .identity
+            box.bounds = CGRect(x: 0, y: 0, width: area.width * k, height: area.height * k)
+            box.center = CGPoint(x: r.midX, y: r.midY)
+            box.transform = CGAffineTransform(rotationAngle: CGFloat(host.pageRotation) * .pi / 180)
             image?.frame = box.bounds
             CATransaction.commit()
             drawCaret()
@@ -357,14 +360,17 @@ final class TextEditor: NSObject, UITextFieldDelegate {
         }
         guard let run = e.run, let field else { return }
         let r = host.rectInScroll(run.rect, page: e.page)
-        let k = r.width / max(run.rect.width, 1)
+        let k = max(host.pageScale * host.pageZoom, 0.01)
         let font = Self.font(run.font, max(run.size * k, 4))
         if field.font?.pointSize != font.pointSize { field.font = font }
         let typed = ((field.text ?? "") as NSString).size(withAttributes: [.font: font]).width
         let pad = 2 * k
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        box.frame = CGRect(x: r.minX - pad, y: r.minY - pad, width: max(r.width, typed + 2) + 2 * pad, height: r.height + 2 * pad)
+        box.transform = .identity
+        box.bounds = CGRect(x: 0, y: 0, width: max(run.rect.width * k, typed + 2) + 2 * pad, height: run.rect.height * k + 2 * pad)
+        box.center = CGPoint(x: r.midX, y: r.midY)
+        box.transform = CGAffineTransform(rotationAngle: CGFloat(host.pageRotation) * .pi / 180)
         field.frame = box.bounds.insetBy(dx: pad, dy: pad)
         CATransaction.commit()
     }

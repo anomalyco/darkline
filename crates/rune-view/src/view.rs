@@ -2,9 +2,9 @@
 //! for a PDF viewport.
 
 use crate::background::Lane;
-use crate::layout::{Arrange, GAP, Layout, MAX_ZOOM, MIN_ZOOM, row_size};
+use crate::layout::{Arrange, GAP, Layout, MAX_ZOOM, MIN_ZOOM, Rotation, row_size_rotated};
 use crate::nav::{Nav, Spot};
-use reader_core::{CancelToken, Document, FindEvent, FindProgress, FindRequest, PageMatches, PageTheme, Point, Query, SearchHit, SearchOptions, Selection, Size};
+use reader_core::{CancelToken, Document, FindEvent, FindProgress, FindRequest, PageMatches, PageTheme, Point, Query, Rect, SearchHit, SearchOptions, Selection, Size};
 use rune::time::Instant;
 use rune::{GesturePhase, Live, Spring, Waker, WheelEvent};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -62,6 +62,7 @@ struct FlipKey {
     zoom: u32,
     size: [u32; 2],
     arrange: Arrange,
+    rotation: Rotation,
     pages: usize,
     viewport: [u32; 2],
 }
@@ -406,6 +407,7 @@ pub struct VisKey {
     pub last: usize,
     pub current: usize,
     pub cell: (i32, i32),
+    pub rotation: Rotation,
 }
 
 /// The zoom a fit mode gives page `page` arranged as `a` (none in the grid, whose zoom is its
@@ -416,9 +418,9 @@ pub fn sanitize_ui_scale(scale: f32) -> f32 {
     if scale.is_finite() && scale > 0.0 { scale.clamp(0.25, 5.0) } else { 1.0 }
 }
 
-pub fn fit_zoom_of_scaled(sizes: &[Size], page: usize, a: Arrange, fit: Fit, viewport: [f32; 2], ui_scale: f32) -> Option<f32> {
+pub fn fit_zoom_of_scaled_rotated(sizes: &[Size], page: usize, a: Arrange, rotation: Rotation, fit: Fit, viewport: [f32; 2], ui_scale: f32) -> Option<f32> {
     let k = sanitize_ui_scale(ui_scale);
-    let m = row_size(sizes, a, page);
+    let m = row_size_rotated(sizes, a, page, rotation);
     if m.w <= 0.0 || viewport[0] <= 0.0 || a.grid() {
         return None;
     }
@@ -431,6 +433,10 @@ pub fn fit_zoom_of_scaled(sizes: &[Size], page: usize, a: Arrange, fit: Fit, vie
         Fit::None => return None,
     };
     Some(zoom.clamp(MIN_ZOOM / k, MAX_ZOOM / k))
+}
+
+pub fn fit_zoom_of_scaled(sizes: &[Size], page: usize, a: Arrange, fit: Fit, viewport: [f32; 2], ui_scale: f32) -> Option<f32> {
+    fit_zoom_of_scaled_rotated(sizes, page, a, Rotation::Cw0, fit, viewport, ui_scale)
 }
 
 pub fn fit_zoom_of(sizes: &[Size], page: usize, a: Arrange, fit: Fit, viewport: [f32; 2]) -> Option<f32> {
@@ -451,7 +457,7 @@ pub fn initial_view_scaled(sizes: std::sync::Arc<Vec<Size>>, fit: Fit, restore: 
     if let Some(r) = restore
         && r.page < layout.len()
     {
-        let h = layout.sizes[r.page].h * layout.zoom;
+        let h = layout.display_size(r.page).h * layout.zoom;
         scroll[1] = layout.tops[r.page] - GAP + r.page_offset * (h + GAP);
     }
     let maxy = (layout.height - viewport[1]).max(0.0);
@@ -986,6 +992,48 @@ impl View {
         Place { arrange: self.layout.arrange, zoom: self.layout.zoom, fit: self.fit, scroll: self.scroll, current: self.current }
     }
 
+    pub fn rotation(&self) -> Rotation {
+        self.layout.rotation
+    }
+
+    /// Turn the view to `rotation` without touching the document, keeping the page point at
+    /// the viewport centre where it is (or the current page for [`Fit::Page`]).
+    pub fn set_rotation(&mut self, rotation: Rotation, viewport: [f32; 2], scale: f32) {
+        if self.layout.rotation == rotation {
+            return;
+        }
+        if self.layout.is_empty() {
+            self.layout.rotation = rotation;
+            return;
+        }
+        self.stop_scroll_motion();
+        self.flips.clear();
+        self.flip_for = None;
+        self.flip_arm = 0;
+        self.flip_at = None;
+        self.back_scroll = None;
+        let anchor = [viewport[0] * 0.5, viewport[1] * 0.5];
+        let w = Point::new(self.scroll[0] + anchor[0], self.scroll[1] + anchor[1]);
+        let (page, pt) = self.layout.to_page(w);
+        let current = self.current_page(viewport);
+        let at_top = !self.layout.arrange.grid()
+            && self.scroll[1] <= self.layout.tops[current] + 1.0
+            && (current == 0 || self.scroll[1] >= self.layout.tops[current] - GAP - 2.0);
+        let zoom = fit_zoom_of_scaled_rotated(&self.layout.sizes, page, self.layout.arrange, rotation, self.fit, viewport, self.ui_scale).unwrap_or(self.layout.zoom);
+        self.layout = Layout::arranged_rotated(self.layout.sizes.clone(), zoom, viewport, scale, self.layout.arrange, rotation);
+        if at_top || (self.fit == Fit::Page && !self.layout.arrange.grid()) {
+            self.centre_across(viewport);
+            self.go_to(current, None, viewport, scale);
+        } else {
+            let nw = self.layout.to_view(page, pt);
+            self.scroll = [nw.x - anchor[0], nw.y - anchor[1]];
+            if self.fit == Fit::Width {
+                self.centre_across(viewport);
+            }
+            self.apply_scroll(viewport, scale);
+        }
+    }
+
     /// Snapshot of the current position for Back/Forward navigation history.
     pub fn spot(&self) -> Option<Spot> {
         let l = &self.layout;
@@ -993,14 +1041,16 @@ impl View {
             return None;
         }
         let page = l.page_at(self.scroll[1]);
+        let pt = l.to_page_on(page, Point::new(self.scroll[0], self.scroll[1]));
         Some(Spot {
             page,
-            at: [(self.scroll[0] - l.lefts[page]) / l.zoom, (self.scroll[1] - l.tops[page]) / l.zoom],
+            at: [pt.x, pt.y],
             zoom: l.zoom * sanitize_ui_scale(self.ui_scale),
             fit: self.fit,
             arrange: l.arrange,
             per_row_locked: self.per_row_locked,
             current: self.current.filter(|_| l.arrange.grid()),
+            rotation: l.rotation,
         })
     }
 
@@ -1013,9 +1063,10 @@ impl View {
         let page = to.page.min(self.layout.len() - 1);
         let k = sanitize_ui_scale(self.ui_scale);
         let (min_z, max_z) = self.zoom_bounds();
+        let rotation = to.rotation;
         let zoom = match to.fit {
             Fit::None => (to.zoom / k).clamp(min_z, max_z),
-            f => fit_zoom_of_scaled(&self.layout.sizes, page, to.arrange, f, viewport, self.ui_scale).unwrap_or(to.zoom / k).clamp(min_z, max_z),
+            f => fit_zoom_of_scaled_rotated(&self.layout.sizes, page, to.arrange, rotation, f, viewport, self.ui_scale).unwrap_or(to.zoom / k).clamp(min_z, max_z),
         };
         let from = self.layout.arrange;
         if to.arrange.grid() && !from.grid() {
@@ -1026,12 +1077,13 @@ impl View {
         }
         self.fit = to.fit;
         self.per_row_locked = to.per_row_locked;
-        if (zoom - self.layout.zoom).abs() > 1e-4 || to.arrange != from {
-            self.layout = Layout::arranged(self.layout.sizes.clone(), zoom, viewport, scale, to.arrange);
+        if (zoom - self.layout.zoom).abs() > 1e-4 || to.arrange != from || rotation != self.layout.rotation {
+            self.layout = Layout::arranged_rotated(self.layout.sizes.clone(), zoom, viewport, scale, to.arrange, rotation);
         }
         self.current = to.current.filter(|_| to.arrange.grid());
         let l = &self.layout;
-        self.scroll = [l.lefts[page] + to.at[0] * l.zoom, l.tops[page] + to.at[1] * l.zoom];
+        let at = l.to_view(page, Point::new(to.at[0], to.at[1]));
+        self.scroll = [at.x, at.y];
         self.apply_scroll(viewport, scale);
     }
 
@@ -1042,7 +1094,7 @@ impl View {
 
     /// The zoom a fit mode gives arranged as `a`, for the page in view (`fit_zoom_of`).
     pub fn fit_zoom_in(&self, a: Arrange, fit: Fit, viewport: [f32; 2]) -> Option<f32> {
-        fit_zoom_of_scaled(&self.layout.sizes, self.current_page(viewport), a, fit, viewport, self.ui_scale)
+        fit_zoom_of_scaled_rotated(&self.layout.sizes, self.current_page(viewport), a, self.layout.rotation, fit, viewport, self.ui_scale)
     }
 
     /// Puts the pages' middle across in the view's.
@@ -1056,13 +1108,15 @@ impl View {
         if sizes.len() != self.layout.len() && !self.layout.is_empty() {
             self.back_scroll = None;
             let width = self.layout.width;
-            self.layout = Layout::arranged(sizes, self.layout.zoom.max(self.zoom_bounds().0), [viewport[0].max(1.0), viewport[1]], scale, self.layout.arrange);
+            let rotation = self.layout.rotation;
+            self.layout = Layout::arranged_rotated(sizes, self.layout.zoom.max(self.zoom_bounds().0), [viewport[0].max(1.0), viewport[1]], scale, self.layout.arrange, rotation);
             self.scroll[0] += (self.layout.width - width) * 0.5;
             self.apply_scroll(viewport, scale);
             return;
         }
         if !self.placed {
-            self.layout = Layout::arranged(sizes, 1.0 / sanitize_ui_scale(self.ui_scale), [viewport[0].max(1.0), viewport[1]], scale, self.layout.arrange);
+            let rotation = self.layout.rotation;
+            self.layout = Layout::arranged_rotated(sizes, 1.0 / sanitize_ui_scale(self.ui_scale), [viewport[0].max(1.0), viewport[1]], scale, self.layout.arrange, rotation);
             return;
         }
         self.relay(sizes, |p| p, viewport, scale);
@@ -1074,22 +1128,23 @@ impl View {
         self.back_scroll = None;
         let l = &self.layout;
         let top = if !l.is_empty() { l.page_at(self.scroll[1]) } else { 0 };
-        let frac = if !l.is_empty() { (self.scroll[1] - l.tops[top]) / (l.sizes[top].h * l.zoom + GAP) } else { 0.0 };
+        let frac = if !l.is_empty() { (self.scroll[1] - l.tops[top]) / (l.display_size(top).h * l.zoom + GAP) } else { 0.0 };
         let focus = self.current_page(viewport);
-        let (a, zoom, width, was) = (l.arrange, l.zoom, l.width, row_size(&l.sizes, l.arrange, focus));
+        let rotation = l.rotation;
+        let (a, zoom, width, was) = (l.arrange, l.zoom, l.width, row_size_rotated(&l.sizes, l.arrange, focus, rotation));
         let (top, focus) = (moved(top), moved(focus));
         let vp = [viewport[0].max(1.0), viewport[1]];
-        self.layout = Layout::arranged(sizes, zoom, vp, scale, a);
-        let refit = if row_size(&self.layout.sizes, a, focus) != was { fit_zoom_of_scaled(&self.layout.sizes, focus, a, self.fit, viewport, self.ui_scale) } else { None };
+        self.layout = Layout::arranged_rotated(sizes, zoom, vp, scale, a, rotation);
+        let refit = if row_size_rotated(&self.layout.sizes, a, focus, rotation) != was { fit_zoom_of_scaled_rotated(&self.layout.sizes, focus, a, rotation, self.fit, viewport, self.ui_scale) } else { None };
         if let Some(z) = refit.filter(|z| (z - zoom).abs() > 1e-4) {
-            self.layout = Layout::arranged(self.layout.sizes.clone(), z, vp, scale, a);
+            self.layout = Layout::arranged_rotated(self.layout.sizes.clone(), z, vp, scale, a, rotation);
             self.centre_across(viewport);
             self.go_to(focus, None, viewport, scale);
             return;
         }
         let l = &self.layout;
         if top < l.len() {
-            self.scroll[1] = l.tops[top] + frac * (l.sizes[top].h * l.zoom + GAP);
+            self.scroll[1] = l.tops[top] + frac * (l.display_size(top).h * l.zoom + GAP);
         }
         self.scroll[0] += (l.width - width) * 0.5;
         self.apply_scroll(viewport, scale);
@@ -1478,7 +1533,7 @@ impl View {
         let w = Point::new((anchor[0] - off[0]) / f, (anchor[1] - off[1]) / f + self.origin_y);
         let (page, pt) = self.layout.to_page(w);
         let (min_z, max_z) = self.zoom_bounds();
-        let layout = Layout::arranged(self.layout.sizes.clone(), (self.layout.zoom * f).clamp(min_z, max_z), viewport, scale, self.layout.arrange);
+        let layout = Layout::arranged_rotated(self.layout.sizes.clone(), (self.layout.zoom * f).clamp(min_z, max_z), viewport, scale, self.layout.arrange, self.layout.rotation);
         let nw = layout.to_view(page, pt);
         let max = [(layout.width - viewport[0]).max(0.0), (layout.height - viewport[1]).max(0.0)];
         let scroll = [(nw.x - anchor[0]).clamp(0.0, max[0]), (nw.y - anchor[1]).clamp(0.0, max[1])];
@@ -1609,7 +1664,7 @@ impl View {
         self.stop_scroll_motion();
         let w = Point::new(self.scroll[0] + anchor[0], self.scroll[1] + anchor[1]);
         let (page, pt) = self.layout.to_page(w);
-        self.layout = Layout::arranged(self.layout.sizes.clone(), zoom, viewport, scale, self.layout.arrange);
+        self.layout = Layout::arranged_rotated(self.layout.sizes.clone(), zoom, viewport, scale, self.layout.arrange, self.layout.rotation);
         let nw = self.layout.to_view(page, pt);
         self.scroll = [nw.x - anchor[0], nw.y - anchor[1]];
         self.apply_scroll(viewport, scale);
@@ -1642,8 +1697,26 @@ impl View {
             self.current = Some(page);
             let (t, b) = (l.row_tops[page] - GAP, l.row_bottoms[page] + GAP);
             self.scroll[1] = self.scroll[1].min(t).max(b - viewport[1]);
+        } else if let Some(y) = top {
+            if l.rotation.is_zero() {
+                self.scroll[1] = l.tops[page] + y * l.zoom - 24.0;
+            } else {
+                let raw = l.sizes.get(page).copied().unwrap_or_default();
+                let vr = l.rect_to_view(page, Rect::new(0.0, y, raw.w, y));
+                self.scroll[1] = if l.rotation == Rotation::Cw180 { vr.y1 - viewport[1] + 24.0 } else { vr.y0 - 24.0 };
+                match l.rotation {
+                    Rotation::Cw90 => self.scroll[0] = vr.x1 - viewport[0] + 24.0,
+                    Rotation::Cw270 => self.scroll[0] = vr.x0 - 24.0,
+                    Rotation::Cw180 => {
+                        if l.width <= viewport[0] {
+                            self.centre_across(viewport);
+                        }
+                    }
+                    Rotation::Cw0 => {}
+                }
+            }
         } else {
-            self.scroll[1] = l.tops[page] + top.unwrap_or(0.0) * l.zoom - if top.is_some() { 24.0 } else { GAP };
+            self.scroll[1] = l.tops[page] - GAP;
         }
         self.apply_scroll(viewport, scale);
     }
@@ -1694,7 +1767,8 @@ impl View {
         let w = Point::new((anchor[0] - off[0]) / f, (anchor[1] - off[1]) / f + self.origin_y);
         let (at, pt) = self.layout.to_page(w);
         let (min_z, max_z) = self.zoom_bounds();
-        let next = Layout::arranged(self.layout.sizes.clone(), zoom.clamp(min_z, max_z), viewport, scale, a);
+        let rotation = self.layout.rotation;
+        let next = Layout::arranged_rotated(self.layout.sizes.clone(), zoom.clamp(min_z, max_z), viewport, scale, a, rotation);
         let before = std::mem::replace(&mut self.layout, next);
         let nw = self.layout.to_view(at, pt);
         self.scroll = scroll.unwrap_or([nw.x - anchor[0], nw.y - anchor[1]]);
@@ -1748,6 +1822,7 @@ impl View {
             zoom: self.layout.zoom.to_bits(),
             size: [self.layout.width.to_bits(), self.layout.height.to_bits()],
             arrange: self.layout.arrange,
+            rotation: self.layout.rotation,
             pages: self.layout.len(),
             viewport: [self.viewport[0].to_bits(), self.viewport[1].to_bits()],
         }
@@ -2177,5 +2252,212 @@ mod tests {
         assert!(!v.step_coast(3.0 * FRAME, VP, 1.0, false));
         assert!(!v.coasting());
         assert_eq!(v.scroll, at);
+    }
+
+    fn build_pdf(objects: &[String]) -> Vec<u8> {
+        let mut out = String::from("%PDF-1.7\n");
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(out.len());
+            out += &format!("{} 0 obj\n{body}\nendobj\n", i + 1);
+        }
+        let xref = out.len();
+        out += &format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+        for offset in offsets {
+            out += &format!("{offset:010} 00000 n \n");
+        }
+        out += &format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1);
+        out.into_bytes()
+    }
+
+    /// A one-page PDF with a text block and one URI link, permanently rotated by `rotate`.
+    fn rotated_pdf(rotate: u16) -> Vec<u8> {
+        let body = "BT /F1 12 Tf 1 0 0 1 72 692 Tm (Alpha bravo charlie) Tj 0 -18 Td (Delta echo foxtrot) Tj ET\n";
+        build_pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Rotate {rotate} /Annots [5 0 R] /Contents 4 0 R /Resources << /Font << /F1 6 0 R >> >> >>"),
+            format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()),
+            "<< /Type /Annot /Subtype /Link /Rect [100 200 260 280] /A << /S /URI /URI (https://example.org/rot) >> /Border [0 0 0] >>".into(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        ])
+    }
+
+    fn view_with(sizes: Vec<Size>, fit: Fit, arrange: Arrange, rotation: Rotation, viewport: [f32; 2], scale: f32) -> View {
+        let sizes = std::sync::Arc::new(sizes);
+        let mut v = View::new();
+        v.fit = fit;
+        let zoom = fit_zoom_of_scaled_rotated(&sizes, 0, arrange, rotation, fit, viewport, 1.0).unwrap_or(1.0);
+        v.layout = Layout::arranged_rotated(sizes, zoom, viewport, scale, arrange, rotation);
+        v.scroll = [(v.layout.width - viewport[0]).max(0.0) * 0.5, 0.0];
+        (v.placed, v.viewport) = (true, viewport);
+        v.apply_scroll(viewport, scale);
+        v
+    }
+
+    fn assert_close(a: f32, b: f32, tol: f32, what: &str) {
+        assert!((a - b).abs() <= tol, "{what}: {a} != {b} (tol {tol})");
+    }
+
+    #[test]
+    fn set_rotation_recomputes_fits_and_preserves_custom_zoom() {
+        let vp = [960.0, 760.0];
+        let sizes = vec![Size::new(600.0, 800.0)];
+        for fit in [Fit::Width, Fit::Page] {
+            let mut v = view_with(sizes.clone(), fit, Arrange::default(), Rotation::Cw0, vp, 1.0);
+            for rotation in Rotation::ALL {
+                v.set_rotation(rotation, vp, 1.0);
+                assert_eq!(v.rotation(), rotation);
+                assert_eq!(v.layout.rotation, rotation);
+                let expected = fit_zoom_of_scaled_rotated(&v.layout.sizes, 0, v.layout.arrange, rotation, fit, vp, 1.0).unwrap();
+                assert_close(v.zoom(), expected, 1.0 / 256.0 + 1e-4, "fit zoom after rotation");
+                let disp = v.layout.display_size(0);
+                let page = v.layout.page_rect(0);
+                assert_close(page.width(), disp.w * v.zoom(), 1e-3, "page width");
+                assert_close(page.height(), disp.h * v.zoom(), 1e-3, "page height");
+                if fit == Fit::Width {
+                    let maxy = (v.layout.height - vp[1]).max(0.0);
+                    let expected = (v.layout.tops[0] - GAP).clamp(0.0, maxy);
+                    assert_close(v.scroll[1], expected, 1.0, "top of page kept at rotation");
+                    let top = page.y0 - v.scroll[1];
+                    assert!(top >= 0.0 && top <= vp[1], "{rotation:?} page top {top} not in viewport {}", vp[1]);
+                }
+            }
+        }
+        // A custom zoom is kept across every rotation.
+        let mut v = View::new();
+        v.fit = Fit::None;
+        v.layout = Layout::arranged(std::sync::Arc::new(sizes.clone()), 2.0, vp, 1.0, Arrange::default());
+        (v.placed, v.viewport) = (true, vp);
+        v.apply_scroll(vp, 1.0);
+        let before = v.zoom();
+        for rotation in [Rotation::Cw90, Rotation::Cw180, Rotation::Cw270, Rotation::Cw0] {
+            v.set_rotation(rotation, vp, 1.0);
+            assert_eq!(v.rotation(), rotation);
+            assert_close(v.zoom(), before, 1e-4, "custom zoom");
+            assert_eq!(v.fit, Fit::None);
+        }
+    }
+
+    #[test]
+    fn set_rotation_keeps_the_viewport_center_page_point_fixed_when_zoomed_in() {
+        let vp = [960.0, 760.0];
+        let sizes = std::sync::Arc::new(vec![Size::new(600.0, 800.0)]);
+        let mut v = View::new();
+        v.fit = Fit::None;
+        v.layout = Layout::arranged(sizes, 2.0, vp, 1.0, Arrange::default());
+        (v.placed, v.viewport) = (true, vp);
+        let anchor = [vp[0] * 0.5, vp[1] * 0.5];
+        // Put a point well inside the page at the viewport center, with scroll room on every axis.
+        let center = Point::new(v.layout.lefts[0] + 300.0 * v.zoom(), v.layout.tops[0] + 400.0 * v.zoom());
+        v.scroll = [center.x - anchor[0], center.y - anchor[1]];
+        v.apply_scroll(vp, 1.0);
+        for rotation in [Rotation::Cw90, Rotation::Cw180, Rotation::Cw270, Rotation::Cw0] {
+            let before = v.layout.to_page(Point::new(v.scroll[0] + anchor[0], v.scroll[1] + anchor[1]));
+            v.set_rotation(rotation, vp, 1.0);
+            let after = v.layout.to_page(Point::new(v.scroll[0] + anchor[0], v.scroll[1] + anchor[1]));
+            assert_eq!(after.0, before.0, "{rotation:?} center page changed");
+            let tol = 1.0 / v.zoom() + 1e-3;
+            assert_close(after.1.x, before.1.x, tol, "center page x");
+            assert_close(after.1.y, before.1.y, tol, "center page y");
+        }
+    }
+
+    #[test]
+    fn set_rotation_two_up_spread_fits_and_hit_page_round_trips() {
+        let vp = [1400.0, 900.0];
+        let sizes = vec![Size::new(600.0, 800.0), Size::new(800.0, 600.0)];
+        let arrange = Arrange { per_row: 2, cover: false, r2l: false };
+        let mut v = view_with(sizes.clone(), Fit::Page, arrange, Rotation::Cw0, vp, 1.0);
+        for rotation in Rotation::ALL {
+            v.set_rotation(rotation, vp, 1.0);
+            assert_eq!(v.layout.rotation, rotation);
+            let m = row_size_rotated(&sizes, arrange, 0, rotation);
+            let cols = 2.0;
+            let zw = (vp[0] - (cols + 1.0) * GAP) / (cols * m.w);
+            let zh = (vp[1] - 2.0 * GAP) / m.h;
+            let expected = zw.min(zh).clamp(MIN_ZOOM, MAX_ZOOM);
+            assert_close(v.zoom(), expected, 1.0 / 256.0 + 1e-4, "spread fit");
+            for (i, raw) in sizes.iter().enumerate() {
+                assert_eq!(v.layout.display_size(i), rotation.size(*raw));
+                assert_close(v.layout.page_rect(i).width(), rotation.size(*raw).w * v.zoom(), 1e-3, "spread page width");
+            }
+            assert!(v.layout.lefts[0] < v.layout.lefts[1], "spread keeps left-to-right order");
+            for (page, raw) in sizes.iter().enumerate() {
+                let core = Point::new(raw.w * 0.37, raw.h * 0.63);
+                let content = v.layout.to_view(page, core);
+                let (hit_page, hit) = v.hit_page(content.x - v.scroll[0], content.y - v.scroll[1]).unwrap();
+                assert_eq!(hit_page, page, "{rotation:?} hit page");
+                let tol = 1.0 / v.zoom() + 0.1;
+                assert_close(hit.x, core.x, tol, "hit page point x");
+                assert_close(hit.y, core.y, tol, "hit page point y");
+            }
+        }
+    }
+
+    #[test]
+    fn fit_page_rotation_keeps_the_current_page() {
+        let vp = [960.0, 760.0];
+        let sizes = vec![Size::new(600.0, 800.0); 10];
+        let mut v = view_with(sizes, Fit::Page, Arrange::default(), Rotation::Cw0, vp, 1.0);
+        v.go_to(6, None, vp, 1.0);
+        let before = v.current_page(vp);
+        assert_eq!(before, 6);
+        for rotation in [Rotation::Cw90, Rotation::Cw180, Rotation::Cw270, Rotation::Cw0] {
+            v.set_rotation(rotation, vp, 1.0);
+            assert_eq!(v.current_page(vp), 6, "{rotation:?} current page");
+        }
+    }
+
+    #[test]
+    fn pdf_rotate_and_view_rotation_compose_for_text_highlights_and_links() {
+        let vp = [1400.0, 1400.0];
+        for pdf_rotate in [0u16, 90, 180, 270] {
+            let doc = Document::from_bytes(rotated_pdf(pdf_rotate), None).unwrap();
+            let raw = doc.page_size(0).unwrap();
+            let pdf_shape = Rotation::from_degrees(i32::from(pdf_rotate)).size(Size::new(612.0, 792.0));
+            assert_close(raw.w, pdf_shape.w, 0.01, "pdf rotate width");
+            assert_close(raw.h, pdf_shape.h, 0.01, "pdf rotate height");
+            let text = doc.text_page(0).unwrap();
+            assert!(text.chars.len() >= 20, "/Rotate {pdf_rotate}: text extracted");
+            let links = doc.links(0);
+            assert_eq!(links.len(), 1, "/Rotate {pdf_rotate}: one link");
+            let target = links[0].target.clone();
+            let link_rect = reader_core::Rect::new(links[0].rect[0], links[0].rect[1], links[0].rect[2], links[0].rect[3]);
+            for view_rot in Rotation::ALL {
+                let mut v = view_with(doc.page_sizes(), Fit::Page, Arrange::default(), view_rot, vp, 1.0);
+                assert_eq!(v.layout.display_size(0), view_rot.size(raw), "/Rotate {pdf_rotate} + {view_rot:?} display size");
+
+                // Text hit-testing at the first character's center round-trips through the composed view.
+                let char_center = text.chars[0].quad.bbox().center();
+                let content = v.layout.to_view(0, char_center);
+                let (lx, ly) = (content.x - v.scroll[0], content.y - v.scroll[1]);
+                assert!(lx >= 0.0 && lx <= vp[0] && ly >= 0.0 && ly <= vp[1], "char visible");
+                let (page, hit) = v.hit_page(lx, ly).unwrap();
+                assert_eq!(page, 0);
+                assert_close(hit.x, char_center.x, 0.75, "char hit x");
+                assert_close(hit.y, char_center.y, 0.75, "char hit y");
+
+                // Selection/search rectangles map to the same display-local pixels as the text itself.
+                let page_rect = v.layout.page_rect(0);
+                for rect in text.range_rects(0..text.chars.len().min(8)) {
+                    let local = v.layout.rect_to_local(0, rect);
+                    let core_center = v.layout.to_view(0, rect.center());
+                    assert_close(local.center().x, core_center.x - page_rect.x0, 0.1, "rect_to_local x");
+                    assert_close(local.center().y, core_center.y - page_rect.y0, 0.1, "rect_to_local y");
+                    let display = view_rot.rect_to_display(rect, raw);
+                    assert_close(local.x0, display.x0 * v.zoom(), 0.1, "rect_to_local x0");
+                    assert_close(local.y0, display.y0 * v.zoom(), 0.1, "rect_to_local y0");
+                    assert_close(local.width(), display.width() * v.zoom(), 0.1, "rect_to_local width");
+                    assert_close(local.height(), display.height() * v.zoom(), 0.1, "rect_to_local height");
+                }
+
+                // Link hit-testing maps the same core page point through pdf and view rotations.
+                let link_center = link_rect.center();
+                let lc = v.layout.to_view(0, link_center);
+                let hit = v.link_at(&doc, lc.x - v.scroll[0], lc.y - v.scroll[1]).expect("link hit");
+                assert_eq!(hit.target, target, "/Rotate {pdf_rotate} + {view_rot:?} link target");
+            }
+        }
     }
 }

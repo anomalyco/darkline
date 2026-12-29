@@ -418,9 +418,9 @@ undo = Undo
 # Edit menu item: redoes the edit undone.
 redo = Redo
 # Edit menu item: turns the selected pages a quarter turn counter-clockwise.
-rotate-left = Rotate left
+rotate-left = Rotate page left
 # Edit menu item: turns the selected pages a quarter turn clockwise.
-rotate-right = Rotate right
+rotate-right = Rotate page right
 # Edit menu item: copies the selected pages.
 duplicate-pages = Duplicate pages
 # Edit menu item: removes the selected pages.
@@ -465,6 +465,16 @@ page-grid = Page grid
 cover-page-alone = Cover page alone
 # View menu item: spreads read right to left (for Arabic, Hebrew or Japanese books).
 right-to-left = Right to left
+# All apps, View menu and reader: turns the view a quarter turn clockwise without changing the file.
+rotate-view = Rotate view
+# All apps, View menu and reader: the view rotation on the menu item; $angle is the rotation in degrees.
+rotate-view-active = Rotate view ({ $angle }°)
+# All apps, View menu and reader: turns the view a quarter turn clockwise without changing the file.
+rotate-view-right = Rotate view right
+# All apps, View menu and reader: turns the view a quarter turn counter-clockwise without changing the file.
+rotate-view-left = Rotate view left
+# All apps, View menu and reader: returns the view to upright without changing the file.
+reset-view-rotation = Reset view rotation
 # View menu item: asks for a page number.
 go-to-page = Go to page…
 # View menu item: goes back to the previous place in the document, as in a browser.
@@ -2394,10 +2404,10 @@ mobile-add-note = Add note
 mobile-add-text-box = Add text box
 # Both apps, a command in the reader's search: puts a picture from the photos on the page (the desktop's Add image…).
 mobile-add-image = Add image…
-# Both apps, a command in the reader's search and the selected pages' menu: turns the pages a quarter turn counter-clockwise (the desktop's Rotate left).
-mobile-rotate-left = Rotate left
-# Both apps, a command in the reader's search: turns the selected pages (else the page in view) a quarter turn clockwise (the desktop's Rotate right).
-mobile-rotate-right = Rotate right
+# Both apps, a command in the reader's search and the selected pages' menu: turns the pages a quarter turn counter-clockwise (the desktop's Rotate page left).
+mobile-rotate-left = Rotate page left
+# Both apps, a command in the reader's search: turns the selected pages (else the page in view) a quarter turn clockwise (the desktop's Rotate page right).
+mobile-rotate-right = Rotate page right
 # Both apps, a command in the reader's search: saves the selected pages (else the page in view) as a new PDF, put where the person picks (the desktop's Extract pages…).
 mobile-extract-pages = Extract pages…
 # Both apps, a command in the reader's search: removes the selected pages (the desktop's Delete pages).

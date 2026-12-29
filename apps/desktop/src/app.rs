@@ -2,7 +2,7 @@
 //! only moves documents between threads and the view.
 
 use crate::brand;
-use crate::layout::{GAP, Layout};
+use crate::layout::{GAP, Layout, Rotation};
 use crate::session::{self, SavedTab, Session};
 use crate::tab::{Fit, OutlineRow, SearchMsg, Tab};
 use crate::tiles::{self, Shown};
@@ -1672,7 +1672,10 @@ impl App {
                 if caps.contains(reader_core::FormatCapabilities::SCRIPTS) {
                     crate::js::opened(tab);
                 }
-                tab.view.layout = Layout::new(sizes.clone(), 1.0 / text_scale, [viewport[0].max(1.0), viewport[1]], scale);
+                // A document reopened in its tab keeps the view's display rotation.
+                let rotation = tab.view.layout.rotation;
+                let second_rotation = tab.second.as_ref().map_or(Rotation::Cw0, |v| v.layout.rotation);
+                tab.view.layout = Layout::arranged_rotated(sizes.clone(), 1.0 / text_scale, [viewport[0].max(1.0), viewport[1]], scale, tab.view.layout.arrange, rotation);
                 tab.view.ui_scale = text_scale;
                 if viewport[0] > 0.0 {
                     Self::place(tab, viewport, scale, text_scale);
@@ -1680,7 +1683,7 @@ impl App {
                 // A document split against itself in the saved session: its second view too.
                 if let Some(v) = tab.second.as_mut().filter(|v| !v.placed) {
                     let vp = other.flatten().unwrap_or(viewport);
-                    v.layout = Layout::new(sizes, 1.0 / text_scale, [vp[0].max(1.0), vp[1]], scale);
+                    v.layout = Layout::arranged_rotated(sizes, 1.0 / text_scale, [vp[0].max(1.0), vp[1]], scale, v.layout.arrange, second_rotation);
                     v.ui_scale = text_scale;
                     Self::place_second(tab, vp, scale, text_scale);
                 }
@@ -1707,6 +1710,7 @@ impl App {
             (tab.view.cover, tab.view.r2l) = (tab.view.cover.or(r.cover), tab.view.r2l.or(r.r2l));
         }
         let arrange = tab.arrangement(restore.map_or(1, |r| r.per_row));
+        let rotation = tab.view.layout.rotation;
         let (layout, scroll) = crate::tab::initial_view_scaled(tab.view.layout.sizes.clone(), tab.view.fit, restore, arrange, viewport, scale, text_scale);
         tab.view.layout = layout;
         tab.view.scroll = scroll;
@@ -1725,6 +1729,9 @@ impl App {
             && let Some((page, top)) = tab.doc.as_ref().and_then(|d| d.resolve_remote_dest(&dest))
         {
             tab.view.go_to(page, top, viewport, scale);
+        }
+        if !rotation.is_zero() {
+            tab.view.set_rotation(rotation, viewport, scale);
         }
     }
 
@@ -1790,7 +1797,7 @@ impl App {
                 let anchor = [old_vp[0] * 0.5, 0.0];
                 let w = reader_core::Point::new(v.scroll[0] + anchor[0], v.scroll[1] + anchor[1]);
                 let (page, pt) = v.layout.to_page(w);
-                v.layout = Layout::arranged(v.layout.sizes.clone(), zoom, vp, scale, v.layout.arrange);
+                v.layout = Layout::arranged_rotated(v.layout.sizes.clone(), zoom, vp, scale, v.layout.arrange, v.layout.rotation);
                 let nw = v.layout.to_view(page, pt);
                 v.scroll = [nw.x - vp[0] * 0.5, nw.y];
                 if v.fit != Fit::None {
@@ -2073,7 +2080,7 @@ impl App {
             (v.current_page(viewport), 0.0)
         } else if !v.layout.is_empty() {
             let p = v.layout.page_at(v.scroll[1] + GAP);
-            let h = v.layout.sizes[p].h * v.layout.zoom + GAP;
+            let h = v.layout.display_size(p).h * v.layout.zoom + GAP;
             (p, ((v.scroll[1] - (v.layout.tops[p] - GAP)) / h).clamp(0.0, 1.0))
         } else if let Some(r) = v.restore {
             (r.page, r.page_offset)
@@ -2368,6 +2375,41 @@ impl App {
         crate::split::also(self, |s| s.fit(fit));
         tiles::sync(self);
         self.mark_dirty();
+    }
+
+    /// The active tab's view rotation (display-only), upright without a document.
+    pub fn view_rotation(&self) -> Rotation {
+        self.tab().map_or(Rotation::Cw0, |t| t.view.rotation())
+    }
+
+    /// Rotate the active tab's view, display-only: never edits the document, its undo history or
+    /// its dirty state, so it works on read-only, encrypted, signed and non-PDF documents too.
+    pub fn set_view_rotation(&mut self, rotation: Rotation) {
+        if crate::overlay::active(self) || crate::reading::active(self) {
+            return;
+        }
+        crate::link_preview::dismiss(self);
+        let (viewport, scale) = (self.viewport, self.scale);
+        let Some(tab) = self.tab_mut() else { return };
+        if tab.doc.is_none() || tab.view.rotation() == rotation {
+            return;
+        }
+        tab.view.set_rotation(rotation, viewport, scale);
+        if crate::present::is_active(self) {
+            crate::present::rotation_changed(self);
+        }
+        tiles::sync(self);
+        self.mark_dirty();
+    }
+
+    /// Turn the active tab's view a quarter turn clockwise (`+90`) or counterclockwise (`-90`).
+    pub fn rotate_view(&mut self, delta_degrees: i32) {
+        self.set_view_rotation(self.view_rotation().turn(delta_degrees));
+    }
+
+    /// Back to upright: the active tab's view rotation reset.
+    pub fn reset_view_rotation(&mut self) {
+        self.set_view_rotation(Rotation::Cw0);
     }
 
     /// A pinch step about `p` (view points): only the live camera moves.
@@ -2732,17 +2774,13 @@ impl App {
             }
         }
         let Some(h) = tab.search.resolved.get(&p).and_then(|v| v.get(k)).cloned() else { return };
-        if let Some(r) = h.rects.first()
-            && let (Some(&page_top), Some(&page_left)) = (tab.view.layout.tops.get(h.page), tab.view.layout.lefts.get(h.page))
-        {
-            let top = page_top + r.y0 * tab.view.layout.zoom;
-            let bottom = page_top + r.y1 * tab.view.layout.zoom;
-            if top < tab.view.scroll[1] || bottom > tab.view.scroll[1] + viewport[1] {
-                tab.view.scroll[1] = top - viewport[1] * 0.35;
+        if let Some(r) = h.rects.first() && h.page < tab.view.layout.len() {
+            let vr = tab.view.layout.rect_to_view(h.page, *r);
+            if vr.y0 < tab.view.scroll[1] || vr.y1 > tab.view.scroll[1] + viewport[1] {
+                tab.view.scroll[1] = vr.y0 - viewport[1] * 0.35;
             }
-            let x0 = page_left + r.x0 * tab.view.layout.zoom;
-            if x0 < tab.view.scroll[0] || x0 > tab.view.scroll[0] + viewport[0] {
-                tab.view.scroll[0] = x0 - viewport[0] * 0.3;
+            if vr.x0 < tab.view.scroll[0] || vr.x0 > tab.view.scroll[0] + viewport[0] {
+                tab.view.scroll[0] = vr.x0 - viewport[0] * 0.3;
             }
             tab.view.apply_scroll(viewport, scale);
             if trace {

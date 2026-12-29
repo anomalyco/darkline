@@ -36,11 +36,28 @@ impl<H: Host> Ui<'_, H> {
         // Only their transform and clip differ; no readback, raster or texture upload.
         let z = s.zoom() * 1.9;
         let accent = kit(s.dark_pages()).c.bg_accent;
-        let mut crop = s.paint.page(&s.layout, page, z, s.page_theme()).key("loupe-source").absolute(w * 0.5 - edge * z, h * 0.5 - rect.center().y * z);
+        let raw = s.layout.sizes[page];
+        let rotation = s.layout.rotation;
+        let mut content = s.paint.page(&s.layout, page, z, s.page_theme()).key("loupe-inner");
         for r in s.selected_rects_on_page(page) {
-            crop = crop.child(el().absolute(r.x0 * z, r.y0 * z).size(r.width() * z, r.height() * z).fill(accent.alpha(if s.dark_pages() { 0.18 } else { 0.3 })));
+            content = content.child(el().absolute(r.x0 * z, r.y0 * z).size(r.width() * z, r.height() * z).fill(accent.alpha(if s.dark_pages() { 0.18 } else { 0.3 })));
         }
+        let anchor = rotation.to_display(Point::new(edge, rect.center().y), raw);
+        let crop = if rotation.is_zero() {
+            content.key("loupe-source").absolute(w * 0.5 - edge * z, h * 0.5 - rect.center().y * z)
+        } else {
+            let display = rotation.size(raw);
+            el().key("loupe-source")
+                .absolute(w * 0.5 - anchor.x * z, h * 0.5 - anchor.y * z)
+                .size(display.w * z, display.h * z)
+                .child(rotation.turned_el("loupe-turned", raw.w * z, raw.h * z).child(content.absolute(0., 0.)))
+        };
         let stem = rect.height() * z;
+        let edge_line = if rotation.swaps_axes() {
+            el().key("loupe-edge").absolute((w - stem) * 0.5, h * 0.5 - 1.).size(stem, 2.).fill(accent)
+        } else {
+            el().key("loupe-edge").absolute(w * 0.5 - 1., (h - stem) * 0.5).size(2., stem).fill(accent)
+        };
         let radius = h * 0.5;
         let ring = if s.dark_pages() { Color::WHITE.alpha(0.45) } else { Color::BLACK.alpha(0.28) };
         Some(
@@ -55,7 +72,7 @@ impl<H: Host> Ui<'_, H> {
                         .size(w, h)
                         .clip_soft(radius)
                         .child(crop)
-                        .child(el().key("loupe-edge").absolute(w * 0.5 - 1., (h - stem) * 0.5).size(2., stem).fill(accent)),
+                        .child(edge_line),
                 )
                 .child(el().absolute(0., 0.).size(w, h).radius(radius).border(1.25, ring)),
         )

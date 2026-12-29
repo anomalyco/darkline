@@ -214,22 +214,71 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     private func layout() {
         laidOut = view.bounds.size
         let size = view.bounds.size
-        let perRow = PageLayout.perRow(sizes, view: size, hints: doc.layoutHints)
+        let rot = PageLayout.normalizedRotation(session.viewRotation)
+        let perRow = PageLayout.perRow(sizes, view: size, hints: doc.layoutHints, rotation: rot)
         let inset = scroll.adjustedContentInset
         scroll.zoomScale = 1
         // Without the room made while typing (makeTypingRoom): the pages fit the view, not what the keyboard leaves.
         let viewHeight = size.height - inset.top - inset.bottom + scroll.contentInset.bottom
-        pageLayout = PageLayout(sizes: sizes, zoom: PageLayout.fitZoom(sizes, width: size.width, perRow: perRow, height: fitPage ? viewHeight : nil),
+        pageLayout = PageLayout(sizes: sizes, zoom: PageLayout.fitZoom(sizes, width: size.width, perRow: perRow, height: fitPage ? viewHeight : nil, rotation: rot),
                                 viewport: CGSize(width: size.width, height: viewHeight),
-                                scale: screenScale, arrange: PageLayout.arrange(perRow: perRow, hints: doc.layoutHints))
+                                scale: screenScale, arrange: PageLayout.arrange(perRow: perRow, hints: doc.layoutHints), rotation: rot)
         content.frame = CGRect(origin: .zero, size: pageLayout.size)
         scroll.contentSize = pageLayout.size
         // Pages on screen stay, their tiles scaled, until the sharp ones for the new size arrive.
         for (i, v) in views {
-            v.resize(frame: frames[i], scale: fit)
+            let pageSize: CGSize? = sizes.indices.contains(i) ? sizes[i] : nil
+            v.resize(frame: frames[i], scale: fit, rotation: rot, pageSize: pageSize)
             applyHighlights(v)
         }
         level = levelFor(zoom: 1)
+        update()
+    }
+
+    /// The whole-document view rotation changed: the page point under the viewport's centre stays
+    /// at the centre after the layout, clamped to what the scroll view can reach.
+    func viewRotationChanged() {
+        guard isViewLoaded, laidOut.width > 0, !frames.isEmpty else { return }
+        let anchor = centerAnchor()
+        layout()
+        if let anchor { restore(anchor) }
+        selection.placeHandles()
+        markup.place()
+        fieldEditor.place()
+        textEditor.place()
+        textBox.place()
+    }
+
+    private struct RotationAnchor {
+        let page: Int
+        let point: CGPoint
+    }
+
+    private func centerAnchor() -> RotationAnchor? {
+        guard !frames.isEmpty else { return nil }
+        let vis = visibleRect
+        let center = CGPoint(x: vis.midX, y: vis.midY)
+        let page = pageLayout.pageAt(center)
+        guard frames.indices.contains(page), sizes.indices.contains(page) else { return nil }
+        let f = frames[page]
+        let p = CGPoint(x: min(max(center.x, f.minX), f.maxX), y: min(max(center.y, f.minY), f.maxY))
+        let display = CGPoint(x: (p.x - f.minX) / fit, y: (p.y - f.minY) / fit)
+        return RotationAnchor(page: page, point: PageLayout.displayToPage(display, size: sizes[page], rotation: pageLayout.rotation))
+    }
+
+    private func restore(_ a: RotationAnchor) {
+        guard frames.indices.contains(a.page), sizes.indices.contains(a.page) else { return }
+        let f = frames[a.page]
+        let d = PageLayout.pageToDisplay(a.point, size: sizes[a.page], rotation: pageLayout.rotation)
+        let c = CGPoint(x: f.minX + d.x * fit, y: f.minY + d.y * fit)
+        let p = content.convert(c, to: scroll)
+        let inset = scroll.adjustedContentInset
+        let x = scroll.contentOffset.x + p.x - scroll.bounds.midX
+        let y = scroll.contentOffset.y + p.y - scroll.bounds.midY
+        let maxX = max(0, scroll.contentSize.width - scroll.bounds.width)
+        let minY = -inset.top
+        let maxY = max(minY, scroll.contentSize.height - scroll.bounds.height + inset.bottom)
+        scroll.contentOffset = CGPoint(x: min(max(x, 0), maxX), y: min(max(y, minY), maxY))
         update()
     }
 
@@ -323,7 +372,8 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     /// (0..1), and the zoom (1: fit).
     var camera: Tabs.Camera? {
         guard let a = readingAnchor(), sizes.indices.contains(a.page) else { return nil }
-        let share = min(max(a.y / max(sizes[a.page].height, 1), 0), 1)
+        let h = PageLayout.rotatedSize(sizes[a.page], rotation: pageLayout.rotation).height
+        let share = min(max(a.y / max(h, 1), 0), 1)
         return Tabs.Camera(page: UInt32(a.page), offset: Float(share), zoom: Float(scroll.zoomScale))
     }
 
@@ -373,7 +423,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
             let v = views[i] ?? dequeue()
             if views[i] == nil {
                 v.setPageTheme(pageTheme)
-                v.show(page: i, frame: frames[i], scale: fit, count: frames.count)
+                v.show(page: i, frame: frames[i], scale: fit, count: frames.count, rotation: pageLayout.rotation, pageSize: sizes[i])
                 views[i] = v
                 applyHighlights(v)
                 added = true
@@ -398,8 +448,8 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
             for i in pages(meeting: sharp) {
                 guard let v = views[i] else { continue }
                 for key in neededTiles(i, in: sharp) where v.tiles[key] == nil {
-                    let f = Tiles.frame(key, sizes[i], fit: fit), page = frames[i]
-                    wants.append(.init(key: key, priority: distance(f.offsetBy(dx: page.minX, dy: page.minY), vis)))
+                    let r = contentRect(local: Tiles.frame(key, sizes[i], fit: fit), page: i)
+                    wants.append(.init(key: key, priority: distance(r, vis)))
                 }
             }
         }
@@ -482,14 +532,23 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     /// The tiles mounted on the pages in view that don't meet `area` (content, zoom 1) go.
     private func unmountTiles(outside area: CGRect) {
         for (i, v) in views where frames.indices.contains(i) && !v.tiles.isEmpty {
-            let page = frames[i], size = sizes[i], fit = self.fit
-            v.removeTiles { !Tiles.frame($0, size, fit: fit).offsetBy(dx: page.minX, dy: page.minY).intersects(area) }
+            let size = sizes[i]
+            v.removeTiles { !contentRect(local: Tiles.frame($0, size, fit: fit), page: i).intersects(area) }
         }
     }
 
     /// The tiles at the current level covering `area`'s part of page `i`.
     private func neededTiles(_ i: Int, in area: CGRect) -> [TileStore.Key] {
-        Tiles.needed(i, page: frames[i], size: sizes[i], level: level, fit: fit, in: area, rev: session.revision(of: i), theme: pageTheme)
+        Tiles.needed(i, page: frames[i], size: sizes[i], level: level, fit: fit, in: area, rev: session.revision(of: i), theme: pageTheme, rotation: pageLayout.rotation)
+    }
+
+    /// A page view's local rectangle (unrotated page points at `fit`) in the content at zoom 1.
+    private func contentRect(local r: CGRect, page: Int) -> CGRect {
+        guard frames.indices.contains(page), sizes.indices.contains(page) else { return .null }
+        let raw = CGRect(x: r.minX / fit, y: r.minY / fit, width: r.width / fit, height: r.height / fit)
+        let d = PageLayout.rectToDisplay(raw, size: sizes[page], rotation: pageLayout.rotation)
+        let f = frames[page]
+        return CGRect(x: f.minX + d.minX * fit, y: f.minY + d.minY * fit, width: d.width * fit, height: d.height * fit)
     }
 
     /// An edit redrew these parts of pages (their revisions just went up): the kept tiles they
@@ -685,7 +744,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     /// Lines `rect` (page points) on page `page` marked in the margin beside them for 2 s (shown
     /// at once, then faded): where reading mode's view was.
     func markPlace(page: Int, rect: CGRect) {
-        guard frames.indices.contains(page) else { return }
+        guard frames.indices.contains(page), sizes.indices.contains(page) else { return }
         let f = frames[page], z = max(scroll.zoomScale, 0.01)
         if placeMarker.superview == nil {
             placeMarker.backgroundColor = Palette.accent
@@ -697,7 +756,9 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         placeMarker.alpha = 1
         placeMarker.isHidden = false
         // In the page's margin, just left of the lines (the content view is zoomed: 3 points wide on screen).
-        placeMarker.frame = CGRect(x: max(f.minX + 2 / z, f.minX + rect.minX * fit - 9 / z), y: f.minY + rect.minY * fit, width: 3 / z, height: max(rect.height * fit, 12 / z))
+        let d = PageLayout.rectToDisplay(rect, size: sizes[page], rotation: pageLayout.rotation)
+        let r = CGRect(x: f.minX + d.minX * fit, y: f.minY + d.minY * fit, width: d.width * fit, height: d.height * fit)
+        placeMarker.frame = CGRect(x: max(f.minX + 2 / z, r.minX - 9 / z), y: r.minY, width: 3 / z, height: max(r.height, 12 / z))
         placeMarker.layer.cornerRadius = 1.5 / z
         let at = placeMarker.frame
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
@@ -709,15 +770,16 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     }
 
     func show(page: Int, point: CGPoint?) {
-        guard frames.indices.contains(page) else { return }
+        guard frames.indices.contains(page), sizes.indices.contains(page) else { return }
         let z = scroll.zoomScale
         let f = frames[page]
         let inset = scroll.adjustedContentInset
-        var y = (f.minY + (point?.y ?? 0) * fit) * z - inset.top - (point == nil ? PageLayout.gap : 24)
+        let d = point.map { PageLayout.pageToDisplay($0, size: sizes[page], rotation: pageLayout.rotation) }
+        var y = (f.minY + (d?.y ?? 0) * fit) * z - inset.top - (point == nil ? PageLayout.gap : 24)
         y = min(max(y, -inset.top), max(-inset.top, scroll.contentSize.height - scroll.bounds.height + inset.bottom))
         var x = scroll.contentOffset.x
-        if let point, z > 1.01 {
-            x = min(max(0, (f.minX + point.x * fit) * z - 24), scroll.contentSize.width - scroll.bounds.width)
+        if let d, z > 1.01 {
+            x = min(max(0, (f.minX + d.x * fit) * z - 24), scroll.contentSize.width - scroll.bounds.width)
         }
         scroll.contentOffset = CGPoint(x: x, y: y)
         update()
@@ -974,10 +1036,18 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         return UIPointerStyle(shape: .verticalBeam(length: region.rect.height), constrainedAxes: [])
     }
 
+    /// A page-space rectangle in the content at zoom 1, in its displayed orientation.
+    func pageRectInContent(_ r: CGRect, page: Int) -> CGRect {
+        guard frames.indices.contains(page), sizes.indices.contains(page) else { return .null }
+        let d = PageLayout.rectToDisplay(r, size: sizes[page], rotation: pageLayout.rotation)
+        let f = frames[page]
+        return CGRect(x: f.minX + d.minX * fit, y: f.minY + d.minY * fit, width: d.width * fit, height: d.height * fit)
+    }
+
     /// A page-space rectangle in the scroll view's coordinates.
     private func viewRect(_ r: CGRect, _ page: Int) -> CGRect {
-        let c = r.applying(.init(scaleX: fit, y: fit)).offsetBy(dx: frames[page].minX, dy: frames[page].minY)
-        return content.convert(c, to: scroll)
+        let c = pageRectInContent(r, page: page)
+        return c.isNull ? .null : content.convert(c, to: scroll)
     }
 
     /// Makes the current search hit visible if it isn't.
@@ -985,8 +1055,12 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         // While reading, the flow shows it.
         if session.readingText, let flow = session.flow { return flow.searchChanged(reveal: true) }
         guard let (page, rects) = session.currentHitRects, let first = rects.first else { return }
-        let r = first.applying(.init(scaleX: fit, y: fit)).offsetBy(dx: frames[page].minX, dy: frames[page].minY)
-        if !visibleRect.insetBy(dx: 0, dy: 40).contains(r) { show(page: page, point: CGPoint(x: first.minX, y: max(0, first.minY - 60))) }
+        let r = pageRectInContent(first, page: page)
+        if !r.isNull, !visibleRect.insetBy(dx: 0, dy: 40).contains(r) {
+            let d = PageLayout.rectToDisplay(first, size: sizes[page], rotation: pageLayout.rotation)
+            let at = PageLayout.displayToPage(CGPoint(x: d.minX, y: max(0, d.minY - 60)), size: sizes[page], rotation: pageLayout.rotation)
+            show(page: page, point: at)
+        }
         updateHighlights()
     }
 
@@ -1012,7 +1086,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     /// The page views made (on screen or about to be), for the media driver.
     var pageViews: Dictionary<Int, PageView>.Values { views.values }
 
-    /// Page `page`'s frame in the content at zoom 1, if it's a page.
+    /// Page `page`'s displayed frame in the content at zoom 1, if it's a page.
     func pageFrame(_ page: Int) -> CGRect? { frames.indices.contains(page) ? frames[page] : nil }
 
     /// Content points a page point at zoom 1.
@@ -1020,6 +1094,9 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
 
     /// The pages' zoom now.
     var pageZoom: CGFloat { scroll.zoomScale }
+
+    /// The whole document's view rotation now, in degrees clockwise.
+    var pageRotation: Int { pageLayout.rotation }
 
     /// Page `page`'s fields were read (or changed): their tint and the one typed in.
     func fieldsChanged(_ page: Int) {
@@ -1060,12 +1137,13 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     /// Zooms to `scale` (the zoom's own motion) with `rect` (page points) of `page` in the middle
     /// of what shows above the keyboard and the bar over it.
     func zoom(to scale: CGFloat, showing rect: CGRect, page: Int) {
-        guard frames.indices.contains(page) else { return }
+        guard frames.indices.contains(page), sizes.indices.contains(page) else { return }
         let top = scroll.adjustedContentInset.top
         let bottom = (keyboardTop ?? view.bounds.maxY - scroll.safeAreaInsets.bottom) - 72
         let mid = view.convert(CGPoint(x: view.bounds.midX, y: (top + bottom) / 2), to: scroll)
         let at = CGPoint(x: mid.x - scroll.bounds.minX, y: mid.y - scroll.bounds.minY)
-        let c = CGPoint(x: frames[page].minX + rect.midX * fit, y: frames[page].minY + rect.midY * fit)
+        let d = PageLayout.rectToDisplay(rect, size: sizes[page], rotation: pageLayout.rotation)
+        let c = CGPoint(x: frames[page].minX + d.midX * fit, y: frames[page].minY + d.midY * fit)
         scroll.zoom(to: CGRect(x: c.x - at.x / scale, y: c.y - at.y / scale, width: scroll.bounds.width / scale, height: scroll.bounds.height / scale), animated: true)
     }
 
@@ -1202,10 +1280,11 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     /// The page and page point under `p` (in the scroll view).
     private func pagePoint(_ p: CGPoint) -> (page: Int, point: CGPoint)? {
         let c = scroll.convert(p, to: content)
-        guard !frames.isEmpty else { return nil }
+        guard !frames.isEmpty, sizes.indices.contains(pageLayout.pageAt(c)) else { return nil }
         let i = pageLayout.pageAt(c)
         guard frames[i].contains(c) else { return nil }
-        return (i, CGPoint(x: (c.x - frames[i].minX) / fit, y: (c.y - frames[i].minY) / fit))
+        let display = CGPoint(x: (c.x - frames[i].minX) / fit, y: (c.y - frames[i].minY) / fit)
+        return (i, PageLayout.displayToPage(display, size: sizes[i], rotation: pageLayout.rotation))
     }
 
     @objc private func doubleTap(_ g: UITapGestureRecognizer) {
@@ -1271,7 +1350,8 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     /// 44 points on screen, in page `page`'s points at the zoom it shows at: how far a tap reaches
     /// for a small field.
     private func reach(_ page: Int) -> CGFloat {
-        let shown = pageInScroll(page).width, size = session.sizes.indices.contains(page) ? session.sizes[page].width : 0
+        let shown = pageInScroll(page).width
+        let size = session.sizes.indices.contains(page) ? PageLayout.rotatedSize(session.sizes[page], rotation: pageLayout.rotation).width : 0
         guard shown > 0, size > 0 else { return 24 }
         return 44 * size / shown
     }
@@ -1357,9 +1437,11 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         guard !frames.isEmpty else { return nil }
         let c = view.convert(p, to: content)
         let i = pageLayout.pageAt(c)
+        guard frames.indices.contains(i), sizes.indices.contains(i) else { return nil }
         let f = frames[i]
         let x = min(max(c.x, f.minX), f.maxX), y = min(max(c.y, f.minY), f.maxY)
-        return (i, CGPoint(x: (x - f.minX) / fit, y: (y - f.minY) / fit))
+        let display = CGPoint(x: (x - f.minX) / fit, y: (y - f.minY) / fit)
+        return (i, PageLayout.displayToPage(display, size: sizes[i], rotation: pageLayout.rotation))
     }
 
     /// The pages with views (on screen or about to be).

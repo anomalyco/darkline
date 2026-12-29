@@ -525,8 +525,9 @@ fn page_point(s: &App, page: usize, d: &Drag) -> Option<[f64; 2]> {
     let tab = s.tab()?;
     let l = &tab.view.layout;
     let sz = l.sizes.get(page)?;
-    let x = ((tab.view.scroll[0] + d.x - l.lefts[page]) / l.zoom).clamp(0.0, sz.w);
-    let y = ((tab.view.scroll[1] + d.y - l.tops[page]) / l.zoom).clamp(0.0, sz.h);
+    let p = l.to_page_on(page, Point::new(tab.view.scroll[0] + d.x, tab.view.scroll[1] + d.y));
+    let x = p.x.clamp(0.0, sz.w);
+    let y = p.y.clamp(0.0, sz.h);
     Some([x as f64, y as f64])
 }
 
@@ -636,10 +637,15 @@ pub fn cursor(s: &App) -> Option<Cursor> {
     if !cr.on {
         return None;
     }
+    let swaps = s.tab().is_some_and(|t| t.view.layout.rotation.swaps_axes());
     Some(match cr.grab {
         Some(Grab::Move(..)) => Cursor::Move,
-        Some(Grab::Edges(e, _)) if (e[0] || e[2]) && !(e[1] || e[3]) => Cursor::ResizeColumn,
-        Some(Grab::Edges(e, _)) if (e[1] || e[3]) && !(e[0] || e[2]) => Cursor::ResizeRow,
+        Some(Grab::Edges(e, _)) if (e[0] || e[2]) && !(e[1] || e[3]) => {
+            if swaps { Cursor::ResizeRow } else { Cursor::ResizeColumn }
+        }
+        Some(Grab::Edges(e, _)) if (e[1] || e[3]) && !(e[0] || e[2]) => {
+            if swaps { Cursor::ResizeColumn } else { Cursor::ResizeRow }
+        }
         _ => Cursor::Crosshair,
     })
 }

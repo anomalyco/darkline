@@ -205,7 +205,7 @@ fn to(s: &mut App, n: u8, zoom: f32, fit: Fit, anchor: Option<[f32; 2]>, page: O
     if let Some(locked) = lock {
         tab.view.per_row_locked = locked;
     }
-    let zoom = crate::tab::fit_zoom_of_scaled(&tab.view.layout.sizes, page.unwrap_or(current), a, fit, viewport, text_scale).unwrap_or(zoom);
+    let zoom = crate::tab::fit_zoom_of_scaled_rotated(&tab.view.layout.sizes, page.unwrap_or(current), a, tab.view.layout.rotation, fit, viewport, text_scale).unwrap_or(zoom);
     // A fit, or a page opened from the grid, shows whole across, whatever wider page there is.
     let centre = !a.grid() && (fit != Fit::None || page.is_some());
     tab.view.rearrange(a, zoom, anchor, page, None, centre, viewport, scale);

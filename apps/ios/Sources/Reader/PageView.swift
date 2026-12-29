@@ -79,12 +79,12 @@ final class PageView: UIView {
         }
     }
 
-    func show(page: Int, frame: CGRect, scale: CGFloat, count: Int) {
+    func show(page: Int, frame: CGRect, scale: CGFloat, count: Int, rotation: Int = 0, pageSize: CGSize? = nil) {
         let changed = page != self.page
         self.page = page
         self.scale = scale
         without {
-            self.frame = frame
+            place(frame: frame, rotation: rotation, pageSize: pageSize)
             layer.shadowPath = UIBezierPath(rect: bounds).cgPath
             previewLayer.frame = bounds
             mediaHostView?.frame = bounds
@@ -117,11 +117,11 @@ final class PageView: UIView {
 
     /// A new size for the same page (the view was re-laid out): the tiles there stay, scaled, until
     /// the sharp ones for the new size cover them.
-    func resize(frame: CGRect, scale: CGFloat) {
+    func resize(frame: CGRect, scale: CGFloat, rotation: Int = 0, pageSize: CGSize? = nil) {
         let k = scale / self.scale
         self.scale = scale
         without {
-            self.frame = frame
+            place(frame: frame, rotation: rotation, pageSize: pageSize)
             layer.shadowPath = UIBezierPath(rect: bounds).cgPath
             previewLayer.frame = bounds
             mediaHostView?.frame = bounds
@@ -133,6 +133,18 @@ final class PageView: UIView {
         }
         heading.accessibilityFrameInContainerSpace = bounds
         for e in reading { e.accessibilityFrameInContainerSpace = e.pageRect.applying(.init(scaleX: scale, y: scale)) }
+    }
+
+    /// Keeps the bounds in unrotated, `scale`-sized page space and turns the view clockwise
+    /// about the centre of its displayed frame: tiles, previews and every sublayer turn with it.
+    /// Never set `frame` while a transform is on.
+    private func place(frame: CGRect, rotation: Int, pageSize: CGSize? = nil) {
+        let rot = PageLayout.normalizedRotation(rotation)
+        let display = CGSize(width: frame.width / scale, height: frame.height / scale)
+        let raw = pageSize ?? PageLayout.rotatedSize(display, rotation: rot)
+        bounds = CGRect(x: 0, y: 0, width: raw.width * scale, height: raw.height * scale)
+        center = CGPoint(x: frame.midX, y: frame.midY)
+        transform = rot == 0 ? .identity : CGAffineTransform(rotationAngle: CGFloat(rot) * .pi / 180)
     }
 
     // MARK: VoiceOver

@@ -51,8 +51,8 @@ fn distance(rect: [f64; 4], p: Point) -> (f64, f64) {
 
 impl MobileView {
     pub(super) fn field_rect(&self, (page, r): (usize, Rect)) -> Rect {
-        let origin = self.layout.to_view(page, Point::new(r.x0, r.y0));
-        Rect::from_xywh(origin.x - self.scroll[0], origin.y - self.scroll[1], r.width() * self.zoom(), r.height() * self.zoom())
+        let v = self.layout.rect_to_view(page, r);
+        Rect::new(v.x0 - self.scroll[0], v.y0 - self.scroll[1], v.x1 - self.scroll[0], v.y1 - self.scroll[1])
     }
 
     // Follow the visual viewport as the keyboard rises. Move the page and the editor

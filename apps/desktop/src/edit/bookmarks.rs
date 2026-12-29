@@ -8,6 +8,7 @@
 use reader_i18n::t;
 use crate::app::App;
 use crate::tab::OutlineRow;
+use reader_core::Point;
 use reader_core::outline::{GenerateFrom, Generated, OutlineSource};
 use reader_ops::edit::Op;
 use reader_ops::edit::outline::{self, Entry, Target, View};
@@ -202,7 +203,8 @@ fn view(s: &App) -> Option<(usize, f32)> {
     // `Tab::go_to` puts a top 24 points under the window's top.
     let y = tab.view.scroll[1] + 24.0;
     let p = l.page_at(y);
-    let top = ((y - l.tops[p]) / l.zoom).clamp(0.0, l.sizes[p].h);
+    let pt = l.to_page_on(p, Point::new(tab.view.scroll[0] + 24.0, y));
+    let top = pt.y.clamp(0.0, l.sizes[p].h);
     Some((p, (top * 100.0).round() / 100.0))
 }
 

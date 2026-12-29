@@ -106,7 +106,7 @@ pub fn pos(l: &Layout, scroll: [f32; 2], viewport: [f32; 2]) -> Option<Pos> {
     let row = l.row_of(i);
     let f = (y - l.row_tops[i]) / (l.row_bottoms[i] - l.row_tops[i] + GAP);
     let p = l.page_at_point(reader_core::Point::new(x, y));
-    let fx = (x - l.lefts[p]) / (l.sizes[p].w * l.zoom).max(1.0);
+    let fx = (x - l.lefts[p]) / (l.display_size(p).w * l.zoom).max(1.0);
     Some(Pos { at: row.start as f32 + f * row.len() as f32, fx })
 }
 
@@ -122,7 +122,7 @@ pub fn scroll_for(l: &Layout, to: Pos, viewport: [f32; 2]) -> [f32; 2] {
     let row = l.row_of(p);
     let f = (at - row.start as f32) / row.len() as f32;
     let y = l.row_tops[p] + f * (l.row_bottoms[p] - l.row_tops[p] + GAP);
-    let x = l.lefts[p] + to.fx * l.sizes[p].w * l.zoom;
+    let x = l.lefts[p] + to.fx * l.display_size(p).w * l.zoom;
     [x - viewport[0] * 0.5, y - viewport[1] * 0.5]
 }
 

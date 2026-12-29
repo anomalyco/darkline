@@ -215,7 +215,8 @@ impl Paint {
 
     pub(super) fn page(&self, layout: &Layout, i: usize, zoom: f32, theme: PageTheme) -> El {
         let size = layout.sizes[i];
-        let mut e = el().key(format!("page-{i}")).size(size.w * zoom, size.h * zoom).fill(solid_color(Some(theme.paper()))).motion(rune::Spring::NONE).clip_soft(0.);
+        let key = if layout.rotation.is_zero() { format!("page-{i}") } else { format!("page-content-{i}") };
+        let mut e = el().key(key).size(size.w * zoom, size.h * zoom).fill(solid_color(Some(theme.paper()))).motion(rune::Spring::NONE).clip_soft(0.);
         for preview in [true, false] {
             for (key, s) in self.visible(i, layout, theme).filter(|(k, _)| (k.kind == TileKind::Preview) == preview) {
                 e = e.child(Self::bitmap(key, s, zoom));

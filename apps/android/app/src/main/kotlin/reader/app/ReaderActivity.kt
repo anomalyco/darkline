@@ -300,9 +300,16 @@ class ReaderActivity : ComponentActivity() {
     /** The tabs' keys in the system's keyboard shortcuts list (Meta+/). */
     override fun onProvideKeyboardShortcuts(data: MutableList<KeyboardShortcutGroup>, menu: Menu?, deviceId: Int) {
         super.onProvideKeyboardShortcuts(data, menu, deviceId)
-        if (!tabbed) return
         val ctrl = KeyEvent.META_CTRL_ON
         fun key(label: Int, code: Int, meta: Int = ctrl) = KeyboardShortcutInfo(getString(label), code, meta)
+        data += KeyboardShortcutGroup(
+            getString(R.string.rotate_view),
+            listOf(
+                key(R.string.rotate_view_right, KeyEvent.KEYCODE_DPAD_RIGHT, ctrl or KeyEvent.META_SHIFT_ON),
+                key(R.string.rotate_view_left, KeyEvent.KEYCODE_DPAD_LEFT, ctrl or KeyEvent.META_SHIFT_ON),
+            ),
+        )
+        if (!tabbed) return
         val keys = mutableListOf(
             key(R.string.new_tab, KeyEvent.KEYCODE_T),
             key(R.string.close_tab, KeyEvent.KEYCODE_W),

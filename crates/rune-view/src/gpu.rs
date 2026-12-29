@@ -215,9 +215,10 @@ mod gate;
 mod imp {
     use super::{DirectHost, GpuConfig, GpuHeadlessMode, GpuHost, GpuHostAccess, Overlays, draw_ui, gate};
     use reader_core::display::ListOptions;
+    use crate::layout::Rotation;
     use reader_core::display::vello_cpu::kurbo::{Affine, Rect};
     use reader_core::display::vello_cpu::peniko::Color;
-    use reader_core::{CancelToken, Document, PageTheme, PixelRect, RenderRequest, TileKey};
+    use reader_core::{CancelToken, Document, PageTheme, PixelRect, RenderRequest, Size, TileKey};
     use reader_render_gpu::{Clip, Gpu, PageScene, Placement, Presenter, Renderer, target_texture, wgpu};
     use rune::{El, Waker};
     use std::collections::{HashMap, HashSet};
@@ -1122,13 +1123,37 @@ mod imp {
 
     /// The effect slot a page's GPU drawing goes in; size it to the page.
     pub fn effect_themed(doc: u64, page: usize, theme: PageTheme) -> El {
+        effect_themed_rotated(doc, page, theme, Rotation::Cw0)
+    }
+
+    /// The effect slot a page's GPU drawing goes in, turned clockwise by `rotation`.
+    pub fn effect_themed_rotated(doc: u64, page: usize, theme: PageTheme, rotation: Rotation) -> El {
         let bits = theme.to_bits();
+        // PageTheme::to_bits uses only bits 0..56, so the top two bits carry the quarter-turn
+        // view rotation (0..3) alongside it in the slot's bit-exact payload.
+        debug_assert_eq!(bits >> 62, 0);
+        let bits = bits | ((u64::from(rotation.quarter_turns())) << 62);
         rune::effect(MARK | page as u32).effect_data([
             doc as f32,
             page as f32,
             f32::from_bits(bits as u32),
             f32::from_bits((bits >> 32) as u32),
         ])
+    }
+
+    /// The exact (no trig) page-space-to-slot transform for a scene of `scene_size` points
+    /// placed in a slot `rect = [x, y, w, h]`, turned clockwise by `rotation`.
+    pub(crate) fn placement_transform(rect: [f32; 4], scene_size: (f32, f32), rotation: Rotation) -> Affine {
+        let (sw, sh) = (scene_size.0 as f64, scene_size.1 as f64);
+        let disp_w = if rotation.swaps_axes() { sh } else { sw };
+        let k = rect[2] as f64 / disp_w;
+        let turn = match rotation {
+            Rotation::Cw0 => Affine::IDENTITY,
+            Rotation::Cw90 => Affine::new([0.0, 1.0, -1.0, 0.0, sh, 0.0]),
+            Rotation::Cw180 => Affine::new([-1.0, 0.0, 0.0, -1.0, sw, sh]),
+            Rotation::Cw270 => Affine::new([0.0, -1.0, 1.0, 0.0, 0.0, sw]),
+        };
+        Affine::translate((rect[0] as f64, rect[1] as f64)) * Affine::scale(k) * turn
     }
 
     struct Site {
@@ -1138,11 +1163,15 @@ mod imp {
         scene: Arc<PageScene>,
         scene_id: usize,
         key: SceneKey,
+        rotation: Rotation,
     }
     // The trailing bool records whether the site was actually visible in `eng.target`
     // (non-empty clipped intersection), so
     // a heavy scene scrolling in from clipped-out still runs `render_complete` + `presize`.
-    type Drawn = ((usize, PageTheme), [f32; 4], [f32; 4], bool);
+    // The rotation is part of the identity so a turn always invalidates `eng.drawn` and never
+    // takes `moved_only`'s pan shift path (even for a 180 turn on a rectangular page or a 90
+    // turn on a square one, where rect and clip are unchanged).
+    type Drawn = ((usize, PageTheme, Rotation), [f32; 4], [f32; 4], bool);
 
     /// Consecutive async overflow retries (`again`) before demoting the page to CPU tiles.
     const MAX_RETRIES: u32 = 12;
@@ -1288,11 +1317,19 @@ mod imp {
                 let d = access.document(host, s.key.doc)?;
                 let (r, c) = (s.rect, s.clip);
                 let [x0, y0, x1, y1] = clipped_bounds(r, c, (w, h))?;
-                let scale = r[2] / d.page_size(s.key.page).ok()?.w;
+                let size = d.page_size(s.key.page).ok()?;
+                let display_w = if s.rotation.swaps_axes() { size.h } else { size.w };
+                let scale = r[2] / display_w;
                 if !scale.is_finite() || scale <= 0.0 {
                     return None;
                 }
-                Some((d, s.key, scale, PixelRect::new((x0 - r[0]) as u32, (y0 - r[1]) as u32, (x1 - x0).ceil() as u32, (y1 - y0).ceil() as u32)))
+                let display = reader_core::Rect::new(x0 - r[0], y0 - r[1], x1 - r[0], y1 - r[1]);
+                let core = s.rotation.rect_to_page(display, Size::new(size.w * scale, size.h * scale));
+                let x = core.x0.max(0.0) as u32;
+                let y = core.y0.max(0.0) as u32;
+                let w = ((core.x1 - core.x0).ceil() as u32).max(1);
+                let h = ((core.y1 - core.y0).ceil() as u32).max(1);
+                Some((d, s.key, scale, PixelRect::new(x, y, w, h)))
             })
             .collect();
         let threads = std::thread::available_parallelism().map(|n| n.get().saturating_sub(2)).unwrap_or(4).clamp(2, 8) as u16;
@@ -1690,10 +1727,12 @@ mod imp {
                     if mark & 0xFFFF_0000 != MARK {
                         continue;
                     }
-                    let theme = PageTheme::from_bits(u64::from(inst.uv[2].to_bits()) | (u64::from(inst.uv[3].to_bits()) << 32));
+                    let raw = u64::from(inst.uv[2].to_bits()) | (u64::from(inst.uv[3].to_bits()) << 32);
+                    let rotation = Rotation::from_quarter_turns((raw >> 62) as u8);
+                    let theme = PageTheme::from_bits(raw & !(3u64 << 62));
                     let key = SceneKey { doc: inst.uv[0] as u64, page: inst.uv[1] as usize, theme };
                     if let Some((scene, scene_id)) = scenes.get_themed_with_id(key.doc, key.page, key.theme) {
-                        sites.push(Site { index: i as u32, rect: inst.rect, clip: inst.clip, scene, scene_id, key });
+                        sites.push(Site { index: i as u32, rect: inst.rect, clip: inst.clip, scene, scene_id, key, rotation });
                     }
                 }
             }
@@ -1724,7 +1763,7 @@ mod imp {
             }
             let drawn: Vec<Drawn> = sites
                 .iter()
-                .map(|s| ((s.scene_id, s.key.theme), s.rect, s.clip, clipped_bounds(s.rect, s.clip, (w, h)).is_some()))
+                .map(|s| ((s.scene_id, s.key.theme, s.rotation), s.rect, s.clip, clipped_bounds(s.rect, s.clip, (w, h)).is_some()))
                 .collect();
             let new_scene = drawn.iter().any(|(p, _, _, vis)| *vis && !eng.drawn.iter().any(|(q, _, _, was_vis)| *was_vis && q == p));
             let mut again = false;
@@ -1762,7 +1801,7 @@ mod imp {
                     .iter()
                     .map(|s| Placement {
                         scene: &s.scene,
-                        transform: Affine::translate((s.rect[0] as f64, s.rect[1] as f64)) * Affine::scale(s.rect[2] as f64 / s.scene.size().0 as f64),
+                        transform: placement_transform(s.rect, s.scene.size(), s.rotation),
                         clip: Some(Rect::new(s.clip[0] as f64, s.clip[1] as f64, s.clip[2] as f64, s.clip[3] as f64)),
                     })
                     .collect();
@@ -2260,9 +2299,9 @@ mod imp {
 
         #[test]
         fn moved_only_guards_split_panes_and_clipped_edges() {
-            use super::{Drawn, PageTheme, clipped_bounds, moved_only};
-            let k0 = (1usize, PageTheme::Original);
-            let k1 = (2usize, PageTheme::Original);
+            use super::{Drawn, PageTheme, Rotation, clipped_bounds, moved_only};
+            let k0 = (1usize, PageTheme::Original, Rotation::Cw0);
+            let k1 = (2usize, PageTheme::Original, Rotation::Cw0);
             let left_clip = [8.0, 120.0, 589.0, 852.0];
             let right_clip = [590.0, 120.0, 1172.0, 852.0];
             let target = (1180, 860);
@@ -2316,6 +2355,14 @@ mod imp {
             let hidden_then = vec![entry(k0, [600.0, 200.0, 300.0, 400.0], left_clip)];
             let visible_now = vec![entry(k0, [580.0, 200.0, 300.0, 400.0], left_clip)];
             assert_eq!(moved_only(&hidden_then, &visible_now, target), None);
+
+            // 6. Rotation change with identical rect and clip -> must re-render (180 on a
+            // rectangular page, 90 on a square page).
+            let same = [entry(k0, [100.0, 200.0, 300.0, 400.0], left_clip)];
+            for rotation in [Rotation::Cw90, Rotation::Cw180, Rotation::Cw270] {
+                let turned = [entry((1usize, PageTheme::Original, rotation), [100.0, 200.0, 300.0, 400.0], left_clip)];
+                assert_eq!(moved_only(&same, &turned, target), None, "{rotation:?} must invalidate");
+            }
         }
 
         #[test]
@@ -2619,12 +2666,220 @@ mod imp {
                 );
             }
         }
+
+        fn effect_slot_data(el: &rune::El) -> [f32; 4] {
+            let slot = el.vis.cold.get().and_then(|c| c.effect.as_ref()).expect("effect slot");
+            slot.data
+        }
+
+        #[test]
+        fn placement_transform_matches_rotation_to_display_at_corners_and_interior() {
+            use super::{Rotation, placement_transform};
+            use reader_core::display::vello_cpu::kurbo::Point as KPoint;
+            use reader_core::{Point, Size};
+            let scene_size = (612.0_f32, 792.0_f32);
+            let raw = Size::new(scene_size.0, scene_size.1);
+            for rotation in Rotation::ALL {
+                let disp = rotation.size(raw);
+                let rect = [10.0, 20.0, disp.w * 0.75, disp.h * 0.75];
+                let aff = placement_transform(rect, scene_size, rotation);
+                let points = [
+                    (0.0_f32, 0.0_f32),
+                    (scene_size.0, 0.0),
+                    (0.0, scene_size.1),
+                    (scene_size.0, scene_size.1),
+                    (123.5, 456.25),
+                    (300.0, 400.0),
+                ];
+                for (x, y) in points {
+                    let d = rotation.to_display(Point::new(x, y), raw);
+                    let want = (f64::from(rect[0]) + f64::from(d.x) * 0.75, f64::from(rect[1]) + f64::from(d.y) * 0.75);
+                    let got = aff * KPoint::new(f64::from(x), f64::from(y));
+                    assert!(
+                        (got.x - want.0).abs() < 1e-4 && (got.y - want.1).abs() < 1e-4,
+                        "{rotation:?} ({x},{y}): got {got:?}, want {want:?}"
+                    );
+                }
+            }
+            // A quarter turn is exact affine coefficients, never trig-rounded.
+            let c = placement_transform([10.0, 20.0, 396.0, 306.0], (612.0, 792.0), Rotation::Cw90).as_coeffs();
+            assert_eq!(c, [0.0, 0.5, -0.5, 0.0, 406.0, 20.0]);
+            let c = placement_transform([10.0, 20.0, 306.0, 396.0], (612.0, 792.0), Rotation::Cw180).as_coeffs();
+            assert_eq!(c, [-0.5, 0.0, 0.0, -0.5, 10.0 + 306.0, 20.0 + 396.0]);
+        }
+
+        #[test]
+        fn effect_themed_rotated_packs_theme_and_rotation_bits() {
+            use super::{PageTheme, Rotation, effect_themed, effect_themed_rotated};
+            let themes = [
+                PageTheme::Original,
+                PageTheme::Sepia,
+                PageTheme::Sage,
+                PageTheme::Night,
+                PageTheme::NightInverted,
+                PageTheme::custom([0x12, 0x34, 0x56], [0xab, 0xcd, 0xef], true),
+                PageTheme::custom([0xfe, 0xdc, 0xba], [0x01, 0x23, 0x45], false),
+                PageTheme::custom([0x00, 0x11, 0x22], [0xf2, 0xe3, 0xd4], false),
+            ];
+            for theme in themes {
+                let base = effect_slot_data(&effect_themed(7, 3, theme));
+                let zero = effect_slot_data(&effect_themed_rotated(7, 3, theme, Rotation::Cw0));
+                assert_eq!(base, zero, "Cw0 delegates to effect_themed for {theme:?}");
+                for rotation in Rotation::ALL {
+                    let data = effect_slot_data(&effect_themed_rotated(7, 3, theme, rotation));
+                    assert_eq!(data[0].to_bits(), 7.0_f32.to_bits());
+                    assert_eq!(data[1].to_bits(), 3.0_f32.to_bits());
+                    let raw = u64::from(data[2].to_bits()) | (u64::from(data[3].to_bits()) << 32);
+                    let decoded_rotation = Rotation::from_quarter_turns((raw >> 62) as u8);
+                    let decoded_theme = PageTheme::from_bits(raw & !(3u64 << 62));
+                    assert_eq!(decoded_rotation, rotation, "rotation round trip for {theme:?}");
+                    assert_eq!(decoded_theme, theme, "theme round trip for {theme:?} at {rotation:?}");
+                }
+            }
+        }
+
+        /// Opt-in via `READER_TEST_GPU=1`: rendering an unrotated page with `placement_transform(..., Cw90)`
+        /// matches rendering the same asymmetric page with a permanent `/Rotate 90`.
+        #[test]
+        fn rotated_gpu_placement_matches_a_permanently_rotated_page() {
+            if std::env::var_os("READER_TEST_GPU").is_none() {
+                return;
+            }
+            use super::{Gpu, PageScene, Placement, Renderer, Rotation, placement_transform, target_texture, wgpu};
+            use reader_core::display::vello_cpu::peniko::Color;
+            use reader_core::Document;
+
+            fn asymmetric_pdf(rotate: u16) -> Document {
+                let content = "1 0 0 rg 4 4 20 8 re f\n0 0 1 rg 40 16 16 12 re f\n";
+                let objs = [
+                    "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+                    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+                    format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 64 32] /Rotate {rotate} /Contents 4 0 R >>"),
+                    format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+                ];
+                let mut out = String::from("%PDF-1.7\n");
+                let mut at = Vec::new();
+                for (i, o) in objs.iter().enumerate() {
+                    at.push(out.len());
+                    out += &format!("{} 0 obj\n{o}\nendobj\n", i + 1);
+                }
+                let x = out.len();
+                out += &format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1);
+                for o in at {
+                    out += &format!("{o:010} 00000 n \n");
+                }
+                out += &format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1);
+                Document::from_bytes(out.into_bytes(), None).unwrap()
+            }
+
+            fn readback(gpu: &Gpu, texture: &wgpu::Texture, width: u32, height: u32) -> Vec<u8> {
+                let row = (width * 4).div_ceil(256) * 256;
+                let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: None,
+                    size: u64::from(row * height),
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                });
+                let mut enc = gpu.device.create_command_encoder(&Default::default());
+                enc.copy_texture_to_buffer(
+                    texture.as_image_copy(),
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &buf,
+                        layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
+                    },
+                    texture.size(),
+                );
+                gpu.queue.submit([enc.finish()]);
+                let slice = buf.slice(..);
+                slice.map_async(wgpu::MapMode::Read, |r| r.unwrap());
+                gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                let mapped = slice.get_mapped_range().unwrap();
+                mapped.chunks(row as usize).flat_map(|r| &r[..(width * 4) as usize]).copied().collect()
+            }
+
+            rune::gpu::register_wgsl_compiler();
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+            let adapter = rune::task::block_on(instance.request_adapter(&Default::default())).unwrap();
+            let (device, queue) = rune::task::block_on(adapter.request_device(&Default::default())).unwrap();
+            let gpu = Gpu { device, queue, adapter: adapter.get_info().name };
+            let mut renderer = Renderer::new(&gpu.device).unwrap();
+
+            let doc0 = asymmetric_pdf(0);
+            let doc90 = asymmetric_pdf(90);
+            let s0 = doc0.page_size(0).unwrap();
+            let s90 = doc90.page_size(0).unwrap();
+            assert_eq!((s0.w, s0.h), (64.0, 32.0));
+            assert_eq!((s90.w, s90.h), (32.0, 64.0));
+            let scene0 = PageScene::build(&doc0, 0, 1.0).unwrap();
+            let scene90 = PageScene::build(&doc90, 0, 1.0).unwrap();
+            assert_eq!(scene0.size(), (64.0, 32.0));
+            assert_eq!(scene90.size(), (32.0, 64.0));
+
+            let (w, h) = (32u32, 64u32);
+            let target = target_texture(&gpu.device, w, h);
+            let view = target.create_view(&Default::default());
+            let render = |renderer: &mut Renderer, scene: &PageScene, transform| {
+                renderer
+                    .render_complete(
+                        &gpu,
+                        &view,
+                        w,
+                        h,
+                        Color::TRANSPARENT,
+                        &[Placement { scene, transform, clip: None }],
+                    )
+                    .unwrap();
+                readback(&gpu, &target, w, h)
+            };
+            let rotated = render(
+                &mut renderer,
+                &scene0,
+                placement_transform([0.0, 0.0, 32.0, 64.0], scene0.size(), Rotation::Cw90),
+            );
+            let permanent = render(
+                &mut renderer,
+                &scene90,
+                placement_transform([0.0, 0.0, 32.0, 64.0], scene90.size(), Rotation::Cw0),
+            );
+
+            let px = |data: &[u8], x: u32, y: u32| -> [u8; 4] {
+                let i = 4 * ((y * w + x) as usize);
+                [data[i], data[i + 1], data[i + 2], data[i + 3]]
+            };
+            // The art is asymmetric: red near the bottom-left, blue near the top-right after turning.
+            let has_red = (0..h).any(|y| (0..w).any(|x| {
+                let p = px(&rotated, x, y);
+                p[0] > 200 && p[1] < 60 && p[2] < 60
+            }));
+            let has_blue = (0..h).any(|y| (0..w).any(|x| {
+                let p = px(&rotated, x, y);
+                p[2] > 200 && p[0] < 60 && p[1] < 60
+            }));
+            assert!(has_red && has_blue, "rotated render must contain both asymmetric marks");
+
+            let mut worst = 0u8;
+            let mut mismatches = 0usize;
+            for y in 0..h {
+                for x in 0..w {
+                    let (a, b) = (px(&rotated, x, y), px(&permanent, x, y));
+                    for ch in 0..4 {
+                        let d = a[ch].abs_diff(b[ch]);
+                        worst = worst.max(d);
+                        if d > 2 {
+                            mismatches += 1;
+                        }
+                    }
+                }
+            }
+            assert_eq!(mismatches, 0, "rotated GPU placement differs from permanent /Rotate 90 (worst channel delta {worst})");
+        }
     }
 }
 
 #[cfg(not(feature = "gpu"))]
 mod imp {
     use super::{GpuConfig, GpuHost, Overlays, draw_ui};
+    use crate::layout::Rotation;
     use reader_core::{Document, PageTheme};
     use rune::{El, Waker};
 
@@ -2716,6 +2971,10 @@ mod imp {
     pub fn settle() {}
 
     pub fn effect_themed(_doc: u64, _page: usize, _theme: PageTheme) -> El {
+        rune::el()
+    }
+
+    pub fn effect_themed_rotated(_doc: u64, _page: usize, _theme: PageTheme, _rotation: Rotation) -> El {
         rune::el()
     }
 }

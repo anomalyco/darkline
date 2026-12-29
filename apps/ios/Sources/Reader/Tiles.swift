@@ -39,12 +39,16 @@ enum Tiles {
         return CGRect(x: r.minX / k, y: r.minY / k, width: r.width / k, height: r.height / k)
     }
 
-    /// The tiles at `level` covering `area`'s part of page `i` (`page`: its frame at zoom 1).
-    static func needed(_ i: Int, page: CGRect, size: CGSize, level: Int, fit: CGFloat, in area: CGRect, rev: Int = 0, theme: PageTheme) -> [TileStore.Key] {
+    /// The tiles at `level` covering `area`'s part of page `i` (`page`: its displayed frame at
+    /// zoom 1, at `rotation`), in page space so the tiles stay upright in their page view.
+    static func needed(_ i: Int, page: CGRect, size: CGSize, level: Int, fit: CGFloat, in area: CGRect, rev: Int = 0, theme: PageTheme, rotation: Int = 0) -> [TileStore.Key] {
         let part = area.intersection(page)
         guard !part.isNull, part.width > 0, part.height > 0 else { return [] }
-        let s = CGFloat(level) / 64, k = s / fit
-        let px = CGRect(x: (part.minX - page.minX) * k, y: (part.minY - page.minY) * k, width: part.width * k, height: part.height * k)
+        let display = CGRect(x: (part.minX - page.minX) / fit, y: (part.minY - page.minY) / fit, width: part.width / fit, height: part.height / fit)
+        let core = PageLayout.rectToPage(display, size: size, rotation: rotation).intersection(CGRect(origin: .zero, size: size))
+        guard !core.isNull, core.width > 0, core.height > 0 else { return [] }
+        let s = CGFloat(level) / 64
+        let px = CGRect(x: core.minX * s, y: core.minY * s, width: core.width * s, height: core.height * s)
         let w = (size.width * s).rounded(.up), h = (size.height * s).rounded(.up)
         let t = Self.size
         var out: [TileStore.Key] = []
@@ -71,13 +75,13 @@ enum Tiles {
 
     /// Asks `store` for the first screen of `doc` opened at `start` in a view of `view` points:
     /// its pages' previews and the sharp tiles of what shows, before the surface exists.
-    static func firstScreen(_ store: TileStore, _ doc: PdfDocument, sizes: [CGSize], start: Int, view: CGSize, screenScale: CGFloat, appDark: Bool) {
+    static func firstScreen(_ store: TileStore, _ doc: PdfDocument, sizes: [CGSize], start: Int, view: CGSize, screenScale: CGFloat, appDark: Bool, rotation: Int = 0) {
         guard view.width > 0, sizes.indices.contains(start) else { return }
         let theme = PageThemePrefs.defaultTheme(appDark: appDark)
         let hints = doc.layoutHints
-        let perRow = PageLayout.perRow(sizes, view: view, hints: hints)
-        let zoom = PageLayout.fitZoom(sizes, width: view.width, perRow: perRow, height: PageLayout.fitsPage ? view.height : nil)
-        let layout = PageLayout(sizes: sizes, zoom: zoom, viewport: view, scale: screenScale, arrange: PageLayout.arrange(perRow: perRow, hints: hints))
+        let perRow = PageLayout.perRow(sizes, view: view, hints: hints, rotation: rotation)
+        let zoom = PageLayout.fitZoom(sizes, width: view.width, perRow: perRow, height: PageLayout.fitsPage ? view.height : nil, rotation: rotation)
+        let layout = PageLayout(sizes: sizes, zoom: zoom, viewport: view, scale: screenScale, arrange: PageLayout.arrange(perRow: perRow, hints: hints), rotation: rotation)
         let fit = layout.zoom
         let area = CGRect(x: 0, y: layout.frames[start].minY - PageLayout.gap, width: view.width, height: view.height)
         let level = level(fit: fit, screenScale: screenScale, zoom: 1)
@@ -85,7 +89,7 @@ enum Tiles {
         var wants: [TileStore.Want] = []
         for i in layout.range(area.minY, area.maxY) {
             wants.append(.init(key: previewKey(i, theme: theme), priority: 0))
-            for k in needed(i, page: layout.frames[i], size: sizes[i], level: level, fit: fit, in: area, theme: theme) { wants.append(.init(key: k, priority: 1)) }
+            for k in needed(i, page: layout.frames[i], size: sizes[i], level: level, fit: fit, in: area, theme: theme, rotation: rotation) { wants.append(.init(key: k, priority: 1)) }
         }
         _ = store.sync(wants) { work(doc, $0, sizes[$0.page], previewScale: preview) }
     }

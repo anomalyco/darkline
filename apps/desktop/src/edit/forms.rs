@@ -741,12 +741,12 @@ fn reveal(s: &mut App, fi: usize, wi: usize) {
     if p >= l.len() {
         return;
     }
-    let z = l.zoom;
-    let (top, bottom) = (l.tops[p] + r[1] as f32 * z, l.tops[p] + r[3] as f32 * z);
+    let vr = l.rect_to_view(p, reader_core::Rect::new(r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32));
+    let (top, bottom) = (vr.y0, vr.y1);
     if top < tab.view.scroll[1] || bottom > tab.view.scroll[1] + viewport[1] {
         tab.view.scroll[1] = top - viewport[1] * 0.35;
     }
-    let (x0, x1) = (l.lefts[p] + r[0] as f32 * z, l.lefts[p] + r[2] as f32 * z);
+    let (x0, x1) = (vr.x0, vr.x1);
     if x0 < tab.view.scroll[0] || x1 > tab.view.scroll[0] + viewport[0] {
         tab.view.scroll[0] = x0 - viewport[0] * 0.1;
     }

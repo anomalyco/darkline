@@ -3,6 +3,11 @@
 <resources>
     <string name="cancel">Batal</string>
     <string name="save">Simpan</string>
+    <string name="rotate_view">Putar tampilan</string>
+    <string name="rotate_view_active">Putar tampilan (%1$d°)</string>
+    <string name="rotate_view_right">Putar tampilan ke kanan</string>
+    <string name="rotate_view_left">Putar tampilan ke kiri</string>
+    <string name="reset_view_rotation">Atur ulang rotasi tampilan</string>
     <string name="save_changes">Simpan perubahan pada “%1$s”?</string>
     <string name="save_changes_about">Perubahan akan hilang jika tidak disimpan.</string>
     <string name="dont_save">Jangan simpan</string>
@@ -249,8 +254,8 @@
     <string name="add_note">Tambahkan catatan</string>
     <string name="add_text_box">Tambahkan kotak teks</string>
     <string name="add_image">Tambahkan gambar…</string>
-    <string name="rotate_left">Putar kiri</string>
-    <string name="rotate_right">Putar kanan</string>
+    <string name="rotate_left">Putar halaman ke kiri</string>
+    <string name="rotate_right">Putar halaman ke kanan</string>
     <string name="extract_pages">Ekstrak halaman…</string>
     <string name="delete_pages">Hapus halaman</string>
     <string name="duplicate_pages">Duplikat halaman</string>

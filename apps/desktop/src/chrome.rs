@@ -1359,6 +1359,9 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
         if !overlaying {
             width_btn = crate::edit::markup::width_button(s, tk);
             trail = trail.child(crate::arrange::button(s, tk));
+            if !narrow {
+                trail = trail.child(rotate_view_button(s, tk));
+            }
         }
         if !narrow {
             trail = trail.child(
@@ -1543,6 +1546,48 @@ fn zoom_menu(s: &mut App, _tx: &mut Tx) {
                 }
             }
         }
+    });
+}
+
+/// The toolbar's display-only view rotation split button: a quarter turn clockwise on press,
+/// its menu turning either way and resetting once turned. Pressed while the view is turned (or
+/// its menu is open); it never edits or dirties the document.
+fn rotate_view_button(s: &App, tk: &Kit) -> El {
+    let rot = s.view_rotation();
+    let rotated = !rot.is_zero();
+    let open = crate::own_menu::open_under(s, "rotate-view-arrow");
+    let active = rotated || open;
+    let k = if rotated { toolbar_on_kit(tk.dark, s.large_icons) } else { tk };
+    let help = if rotated { t::rotate_view_active(rot.degrees()) } else { t::rotate_view().to_string() };
+    let main = IconButton::new(&ic::OUTLINE_ROTATE_CLOCKWISE)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Large)
+        .pressed(rotated)
+        .help(help)
+        .shortcut(crate::keymap::label("rotate-view-right"))
+        .skin_with(crate::tools::segment)
+        .on_press(|s: &mut App| s.rotate_view(90))
+        .build(k)
+        .key("rotate-view")
+        .preserve_focus_on_press(true);
+    let arrow = crate::tools::arrow_button(k, "rotate-view-arrow", t::rotate_view(), open, rotate_view_menu);
+    crate::tools::split_wrap(k, "rotate-view-wrap", main, arrow, active).mr(2.0)
+}
+
+/// The view rotation button's menu: turn right or left, and reset once the view is turned.
+fn rotate_view_menu(s: &mut App) {
+    use crate::own_menu::{At, Item, Rows};
+    let mut rows = Rows::new()
+        .item(Item::new("right", t::rotate_view_right()).icon(&ic::OUTLINE_ROTATE_CLOCKWISE).shortcut_of("rotate-view-right"))
+        .item(Item::new("left", t::rotate_view_left()).icon(&crate::tools::ROTATE_LEFT).shortcut_of("rotate-view-left"));
+    if !s.view_rotation().is_zero() {
+        rows = rows.group().item(Item::new("reset", t::reset_view_rotation()).icon(&ic::RESET).shortcut_of("reset-view-rotation"));
+    }
+    crate::own_menu::open(s, t::rotate_view(), rows.done(), At::Under("rotate-view-arrow".into()), |s, picked, _| match picked {
+        "right" => s.rotate_view(90),
+        "left" => s.rotate_view(-90),
+        "reset" => s.reset_view_rotation(),
+        _ => {}
     });
 }
 
@@ -3406,15 +3451,16 @@ pub(crate) mod tests {
             rt.frame(1.0 / 60.0);
             assert_eq!(rt.state.own_menu.take().expect("toolbar menu").item_ids(), ["customize", "labels", "large-icons"]);
 
-            // At 900 pt with Large icons and default tools, reclaiming the asymmetric lead slack lets Draw stay on the bar.
+            // At 964 pt with Large icons and default tools (900 pt plus the 64 pt view-rotation
+            // split button), reclaiming the asymmetric lead slack lets Draw stay on the bar.
             rt.update(|s, _| {
                 s.tool_ids = None;
-                s.canvas = [900.0, 800.0];
+                s.canvas = [964.0, 800.0];
             });
             rt.frame(1.0 / 60.0);
-            assert!(rt.presented("tool-draw").is_some(), "Draw should fit at 900 pt with Large icons");
+            assert!(rt.presented("tool-draw").is_some(), "Draw should fit at 964 pt with Large icons");
             let more_r = rect(&rt, "more");
-            assert!(more_r[0] + more_r[2] <= 900.0 + 0.5, "trail overflowed 900 pt bar: {more_r:?}");
+            assert!(more_r[0] + more_r[2] <= 964.0 + 0.5, "trail overflowed 964 pt bar: {more_r:?}");
 
             // At 360 pt with Large icons (including with Draw active), trailing controls stay intact while lead soft-clips.
             rt.update(|s, _| {

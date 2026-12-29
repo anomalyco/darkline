@@ -3,6 +3,11 @@
 <resources>
     <string name="cancel">キャンセル</string>
     <string name="save">保存</string>
+    <string name="rotate_view">表示を回転</string>
+    <string name="rotate_view_active">表示を回転 (%1$d°)</string>
+    <string name="rotate_view_right">表示を右に回転</string>
+    <string name="rotate_view_left">表示を左に回転</string>
+    <string name="reset_view_rotation">表示の回転をリセット</string>
     <string name="save_changes">「%1$s」への変更を保存しますか？</string>
     <string name="save_changes_about">保存しないと変更は失われます。</string>
     <string name="dont_save">保存しない</string>
@@ -249,8 +254,8 @@
     <string name="add_note">ノートを追加</string>
     <string name="add_text_box">テキストボックスを追加</string>
     <string name="add_image">画像を追加…</string>
-    <string name="rotate_left">左に回転</string>
-    <string name="rotate_right">右に回転</string>
+    <string name="rotate_left">ページを左に回転</string>
+    <string name="rotate_right">ページを右に回転</string>
     <string name="extract_pages">ページを抽出…</string>
     <string name="delete_pages">ページを削除</string>
     <string name="duplicate_pages">ページを複製</string>

@@ -22,6 +22,8 @@ struct PageLayout {
     static let readable: CGFloat = 0.75
 
     let arrange: Arrange
+    /// The whole-document view rotation, clockwise in degrees: 0, 90, 180 or 270.
+    let rotation: Int
     /// View points a page point.
     let zoom: CGFloat
     let frames: [CGRect]
@@ -32,13 +34,73 @@ struct PageLayout {
     /// The scrollable content's size.
     let size: CGSize
 
-    static let empty = PageLayout(arrange: .init(), zoom: 1, frames: [], rowTops: [], rowBottoms: [], size: .zero)
+    static let empty = PageLayout(arrange: .init(), zoom: 1, frames: [], rowTops: [], rowBottoms: [], size: .zero, rotation: 0)
+
+    /// `degrees` brought into 0..<360.
+    static func normalizedRotation(_ degrees: Int) -> Int { ((degrees % 360) + 360) % 360 }
+
+    /// Whether the rotation swaps a page's width and height.
+    static func swapsAxes(_ rotation: Int) -> Bool {
+        let r = Self.normalizedRotation(rotation)
+        return r == 90 || r == 270
+    }
+
+    /// A page's displayed size at `rotation`: its width and height swapped at 90 and 270.
+    static func rotatedSize(_ size: CGSize, rotation: Int) -> CGSize {
+        Self.swapsAxes(rotation) ? CGSize(width: size.height, height: size.width) : size
+    }
+
+    /// A page-space point in a page's displayed, rotated orientation.
+    static func pageToDisplay(_ p: CGPoint, size: CGSize, rotation: Int) -> CGPoint {
+        let w = size.width, h = size.height
+        switch Self.normalizedRotation(rotation) {
+        case 90: return CGPoint(x: h - p.y, y: p.x)
+        case 180: return CGPoint(x: w - p.x, y: h - p.y)
+        case 270: return CGPoint(x: p.y, y: w - p.x)
+        default: return p
+        }
+    }
+
+    /// A displayed, rotated point back in page space.
+    static func displayToPage(_ d: CGPoint, size: CGSize, rotation: Int) -> CGPoint {
+        let w = size.width, h = size.height
+        switch Self.normalizedRotation(rotation) {
+        case 90: return CGPoint(x: d.y, y: h - d.x)
+        case 180: return CGPoint(x: w - d.x, y: h - d.y)
+        case 270: return CGPoint(x: w - d.y, y: d.x)
+        default: return d
+        }
+    }
+
+    /// A displayed offset back in page-space offset.
+    static func deltaToPage(_ d: CGPoint, rotation: Int) -> CGPoint {
+        switch Self.normalizedRotation(rotation) {
+        case 90: return CGPoint(x: d.y, y: -d.x)
+        case 180: return CGPoint(x: -d.x, y: -d.y)
+        case 270: return CGPoint(x: -d.y, y: d.x)
+        default: return d
+        }
+    }
+
+    /// A page-space rectangle's axis-aligned bounds in the displayed orientation.
+    static func rectToDisplay(_ r: CGRect, size: CGSize, rotation: Int) -> CGRect {
+        let a = Self.pageToDisplay(CGPoint(x: r.minX, y: r.minY), size: size, rotation: rotation)
+        let b = Self.pageToDisplay(CGPoint(x: r.maxX, y: r.maxY), size: size, rotation: rotation)
+        return CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
+    }
+
+    /// A displayed, axis-aligned rectangle in page space.
+    static func rectToPage(_ r: CGRect, size: CGSize, rotation: Int) -> CGRect {
+        let a = Self.displayToPage(CGPoint(x: r.minX, y: r.minY), size: size, rotation: rotation)
+        let b = Self.displayToPage(CGPoint(x: r.maxX, y: r.maxY), size: size, rotation: rotation)
+        return CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(b.x - a.x), height: abs(b.y - a.y))
+    }
 
     /// Pages per row for a view: two (a spread) where both pages fit across it at a readable size
     /// and the view is wider than tall or the file asks for two pages side by side; else one.
-    static func perRow(_ sizes: [CGSize], view: CGSize, hints: LayoutHints = .init()) -> Int {
+    static func perRow(_ sizes: [CGSize], view: CGSize, hints: LayoutHints = .init(), rotation: Int = 0) -> Int {
         guard view.width > view.height || hints.twoPages else { return 1 }
-        let maxW = sizes.map(\.width).max() ?? 612
+        let maxW = sizes.map { Self.rotatedSize($0, rotation: rotation).width }.max() ?? 612
         return (view.width - 3 * gap) / (2 * maxW) >= readable ? 2 : 1
     }
 
@@ -50,12 +112,13 @@ struct PageLayout {
 
     /// The zoom at which a row of `perRow` pages fills `width` (a column no wider than `column`),
     /// or, given `height` (Fit page), at which a whole page fits in it as well.
-    static func fitZoom(_ sizes: [CGSize], width: CGFloat, perRow: Int, height: CGFloat? = nil) -> CGFloat {
+    static func fitZoom(_ sizes: [CGSize], width: CGFloat, perRow: Int, height: CGFloat? = nil, rotation: Int = 0) -> CGFloat {
         let n = CGFloat(perRow)
-        let maxW = max(sizes.map(\.width).max() ?? 612, 1)
+        let dims = sizes.map { Self.rotatedSize($0, rotation: rotation) }
+        let maxW = max(dims.map(\.width).max() ?? 612, 1)
         var z = min((width - (n + 1) * gap) / n, column) / maxW
         if let height {
-            let maxH = max(sizes.map(\.height).max() ?? 792, 1)
+            let maxH = max(dims.map(\.height).max() ?? 792, 1)
             z = min(z, (height - 2 * gap) / maxH)
         }
         return max(z, 0.01)
@@ -64,8 +127,9 @@ struct PageLayout {
     /// Fit page (a whole page in view) rather than fit width: the reader's choice, for every document.
     static var fitsPage: Bool { UserDefaults.standard.bool(forKey: "fit-page") }
 
-    private init(arrange: Arrange, zoom: CGFloat, frames: [CGRect], rowTops: [CGFloat], rowBottoms: [CGFloat], size: CGSize) {
+    private init(arrange: Arrange, zoom: CGFloat, frames: [CGRect], rowTops: [CGFloat], rowBottoms: [CGFloat], size: CGSize, rotation: Int) {
         self.arrange = arrange
+        self.rotation = rotation
         self.zoom = zoom
         self.frames = frames
         self.rowTops = rowTops
@@ -73,17 +137,19 @@ struct PageLayout {
         self.size = size
     }
 
-    init(sizes: [CGSize], zoom: CGFloat, viewport: CGSize, scale: CGFloat, arrange a: Arrange) {
+    init(sizes: [CGSize], zoom: CGFloat, viewport: CGSize, scale: CGFloat, arrange a: Arrange, rotation: Int = 0) {
         let gap = Self.gap
         let snap = { (v: CGFloat) in (v * scale).rounded() / scale }
+        let rot = Self.normalizedRotation(rotation)
+        let dims = sizes.map { Self.rotatedSize($0, rotation: rot) }
         let n = max(a.perRow, 1)
-        let maxW = sizes.map(\.width).max() ?? 0
+        let maxW = dims.map(\.width).max() ?? 0
         // A cover leaves the first cell empty, so each pair of cells holds a spread (2-3, 4-5, ...).
         let cover = a.cover && n % 2 == 0
         let first = cover ? min(n - 1, sizes.count) : 0
         var rows: [Range<Int>] = first > 0 ? [0..<first] : []
         rows += stride(from: first, to: sizes.count, by: n).map { $0..<min($0 + n, sizes.count) }
-        let rowH = { (r: Range<Int>) in sizes[r].map(\.height).max().map { $0 * zoom } ?? 0 }
+        let rowH = { (r: Range<Int>) in dims[r].map(\.height).max().map { $0 * zoom } ?? 0 }
         let cell = maxW * zoom
         let rowW = CGFloat(n) * cell + CGFloat(n - 1) * gap
         let pagesH = rows.map(rowH).reduce(0, +) + gap * CGFloat(max(rows.count - 1, 0))
@@ -99,7 +165,7 @@ struct PageLayout {
             // The cover sits in the second cell, beside the spine.
             let skip = cover && r.lowerBound == 0 ? 1 : 0
             for (k, i) in r.enumerated() {
-                let pw = sizes[i].width * zoom, ph = sizes[i].height * zoom
+                let pw = dims[i].width * zoom, ph = dims[i].height * zoom
                 let slot = k + skip
                 let col = a.r2l ? n - 1 - slot : slot
                 let cx = x0 + CGFloat(col) * (cell + gap)
@@ -117,7 +183,7 @@ struct PageLayout {
             }
             y = top + h + gap
         }
-        self.init(arrange: a, zoom: zoom, frames: frames, rowTops: tops, rowBottoms: bottoms, size: CGSize(width: width, height: height))
+        self.init(arrange: a, zoom: zoom, frames: frames, rowTops: tops, rowBottoms: bottoms, size: CGSize(width: width, height: height), rotation: rot)
     }
 
     /// Pages whose rows meet the band `y0..<y1`.

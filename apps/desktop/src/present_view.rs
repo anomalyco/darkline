@@ -4,6 +4,7 @@
 
 use crate::app::App;
 use crate::chrome::TNUM;
+use crate::layout::Rotation;
 use crate::present::Snapshot;
 use reader_core::{LayerPlan, LayerSource, MaskMode, PresentationEvent};
 use reader_i18n::t;
@@ -120,12 +121,13 @@ fn opening_preview(s: &App, page: usize) -> Option<Slide> {
 /// HUD and finds links; a click follows one, or turns to the next page.
 fn stage_el(s: &App, snap: &Snapshot, stage: [f32; 2], env_scale: f32, reduced: bool, full: bool) -> El {
     let mut shown: Vec<El> = Vec::new();
+    let rotation = snap.rotation;
     if let Some(frame) = &snap.transition {
         for (i, l) in frame.layers.iter().enumerate() {
             if let Some(l) = l
                 && let Some(px) = source(snap, l)
             {
-                shown.extend(paint(i, px, l));
+                shown.extend(paint(i, px, l, rotation));
             }
         }
     }
@@ -145,14 +147,7 @@ fn stage_el(s: &App, snap: &Snapshot, stage: [f32; 2], env_scale: f32, reduced: 
             && ((stage[0] * env_scale).round() - (snap.stage[0] * snap.scale).round()).abs() < 1.0
             && ((stage[1] * env_scale).round() - (snap.stage[1] * snap.scale).round()).abs() < 1.0
             && (env_scale - snap.scale).abs() <= 1e-3;
-        shown.extend(slide.map(|slide| {
-            let (sheet, size) = match slide {
-                Slide::Image(px) => (el().pixels(&px), px.size()),
-                Slide::Paper(color, size) => (el().fill(color), size),
-            };
-            let [x, y, w, h] = if exact_now { fit_exact(size, stage, env_scale) } else { fit(size, stage) };
-            sheet.key("present-page").absolute(x, y).size(w, h).transition(Transition::none())
-        }));
+        shown.extend(slide.as_ref().map(|slide| slide_el(slide, rotation, stage, exact_now, env_scale)));
     }
     el()
         .key(STAGE)
@@ -194,10 +189,50 @@ fn source<'a>(snap: &Snapshot<'a>, l: &LayerPlan) -> Option<&'a Pixels> {
     }
 }
 
+/// A page bitmap in a display box `(x, y, w, h)`, turned clockwise from its raw bitmap
+/// orientation by `rotation`.
+fn image_el(key: String, px: &Pixels, rotation: Rotation, x: f32, y: f32, w: f32, h: f32) -> El {
+    if rotation.is_zero() {
+        return el().key(key).absolute(x, y).size(w, h).pixels(px).transition(Transition::none());
+    }
+    let (raw_w, raw_h) = if rotation.swaps_axes() { (h, w) } else { (w, h) };
+    el()
+        .key(format!("{key}-box"))
+        .absolute(x, y)
+        .size(w, h)
+        .transition(Transition::none())
+        .child(rotation.turned_el(key, raw_w, raw_h).pixels(px).transition(Transition::none()))
+}
+
+/// One slide on the stage: its raw pixel size turned by `rotation`, aspect-fit and centred in
+/// the stage's display box (exact device-pixel edges when `exact_now`).
+fn slide_el(slide: &Slide, rotation: Rotation, stage: [f32; 2], exact_now: bool, env_scale: f32) -> El {
+    let size = match slide {
+        Slide::Image(px) => px.size(),
+        Slide::Paper(_, size) => *size,
+    };
+    let display = if rotation.swaps_axes() { (size.1, size.0) } else { size };
+    let [x, y, w, h] = if exact_now { fit_exact(display, stage, env_scale) } else { fit(display, stage) };
+    let paint = |e: El| match slide {
+        Slide::Image(px) => e.pixels(px),
+        Slide::Paper(color, _) => e.fill(*color),
+    };
+    if rotation.is_zero() {
+        return paint(el()).key("present-page").absolute(x, y).size(w, h).transition(Transition::none());
+    }
+    let (raw_w, raw_h) = if rotation.swaps_axes() { (h, w) } else { (w, h) };
+    el()
+        .key("present-page-box")
+        .absolute(x, y)
+        .size(w, h)
+        .transition(Transition::none())
+        .child(paint(rotation.turned_el("present-page", raw_w, raw_h)).transition(Transition::none()))
+}
+
 /// One layer of a transition's frame: its rect moved by its offset and scaled about its centre,
 /// at its opacity, and cut to its clips (Split, Blinds, Box, Wipe, Push, Cover, Uncover), each
 /// clip a box of its own with the page placed inside it where it falls on the stage.
-fn paint(i: usize, px: &Pixels, l: &LayerPlan) -> Vec<El> {
+fn paint(i: usize, px: &Pixels, l: &LayerPlan, rotation: Rotation) -> Vec<El> {
     let opacity = l.opacity.clamp(0.0, 1.0);
     if opacity <= 0.0 || l.rect.is_empty() {
         return Vec::new();
@@ -206,7 +241,7 @@ fn paint(i: usize, px: &Pixels, l: &LayerPlan) -> Vec<El> {
     let k = if l.scale.is_finite() && l.scale > 0.0 { l.scale } else { 1.0 };
     let (w, h) = (r.w * k, r.h * k);
     let (x, y) = (r.x + l.offset[0] + (r.w - w) * 0.5, r.y + l.offset[1] + (r.h - h) * 0.5);
-    let image = |key: String, x: f32, y: f32| el().key(key).absolute(x, y).size(w, h).pixels(px).transition(Transition::none());
+    let image = |key: String, x: f32, y: f32| image_el(key, px, rotation, x, y, w, h);
     let n = (l.clip_count as usize).min(l.clips.len());
     if n == 0 {
         return vec![image(format!("present-layer-{i}"), x, y).opacity(opacity)];

@@ -327,7 +327,7 @@ final class SelectionDriver: NSObject, @preconcurrency UIEditMenuInteractionDele
         ]
         for (i, h) in handles.enumerated() {
             if let r = ends[i] ?? nil, let span {
-                h.place(line: r, rtl: i == 0 ? span.startRTL : span.endRTL)
+                h.place(line: r, rtl: i == 0 ? span.startRTL : span.endRTL, rotation: host.pageRotation)
                 h.isHidden = false
             } else {
                 h.isHidden = true
@@ -450,17 +450,40 @@ final class SelectionHandle: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     /// At the selection's first line (start) or last (end), `line` in the superview: at its left
-    /// (start) or right (end), the other side where the line reads right to left (`rtl`).
-    func place(line: CGRect, rtl: Bool) {
-        let x = (end == .start) != rtl ? line.minX : line.maxX
-        caret = CGPoint(x: x, y: line.midY)
-        caretRect = CGRect(x: x - 1, y: line.minY, width: 2, height: line.height)
-        let k = Self.knobSize, h = line.height
+    /// (start) or right (end), the other side where the line reads right to left (`rtl`); turned
+    /// with the view (`rotation`, clockwise), so the bar and knob follow the rotated line.
+    func place(line: CGRect, rtl: Bool, rotation: Int) {
+        let rot = PageLayout.normalizedRotation(rotation)
+        let swaps = PageLayout.swapsAxes(rot)
+        let k = Self.knobSize
+        // This end is on the page's leading x side (the start of an LTR line, the end of an RTL one).
+        let leading = (end == .start) != rtl
+        // The display direction of page +y (the line's thickness axis).
+        let unit = CGSize(width: 1, height: 1)
+        let origin = PageLayout.pageToDisplay(.zero, size: unit, rotation: rot)
+        let down = PageLayout.pageToDisplay(CGPoint(x: 0, y: 1), size: unit, rotation: rot)
+        let dy = CGPoint(x: down.x - origin.x, y: down.y - origin.y)
+        // The knob sits beyond the line toward page -y at the start and page +y at the end.
+        let knobSign = (end == .start ? -1 : 1)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        frame = CGRect(x: x - 22, y: line.minY - 22, width: 44, height: h + 44)
-        bar.frame = CGRect(x: 21, y: 22, width: 2, height: h)
-        knob.frame = CGRect(x: 22 - k / 2, y: end == .start ? 22 - k + 1 : 22 + h - 1, width: k, height: k)
+        if swaps {
+            let y = leading != (rot == 270) ? line.minY : line.maxY
+            caret = CGPoint(x: line.midX, y: y)
+            caretRect = CGRect(x: line.minX, y: y - 1, width: line.width, height: 2)
+            frame = CGRect(x: line.minX - 22, y: y - 22, width: line.width + 44, height: 44)
+            bar.frame = CGRect(x: 22, y: 21, width: line.width, height: 2)
+            let right = CGFloat(knobSign) * dy.x > 0
+            knob.frame = CGRect(x: right ? 22 + line.width - 1 : 22 - k + 1, y: 22 - k / 2, width: k, height: k)
+        } else {
+            let x = leading != (rot == 180) ? line.minX : line.maxX
+            caret = CGPoint(x: x, y: line.midY)
+            caretRect = CGRect(x: x - 1, y: line.minY, width: 2, height: line.height)
+            frame = CGRect(x: x - 22, y: line.minY - 22, width: 44, height: line.height + 44)
+            bar.frame = CGRect(x: 21, y: 22, width: 2, height: line.height)
+            let below = CGFloat(knobSign) * dy.y > 0
+            knob.frame = CGRect(x: 22 - k / 2, y: below ? 22 + line.height - 1 : 22 - k + 1, width: k, height: k)
+        }
         CATransaction.commit()
     }
 }

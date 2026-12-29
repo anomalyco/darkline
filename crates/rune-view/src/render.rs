@@ -148,6 +148,38 @@ pub fn page_el(
     page_el_with_lens(ctx, None, decorate_root, before_highlights, after_highlights)
 }
 
+fn failed_page_el(ctx: &PageLayer<'_>, dark_page: bool, w: f32, h: f32) -> El {
+    let mut msg = rune::text(ctx.theme.page_failed_label.clone()).color(if dark_page { Color::srgb(0xbcbcc2) } else { ctx.theme.muted_text });
+    if let Some(font) = ctx.theme.ui_font {
+        msg = msg.font(font);
+    }
+    el().key("failed").absolute(0.0, 0.0).size(w, h).center().child(msg)
+}
+
+fn with_highlights(mut e: El, ctx: &PageLayer<'_>, l: &crate::layout::Layout, i: usize, doc: &Document, dark_page: bool, paper: Color) -> El {
+    // Search hits, then text selection. Both land directly on the upright page box in display
+    // coordinates, so they match the GPU/CPU pixels exactly without an extra isolated layer.
+    for (n, h) in ctx.search.hits_on(i).iter().enumerate() {
+        let current = ctx.search.current == Some((i, n));
+        let color = if current { ctx.theme.search_current } else { ctx.theme.search_hit };
+        let color = if dark_page { night_highlight(color, paper) } else { color };
+        for rect in &h.rects {
+            let mark = place(el(), l.rect_to_local(i, *rect).inflate(1.0, 1.0)).fill(color).radius(2.0);
+            e = e.child(if dark_page && current { mark.border(1.0, color.alpha(0.85)) } else { mark });
+        }
+    }
+    if let Some(sel) = &ctx.view.selection
+        && let Ok(tp) = doc.text_page(i)
+        && let Some(range) = sel.page_range(i, tp.chars.len())
+    {
+        let color = if dark_page { night_highlight(ctx.theme.selection, paper) } else { ctx.theme.selection };
+        for rect in tp.range_rects(range) {
+            e = e.child(place(el(), l.rect_to_local(i, rect)).fill(color));
+        }
+    }
+    e
+}
+
 /// Like [`page_el`], with an optional CPU filter for pages whose GPU scene is not ready.
 pub fn page_el_with_lens(
     ctx: &PageLayer<'_>,
@@ -162,6 +194,7 @@ pub fn page_el_with_lens(
     let i = ctx.page;
     let r = l.page_rect(i);
     let z = l.zoom;
+    let rot = l.rotation;
     let grid = l.arrange.grid();
     let dark_page = v.page_theme.is_dark();
     let paper = if !v.page_theme.is_original() { solid_color(Some(v.page_theme.paper())) } else { ctx.theme.paper_bg };
@@ -183,18 +216,66 @@ pub fn page_el_with_lens(
             .filter(|(k, _)| k.doc == id && k.theme == v.page_theme && k.page as usize == i && k.kind == TileKind::Preview)
             .max_by_key(|(k, _)| (k.layers, k.scale_q))
     });
-    if let Some((k, s)) = preview {
-        let el = el().absolute(0.0, 0.0).size(r.width(), r.height());
-        e = e.child(show_lensed(el, k, s, draw_lens));
-    } else if ctx.renderer.failed(&pk) {
-        let mut msg = rune::text(ctx.theme.page_failed_label.clone()).color(if dark_page { Color::srgb(0xbcbcc2) } else { ctx.theme.muted_text });
-        if let Some(font) = ctx.theme.ui_font {
-            msg = msg.font(font);
+    let raw = l.sizes.get(i).copied().unwrap_or_default();
+    let (rw, rh) = (raw.w * z, raw.h * z);
+
+    if rot.is_zero() {
+        // Unrotated pages keep the original flat element tree: no wrapper nodes, no isolated
+        // layer.
+        if let Some((k, s)) = preview {
+            let el = el().absolute(0.0, 0.0).size(r.width(), r.height());
+            e = e.child(show_lensed(el, k, s, draw_lens));
+        } else if ctx.renderer.failed(&pk) {
+            e = e.child(failed_page_el(ctx, dark_page, r.width(), r.height()));
         }
-        e = e.child(el().key("failed").absolute(0.0, 0.0).size(r.width(), r.height()).center().child(msg));
+        // A page leaving the view goes on its preview: no tiles or GPU scene for its way off.
+        if v.flip(i).is_some_and(|f| f.leaving) {
+            return e;
+        }
+        let current_q = TileKey::quantize(z * ctx.scale);
+        let mut tiles: Vec<(&TileKey, &Shown)> = if grid {
+            Vec::new()
+        } else {
+            ctx.tiles.iter().filter(|(k, _)| k.doc == id && k.theme == v.page_theme && k.page as usize == i && matches!(k.kind, TileKind::Tile { .. })).collect()
+        };
+        tiles.sort_by_key(|(k, _)| {
+            (k.layers == generation, k.scale_q == current_q, match k.kind {
+                TileKind::Tile { col, row } => (row, col),
+                TileKind::Preview => (0, 0),
+            })
+        });
+        for (k, s) in tiles {
+            e = e.child(bitmap_lensed(k, s, z, draw_lens));
+        }
+        // The GPU draws the page here once its scene is ready (over the preview); not in the grid.
+        if !grid
+            && let Some(g) = ctx.gpu
+            && g.has_themed(id, i, v.page_theme)
+        {
+            e = e.child(crate::gpu::effect_themed_rotated(id, i, v.page_theme, rot).key("gpu").absolute(0.0, 0.0).size(r.width(), r.height()));
+        }
+        e = before_highlights(e);
+        e = with_highlights(e, ctx, l, i, doc, dark_page, paper);
+        return after_highlights(e);
+    }
+
+    // Rotated pages turn the CPU preview/tiles in a nested element at the unrotated page size,
+    // while the GPU slot stays upright on the outer page box and turns the scene in placement.
+    let deg = rot.degrees();
+    let mut tiles_el = rot.turned_el(format!("tiles-turn-{deg}"), rw, rh);
+    let mut has_content = false;
+    if let Some((k, s)) = preview {
+        let el = el().absolute(0.0, 0.0).size(rw, rh);
+        tiles_el = tiles_el.child(show_lensed(el, k, s, draw_lens));
+        has_content = true;
+    } else if ctx.renderer.failed(&pk) {
+        e = e.child(failed_page_el(ctx, dark_page, r.width(), r.height()));
     }
     // A page leaving the view goes on its preview: no tiles or GPU scene for its way off.
     if v.flip(i).is_some_and(|f| f.leaving) {
+        if has_content {
+            e = e.child(tiles_el);
+        }
         return e;
     }
     let current_q = TileKey::quantize(z * ctx.scale);
@@ -210,36 +291,28 @@ pub fn page_el_with_lens(
         })
     });
     for (k, s) in tiles {
-        e = e.child(bitmap_lensed(k, s, z, draw_lens));
+        tiles_el = tiles_el.child(bitmap_lensed(k, s, z, draw_lens));
+        has_content = true;
     }
-    // The GPU draws the page here once its scene is ready (over the preview); not in the grid.
+    if has_content {
+        e = e.child(tiles_el);
+    }
     if !grid
         && let Some(g) = ctx.gpu
         && g.has_themed(id, i, v.page_theme)
     {
-        e = e.child(crate::gpu::effect_themed(id, i, v.page_theme).key("gpu").absolute(0.0, 0.0).size(r.width(), r.height()));
+        e = e.child(crate::gpu::effect_themed_rotated(id, i, v.page_theme, rot).key("gpu").absolute(0.0, 0.0).size(r.width(), r.height()));
     }
-    e = before_highlights(e);
-    // Search hits, then text selection.
-    for (n, h) in ctx.search.hits_on(i).iter().enumerate() {
-        let current = ctx.search.current == Some((i, n));
-        let color = if current { ctx.theme.search_current } else { ctx.theme.search_hit };
-        let color = if dark_page { night_highlight(color, paper) } else { color };
-        for rect in &h.rects {
-            let mark = place(el(), scale_rect(rect, z).inflate(1.0, 1.0)).fill(color).radius(2.0);
-            e = e.child(if dark_page && current { mark.border(1.0, color.alpha(0.85)) } else { mark });
-        }
+    let before = before_highlights(rot.turned_el(format!("before-turn-{deg}"), rw, rh));
+    if !before.children.is_empty() {
+        e = e.child(before);
     }
-    if let Some(sel) = &v.selection
-        && let Ok(tp) = doc.text_page(i)
-        && let Some(range) = sel.page_range(i, tp.chars.len())
-    {
-        let color = if dark_page { night_highlight(ctx.theme.selection, paper) } else { ctx.theme.selection };
-        for rect in tp.range_rects(range) {
-            e = e.child(place(el(), scale_rect(&rect, z)).fill(color));
-        }
+    e = with_highlights(e, ctx, l, i, doc, dark_page, paper);
+    let after = after_highlights(rot.turned_el(format!("after-turn-{deg}"), rw, rh));
+    if !after.children.is_empty() {
+        e = e.child(after);
     }
-    after_highlights(e)
+    e
 }
 
 /// Overlay scroll bars for `v`, driven by `v.bars` and `v.bars_shown` live values.

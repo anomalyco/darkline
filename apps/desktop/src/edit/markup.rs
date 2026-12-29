@@ -14,7 +14,7 @@
 use reader_i18n::{Msg, msg, t};
 use crate::app::App;
 use crate::tab::Tab;
-use reader_core::Point;
+use reader_core::{Point, Rect};
 use reader_ops::edit::annots::{self, Markup, Shape};
 use reader_ops::edit::text::{self as page_text, StyledSpan, TextStyle};
 use reader_ops::edit::{FontSpec, Op, OpResult, StandardFont};
@@ -58,14 +58,14 @@ enum Handle {
 }
 
 impl Handle {
-    fn cursor(self, held: bool) -> Cursor {
+    fn cursor(self, held: bool, swaps: bool) -> Cursor {
         match self {
             Handle::Turn if held => Cursor::Grabbing,
             Handle::Turn => Cursor::Grab,
-            Handle::Size([0, _]) => Cursor::ResizeNs,
-            Handle::Size([_, 0]) => Cursor::ResizeEw,
-            Handle::Size([x, y]) if x == y => Cursor::ResizeNwse,
-            Handle::Size(_) => Cursor::ResizeNesw,
+            Handle::Size([0, _]) => if swaps { Cursor::ResizeEw } else { Cursor::ResizeNs },
+            Handle::Size([_, 0]) => if swaps { Cursor::ResizeNs } else { Cursor::ResizeEw },
+            Handle::Size([x, y]) if x == y => if swaps { Cursor::ResizeNesw } else { Cursor::ResizeNwse },
+            Handle::Size(_) => if swaps { Cursor::ResizeNwse } else { Cursor::ResizeNesw },
             Handle::End(_) => Cursor::Crosshair,
         }
     }
@@ -1257,7 +1257,7 @@ pub(super) fn hit(s: &App, page: usize, pt: [f64; 2]) -> Option<reader_core::out
 /// `hit` for a tab alone (the image picking's press, which has the tab in hand).
 pub(super) fn hit_in(tab: &Tab, page: usize, pt: [f64; 2]) -> Option<reader_core::outline::PageAnnot> {
     let doc = tab.doc.as_ref()?;
-    super::notes::under(doc, page, pt, tab.view.layout.zoom).or_else(|| doc.annot_at(page, [pt[0] as f32, pt[1] as f32]))
+    super::notes::under(doc, page, pt, &tab.view.layout).or_else(|| doc.annot_at(page, [pt[0] as f32, pt[1] as f32]))
 }
 
 /// The annotation under a page point as the editor's object: the editor is opened for it, as
@@ -1295,8 +1295,9 @@ fn page_point(s: &App, page: usize, d: &Drag) -> Option<[f64; 2]> {
     let tab = s.tab()?;
     let l = &tab.view.layout;
     let sz = l.sizes.get(page)?;
-    let x = ((tab.view.scroll[0] + d.x - l.lefts[page]) / l.zoom).clamp(0.0, sz.w);
-    let y = ((tab.view.scroll[1] + d.y - l.tops[page]) / l.zoom).clamp(0.0, sz.h);
+    let p = l.to_page_on(page, Point::new(tab.view.scroll[0] + d.x, tab.view.scroll[1] + d.y));
+    let x = p.x.clamp(0.0, sz.w);
+    let y = p.y.clamp(0.0, sz.h);
     Some([x as f64, y as f64])
 }
 
@@ -1733,24 +1734,25 @@ pub fn cursor(s: &App) -> Option<Cursor> {
         return Some(if mk.sample_hover.is_some() { Cursor::Pointer } else { Cursor::Crosshair });
     }
     if t == Tool::Select && !super::text_box::typing(s) {
+        let swaps = s.tab().is_some_and(|t| t.view.layout.rotation.swaps_axes());
         // What's picked, or could be, moves where it's dragged; a text box's edges set its width.
         if mk.stretch.is_some() {
-            return Some(Cursor::ResizeEw);
+            return Some(if swaps { Cursor::ResizeNs } else { Cursor::ResizeEw });
         }
         if let Some((side, _)) = mk.sizing {
-            return Some(if side == Edge::Foot { Cursor::ResizeNs } else { Cursor::ResizeEw });
+            return Some(if (side == Edge::Foot) != swaps { Cursor::ResizeNs } else { Cursor::ResizeEw });
         }
         if let Some(cur) = &mk.handling {
-            return Some(cur.handle.cursor(true));
+            return Some(cur.handle.cursor(true, swaps));
         }
         if mk.moving.is_some() {
             return Some(Cursor::Move);
         }
         return match mk.hover {
-            Hover::Edge(Edge::Foot) => Some(Cursor::ResizeNs),
-            Hover::Edge(_) => Some(Cursor::ResizeEw),
+            Hover::Edge(Edge::Foot) => Some(if swaps { Cursor::ResizeEw } else { Cursor::ResizeNs }),
+            Hover::Edge(_) => Some(if swaps { Cursor::ResizeNs } else { Cursor::ResizeEw }),
             Hover::Movable => Some(Cursor::Move),
-            Hover::Handle(h) => Some(h.cursor(false)),
+            Hover::Handle(h) => Some(h.cursor(false, swaps)),
             Hover::Nothing => None,
         };
     }
@@ -1978,9 +1980,8 @@ pub fn hover(s: &mut App, x: f32, y: f32) -> bool {
                 if tab.doc.is_none() || tab.view.layout.is_empty() || tab.view.layout.arrange.grid() {
                     return None;
                 }
-                let page = tab.view.layout.to_page(Point::new(tab.view.scroll[0] + x, tab.view.scroll[1] + y)).0;
-                let l = &tab.view.layout;
-                let pt = [((tab.view.scroll[0] + x - l.lefts.get(page)?) / l.zoom) as f64, ((tab.view.scroll[1] + y - l.tops.get(page)?) / l.zoom) as f64];
+                let (page, p) = tab.view.layout.to_page(Point::new(tab.view.scroll[0] + x, tab.view.scroll[1] + y));
+                let pt = [p.x as f64, p.y as f64];
                 (tab.id, page, pt)
             };
             // Open the editor on demand (e.g. after switching to an unedited tab or a file reload)
@@ -1997,9 +1998,8 @@ pub fn hover(s: &mut App, x: f32, y: f32) -> bool {
         if s.edit.mk.tool != Tool::Select || super::placement::active(s) || tab.doc.is_none() || tab.view.layout.is_empty() || super::text_box::typing(s) {
             return None;
         }
-        let page = tab.view.layout.to_page(Point::new(tab.view.scroll[0] + x, tab.view.scroll[1] + y)).0;
-        let l = &tab.view.layout;
-        let pt = [((tab.view.scroll[0] + x - l.lefts.get(page)?) / l.zoom) as f64, ((tab.view.scroll[1] + y - l.tops.get(page)?) / l.zoom) as f64];
+        let (page, p) = tab.view.layout.to_page(Point::new(tab.view.scroll[0] + x, tab.view.scroll[1] + y));
+        let pt = [p.x as f64, p.y as f64];
         if let Some(h) = handle_at(s, page, pt) {
             return Some(Hover::Handle(h));
         }
@@ -2182,6 +2182,13 @@ pub fn place_in_view(s: &mut App) {
 
 /// An arrow key on what's picked: moved `d` points (one edit).
 pub fn nudge(s: &mut App, d: [f64; 2]) {
+    let d = match s.tab() {
+        Some(t) => {
+            let p = t.view.layout.rotation.delta_to_page(d[0] as f32, d[1] as f32);
+            [p[0] as f64, p[1] as f64]
+        }
+        None => d,
+    };
     if super::elements::nudgeable(s) {
         super::elements::nudge(s, d);
     } else if let Some((page, a)) = picked_annot(s)
@@ -2631,17 +2638,21 @@ pub fn menu_from_keys(s: &mut App) {
     }
     let Some((page, a)) = picked_annot(s) else { return };
     let Some(tab) = s.tab() else { return };
-    let (l, scroll, canvas) = (&tab.view.layout, tab.view.scroll, s.canvas_at);
+    let l = &tab.view.layout;
     if page >= l.len() {
         return;
     }
-    let (z, r) = (l.zoom, l.page_rect(page));
-    let (x, y) = match super::notes::picked_marker(s, z) {
-        Some((mx, my, side)) => (mx, my + side),
-        None if a.subtype == "Text" => (a.rect[0] as f32 * z, a.rect[1] as f32 * z + super::notes::MARKER),
-        None => (a.rect[0] as f32 * z, a.rect[3] as f32 * z),
+    let z = l.zoom;
+    let at = if let Some((mx, my, side)) = super::notes::picked_marker(s, z) {
+        let Some((wx, wy)) = super::notes::window_point(s, page, mx, my) else { return };
+        crate::own_menu::At::Point(wx, wy + side + 4.0)
+    } else if a.subtype == "Text" {
+        let Some((wx, wy)) = super::notes::window_point(s, page, a.rect[0] as f32 * z, a.rect[1] as f32 * z) else { return };
+        crate::own_menu::At::Point(wx, wy + super::notes::MARKER + 4.0)
+    } else {
+        let vr = l.rect_to_view(page, Rect::new(a.rect[0] as f32, a.rect[1] as f32, a.rect[2] as f32, a.rect[3] as f32));
+        crate::own_menu::At::Point(s.canvas_at[0] + vr.x0 - tab.view.scroll[0], s.canvas_at[1] + vr.y1 - tab.view.scroll[1] + 4.0)
     };
-    let at = crate::own_menu::At::Point(canvas[0] + r.x0 + x - scroll[0], canvas[1] + r.y0 + y - scroll[1] + 4.0);
     if super::stamping::picked_stamp(s) {
         super::stamping::open_menu_at(s, at);
     } else {
@@ -2949,9 +2960,11 @@ fn bubble_anchor_span(s: &App) -> Option<[f32; 2]> {
         return Some(span);
     }
     let (page, r) = picked_annot(s).map(|(page, a)| (page, a.rect))?;
-    let z = s.tab()?.view.layout.zoom;
-    let (x, _) = super::notes::window_point(s, page, r[0] as f32 * z - 2.0, r[1] as f32 * z)?;
-    Some([x, x + (r[2] - r[0]) as f32 * z + 4.0])
+    let tab = s.tab()?;
+    let l = &tab.view.layout;
+    let vr = l.rect_to_view(page, Rect::new(r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32));
+    let (canvas, scroll) = (s.canvas_at, tab.view.scroll);
+    Some([canvas[0] + vr.x0 - scroll[0] - 2.0, canvas[0] + vr.x1 - scroll[0] + 2.0])
 }
 
 /// What markup draws on page `i` (at zoom `z`): the shape being drawn, the picked annotation's
@@ -3248,18 +3261,18 @@ pub fn reveal_selection(s: &mut App) -> Option<(f32, f32)> {
     if p >= l.len() {
         return None;
     }
-    let z = l.zoom;
-    let (top, bottom) = (l.tops[p] + r[1] as f32 * z, l.tops[p] + r[3] as f32 * z);
+    let vr = l.rect_to_view(p, reader_core::Rect::new(r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32));
+    let (top, bottom) = (vr.y0, vr.y1);
     if top < tab.view.scroll[1] || bottom > tab.view.scroll[1] + viewport[1] {
         tab.view.scroll[1] = top - viewport[1] * 0.35;
     }
-    let x0 = l.lefts[p] + r[0] as f32 * z;
+    let x0 = vr.x0;
     if x0 < tab.view.scroll[0] || x0 > tab.view.scroll[0] + viewport[0] {
         tab.view.scroll[0] = x0 - viewport[0] * 0.1;
     }
     tab.view.apply_scroll(viewport, scale);
-    let (page, scroll) = (tab.view.layout.page_rect(p), tab.view.scroll);
-    let at = (canvas[0] + page.x0 + r[0] as f32 * z - scroll[0], canvas[1] + page.y0 + r[3] as f32 * z - scroll[1] + 4.0);
+    let scroll = tab.view.scroll;
+    let at = (canvas[0] + vr.x0 - scroll[0], canvas[1] + vr.y1 - scroll[1] + 4.0);
     crate::tiles::sync(s);
     Some(at)
 }

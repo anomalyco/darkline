@@ -137,7 +137,7 @@ fn split(id: &str) -> Option<Split> {
     })
 }
 
-const ARROW_W: f32 = 16.0;
+pub const ARROW_W: f32 = 16.0;
 
 /// Give the page and zoom numbers the same inset as the icons beside them. The full text
 /// button inset would push Draw out of a 900 pt window with Large icons.
@@ -203,7 +203,9 @@ fn ends_as(s: &App, k: &Kit, labels: bool, narrow: bool, zoom: f32) -> (f32, f32
     // Width beside Page Layout while drawing (`markup::width_button`).
     let buttons = if narrow { 3.0 } else { 5.0 } + if s.edit.mk.tool.draws() { 1.0 } else { 0.0 };
     let pct = t::zoom_percent(format_args!("{:.0}", zoom * 100.0));
-    let trail = buttons * step + number(&pct).max(56.0) + notes + 6.0;
+    // The view rotation split button, beside Page Layout, when there's room for it.
+    let rotate = if narrow { 0.0 } else { icon_side(k) + ARROW_W + 4.0 };
+    let trail = buttons * step + number(&pct).max(56.0) + notes + rotate + 6.0;
     (lead, trail)
 }
 
@@ -348,11 +350,17 @@ fn tool_button(s: &App, k: &Kit, e: &'static Command, labels: bool) -> El {
     };
     // Rune mirrors the padding and corners together with the row in RTL.
     let main = if labels { main.pr(SEAM_PAD) } else { main };
+    split_wrap(k, format!("tool-wrap-{id}"), main, arrow, active)
+}
+
+/// A split button: the main control and its arrow menu in one capsule with a hairline seam. The
+/// pair owns the active wash; each target keeps its own hover, press and focus feedback.
+pub fn split_wrap(k: &Kit, key: impl Into<String>, main: El, arrow: El, active: bool) -> El {
     let r = btn_metrics(k).radius;
     // The hairline sits over the join without taking a point away from either hit target.
     let line = el().size(1.0, icon_side(k) * 0.5).fill(k.c.icon_base.alpha(0.22)).a11y_hidden();
     let seam = row().w(0.0).child(if active { line } else { line.group_opacity(0.0, 1.0) });
-    let wrap = row().key(format!("tool-wrap-{id}")).gap(0.0).center_y().radius(r)
+    let wrap = row().key(key.into()).gap(0.0).center_y().radius(r)
         .hover_group_pointer().child(main.corners([r, 0.0, 0.0, r])).child(seam).child(arrow);
     if active {
         wrap.fill(k.c.pressed)
@@ -363,7 +371,7 @@ fn tool_button(s: &App, k: &Kit, e: &'static Command, labels: bool) -> El {
 }
 
 /// The pair owns the active wash; each target keeps its own hover, press and focus feedback.
-fn segment(mut skin: rune_kit::ButtonSkin) -> rune_kit::ButtonSkin {
+pub fn segment(mut skin: rune_kit::ButtonSkin) -> rune_kit::ButtonSkin {
     skin.fill = Color::TRANSPARENT;
     skin
 }
@@ -509,6 +517,27 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
             m = m.item(page_appearance_menu(s, k));
         }
         m = m.separator();
+    }
+    // Display-only view rotation, when a narrow toolbar has no room for its split button.
+    if crate::chrome::narrow_frame(s) && !crate::reading::active(s) && !crate::overlay::active(s) {
+        let mut added = false;
+        if let Some(e) = crate::commands::by_id("rotate-view-right").filter(|e| e.is_enabled(s)) {
+            m = m.item(item(e).icon(&ic::OUTLINE_ROTATE_CLOCKWISE));
+            added = true;
+        }
+        if let Some(e) = crate::commands::by_id("rotate-view-left").filter(|e| e.is_enabled(s)) {
+            m = m.item(item(e).icon(&ROTATE_LEFT));
+            added = true;
+        }
+        if !s.view_rotation().is_zero()
+            && let Some(e) = crate::commands::by_id("reset-view-rotation").filter(|e| e.is_enabled(s))
+        {
+            m = m.item(item(e).icon(&ic::RESET));
+            added = true;
+        }
+        if added {
+            m = m.separator();
+        }
     }
     // Show notes, checked while markers show; before it the
     // notes' list, when a narrow toolbar has no room for its button.
@@ -1483,6 +1512,7 @@ mod tests {
                 for (width, large, icons) in [
                     (1800.0, true, false), (1440.0, false, false), (1280.0, false, false),
                     (1440.0, true, false), (1440.0, true, true), (1280.0, true, false),
+                    (964.0, true, false), (948.0, true, false),
                     (900.0, false, false), (900.0, true, false),
                     (884.0, true, false), (360.0, true, false), (360.0, false, false),
                     (344.0, true, false), (344.0, false, false),
@@ -1515,7 +1545,7 @@ mod tests {
                         assert_eq!(words, !icons && (!large || width >= 1800.0), "{ctx}");
                         assert_eq!(rects.len(), DEFAULT.len(), "{ctx}");
                     }
-                    if (884.0..=900.0).contains(&width) {
+                    if (!large && width == 900.0) || (large && (948.0..=964.0).contains(&width)) {
                         assert!(!words && rt.find("tool-draw").is_some(), "{ctx}");
                     }
                     if width <= 360.0 {
@@ -1528,7 +1558,13 @@ mod tests {
                         let gap = ab[1][0] - ab[0][0] - ab[0][2];
                         assert!((4.0..=6.0).contains(&gap), "{ctx}: {gap} pt between tools");
                     }
-                    for key in ["sidebar", "page", "reading-toggle", "page-layout", "zoom", "more"] {
+                    if let Some((main, _)) = rt.presented("rotate-view") {
+                        let arrow = rect(&rt, "rotate-view-arrow");
+                        let (a, b) = if rtl { (arrow, main) } else { (main, arrow) };
+                        assert!((a[0] + a[2] - b[0]).abs() < 0.01, "{ctx}: rotate-view seam {a:?} {b:?}");
+                        assert_eq!(main[3], arrow[3]);
+                    }
+                    for key in ["sidebar", "page", "reading-toggle", "page-layout", "rotate-view-wrap", "zoom", "more"] {
                         if let Some((r, _)) = rt.presented(key) {
                             rects.push(r);
                         }
@@ -1583,7 +1619,10 @@ mod tests {
             assert_eq!(crate::config::switch("toolbar.labels"), None);
             assert_custom_labels(&rt, &SEVEN, "1462x910 labels on again");
 
-            // Large icons with labels on: 44 pt tall tiles keep their words and fit.
+            // Large icons with labels on: 44 pt tall tiles keep their words and fit once the
+            // frame has room for the 64 pt view-rotation split button alongside them.
+            rt.update(|s, _| s.canvas = [1510.0, 910.0]);
+            rt.set_viewport((1526.0, 910.0), 1.0);
             click_key(&mut rt, "tools-large-icons");
             assert!(rt.state.large_icons);
             assert_eq!(crate::config::switch("toolbar.large-icons"), Some(true));
@@ -1596,6 +1635,9 @@ mod tests {
                 );
             }
             click_key(&mut rt, "tools-large-icons");
+            rt.update(|s, _| s.canvas = [1446.0, 910.0]);
+            rt.set_viewport((1462.0, 910.0), 1.0);
+            settle(&mut rt);
             assert!(!rt.state.large_icons);
             assert_eq!(crate::config::switch("toolbar.large-icons"), None);
             assert_custom_labels(&rt, &SEVEN, "1462x910 labels on after large off");

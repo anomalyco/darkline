@@ -11,11 +11,11 @@
 
 use crate::background;
 use crate::gpu::Scenes;
-use crate::layout::{Arrange, Layout, MAX_ZOOM, MIN_ZOOM};
+use crate::layout::{Arrange, Layout, MAX_ZOOM, MIN_ZOOM, Rotation};
 use crate::render::{PageLayer, apply_theme_elevation, grid_marks_el, page_el, scroll_bars_el, viewport_bg};
 use crate::theme::PdfViewTheme;
 use crate::tiles::{Plan, Shown, plan_themed, preview_key, show_landed, vis_key};
-use crate::view::{BAR_REVEAL, BAR_STRIP, Fit, RETURN, Search, View, initial_view};
+use crate::view::{BAR_REVEAL, BAR_STRIP, Fit, RETURN, Search, View, fit_zoom_of_scaled_rotated, initial_view, sanitize_ui_scale};
 use reader_core::{Document, Granularity, LinkTarget, PageRenderer, PageTheme, Point, Rect, Selection, TextPos, TileKey, TileKind};
 use rune::{Cursor, Drag, El, GesturePhase, Key, KeyEvent, MagnifyEvent, Phase, PointerButton, PointerEvent, Tx, Waker, WheelEvent, col, el};
 use std::collections::{HashMap, HashSet};
@@ -344,6 +344,11 @@ impl PdfView {
         self.view.layout.arrange
     }
 
+    /// Non-destructive clockwise rotation of the whole view.
+    pub fn rotation(&self) -> Rotation {
+        self.view.rotation()
+    }
+
     pub fn scroll(&self) -> [f32; 2] {
         self.view.scroll
     }
@@ -549,8 +554,18 @@ impl PdfView {
             return;
         }
         let sizes = self.view.layout.sizes.clone();
+        let rotation = self.view.layout.rotation;
         if !self.view.placed {
-            let (layout, scroll) = initial_view(sizes, self.view.fit, None, self.view.layout.arrange, vp, self.scale);
+            let (mut layout, mut scroll) = initial_view(sizes, self.view.fit, None, self.view.layout.arrange, vp, self.scale);
+            if !rotation.is_zero() {
+                let k = sanitize_ui_scale(self.view.ui_scale);
+                let fit = if self.view.fit == Fit::Page { Fit::Page } else { Fit::Width };
+                let zoom = fit_zoom_of_scaled_rotated(&layout.sizes, 0, layout.arrange, rotation, fit, vp, k)
+                    .unwrap_or(1.0 / k)
+                    .clamp(MIN_ZOOM / k, MAX_ZOOM / k);
+                layout = Layout::arranged_rotated(layout.sizes.clone(), zoom, vp, self.scale, layout.arrange, rotation);
+                scroll = [(layout.width - vp[0]).max(0.0) * 0.5, 0.0];
+            }
             self.view.layout = layout;
             self.view.scroll = scroll;
             self.view.placed = true;
@@ -561,15 +576,15 @@ impl PdfView {
             let zoom = self.view.fit_zoom(self.view.fit, vp).unwrap_or(self.view.layout.zoom);
             let page = self.view.current_page(vp);
             let top = self.view.layout.page_at(self.view.scroll[1]);
-            let frac = (self.view.scroll[1] - self.view.layout.tops[top]) / (self.view.layout.sizes[top].h * self.view.layout.zoom + crate::layout::GAP).max(1.0);
-            self.view.layout = Layout::arranged(sizes, zoom, vp, self.scale, self.view.layout.arrange);
+            let frac = (self.view.scroll[1] - self.view.layout.tops[top]) / (self.view.layout.display_size(top).h * self.view.layout.zoom + crate::layout::GAP).max(1.0);
+            self.view.layout = Layout::arranged_rotated(sizes, zoom, vp, self.scale, self.view.layout.arrange, rotation);
             if self.view.fit == Fit::Page {
                 self.view.centre_across(vp);
                 self.view.go_to(page, None, vp, self.scale);
             } else {
                 let l = &self.view.layout;
                 if top < l.len() {
-                    self.view.scroll[1] = l.tops[top] + frac * (l.sizes[top].h * l.zoom + crate::layout::GAP);
+                    self.view.scroll[1] = l.tops[top] + frac * (l.display_size(top).h * l.zoom + crate::layout::GAP);
                 }
                 if self.view.fit == Fit::Width {
                     self.view.centre_across(vp);
@@ -658,6 +673,20 @@ impl PdfView {
         }
         self.sync();
         self.emit_camera_changes();
+    }
+
+    /// Set the non-destructive view rotation, recomputing fits or keeping zoom and scroll anchor.
+    pub fn set_rotation(&mut self, rotation: Rotation) {
+        let vp = self.effective_viewport();
+        self.view.set_rotation(rotation, vp, self.scale);
+        self.sync();
+        self.emit_camera_changes();
+    }
+
+    /// Turn the view by `delta_degrees` (positive clockwise) from its current rotation.
+    pub fn rotate_view(&mut self, delta_degrees: i32) {
+        let rotation = self.view.rotation().turn(delta_degrees);
+        self.set_rotation(rotation);
     }
 
     pub fn set_arrange(&mut self, arrange: Arrange) {
@@ -891,8 +920,7 @@ impl PdfView {
 
         let view_rect = Rect::from_xywh(self.view.scroll[0], self.view.scroll[1], vp[0], vp[1]);
         let on_screen = |k: &TileKey| -> bool {
-            let r = self.view.layout.page_rect(k.page as usize);
-            crate::tiles::meets(k, r, &view_rect, scale)
+            crate::tiles::meets_in(k, &self.view.layout, &view_rect, scale)
         };
         let missing: HashSet<u32> = tiles.iter().filter(|k| on_screen(k) && !self.tiles.contains_key(k)).map(|k| k.page).collect();
         let resident = crate::tiles::resident(&self.view.layout, scale);
@@ -1566,12 +1594,8 @@ where
                 search: &pdf.search,
                 theme,
             };
-            let p = page_el(
-                &ctx,
-                |root| apply_theme_elevation(root, theme),
-                |e| e,
-                |e| if grid { grid_marks_el(v, &pdf.search, i, r, theme, e) } else { e },
-            );
+            let p = page_el(&ctx, |root| apply_theme_elevation(root, theme), |e| e, |e| e);
+            let p = if grid { grid_marks_el(v, &pdf.search, i, r, theme, p) } else { p };
             world = world.child(p);
         }
 

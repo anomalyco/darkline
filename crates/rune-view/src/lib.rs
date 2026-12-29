@@ -41,11 +41,11 @@ pub mod view;
 pub mod widget;
 
 pub use gpu::{GpuConfig, GpuHeadlessMode, GpuHost, NoOverlays, Overlay, Overlays, PageCompositor, PdfCompositor};
-pub use layout::{Arrange, GAP, LABEL, Layout, MAX_ZOOM, MIN_ZOOM};
+pub use layout::{Arrange, GAP, LABEL, Layout, MAX_ZOOM, MIN_ZOOM, Rotation};
 pub use nav::{History, Nav, Spot};
 pub use theme::{PageShadow, PdfViewTheme};
 pub use tiles::Shown;
-pub use view::{BAR_REVEAL, BAR_STRIP, BAR_W, BAR_W_HOT, BarTrack, EXIT, Fit, Flip, Gesture, MOVE, Place, RETURN, Restore, Search, SearchMsg, View, VisKey};
+pub use view::{BAR_REVEAL, BAR_STRIP, BAR_W, BAR_W_HOT, BarTrack, EXIT, Fit, Flip, Gesture, MOVE, Place, RETURN, Restore, Search, SearchMsg, View, VisKey, fit_zoom_of_scaled_rotated};
 pub use widget::{DEFAULT_RENDER_BUDGET, GpuPagePlacement, PdfView, PdfViewBuilder, PdfViewEvent, view};
 
 #[doc(hidden)]

@@ -5,6 +5,16 @@
     <string name="cancel">Cancel</string>
     <!-- All apps, saves the changes into the file: the desktop's File menu item; the phones' More menu item (iOS: also ⌘S); and the button of the question on closing a document with unsaved changes. -->
     <string name="save">Save</string>
+    <!-- All apps, View menu and reader: turns the view a quarter turn clockwise without changing the file. -->
+    <string name="rotate_view">Rotate view</string>
+    <!-- All apps, View menu and reader: the view rotation on the menu item; $angle is the rotation in degrees. -->
+    <string name="rotate_view_active">Rotate view (%1$d°)</string>
+    <!-- All apps, View menu and reader: turns the view a quarter turn clockwise without changing the file. -->
+    <string name="rotate_view_right">Rotate view right</string>
+    <!-- All apps, View menu and reader: turns the view a quarter turn counter-clockwise without changing the file. -->
+    <string name="rotate_view_left">Rotate view left</string>
+    <!-- All apps, View menu and reader: returns the view to upright without changing the file. -->
+    <string name="reset_view_rotation">Reset view rotation</string>
     <!-- All apps, the question when closing a document with unsaved changes (the phones: Back); $name is its title. -->
     <string name="save_changes">Save changes to “%1$s”?</string>
     <!-- All apps, under that question. -->
@@ -486,10 +496,10 @@
     <string name="add_text_box">Add text box</string>
     <!-- Both apps, a command in the reader's search: puts a picture from the photos on the page (the desktop's Add image…). -->
     <string name="add_image">Add image…</string>
-    <!-- Both apps, a command in the reader's search and the selected pages' menu: turns the pages a quarter turn counter-clockwise (the desktop's Rotate left). -->
-    <string name="rotate_left">Rotate left</string>
-    <!-- Both apps, a command in the reader's search: turns the selected pages (else the page in view) a quarter turn clockwise (the desktop's Rotate right). -->
-    <string name="rotate_right">Rotate right</string>
+    <!-- Both apps, a command in the reader's search and the selected pages' menu: turns the pages a quarter turn counter-clockwise (the desktop's Rotate page left). -->
+    <string name="rotate_left">Rotate page left</string>
+    <!-- Both apps, a command in the reader's search: turns the selected pages (else the page in view) a quarter turn clockwise (the desktop's Rotate page right). -->
+    <string name="rotate_right">Rotate page right</string>
     <!-- Both apps, a command in the reader's search: saves the selected pages (else the page in view) as a new PDF, put where the person picks (the desktop's Extract pages…). -->
     <string name="extract_pages">Extract pages…</string>
     <!-- Both apps, a command in the reader's search: removes the selected pages (the desktop's Delete pages). -->

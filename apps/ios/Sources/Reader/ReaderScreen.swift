@@ -645,6 +645,21 @@ struct ReaderScreen: View {
                         Label(Strings.pageAppearance, systemImage: "circle.lefthalf.filled")
                     }
                     .accessibilityIdentifier("page-appearance")
+                    Menu {
+                        Button(Strings.rotateViewRight, systemImage: "rotate.right") { session.rotateView(by: 90) }
+                        Button(Strings.rotateViewLeft, systemImage: "rotate.left") { session.rotateView(by: -90) }
+                        if session.viewRotation != 0 {
+                            Divider()
+                            Button(Strings.resetViewRotation, systemImage: "arrow.counterclockwise") { session.resetViewRotation() }
+                        }
+                    } label: {
+                        if session.viewRotation != 0 {
+                            Label(Strings.rotateViewActive(session.viewRotation), systemImage: "rotate.right.fill")
+                        } else {
+                            Label(Strings.rotateView, systemImage: "rotate.right")
+                        }
+                    }
+                    .accessibilityIdentifier("rotate-view")
                 }
             }
             // Complementary toggles in a ControlGroup rather than .pickerStyle(.palette): iOS 26's

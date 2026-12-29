@@ -10,6 +10,7 @@
 
 use super::{LoadState, Popover3D, Viewport3D};
 use crate::app::App;
+use crate::layout::Rotation;
 use crate::tab::Tab;
 use reader_core::pdf3d::Model3DInfo;
 use reader_i18n::t;
@@ -58,10 +59,11 @@ pub fn badge_key(key: super::AnnotKey) -> String {
     format!("scene3d-badge-{}-{}", key.page, key.annot)
 }
 
-/// `info.rect` at zoom `z`, in the page's own points (x0, y0, width, height).
-fn placed(info: &Model3DInfo, z: f32) -> [f32; 4] {
+/// `info.rect` at zoom `z`, turned into display-page-local points (x0, y0, width, height).
+fn placed(info: &Model3DInfo, z: f32, raw: reader_core::Size, rotation: Rotation) -> [f32; 4] {
     let r = super::ordered(info.rect);
-    [r[0] * z, r[1] * z, (r[2] - r[0]) * z, (r[3] - r[1]) * z]
+    let d = rotation.rect_to_display(reader_core::Rect::new(r[0], r[1], r[2], r[3]), raw);
+    [d.x0 * z, d.y0 * z, d.width() * z, d.height() * z]
 }
 
 /// Page `i`'s models over its pixels at zoom `z` (`viewer::page`, the focused pane): each one's
@@ -77,9 +79,12 @@ pub fn page(tab: &Tab, i: usize, z: f32, page_w: f32, seen: [f32; 2], k: &Kit, m
     if models.is_empty() {
         return e;
     }
+    let l = &tab.view.layout;
+    let raw = l.sizes.get(i).copied().unwrap_or_default();
+    let rotation = l.rotation;
     let open = tab.scene3d.active.as_ref().filter(|vp| vp.key.page == i);
     for m in models.iter() {
-        let r = placed(m, z);
+        let r = placed(m, z, raw, rotation);
         if r[2] < 1.0 || r[3] < 1.0 {
             continue;
         }

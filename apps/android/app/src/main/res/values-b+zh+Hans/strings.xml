@@ -3,6 +3,11 @@
 <resources>
     <string name="cancel">取消</string>
     <string name="save">保存</string>
+    <string name="rotate_view">旋转视图</string>
+    <string name="rotate_view_active">旋转视图 (%1$d°)</string>
+    <string name="rotate_view_right">向右旋转视图</string>
+    <string name="rotate_view_left">向左旋转视图</string>
+    <string name="reset_view_rotation">重置视图旋转</string>
     <string name="save_changes">要保存对“%1$s”所做的更改吗？</string>
     <string name="save_changes_about">如果不保存，您的更改将丢失。</string>
     <string name="dont_save">不保存</string>
@@ -249,8 +254,8 @@
     <string name="add_note">添加备注</string>
     <string name="add_text_box">添加文本框</string>
     <string name="add_image">添加图像…</string>
-    <string name="rotate_left">向左旋转</string>
-    <string name="rotate_right">向右旋转</string>
+    <string name="rotate_left">向左旋转页面</string>
+    <string name="rotate_right">向右旋转页面</string>
     <string name="extract_pages">提取页面…</string>
     <string name="delete_pages">删除页面</string>
     <string name="duplicate_pages">制作页面副本</string>

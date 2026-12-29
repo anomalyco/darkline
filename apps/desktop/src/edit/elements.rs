@@ -16,7 +16,7 @@ use super::sign::{beyond, dragged, moved};
 use super::text_edit::{self, Drawn, TextPick};
 use super::table_edit;
 use crate::app::App;
-use reader_core::{CancelToken, PageTheme, PixelRect, RenderRequest};
+use reader_core::{CancelToken, PageTheme, PixelRect, Rect, RenderRequest};
 use reader_i18n::t;
 use reader_ops::edit::table::PageTable;
 use reader_ops::edit::text::{self as engine, Grow, TextTarget};
@@ -1043,8 +1043,8 @@ pub fn hover(s: &mut App, x: f32, y: f32) -> bool {
         if tab.doc.is_none() || l.is_empty() || l.arrange.grid() || tab.view.pinch != 1.0 {
             return None;
         }
-        let page = l.to_page(reader_core::Point::new(tab.view.scroll[0] + x, tab.view.scroll[1] + y)).0;
-        let pt = [((tab.view.scroll[0] + x - l.lefts.get(page)?) / l.zoom) as f64, ((tab.view.scroll[1] + y - l.tops.get(page)?) / l.zoom) as f64];
+        let (page, p) = l.to_page(reader_core::Point::new(tab.view.scroll[0] + x, tab.view.scroll[1] + y));
+        let pt = [p.x as f64, p.y as f64];
         Some((tab.id, page, over_at(s, page, pt)?))
     })();
     std::mem::replace(&mut s.edit.el.over, over) != over
@@ -1103,31 +1103,38 @@ fn over_at(s: &App, page: usize, pt: [f64; 2]) -> Option<Over> {
 
 /// The tool's pointer.
 pub(super) fn cursor(s: &App) -> Option<Cursor> {
+    let swaps = s.tab().is_some_and(|t| t.view.layout.rotation.swaps_axes());
     if let Some(g) = &s.edit.el.grab
         && g.going
         && picked_text(s).is_some()
     {
-        return Some(if g.act == Act::Move { Cursor::Move } else { Cursor::ResizeEw });
+        return Some(if g.act == Act::Move {
+            Cursor::Move
+        } else if swaps {
+            Cursor::ResizeNs
+        } else {
+            Cursor::ResizeEw
+        });
     }
     if let Some(g) = picture::held(s) {
-        return Some(g.map_or(Cursor::Move, grip_cursor));
+        return Some(g.map_or(Cursor::Move, |g| grip_cursor(g, swaps)));
     }
     let here = s.tab().map(|t| t.id);
     Some(match s.edit.el.over.filter(|o| Some(o.0) == here).map(|o| o.2) {
-        Some(Over::Width) => Cursor::ResizeEw,
-        Some(Over::Grip(g)) => grip_cursor(g),
+        Some(Over::Width) => if swaps { Cursor::ResizeNs } else { Cursor::ResizeEw },
+        Some(Over::Grip(g)) => grip_cursor(g, swaps),
         Some(Over::Movable | Over::Pickable(_)) => Cursor::Move,
         Some(Over::Inside) => Cursor::Text,
         Some(Over::Cell(_)) | None => Cursor::Default,
     })
 }
 
-fn grip_cursor(g: usize) -> Cursor {
+fn grip_cursor(g: usize, swaps: bool) -> Cursor {
     match g {
-        0 | 3 => Cursor::ResizeNwse,
-        1 | 2 => Cursor::ResizeNesw,
-        4 | 6 => Cursor::ResizeNs,
-        _ => Cursor::ResizeEw,
+        0 | 3 => if swaps { Cursor::ResizeNesw } else { Cursor::ResizeNwse },
+        1 | 2 => if swaps { Cursor::ResizeNwse } else { Cursor::ResizeNesw },
+        4 | 6 => if swaps { Cursor::ResizeEw } else { Cursor::ResizeNs },
+        _ => if swaps { Cursor::ResizeNs } else { Cursor::ResizeEw },
     }
 }
 
@@ -1180,9 +1187,11 @@ pub(super) fn menu_from_keys(s: &mut App) -> bool {
         None => picture::at_rest(s).filter(|_| active(s)).map(|p| (p.page, p.rect)),
     };
     let Some((page, r)) = place else { return false };
-    let z = zoom(s);
-    let Some((x, y)) = super::notes::window_point(s, page, r[0] as f32 * z, r[3] as f32 * z + 4.0) else { return false };
-    open_menu(s, None, crate::own_menu::At::Point(x, y));
+    let Some(tab) = s.tab() else { return false };
+    let l = &tab.view.layout;
+    let vr = l.rect_to_view(page, Rect::new(r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32));
+    let at = (s.canvas_at[0] + vr.x0 - tab.view.scroll[0], s.canvas_at[1] + vr.y1 - tab.view.scroll[1] + 4.0);
+    open_menu(s, None, crate::own_menu::At::Point(at.0, at.1));
     true
 }
 

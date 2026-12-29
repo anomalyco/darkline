@@ -24,7 +24,7 @@ use reader_core::{
     format_hex_rgb, improve_ink_contrast, is_hex_draft_valid, parse_hex_rgb, parse_hex_rgb_exact,
 };
 use reader_ops::edit::{EditDoc, Op};
-use reader_view_core::layout::Layout;
+use reader_view_core::layout::{Arrange, Layout, Rotation};
 pub use recents::{RecentChange, RecentFile};
 pub use reader_view_core::ocr::{WebOcrErrorKind, WebOcrPrompt};
 use rune::{Color, El, Tx, col, el, icon, row, text};
@@ -1004,6 +1004,36 @@ impl MobileView {
     pub fn page_theme_override(&self) -> Option<PagePreset> {
         self.page_theme_override
     }
+    /// The active tab's display-only view rotation, upright without a document.
+    pub fn view_rotation(&self) -> Rotation {
+        self.layout.rotation
+    }
+    /// Rotate the active tab's view, display-only: never edits the document, its undo history or
+    /// its dirty state, so it works on read-only, encrypted, signed and non-PDF documents too.
+    pub fn set_view_rotation(&mut self, rotation: Rotation) {
+        if self.layout.rotation == rotation {
+            return;
+        }
+        let vp = self.viewport;
+        let anchor = self.anchor(Point::new(vp[0] * 0.5, vp[1] * 0.5));
+        let ratio = self.layout.zoom / self.fit.max(0.001);
+        self.layout.rotation = rotation;
+        if !self.layout.is_empty() {
+            self.relayout(ratio);
+            self.restore(anchor, Point::new(vp[0] * 0.5, vp[1] * 0.5));
+        }
+        if let Some(doc) = self.doc.clone() {
+            self.paint.sync(&doc, &self.layout, self.scroll, self.viewport, self.page_theme(), self.gesture.active());
+        }
+    }
+    /// Turn the active tab's view a quarter turn clockwise (`+90`) or counterclockwise (`-90`).
+    pub fn rotate_view(&mut self, delta_degrees: i32) {
+        self.set_view_rotation(self.view_rotation().turn(delta_degrees));
+    }
+    /// Back to upright: the active tab's view rotation reset.
+    pub fn reset_view_rotation(&mut self) {
+        self.set_view_rotation(Rotation::Cw0);
+    }
     pub fn any_tab_uses_custom(&self) -> bool {
         self.page_theme_override == Some(PagePreset::Custom)
             || self.pages.iter().any(|slot| {
@@ -1433,11 +1463,13 @@ impl MobileView {
         self.layout.zoom
     }
     fn relayout(&mut self, ratio: f32) {
-        let widest = self.layout.sizes.iter().map(|s| s.w).fold(1., f32::max);
+        let rotation = self.layout.rotation;
+        let widest = self.layout.sizes.iter().map(|s| rotation.size(*s).w).fold(1., f32::max);
         let [top, right, bottom, left] = self.view_insets();
         self.fit = ((self.viewport[0] - 16. - right - left).max(1.) / widest).clamp(0.01, 8.);
         let z = (self.fit * ratio).clamp(self.fit, 16.);
-        self.layout = Layout::new(self.layout.sizes.clone(), z, self.viewport, self.scale);
+        self.layout =
+            Layout::arranged_rotated(self.layout.sizes.clone(), z, self.viewport, self.scale, Arrange::default(), rotation);
         // Reserve just the leading and trailing gutters. Pages scroll under the bars;
         // hiding the chrome never shifts text out from under a finger.
         if let Some(&first) = self.layout.tops.first() {
@@ -1802,6 +1834,46 @@ mod tests {
         // Closing Settings clears the forced editor and refreshes the draft fields.
         s.show(None);
         assert!(!s.custom_colours_open);
+    }
+
+    #[test]
+    fn rotate_view_is_per_tab_non_destructive_and_resets() {
+        let mut s = MobileView::new();
+        s.set_tablet_hint(true);
+        let pdf = reader_ops::edit::blank_pdf(200., 300.);
+        s.open_bytes("a.pdf", pdf.clone()).expect("open a");
+        s.open_bytes("b.pdf", pdf).expect("open b");
+        assert_eq!(s.view_rotation(), Rotation::Cw0);
+        assert_eq!(s.layout.sizes[0], reader_core::Size::new(200., 300.));
+        assert_eq!(s.layout.display_size(0), reader_core::Size::new(200., 300.));
+
+        s.rotate_view(90);
+        assert_eq!(s.view_rotation(), Rotation::Cw90);
+        assert_eq!(s.layout.sizes[0], reader_core::Size::new(200., 300.), "stored page size stays unrotated");
+        assert_eq!(s.layout.display_size(0), reader_core::Size::new(300., 200.));
+        assert!(s.layout.page_rect(0).width() > s.layout.page_rect(0).height());
+        assert!(!s.dirty());
+
+        // Tab a keeps its own rotation while tab b stays turned.
+        s.select_tab(0);
+        assert_eq!(s.view_rotation(), Rotation::Cw0);
+        assert_eq!(s.layout.display_size(0), reader_core::Size::new(200., 300.));
+        s.rotate_view(180);
+        assert_eq!(s.view_rotation(), Rotation::Cw180);
+        assert!(!s.dirty());
+        s.select_tab(1);
+        assert_eq!(s.view_rotation(), Rotation::Cw90);
+        assert!(!s.dirty());
+
+        // Reset returns upright, and a newly opened document starts upright.
+        s.reset_view_rotation();
+        assert_eq!(s.view_rotation(), Rotation::Cw0);
+        assert!(!s.dirty());
+        s.rotate_view(270);
+        assert_eq!(s.view_rotation(), Rotation::Cw270);
+        s.open_bytes("c.pdf", reader_ops::edit::blank_pdf(200., 300.)).expect("open c");
+        assert_eq!(s.view_rotation(), Rotation::Cw0);
+        assert!(!s.dirty());
     }
 
     #[test]

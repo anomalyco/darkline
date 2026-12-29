@@ -285,6 +285,8 @@ pub fn poll(s: &mut App, tx: &Tx) -> bool {
     let display = if display.is_finite() { display } else { 1.0 };
     #[cfg(target_arch = "wasm32")]
     let view = web::view(s, text_scale);
+    #[cfg(target_arch = "wasm32")]
+    let rotated = s.tab().is_some_and(|t| !t.view.layout.rotation.is_zero());
     let Some(p) = &mut s.edit.placement.preview else { return false };
     let mut changed = p.page.replace(page) != Some(page);
     let Some((px, natural)) = &p.image else { return changed };
@@ -327,7 +329,10 @@ pub fn poll(s: &mut App, tx: &Tx) -> bool {
     #[cfg(target_arch = "wasm32")]
     {
         let position = [at.x - pt.x * z + x as f32 * z, at.y - pt.y * z + y as f32 * z];
-        if !fits {
+        if rotated {
+            // The DOM canvas cannot turn with the page; draw the preview in Rune instead.
+            p.web.set_hidden(true);
+        } else if !fits {
             // Match the cursor's whole CSS pixels. Fractional dimensions or a
             // subpixel translation would filter the edge strokes a second time.
             let css_pos = position.map(|v| v * text_scale);
@@ -352,6 +357,7 @@ pub fn poll(s: &mut App, tx: &Tx) -> bool {
 pub(crate) fn controls(s: &App, shown: bool) {
     if let Some(p) = &s.edit.placement.preview && let Some(page) = p.page {
         p.web.set_hidden(!active(s) || p.centered || shown || s.edit.placement.window_layer.get()
+            || s.tab().is_some_and(|t| !t.view.layout.rotation.is_zero())
             || (s.tab().and_then(|t| t.doc.as_ref()).is_some_and(|doc| doc.has_media_on_page(page)) && crate::media::enabled()));
     }
 }
@@ -359,7 +365,7 @@ pub(crate) fn controls(s: &App, shown: bool) {
 pub(super) fn overlay(s: &App, page: usize) -> Option<El> {
     let p = s.edit.placement.preview.as_ref().filter(|p| p.page == Some(page) && !p.centered && active(s))?;
     #[cfg(target_arch = "wasm32")]
-    if p.web.visible() {
+    if p.web.visible() && s.tab().is_none_or(|t| t.view.layout.rotation.is_zero()) {
         return None;
     }
     let (px, _) = p.image.as_ref()?;

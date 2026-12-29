@@ -667,14 +667,11 @@ pub(super) fn pill_shows(s: &App) -> bool {
 /// cell, which it never covers.
 pub fn pill(s: &App, v: &crate::tab::View, i: usize, k: &Kit) -> Option<El> {
     let (_, table, row, col) = picked(s).filter(|p| p.0 == i)?;
-    let z = v.layout.zoom;
-    let page = v.layout.page_rect(i);
     let [vw, vh] = s.viewport;
     let inset = crate::chrome::INSET;
     let on_view = |r: [f64; 4]| {
-        let [x0, y0, x1, y1] = r.map(|n| n as f32 * z);
-        let (dx, dy) = (page.x0 - v.scroll[0], page.y0 - v.scroll[1]);
-        [x0 + dx, y0 + dy, x1 + dx, y1 + dy]
+        let vr = v.layout.rect_to_view(i, reader_core::Rect::new(r[0] as f32, r[1] as f32, r[2] as f32, r[3] as f32));
+        [vr.x0 - v.scroll[0], vr.y0 - v.scroll[1], vr.x1 - v.scroll[0], vr.y1 - v.scroll[1]]
     };
     let r = on_view(table.geom.rect);
     if r[3] < 0.0 || r[1] > vh || r[2] < 0.0 || r[0] > vw {

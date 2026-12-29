@@ -16,7 +16,7 @@
 
 use crate::app::App;
 use crate::background::Lane;
-use reader_core::{CancelToken, DestFrame, DestPlace, Document, PageTheme, PixelRect, RenderRequest, Size};
+use reader_core::{CancelToken, DestFrame, DestPlace, Document, PageTheme, PixelRect, Rect, RenderRequest, Size};
 use reader_i18n::t;
 use rune::{Color, Cursor, Direction, Drag, El, Live, MagnifyEvent, Phase, Pixels, Tx, WheelEvent, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit};
@@ -890,16 +890,16 @@ pub fn hover(s: &mut App, side: Option<usize>, hovered: Option<InternalLink>, pr
         if link.src_page >= tab.view.layout.len() || link.dest_page >= doc.page_count() {
             return dismiss(s);
         }
-        let pr = tab.view.layout.page_rect(link.src_page);
         let z = tab.view.layout.zoom;
         if !z.is_finite() || z <= 0.0 {
             return dismiss(s);
         }
+        let vr = tab.view.layout.rect_to_view(link.src_page, Rect::new(link.link_rect[0], link.link_rect[1], link.link_rect[2], link.link_rect[3]));
         let rect = [
-            pr.x0 + link.link_rect[0] * z - tab.view.scroll[0],
-            pr.y0 + link.link_rect[1] * z - tab.view.scroll[1],
-            pr.x0 + link.link_rect[2] * z - tab.view.scroll[0],
-            pr.y0 + link.link_rect[3] * z - tab.view.scroll[1],
+            vr.x0 - tab.view.scroll[0],
+            vr.y0 - tab.view.scroll[1],
+            vr.x1 - tab.view.scroll[0],
+            vr.y1 - tab.view.scroll[1],
         ];
         let Some(room) = card_room(rect, viewport) else { return dismiss(s) };
         let [x0, y0, x1, y1] = link.dest_place.area.map_or([None; 4], |a| a.map(Some));

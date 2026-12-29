@@ -135,6 +135,10 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     /** Whole pages fit the screen (true), or the pages fill its width (remembered for every document). */
     val fitPage: StateFlow<Boolean> = _fitPage
 
+    /** Non-destructive clockwise view rotation (0, 90, 180, 270) of the open document; never an edit. */
+    private val _viewRotation = MutableStateFlow(0)
+    val viewRotation: StateFlow<Int> = _viewRotation
+
     /** This document's page preset override (null: use the global default); set from the reader's More menu. */
     private val _pageThemeOverride = MutableStateFlow<PagePreset?>(null)
     /** A tab's pinned page preset, or null when it follows the global default. */
@@ -982,6 +986,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         at = null
         zoom = 1f
         across = 0f
+        _viewRotation.value = 0
         snippets.clear()
         _search.value = Search()
         _outline.value = null
@@ -1039,6 +1044,17 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     fun setFitPage(on: Boolean) {
         _fitPage.value = on
         viewModelScope.launch(Dispatchers.IO) { settings.edit { putBoolean(FIT_PAGE, on) } }
+    }
+
+    /** Turns the whole view clockwise by [delta] degrees (a multiple of 90), normalized to 0/90/180/270. */
+    fun rotateView(delta: Int) {
+        val next = ((_viewRotation.value + delta) % 360 + 360) % 360
+        _viewRotation.value = next - next % 90
+    }
+
+    /** Back to the document's own orientation. */
+    fun resetViewRotation() {
+        _viewRotation.value = 0
     }
 
     fun setShowNotes(on: Boolean) {

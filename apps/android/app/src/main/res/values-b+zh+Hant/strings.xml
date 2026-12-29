@@ -3,6 +3,11 @@
 <resources>
     <string name="cancel">取消</string>
     <string name="save">儲存</string>
+    <string name="rotate_view">旋轉檢視</string>
+    <string name="rotate_view_active">旋轉檢視 (%1$d°)</string>
+    <string name="rotate_view_right">向右旋轉檢視</string>
+    <string name="rotate_view_left">向左旋轉檢視</string>
+    <string name="reset_view_rotation">重設檢視旋轉</string>
     <string name="save_changes">要儲存對「%1$s」所做的變更嗎？</string>
     <string name="save_changes_about">如果不儲存，變更將會遺失。</string>
     <string name="dont_save">不儲存</string>
@@ -249,8 +254,8 @@
     <string name="add_note">加入註記</string>
     <string name="add_text_box">加入文字方塊</string>
     <string name="add_image">加入影像…</string>
-    <string name="rotate_left">向左旋轉</string>
-    <string name="rotate_right">向右旋轉</string>
+    <string name="rotate_left">向左旋轉頁面</string>
+    <string name="rotate_right">向右旋轉頁面</string>
     <string name="extract_pages">擷取頁面…</string>
     <string name="delete_pages">刪除頁面</string>
     <string name="duplicate_pages">製作頁面副本</string>

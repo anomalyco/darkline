@@ -3,7 +3,8 @@
 //! split (split.rs) the other pane's pages are fed too, after the focused pane's.
 
 use crate::app::App;
-use reader_core::{Document, PageRenderer, PageTheme, Rect, TILE, TileJob, TileKey, TileKind};
+use crate::layout::Rotation;
+use reader_core::{Document, PageRenderer, PageTheme, Rect, Size, TileJob, TileKey, TileKind};
 pub use reader_rune_view::tiles::{Shown, plan_themed, resident, vis_key};
 pub use reader_view_core::tiles::*;
 use rune::time::Instant;
@@ -43,9 +44,11 @@ struct Other {
     on_scenes: Vec<usize>,
     near_scenes: Vec<usize>,
     plan: Plan,
-    /// Its view in content points, its pages' rectangles there, and their previews.
+    /// Its view in content points, its rotation and zoom, its near pages' rects, and its previews.
     view: Rect,
-    rects: HashMap<usize, Rect>,
+    rotation: Rotation,
+    zoom: f32,
+    rects: HashMap<usize, (Rect, Size)>,
     previews: Vec<TileKey>,
     moving: Range<usize>,
     grid: bool,
@@ -81,10 +84,10 @@ fn other(s: &App, scale: f32) -> Option<Other> {
         (on.clone().collect(), near.clone().filter(|i| !on.contains(i)).collect())
     };
     let plan = plan_themed(&doc, l, v.scroll, v.viewport, scale, theme, &|i| gpu.is_some_and(|g| g.draws_themed(id, i, theme)));
-    let rects = near.map(|i| (i, l.page_rect(i))).collect();
     let previews = plan.vis.clone().map(|i| preview_key(l, id, i, doc.layer_generation()).with_theme(theme)).collect();
     let moving = v.with_flips(plan.vis.clone());
-    Some(Other { doc, id, theme, moving, rs: l.zoom * scale, on_scenes, near_scenes, plan, view: Rect::from_xywh(v.scroll[0], v.scroll[1], vw, vh), rects, previews, grid, resident: resident(l, scale) })
+    let rects: HashMap<usize, (Rect, Size)> = near.clone().map(|i| (i, (l.page_rect(i), l.sizes.get(i).copied().unwrap_or_default()))).collect();
+    Some(Other { doc, id, theme, moving, rs: l.zoom * scale, on_scenes, near_scenes, plan, view: Rect::from_xywh(v.scroll[0], v.scroll[1], vw, vh), rotation: l.rotation, zoom: l.zoom, rects, previews, grid, resident: resident(l, scale) })
 }
 
 fn show_landed(tiles: &mut HashMap<TileKey, Shown>, renderer: &PageRenderer, show: &HashSet<TileKey>, wanted: &dyn Fn(&TileKey) -> bool, budget: &mut usize, more: &mut bool, trace: bool) -> bool {
@@ -328,18 +331,7 @@ fn sync_view(s: &mut App, uncapped_grid: bool, uncovered: Option<&mut Vec<TileKe
     // margin are kept; new ones wait until they scroll in (a scroll that reaches them syncs in
     // the same frame). Each made bitmap is copied and uploaded, so the first frame stays light.
     let view = Rect::from_xywh(tab.view.scroll[0], tab.view.scroll[1], vw, vh);
-    let on_screen = |k: &TileKey| -> bool {
-        let r = tab.view.layout.page_rect(k.page as usize);
-        match k.kind {
-            TileKind::Tile { col, row } => {
-                let px = TILE as f32 / scale;
-                let x0 = r.x0 + col as f32 * px;
-                let y0 = r.y0 + row as f32 * px;
-                Rect::new(x0, y0, x0 + px, y0 + px).intersects(&view)
-            }
-            TileKind::Preview => r.intersects(&view),
-        }
-    };
+    let on_screen = |k: &TileKey| meets_in(k, &tab.view.layout, &view, scale);
     let mut missing_tiles: HashSet<u32> = tiles.iter().filter(|k| on_screen(k) && !s.tiles.contains_key(k) && !s.renderer.has(k)).map(|k| k.page).collect();
     // Pages without CPU tiles that would otherwise show bare paper: moving to a new layout (one
     // fading in shows no GPU scene until it's opaque), or drawn by the GPU without a scene yet.
@@ -380,7 +372,7 @@ fn sync_view(s: &mut App, uncapped_grid: bool, uncovered: Option<&mut Vec<TileKe
     let wanted_here = |k: &TileKey| on_screen(k) || (keep_page && k.kind != TileKind::Preview);
     let other_on = |o: &Other, k: &TileKey| {
         k.doc == o.id && k.theme == o.theme && ((o.resident && k.kind != TileKind::Preview)
-            || o.rects.get(&(k.page as usize)).is_some_and(|r| meets(k, *r, &o.view, scale)))
+            || o.rects.get(&(k.page as usize)).is_some_and(|&(r, raw)| meets_page(k, r, raw, o.zoom, o.rotation, &o.view, scale)))
     };
     // Drain replacements on arrival, outside the renderer's LRU. Both panes
     // share the same textures: publish a page only once the union is ready.

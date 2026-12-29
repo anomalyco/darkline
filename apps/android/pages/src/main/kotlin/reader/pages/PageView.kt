@@ -244,6 +244,154 @@ class PageView(context: Context) : View(context) {
             refit()
         }
 
+    /** Non-destructive clockwise view rotation: 0, 90, 180 or 270 degrees. */
+    var viewRotation = 0
+        set(value) {
+            val n = ((value % 360) + 360) % 360
+            val r = n - n % 90
+            if (field == r) return
+            val cx = width / 2f
+            val cy = (padTop + height - padBottom) / 2f
+            val anchor: Triple<Int, Float, Float>? = if (sizes.isNotEmpty() && width > 0 && height > 0) {
+                val hit = pageAt(cx, cy)
+                if (hit != null) hit else {
+                    val near = pageNear(cx, cy)
+                    if (near != null) Triple(near.first, near.second.coerceIn(0f, sizes[near.first].width), near.third.coerceIn(0f, sizes[near.first].height)) else null
+                }
+            } else null
+            field = r
+            if (sizes.isEmpty() || width == 0 || height == 0) return
+            relayout()
+            if (anchor != null) {
+                sx += viewX(anchor.first, anchor.second, anchor.third) - cx
+                sy += viewY(anchor.first, anchor.second, anchor.third) - cy
+                clamp()
+            }
+            targetQ = levelQ()
+            fallbackQ = targetQ
+            changed()
+            invalidate()
+            if (a11yOn()) a11y.invalidateRoot()
+        }
+
+    /** A page's displayed width in points (its stored size swapped for a quarter turn). */
+    private fun dispWidth(i: Int) = if (viewRotation == 90 || viewRotation == 270) sizes[i].height else sizes[i].width
+
+    /** A page's displayed height in points (its stored size swapped for a quarter turn). */
+    private fun dispHeight(i: Int) = if (viewRotation == 90 || viewRotation == 270) sizes[i].width else sizes[i].height
+
+    /** The view X of page point ([px], [py]) (page space, in points). */
+    private fun viewX(i: Int, px: Float, py: Float): Float {
+        val u = when (viewRotation) {
+            90 -> sizes[i].height - py
+            180 -> sizes[i].width - px
+            270 -> py
+            else -> px
+        }
+        return pageLeft(i) + u * scale
+    }
+
+    /** The view Y of page point ([px], [py]) (page space, in points). */
+    private fun viewY(i: Int, px: Float, py: Float): Float {
+        val v = when (viewRotation) {
+            90 -> px
+            180 -> sizes[i].height - py
+            270 -> sizes[i].width - px
+            else -> py
+        }
+        return pageTop(i) + v * scale
+    }
+
+    /** The page-space X of view point ([x], [y]). */
+    private fun rawX(i: Int, x: Float, y: Float): Float {
+        val u = (x - pageLeft(i)) / scale
+        val v = (y - pageTop(i)) / scale
+        return when (viewRotation) {
+            90 -> v
+            180 -> sizes[i].width - u
+            270 -> sizes[i].width - v
+            else -> u
+        }
+    }
+
+    /** The page-space Y of view point ([x], [y]). */
+    private fun rawY(i: Int, x: Float, y: Float): Float {
+        val u = (x - pageLeft(i)) / scale
+        val v = (y - pageTop(i)) / scale
+        return when (viewRotation) {
+            90 -> sizes[i].height - u
+            180 -> sizes[i].height - v
+            270 -> u
+            else -> v
+        }
+    }
+
+    /** [page]'s page-space rect [r] (left, top, right, bottom) in the view, into [out]. */
+    private fun viewRectOf(page: Int, r: FloatArray, out: RectF): RectF {
+        val ax = viewX(page, r[0], r[1])
+        val ay = viewY(page, r[0], r[1])
+        val bx = viewX(page, r[2], r[3])
+        val by = viewY(page, r[2], r[3])
+        out.set(min(ax, bx), min(ay, by), max(ax, bx), max(ay, by))
+        return out
+    }
+
+    /** [page]'s page-space rect ([x0], [y0], [x1], [y1]) in the view, into [out]. */
+    private fun viewRectOf(page: Int, x0: Float, y0: Float, x1: Float, y1: Float, out: RectF): RectF {
+        val ax = viewX(page, x0, y0)
+        val ay = viewY(page, x0, y0)
+        val bx = viewX(page, x1, y1)
+        val by = viewY(page, x1, y1)
+        out.set(min(ax, bx), min(ay, by), max(ax, bx), max(ay, by))
+        return out
+    }
+
+    /** [page]'s page-space rect [r] in display page-local points, into [out]. */
+    private fun dispLocal(page: Int, r: FloatArray, out: RectF): RectF = dispLocal(page, r[0], r[1], r[2], r[3], out)
+
+    /** [page]'s page-space rect ([x0], [y0], [x1], [y1]) in display page-local points, into [out]. */
+    private fun dispLocal(page: Int, x0: Float, y0: Float, x1: Float, y1: Float, out: RectF): RectF {
+        val w = sizes[page].width
+        val h = sizes[page].height
+        val ax = when (viewRotation) {
+            90 -> h - y0
+            180 -> w - x0
+            270 -> y0
+            else -> x0
+        }
+        val ay = when (viewRotation) {
+            90 -> x0
+            180 -> h - y0
+            270 -> w - x0
+            else -> y0
+        }
+        val bx = when (viewRotation) {
+            90 -> h - y1
+            180 -> w - x1
+            270 -> y1
+            else -> x1
+        }
+        val by = when (viewRotation) {
+            90 -> x1
+            180 -> h - y1
+            270 -> w - x1
+            else -> y1
+        }
+        out.set(min(ax, bx), min(ay, by), max(ax, bx), max(ay, by))
+        return out
+    }
+
+    /** A view-space drag offset ([dx], [dy]) in page-space points. */
+    private fun viewDeltaToPage(dx: Float, dy: Float, out: FloatArray) {
+        val k = 1f / scale
+        when (viewRotation) {
+            90 -> { out[0] = dy * k; out[1] = -dx * k }
+            180 -> { out[0] = -dx * k; out[1] = -dy * k }
+            270 -> { out[0] = -dy * k; out[1] = dx * k }
+            else -> { out[0] = dx * k; out[1] = dy * k }
+        }
+    }
+
     /** Lays the pages out again at the same reading position (a new fit). */
     private fun refit() {
         if (sizes.isEmpty() || width == 0) return
@@ -340,14 +488,14 @@ class PageView(context: Context) : View(context) {
 
     private fun relayout() {
         if (sizes.isEmpty() || width == 0 || height == 0) return
-        widest = sizes.maxOf { it.width }
+        widest = sizes.indices.maxOf { dispWidth(it) }
         // Two pages side by side when the view is landscape and each still gets a readable size at
         // the width (no smaller than 3/4 of a dp a point: 10 pt text at about 7.5 dp); else a column.
         val spreadFit = (width - 2 * margin - gap) / (2 * widest)
         perRow = if (width > height && sizes.size > 1 && spreadFit >= READABLE * density) 2 else 1
         fit = (width - 2 * margin - (perRow - 1) * gap) / (perRow * widest)
         // Fit page: the tallest page fits between the bars too (the width's fit if that's smaller).
-        if (fitPage) fit = min(fit, (height - padTop - padBottom - 2 * margin) / max(1f, sizes.maxOf { it.height }))
+        if (fitPage) fit = min(fit, (height - padTop - padBottom - 2 * margin) / max(1f, sizes.indices.maxOf { dispHeight(it) }))
         val gapPts = gap / fit
         rowWidth = perRow * widest + (perRow - 1) * gapPts
         // The desktop's rows (apps/desktop/src/layout.rs, Layout::arranged): each page centred in
@@ -369,9 +517,9 @@ class PageView(context: Context) : View(context) {
             val first = cover && start == 0
             val end = if (first) 1 else min(start + perRow, sizes.size)
             var rowH = 0f
-            for (i in start until end) rowH = max(rowH, sizes[i].height)
+            for (i in start until end) rowH = max(rowH, dispHeight(i))
             for (i in start until end) {
-                val w = sizes[i].width
+                val w = dispWidth(i)
                 val slot = i - start + if (first) 1 else 0
                 val col = if (r2l && perRow == 2) 1 - slot else slot
                 lefts[i] = when {
@@ -379,7 +527,7 @@ class PageView(context: Context) : View(context) {
                     col == 0 -> -gapPts / 2 - w
                     else -> gapPts / 2
                 }
-                tops[i] = y + (rowH - sizes[i].height) / 2
+                tops[i] = y + (rowH - dispHeight(i)) / 2
                 rowTops[i] = y
                 rowBottoms[i] = y + rowH
                 rowFirst[i] = start
@@ -419,9 +567,9 @@ class PageView(context: Context) : View(context) {
     /** The page at a view point, and the point in its points, or null between pages. */
     private fun pageAt(x: Float, y: Float): Triple<Int, Float, Float>? {
         for (i in visible()) {
-            val px = (x - pageLeft(i)) / scale
-            val py = (y - pageTop(i)) / scale
-            if (px >= 0 && py >= 0 && px <= sizes[i].width && py <= sizes[i].height) return Triple(i, px, py)
+            val u = (x - pageLeft(i)) / scale
+            val v = (y - pageTop(i)) / scale
+            if (u >= 0 && v >= 0 && u <= dispWidth(i) && v <= dispHeight(i)) return Triple(i, rawX(i, x, y), rawY(i, x, y))
         }
         return null
     }
@@ -501,6 +649,82 @@ class PageView(context: Context) : View(context) {
         fallbackQ = targetQ
         sx = across
         goTo(page, offset)
+    }
+
+    /** Scrolls so [page]'s page-space point ([px], [py]) shows under the chrome, aligned to its leading side. */
+    private fun revealPagePoint(page: Int, px: Float, py: Float) {
+        if (page !in sizes.indices) return
+        if (width == 0 || height == 0 || sizes.isEmpty()) {
+            pending = page to 0f
+            return
+        }
+        scroller.forceFinished(true)
+        val w = sizes[page].width
+        val h = sizes[page].height
+        fun du(x: Float, y: Float) = when (viewRotation) {
+            90 -> h - y
+            180 -> w - x
+            270 -> y
+            else -> x
+        }
+        fun dv(x: Float, y: Float) = when (viewRotation) {
+            90 -> x
+            180 -> h - y
+            270 -> w - x
+            else -> y
+        }
+        if (px == 0f) {
+            // A left-edge point is a whole horizontal line: map both ends so a quarter turn does
+            // not put the jump past the page's displayed edge.
+            val u0 = du(0f, py)
+            val u1 = du(w, py)
+            val v0 = dv(0f, py)
+            val v1 = dv(w, py)
+            val minU = min(u0, u1)
+            val maxU = max(u0, u1)
+            val minV = min(v0, v1)
+            val maxV = max(v0, v1)
+            val u: Float
+            val v: Float
+            val toX: Float
+            val toY: Float
+            when (viewRotation) {
+                90 -> {
+                    u = maxU
+                    v = minV
+                    toX = width.toFloat()
+                    toY = padTop + 24 * zoom
+                }
+                180 -> {
+                    u = maxU
+                    v = maxV
+                    toX = width.toFloat()
+                    toY = height - padBottom - 24 * zoom
+                }
+                270 -> {
+                    u = minU
+                    v = minV
+                    toX = 0f
+                    toY = padTop + 24 * zoom
+                }
+                else -> {
+                    u = minU
+                    v = minV
+                    toX = 0f
+                    toY = padTop + 24 * zoom
+                }
+            }
+            sx = contentWidth() / 2 + (lefts[page] + u) * scale - toX
+            sy = padTop + (tops[page] + v) * scale - toY
+        } else {
+            val u = du(px, py)
+            val v = dv(px, py)
+            sx = contentWidth() / 2 + (lefts[page] + u) * scale - width / 2f
+            sy = padTop + (tops[page] + v) * scale - (padTop + 24 * zoom)
+        }
+        clamp()
+        changed()
+        invalidate()
     }
 
     /** Scrolls so [page]'s point [offset] (from its top, in points) is just under the chrome. */
@@ -608,9 +832,8 @@ class PageView(context: Context) : View(context) {
             // The selected stamp, where a finger exploring the page touches it.
             val s = selectedAnnot
             if (s != null && s.turnable && selectedStampName != null && s.page in sizes.indices) {
-                val left = pageLeft(s.page)
-                val top = pageTop(s.page)
-                if (x in left + s.rect[0] * scale..left + s.rect[2] * scale && y in top + s.rect[1] * scale..top + s.rect[3] * scale) return STAMP_ID
+                viewRectOf(s.page, s.rect, rf)
+                if (x in rf.left..rf.right && y in rf.top..rf.bottom) return STAMP_ID
             }
             mediaAt(x, y)?.let { (page, m) -> pages?.mediaNow(page, onMedia)?.indexOf(m)?.takeIf { it in 0 until MEDIA_A_PAGE }?.let { return MEDIA_ID + page * MEDIA_A_PAGE + it } }
             noteAt(x, y)?.let { d -> drawnNotes[d.note.page]?.indexOf(d)?.let { return NOTE_ID + d.note.page * NOTES_A_PAGE + it } }
@@ -653,11 +876,7 @@ class PageView(context: Context) : View(context) {
                 node.contentDescription = selectedStampName ?: ""
                 node.className = "android.view.View"
                 STAMP_ACTIONS.forEachIndexed { i, act -> stampActionLabels.getOrNull(i)?.let { node.addAction(AccessibilityNodeInfoCompat.AccessibilityActionCompat(act, it)) } }
-                if (a != null && a.page in sizes.indices) {
-                    val left = pageLeft(a.page)
-                    val top = pageTop(a.page)
-                    r.set((left + a.rect[0] * scale).toInt(), (top + a.rect[1] * scale).toInt(), (left + a.rect[2] * scale).toInt(), (top + a.rect[3] * scale).toInt())
-                }
+                if (a != null && a.page in sizes.indices) viewRectOf(a.page, a.rect, rf).roundOut(r)
                 if (a == null || r.isEmpty) r.set(0, 0, 1, 1)
                 node.setBoundsInParent(r)
                 return
@@ -678,7 +897,7 @@ class PageView(context: Context) : View(context) {
             node.text = if (text.isNullOrBlank()) label else label + "\n" + text
             val left = pageLeft(id)
             val top = pageTop(id)
-            r.set(max(0, left.toInt()), max(0, top.toInt()), min(width, (left + sizes[id].width * scale).toInt()), min(height, (top + sizes[id].height * scale).toInt()))
+            r.set(max(0, left.toInt()), max(0, top.toInt()), min(width, (left + dispWidth(id) * scale).toInt()), min(height, (top + dispHeight(id) * scale).toInt()))
             if (r.isEmpty) r.set(0, 0, 1, 1)
             node.setBoundsInParent(r)
         }
@@ -801,9 +1020,10 @@ class PageView(context: Context) : View(context) {
             val top = pageTop(i)
             // Only a page still missing some of the current level's tiles draws what goes under
             // them (paper, its preview, the last complete level); a sharp page is its tiles alone.
+            savePage(canvas, i, left, top)
             if (!gather(p, i, targetQ, left, top, if (pinching) null else want, current)) {
                 complete = false
-                val page = pageRect(i)
+                val page = rawPageRect(i)
                 canvas.drawRect(page, paper)
                 p.preview(previewKey(i))?.let { canvas.drawBitmap(it, null, page, filtered) }
                 if (fallbackQ != targetQ) {
@@ -812,12 +1032,15 @@ class PageView(context: Context) : View(context) {
                 }
             }
             drawFound(canvas, current)
+            canvas.restore()
             canvas.drawRect(pageRect(i), edge)
+            savePage(canvas, i, left, top)
             drawOverlays(canvas, i, left, top)
-            drawMedia(canvas, p, i, left, top)
-            drawNotes(canvas, i, left, top)
             drawTextBoxes(canvas, i, left, top)
             drawParagraphs(canvas, i, left, top)
+            canvas.restore()
+            drawMedia(canvas, p, i, left, top)
+            drawNotes(canvas, i, left, top)
         }
         drawMarks(canvas)
         // Over the pages and their highlights, under the handles: dimmed, not recoloured.
@@ -845,8 +1068,36 @@ class PageView(context: Context) : View(context) {
     private fun pageRect(i: Int): RectF {
         val left = pageLeft(i)
         val top = pageTop(i)
+        pageR.set(left, top, left + dispWidth(i) * scale, top + dispHeight(i) * scale)
+        return pageR
+    }
+
+    /** The raw (unrotated) page rect in the view, for drawing under the page's rotation. */
+    private fun rawPageRect(i: Int): RectF {
+        val left = pageLeft(i)
+        val top = pageTop(i)
         pageR.set(left, top, left + sizes[i].width * scale, top + sizes[i].height * scale)
         return pageR
+    }
+
+    /** Saves [canvas] and maps raw page drawing to this page's displayed orientation. */
+    private fun savePage(canvas: Canvas, page: Int, left: Float, top: Float) {
+        canvas.save()
+        if (viewRotation == 0) return
+        val s = scale
+        val ox = when (viewRotation) {
+            90 -> sizes[page].height * s
+            180 -> sizes[page].width * s
+            else -> 0f
+        }
+        val oy = when (viewRotation) {
+            180 -> sizes[page].height * s
+            270 -> sizes[page].width * s
+            else -> 0f
+        }
+        canvas.translate(left + ox, top + oy)
+        canvas.rotate(viewRotation.toFloat())
+        canvas.translate(-left, -top)
     }
 
     /** Fills everything outside visible page rects with [surroundPaint] using axis-aligned strips. */
@@ -867,20 +1118,20 @@ class PageView(context: Context) : View(context) {
             if (rb > rt) {
                 if (i == end) {
                     val l = pageLeft(i)
-                    val r = l + sizes[i].width * scale
+                    val r = l + dispWidth(i) * scale
                     if (l > 0f) canvas.drawRect(0f, rt, min(l, w), rb, surroundPaint)
                     if (r < w) canvas.drawRect(max(r, 0f), rt, w, rb, surroundPaint)
                 } else {
                     val a = if (pageLeft(i) <= pageLeft(end)) i else end
                     val b = if (a == i) end else i
                     val al = pageLeft(a)
-                    val ar = al + sizes[a].width * scale
+                    val ar = al + dispWidth(a) * scale
                     val at = pageTop(a)
-                    val ab = at + sizes[a].height * scale
+                    val ab = at + dispHeight(a) * scale
                     val bl = pageLeft(b)
-                    val br = bl + sizes[b].width * scale
+                    val br = bl + dispWidth(b) * scale
                     val bt = pageTop(b)
-                    val bb = bt + sizes[b].height * scale
+                    val bb = bt + dispHeight(b) * scale
                     if (al > 0f) canvas.drawRect(0f, rt, min(al, w), rb, surroundPaint)
                     if (bl > ar) canvas.drawRect(max(ar, 0f), rt, min(bl, w), rb, surroundPaint)
                     if (br < w) canvas.drawRect(max(br, 0f), rt, w, rb, surroundPaint)
@@ -951,10 +1202,11 @@ class PageView(context: Context) : View(context) {
     }
 
     private fun distance(k: TileKey): Float {
-        val s = k.scaleQ / 1000f
-        val k2 = scale / s
-        val cx = pageLeft(k.page) + (k.col + 0.5f) * TILE * k2
-        val cy = pageTop(k.page) + (k.row + 0.5f) * TILE * k2
+        val rs = k.scaleQ / 1000f
+        val px = (k.col + 0.5f) * TILE / rs
+        val py = (k.row + 0.5f) * TILE / rs
+        val cx = viewX(k.page, px, py)
+        val cy = viewY(k.page, px, py)
         return hypot(cx - width / 2f, cy - height / 2f)
     }
 
@@ -1011,10 +1263,33 @@ class PageView(context: Context) : View(context) {
         val ph = ceil(sizes[page].height * rs)
         val pwi = pw.toInt()
         val phi = ph.toInt()
-        val x0 = max(0f, -left / k)
-        val y0 = max(0f, -top / k)
-        val x1 = min(pw, (width - left) / k)
-        val y1 = min(ph, (height - top) / k)
+        val dw = dispWidth(page) * scale
+        val dh = dispHeight(page) * scale
+        val u0 = max(0f, -left)
+        val v0 = max(0f, -top)
+        val u1 = min(dw, width - left)
+        val v1 = min(dh, height - top)
+        if (u1 <= u0 || v1 <= v0) return true
+        val du0 = u0 / scale
+        val dv0 = v0 / scale
+        val du1 = u1 / scale
+        val dv1 = v1 / scale
+        val rw = sizes[page].width
+        val rh = sizes[page].height
+        val rx0: Float
+        val rx1: Float
+        val ry0: Float
+        val ry1: Float
+        when (viewRotation) {
+            90 -> { rx0 = dv0; rx1 = dv1; ry0 = rh - du1; ry1 = rh - du0 }
+            180 -> { rx0 = rw - du1; rx1 = rw - du0; ry0 = rh - dv1; ry1 = rh - dv0 }
+            270 -> { rx0 = rw - dv1; rx1 = rw - dv0; ry0 = du0; ry1 = du1 }
+            else -> { rx0 = du0; rx1 = du1; ry0 = dv0; ry1 = dv1 }
+        }
+        val x0 = max(0f, rx0 * rs)
+        val y0 = max(0f, ry0 * rs)
+        val x1 = min(pw, rx1 * rs)
+        val y1 = min(ph, ry1 * rs)
         if (x1 <= x0 || y1 <= y0) return true
         var all = true
         for (row in floor(y0 / TILE).toInt()..floor((y1 - 1) / TILE).toInt()) {
@@ -1141,17 +1416,19 @@ class PageView(context: Context) : View(context) {
         val h = hits.getOrNull(index) ?: return
         currentHit = index
         if (h.rects.size >= 4) {
-            val left = pageLeft(h.page) + h.rects[0] * scale
-            val right = pageLeft(h.page) + h.rects[2] * scale
+            viewRectOf(h.page, h.rects, rf)
+            val left = rf.left
+            val right = rf.right
             val edge = 16 * density
             if (left < edge || right > width - edge) {
                 sx += (left + right) / 2 - width / 2f
                 clamp()
                 changed()
             }
-            val top = pageTop(h.page) + h.rects[1] * scale
-            val bottom = pageTop(h.page) + h.rects[3] * scale
-            if (top < clearTop || bottom > height - clearBottom) goTo(h.page, max(0f, h.rects[1] - 48 / fit - (clearTop - padTop) / scale))
+            viewRectOf(h.page, h.rects, rf)
+            val top = rf.top
+            val bottom = rf.bottom
+            if (top < clearTop || bottom > height - clearBottom) scrollByPx(0f, top - (clearTop + 8 * density))
         }
         invalidate()
     }
@@ -1225,7 +1502,7 @@ class PageView(context: Context) : View(context) {
 
     private fun drawNotes(canvas: Canvas, page: Int, left: Float, top: Float) {
         val p = pages ?: return
-        val pw = sizes[page].width * scale
+        val pw = dispWidth(page) * scale
         val room = max(0f, min(left, width - left - pw))
         val m = p.marks(page, scale, room, noteSides) {
             invalidate()
@@ -1233,13 +1510,15 @@ class PageView(context: Context) : View(context) {
         }
         if (m == null || m.markers.isEmpty()) return run { drawnNotes.remove(page) }
         // While fresh places load for a new zoom, the old ones follow it.
-        val k = scale / m.zoom
         val out = ArrayList<Drawn>(m.markers.size)
         for (mk in m.markers) {
             val n = m.notes.firstOrNull { it.index == mk.index } ?: continue
             if (!notesShown && openNote != key(page, mk.index)) continue
-            var x = left + mk.x * k
-            var y = top + mk.y * k
+            // The marker's middle in core page points, mapped through the view rotation.
+            val px = mk.x / m.zoom + mk.side / (2f * scale)
+            val py = mk.y / m.zoom + mk.side / (2f * scale)
+            var x = viewX(page, px, py) - mk.side / 2f
+            var y = viewY(page, px, py) - mk.side / 2f
             if (noteDrag?.note === n && noteDragging) {
                 x += noteDx
                 y += noteDy
@@ -1317,9 +1596,7 @@ class PageView(context: Context) : View(context) {
     private fun placeAnchor() {
         val a = anchor ?: return
         if (anchorPage !in sizes.indices) return
-        val left = pageLeft(anchorPage)
-        val top = pageTop(anchorPage)
-        anchorRect.set(left + anchorBox[0] * scale, top + anchorBox[1] * scale, left + anchorBox[2] * scale, top + anchorBox[3] * scale)
+        viewRectOf(anchorPage, anchorBox[0], anchorBox[1], anchorBox[2], anchorBox[3], anchorRect)
         a.onPageRect(anchorPage, anchorRect, anchorRect.right > 0f && anchorRect.left < width && anchorRect.bottom > 0f && anchorRect.top < height)
     }
 
@@ -1412,12 +1689,7 @@ class PageView(context: Context) : View(context) {
     private fun badged(m: PageMedia) = !m.hidden && if (m.kind == Native.MEDIA_3D) models3DEnabled else mediaEnabled
 
     /** [m]'s box on [page] in the view, into [out]. */
-    private fun mediaBox(page: Int, m: PageMedia, out: RectF): RectF {
-        val left = pageLeft(page)
-        val top = pageTop(page)
-        out.set(left + m.rect[0] * scale, top + m.rect[1] * scale, left + m.rect[2] * scale, top + m.rect[3] * scale)
-        return out
-    }
+    private fun mediaBox(page: Int, m: PageMedia, out: RectF): RectF = viewRectOf(page, m.rect, out)
 
     private fun drawMedia(canvas: Canvas, p: Pages, page: Int, left: Float, top: Float) {
         val list = p.mediaNow(page, onMedia) ?: return
@@ -1425,7 +1697,7 @@ class PageView(context: Context) : View(context) {
         for (i in list.indices) {
             val m = list[i]
             if (!badged(m) || key(page, m.index) == shownMedia) continue
-            rf.set(left + m.rect[0] * scale, top + m.rect[1] * scale, left + m.rect[2] * scale, top + m.rect[3] * scale)
+            mediaBox(page, m, rf)
             if (rf.width() < 1f || rf.height() < 1f) continue
             val state = if (key(page, m.index) == activeMedia) activeMediaState else 0
             if (m.kind == Native.MEDIA_3D) draw3DPill(canvas, rf) else if (m.hasPoster) drawPlayPill(canvas, rf, state) else drawMediaCard(canvas, rf, m, state)
@@ -1589,13 +1861,10 @@ class PageView(context: Context) : View(context) {
     }
 
     /** A rectangle of [page] (page points) in the view. */
-    fun viewRect(page: Int, r: FloatArray): RectF {
-        val left = pageLeft(page)
-        val top = pageTop(page)
-        return RectF(left + r[0] * scale, top + r[1] * scale, left + r[2] * scale, top + r[3] * scale)
-    }
+    fun viewRect(page: Int, r: FloatArray): RectF = viewRectOf(page, r, RectF())
 
     private var noteDrag: Drawn? = null
+    private val noteDelta = FloatArray(2)
     private var noteDown: MotionEvent? = null
     private var noteDragging = false
     private var noteDx = 0f
@@ -1645,7 +1914,10 @@ class PageView(context: Context) : View(context) {
             MotionEvent.ACTION_UP -> {
                 val d = noteDrag ?: return false
                 removeCallbacks(noteHold)
-                if (noteDragging) listener?.onNoteMoved(d.note, noteDx / scale, noteDy / scale) else listener?.onNoteMarker(d.note, RectF(d.rect))
+                if (noteDragging) {
+                    viewDeltaToPage(noteDx, noteDy, noteDelta)
+                    listener?.onNoteMoved(d.note, noteDelta[0], noteDelta[1])
+                } else listener?.onNoteMarker(d.note, RectF(d.rect))
                 endNoteGesture()
                 return true
             }
@@ -1811,17 +2083,19 @@ class PageView(context: Context) : View(context) {
         for (i in selHits.indices) {
             val h = selHits[i]
             if (h.rects.size < 4) continue
-            val pl = pageLeft(h.page)
-            val pt = pageTop(h.page)
             val s = if (startRtl) handleDrawables[0].second else handleDrawables[0].first
             if (h.page == range[0] && s != null) {
-                startHandle = place(s, pl + h.rects[if (startRtl) 2 else 0] * scale, pt + h.rects[3] * scale, !startRtl)
+                val x = h.rects[if (startRtl) 2 else 0]
+                val y = h.rects[3]
+                startHandle = place(s, viewX(h.page, x, y), viewY(h.page, x, y), !startRtl)
                 if (!magnifying || dragging != 1) s.draw(canvas)
             }
             val e = if (endRtl) handleDrawables[1].first else handleDrawables[1].second
             if (h.page == range[2] && e != null) {
                 val n = h.rects.size - 4
-                endHandle = place(e, pl + h.rects[n + if (endRtl) 0 else 2] * scale, pt + h.rects[n + 3] * scale, endRtl)
+                val x = h.rects[n + if (endRtl) 0 else 2]
+                val y = h.rects[n + 3]
+                endHandle = place(e, viewX(h.page, x, y), viewY(h.page, x, y), endRtl)
                 if (!magnifying || dragging != 2) e.draw(canvas)
             }
         }
@@ -1843,13 +2117,13 @@ class PageView(context: Context) : View(context) {
         var best = Float.MAX_VALUE
         for (j in first..rowLast[first]) {
             val l = pageLeft(j)
-            val off = max(0f, max(l - x, x - (l + sizes[j].width * scale)))
+            val off = max(0f, max(l - x, x - (l + dispWidth(j) * scale)))
             if (off < best) {
                 best = off
                 i = j
             }
         }
-        return Triple(i, (x - pageLeft(i)) / scale, (y - pageTop(i)) / scale)
+        return Triple(i, rawX(i, x, y), rawY(i, x, y))
     }
 
     private fun selectWord(x: Float, y: Float) {
@@ -1898,11 +2172,9 @@ class PageView(context: Context) : View(context) {
             var end: RectF? = null
             for (h in selHits) {
                 if (h.rects.size < 4) continue
-                val l = pageLeft(h.page)
-                val t = pageTop(h.page)
                 val n = h.rects.size - 4
-                if (h.page == range[0]) start = RectF(l + h.rects[0] * scale, t + h.rects[1] * scale, l + h.rects[2] * scale, t + h.rects[3] * scale)
-                if (h.page == range[2]) end = RectF(l + h.rects[n] * scale, t + h.rects[n + 1] * scale, l + h.rects[n + 2] * scale, t + h.rects[n + 3] * scale)
+                if (h.page == range[0]) start = viewRectOf(h.page, h.rects[0], h.rects[1], h.rects[2], h.rects[3], RectF())
+                if (h.page == range[2]) end = viewRectOf(h.page, h.rects[n], h.rects[n + 1], h.rects[n + 2], h.rects[n + 3], RectF())
             }
             // A long press extends whichever end is nearer the finger.
             val line = when (dragging) {
@@ -2043,10 +2315,8 @@ class PageView(context: Context) : View(context) {
                 var any = false
                 for (i in selHits.indices) {
                     val h = selHits[i]
-                    val l = pageLeft(h.page)
-                    val t = pageTop(h.page)
                     for (j in 0 until h.rects.size / 4) {
-                        val v = RectF(l + h.rects[j * 4] * scale, t + h.rects[j * 4 + 1] * scale, l + h.rects[j * 4 + 2] * scale, t + h.rects[j * 4 + 3] * scale)
+                        val v = viewRectOf(h.page, h.rects[j * 4], h.rects[j * 4 + 1], h.rects[j * 4 + 2], h.rects[j * 4 + 3], RectF())
                         if (any) u.union(v) else u.set(v)
                         any = true
                     }
@@ -2243,13 +2513,10 @@ class PageView(context: Context) : View(context) {
         invalidate()
     }
 
-    private fun toPageX(x: Float) = (x - pageLeft(markPage)) / scale
-    private fun toPageY(y: Float) = (y - pageTop(markPage)) / scale
-
     private fun addInk(x: Float, y: Float, pressure: Float) {
         if (ink.size < (inkN + 1) * 3) ink = ink.copyOf(ink.size * 2)
-        ink[inkN * 3] = toPageX(x)
-        ink[inkN * 3 + 1] = toPageY(y)
+        ink[inkN * 3] = rawX(markPage, x, y)
+        ink[inkN * 3 + 1] = rawY(markPage, x, y)
         ink[inkN * 3 + 2] = pressure
         inkN++
     }
@@ -2288,8 +2555,8 @@ class PageView(context: Context) : View(context) {
                     for (h in 0 until e.historySize) addInk(e.getHistoricalX(h), e.getHistoricalY(h), pressure(e, h))
                     addInk(e.x, e.y, pressure(e, -1))
                 } else {
-                    shape[2] = toPageX(e.x)
-                    shape[3] = toPageY(e.y)
+                    shape[2] = rawX(markPage, e.x, e.y)
+                    shape[3] = rawY(markPage, e.x, e.y)
                 }
                 invalidate()
                 return true
@@ -2352,6 +2619,7 @@ class PageView(context: Context) : View(context) {
         if (page !in sizes.indices) return
         val left = pageLeft(page)
         val top = pageTop(page)
+        savePage(canvas, page, left, top)
         markPaint.color = pages?.editorInk(color) ?: color
         markPaint.strokeWidth = max(1f, width * scale)
         when (kind) {
@@ -2383,6 +2651,7 @@ class PageView(context: Context) : View(context) {
             }
             else -> canvas.drawRect(left + min(pts[0], pts[2]) * scale, top + min(pts[1], pts[3]) * scale, left + max(pts[0], pts[2]) * scale, top + max(pts[1], pts[3]) * scale, markPaint)
         }
+        canvas.restore()
     }
 
     // A selected annotation: dragged inside to move it, by a corner to resize it.
@@ -2405,28 +2674,37 @@ class PageView(context: Context) : View(context) {
     /** The danger colour: a text box's frame while its text can't be set. */
     var dangerColor = Color.RED
 
+    private val annotDelta = FloatArray(2)
+
     private fun annotGesture(e: MotionEvent): Boolean {
         val a = selectedAnnot ?: return false
         if (a.page !in sizes.indices) return false
-        val left = pageLeft(a.page)
-        val top = pageTop(a.page)
         val r = movedTo ?: a.rect
-        val cx = left + (r[0] + r[2]) / 2 * scale
-        val cy = top + (r[1] + r[3]) / 2 * scale
+        val mx = (r[0] + r[2]) / 2
+        val my = (r[1] + r[3]) / 2
+        val cx = viewX(a.page, mx, my)
+        val cy = viewY(a.page, mx, my)
+        val turnYPage = r[3] + TURN_REACH * density / scale
+        val turnX = viewX(a.page, mx, turnYPage)
+        val turnY = viewY(a.page, mx, turnYPage)
+        val c00x = viewX(a.page, r[0], r[1]); val c00y = viewY(a.page, r[0], r[1])
+        val c10x = viewX(a.page, r[2], r[1]); val c10y = viewY(a.page, r[2], r[1])
+        val c01x = viewX(a.page, r[0], r[3]); val c01y = viewY(a.page, r[0], r[3])
+        val c11x = viewX(a.page, r[2], r[3]); val c11y = viewY(a.page, r[2], r[3])
+        val minX = min(min(c00x, c10x), min(c01x, c11x))
+        val maxX = max(max(c00x, c10x), max(c01x, c11x))
+        val minY = min(min(c00y, c10y), min(c01y, c11y))
+        val maxY = max(max(c00y, c10y), max(c01y, c11y))
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 val slop = 24 * density
-                val x0 = left + r[0] * scale
-                val y0 = top + r[1] * scale
-                val x1 = left + r[2] * scale
-                val y1 = top + r[3] * scale
                 annotDrag = when {
-                    a.turnable && hypot(e.x - cx, e.y - (y1 + TURN_REACH * density)) < slop -> 6
-                    a.resizable && hypot(e.x - x0, e.y - y0) < slop -> 2
-                    a.resizable && hypot(e.x - x1, e.y - y0) < slop -> 3
-                    a.resizable && hypot(e.x - x0, e.y - y1) < slop -> 4
-                    a.resizable && hypot(e.x - x1, e.y - y1) < slop -> 5
-                    a.movable && e.x in x0 - slop / 3..x1 + slop / 3 && e.y in y0 - slop / 3..y1 + slop / 3 -> 1
+                    a.turnable && hypot(e.x - turnX, e.y - turnY) < slop -> 6
+                    a.resizable && hypot(e.x - c00x, e.y - c00y) < slop -> 2
+                    a.resizable && hypot(e.x - c10x, e.y - c10y) < slop -> 3
+                    a.resizable && hypot(e.x - c01x, e.y - c01y) < slop -> 4
+                    a.resizable && hypot(e.x - c11x, e.y - c11y) < slop -> 5
+                    a.movable && e.x in minX - slop / 3..maxX + slop / 3 && e.y in minY - slop / 3..maxY + slop / 3 -> 1
                     else -> 0
                 }
                 if (annotDrag == 0) return false
@@ -2445,8 +2723,9 @@ class PageView(context: Context) : View(context) {
                     invalidate()
                     return true
                 }
-                val dx = (e.x - downX) / scale
-                val dy = (e.y - downY) / scale
+                viewDeltaToPage(e.x - downX, e.y - downY, annotDelta)
+                val dx = annotDelta[0]
+                val dy = annotDelta[1]
                 when (annotDrag) {
                     1 -> {
                         dragRect[0] = r[0] + dx
@@ -2486,7 +2765,7 @@ class PageView(context: Context) : View(context) {
                     listener?.onAnnotMoved(a, to)
                 } else if (e.actionMasked == MotionEvent.ACTION_UP) {
                     // Let go where it was pressed (on it or a corner of a small one): a tap.
-                    listener?.onAnnotTap(a, (e.x - left) / scale, (e.y - top) / scale)
+                    listener?.onAnnotTap(a, rawX(a.page, e.x, e.y), rawY(a.page, e.x, e.y))
                 }
                 invalidate()
                 return true
@@ -2506,6 +2785,7 @@ class PageView(context: Context) : View(context) {
         val r = if (annotDrag != 0) dragged() else movedTo ?: a.rect
         val left = pageLeft(a.page)
         val top = pageTop(a.page)
+        savePage(canvas, a.page, left, top)
         val pad = 3 * density
         val x0 = left + min(r[0], r[2]) * scale - pad
         val y0 = top + min(r[1], r[3]) * scale - pad
@@ -2537,6 +2817,7 @@ class PageView(context: Context) : View(context) {
             drawKnob(canvas, x0, y1, k)
             drawKnob(canvas, x1, y1, k)
         }
+        canvas.restore()
     }
 
     // ---- Forms ----
@@ -2677,7 +2958,21 @@ class PageView(context: Context) : View(context) {
     fun visibleMiddle(page: Int): FloatArray? {
         if (page !in sizes.indices || width == 0) return null
         val y = (padTop + height - padBottom) / 2f
-        return floatArrayOf(((width / 2f - pageLeft(page)) / scale).coerceIn(0f, sizes[page].width), ((y - pageTop(page)) / scale).coerceIn(0f, sizes[page].height))
+        val u = ((width / 2f - pageLeft(page)) / scale).coerceIn(0f, dispWidth(page))
+        val v = ((y - pageTop(page)) / scale).coerceIn(0f, dispHeight(page))
+        val px = when (viewRotation) {
+            90 -> v
+            180 -> sizes[page].width - u
+            270 -> sizes[page].width - v
+            else -> u
+        }
+        val py = when (viewRotation) {
+            90 -> sizes[page].height - u
+            180 -> sizes[page].height - v
+            270 -> u
+            else -> v
+        }
+        return floatArrayOf(px, py)
     }
 
     /**
@@ -2690,11 +2985,12 @@ class PageView(context: Context) : View(context) {
         if (zoomAnim != null) return
         if (page !in sizes.indices || width == 0) return
         val m = 12 * density
-        val high = pageTop(page) + rect[1] * scale
-        val low = pageTop(page) + rect[3] * scale
+        viewRectOf(page, rect, rf)
+        val high = rf.top
+        val low = rf.bottom
         val edge = padTop + m
-        val left = pageLeft(page) + rect[0] * scale
-        val right = pageLeft(page) + rect[2] * scale
+        val left = rf.left
+        val right = rf.right
         val dy = when {
             low > height - bottom - m -> min(low - (height - bottom - m), high - edge)
             high < edge -> high - edge
@@ -2823,9 +3119,7 @@ class PageView(context: Context) : View(context) {
         val words = fieldError ?: return
         val f = editing ?: return
         if (f.page !in sizes.indices) return
-        val left = pageLeft(f.page)
-        val top = pageTop(f.page)
-        rf.set(left + f.rect[0] * scale, top + f.rect[1] * scale, left + f.rect[2] * scale, top + f.rect[3] * scale)
+        viewRectOf(f.page, f.rect, rf)
         errorRing.color = dangerColor
         errorRing.strokeWidth = 2 * density
         canvas.drawRect(rf, errorRing)
@@ -2864,11 +3158,10 @@ class PageView(context: Context) : View(context) {
     /** Whether a box at ([x], [y]), [w] by [h] in the view, would cover any of [f]'s page's other fields shown. */
     private fun coversField(f: Field, x: Float, y: Float, w: Float, h: Float): Boolean {
         val list = fieldsByPage.get(f.page) ?: return false
-        val left = pageLeft(f.page)
-        val top = pageTop(f.page)
         return list.any { o ->
-            o.widget != f.widget && o.shown &&
-                left + o.rect[0] * scale < x + w && left + o.rect[2] * scale > x && top + o.rect[1] * scale < y + h && top + o.rect[3] * scale > y
+            if (o.widget == f.widget || !o.shown) return@any false
+            val r = viewRectOf(f.page, o.rect, RectF())
+            r.left < x + w && r.right > x && r.top < y + h && r.bottom > y
         }
     }
 
@@ -3061,8 +3354,11 @@ class PageView(context: Context) : View(context) {
         val k = scale / editScale
         e.scaleX = k
         e.scaleY = k
-        e.translationX = pageLeft(f.page) + f.rect[0] * scale
-        e.translationY = pageTop(f.page) + f.rect[1] * scale
+        e.pivotX = 0f
+        e.pivotY = 0f
+        e.rotation = viewRotation.toFloat()
+        e.translationX = viewX(f.page, f.rect[0], f.rect[1])
+        e.translationY = viewY(f.page, f.rect[0], f.rect[1])
         if (editShown && e.alpha == 0f) e.alpha = 1f
         if (!pinching && zoomAnim == null && !rebasing && abs(k - 1f) > 0.02f) {
             rebasing = true
@@ -3092,12 +3388,14 @@ class PageView(context: Context) : View(context) {
         val readable = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14f, resources.displayMetrics)
         if (px >= readable) return
         val m = 16 * density
-        val fw = rect[2] - rect[0]
+        val dr = dispLocal(page, rect, RectF())
+        val fw = dr.width()
         val z1 = min(zoom * TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 16f, resources.displayMetrics) / px, (width - 2 * m) / (fw * fit)).coerceIn(zoom, 8f)
         if (z1 <= zoom * 1.01f) return
         val z0 = zoom
-        val x0 = pageLeft(page) + rect[0] * scale
-        val y0 = pageTop(page) + rect[1] * scale
+        val vr = viewRectOf(page, rect, RectF())
+        val x0 = vr.left
+        val y0 = vr.top
         val x1 = max(m, (width - fw * fit * z1) / 2)
         val y1 = padTop + (height - padTop - padBottom) / 5f
         scroller.forceFinished(true)
@@ -3108,8 +3406,8 @@ class PageView(context: Context) : View(context) {
             addUpdateListener {
                 val t = it.animatedValue as Float
                 zoom = z0 + (z1 - z0) * t
-                sx = contentWidth() / 2 + (lefts[page] + rect[0]) * scale - (x0 + (x1 - x0) * t)
-                sy = padTop + (tops[page] + rect[1]) * scale - (y0 + (y1 - y0) * t)
+                sx = contentWidth() / 2 + (lefts[page] + dr.left) * scale - (x0 + (x1 - x0) * t)
+                sy = padTop + (tops[page] + dr.top) * scale - (y0 + (y1 - y0) * t)
                 clamp()
                 changed()
                 invalidate()
@@ -3306,8 +3604,8 @@ class PageView(context: Context) : View(context) {
         val v = o.preview ?: return false
         val page = o.block.page
         if (page !in sizes.indices) return false
-        val px = (x - pageLeft(page)) / scale
-        val py = (y - pageTop(page)) / scale
+        val px = rawX(page, x, y)
+        val py = rawY(page, x, y)
         val a = o.area
         if (px < a[0] || px > a[2] || py < a[1] || py > a[3]) return false
         val e = paragraphEditor
@@ -3518,11 +3816,11 @@ class PageView(context: Context) : View(context) {
                 // A layers link: its layers switch where they're shown (the pages drawn again in place);
                 // one whose action goes on to a page (its /Next) turns to it, else the view stays put.
                 link.ocgActionJson?.let { listener?.onSetOcgState(it) }
-                if (link.page >= 0) goTo(link.page, max(0f, link.y - 24 / fit))
+                if (link.page >= 0) revealPagePoint(link.page, 0f, max(0f, link.y))
             } else if (link.kind == Link.GOTO_3D && link.page >= 0 && link.annot >= 0) {
                 // A model link: its annotation's page shown (turned to only when it's out of sight), then the
                 // app's viewer opens the model at the view the link names.
-                if (link.page !in visFirst..visLast) goTo(link.page, max(0f, link.y - 24 / fit))
+                if (link.page !in visFirst..visLast) revealPagePoint(link.page, 0f, max(0f, link.y))
                 listener?.onGoTo3D(link)
             } else if (link.kind == Link.NAMED) {
                 link.named?.let { listener?.onNamed(it) }
@@ -3537,7 +3835,7 @@ class PageView(context: Context) : View(context) {
             } else if (link.kind == Link.GOTO && link.page >= 0) {
                 val (from, down) = position()
                 listener?.onLinkJump(from, down)
-                goTo(link.page, max(0f, link.y - 24 / fit))
+                revealPagePoint(link.page, 0f, max(0f, link.y))
             }
         }
 
@@ -4012,8 +4310,11 @@ class PageView(context: Context) : View(context) {
             }
             e.setTextSize(TypedValue.COMPLEX_UNIT_PX, max(6f, b.size * scale))
         }
-        e.translationX = pageLeft(b.page) + f[0] * scale
-        e.translationY = pageTop(b.page) + f[1] * scale
+        e.pivotX = 0f
+        e.pivotY = 0f
+        e.rotation = viewRotation.toFloat()
+        e.translationX = viewX(b.page, f[0], f[1])
+        e.translationY = viewY(b.page, f[0], f[1])
         // Drawn again at the zoom it settled at (scaled meanwhile).
         val s = boxSet
         if (s != null && !pinching && zoomAnim == null && abs(s.scale - scale) > 0.02f * scale && boxScaleAsked != scale) {

@@ -361,7 +361,7 @@ fn icons_snap(rt: &Runtime<App>, planted_toolbar: bool) -> IconsSnap {
         r[1] >= b[1] - 0.5 && r[1] + r[3] <= b[1] + b[3] + 0.5 && r[0] + r[2] > b[0] && r[0] < b[0] + b[2] && r[3] <= 2.0 * b[3]
     };
     if let Some(b) = bar {
-        let keys: Vec<String> = rt.elements().iter().filter_map(|e| e.key.clone()).filter(|k| ["sidebar", "zoom-out", "zoom-in", "undo", "redo"].contains(&k.as_str()) || (k.starts_with("tool-") && !k.starts_with("tool-group") && !k.starts_with("tool-wrap")) || k.ends_with("-arrow")).collect();
+        let keys: Vec<String> = rt.elements().iter().filter_map(|e| e.key.clone()).filter(|k| ["sidebar", "zoom-out", "zoom-in", "undo", "redo", "rotate-view"].contains(&k.as_str()) || (k.starts_with("tool-") && !k.starts_with("tool-group") && !k.starts_with("tool-wrap")) || k.ends_with("-arrow")).collect();
         for k in keys {
             let Some((r, ..)) = rt.presented(&k) else { continue };
             // Folded into ⋯, off the bar, or another element of that key (the sidebar's panel): not
@@ -423,7 +423,7 @@ fn icons_snap(rt: &Runtime<App>, planted_toolbar: bool) -> IconsSnap {
             let leaf_keys: Vec<String> = rt.elements().iter().filter_map(|e| e.key.clone()).filter(|k| {
                 (k.starts_with("tool-") && !k.starts_with("tool-group") && !k.starts_with("tool-wrap"))
                     || k.ends_with("-arrow")
-                    || matches!(k.as_str(), "undo" | "redo" | "draw-width" | "page-layout" | "zoom-out" | "zoom" | "zoom-in" | "find" | "notes" | "more")
+                    || matches!(k.as_str(), "undo" | "redo" | "draw-width" | "page-layout" | "zoom-out" | "zoom" | "zoom-in" | "rotate-view" | "find" | "notes" | "more")
             }).collect();
             let mut leaves: Vec<(String, [f32; 4])> = Vec::new();
             for k in leaf_keys {
@@ -3833,9 +3833,10 @@ mod text_scale;
 mod tile_cache;
 mod tool_palette;
 mod tools_surface;
+mod view_rotate;
 mod handoff;
 mod wheel_glide;
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(DesktopUi), Box::new(direct_editing::DirectEditing), Box::new(ocr_page::OcrPage), Box::new(ocr_parity::OcrParity), Box::new(print_orientation::Printing), Box::new(page_output::Output), Box::new(page_frames::PageFrames), Box::new(present_frame::PresentFrame), Box::new(present_frame::PresentCycle), Box::new(signatures::Signatures), Box::new(TabSwitch), Box::new(ReadingFonts), Box::new(TilePreservation), Box::new(SplitClip), Box::new(tile_cache::TileCacheConvergence), Box::new(image_paste::ImagePaste), Box::new(launch_prefs::LaunchPrefs), Box::new(outline_picks::OutlinePicks), Box::new(pages_ui::PagesUi), Box::new(wheel_glide::WheelGlide), Box::new(linux_touchpad_scroll::LinuxTouchpadScroll), Box::new(autosave::AutoSave), Box::new(markup_ux::MarkupUx), Box::new(markups_list::MarkupsList), Box::new(memory_trim::MemoryTrim), Box::new(scripted_tabs::ScriptedTabs), Box::new(shortcut_scopes::ShortcutScopes), Box::new(synctex::SyncTex), Box::new(text_scale::TextScale), Box::new(tool_palette::ToolPaletteUi), Box::new(tools_surface::ToolsSurface), Box::new(handoff::Handoff)]
+    vec![Box::new(DesktopUi), Box::new(direct_editing::DirectEditing), Box::new(ocr_page::OcrPage), Box::new(ocr_parity::OcrParity), Box::new(print_orientation::Printing), Box::new(page_output::Output), Box::new(page_frames::PageFrames), Box::new(present_frame::PresentFrame), Box::new(present_frame::PresentCycle), Box::new(signatures::Signatures), Box::new(TabSwitch), Box::new(ReadingFonts), Box::new(TilePreservation), Box::new(SplitClip), Box::new(tile_cache::TileCacheConvergence), Box::new(image_paste::ImagePaste), Box::new(launch_prefs::LaunchPrefs), Box::new(outline_picks::OutlinePicks), Box::new(pages_ui::PagesUi), Box::new(wheel_glide::WheelGlide), Box::new(linux_touchpad_scroll::LinuxTouchpadScroll), Box::new(autosave::AutoSave), Box::new(markup_ux::MarkupUx), Box::new(markups_list::MarkupsList), Box::new(memory_trim::MemoryTrim), Box::new(scripted_tabs::ScriptedTabs), Box::new(shortcut_scopes::ShortcutScopes), Box::new(synctex::SyncTex), Box::new(text_scale::TextScale), Box::new(tool_palette::ToolPaletteUi), Box::new(tools_surface::ToolsSurface), Box::new(view_rotate::ViewRotate), Box::new(handoff::Handoff)]
 }

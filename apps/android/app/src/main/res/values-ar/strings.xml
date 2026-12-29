@@ -3,6 +3,11 @@
 <resources>
     <string name="cancel">إلغاء</string>
     <string name="save">حفظ</string>
+    <string name="rotate_view">تدوير العرض</string>
+    <string name="rotate_view_active">تدوير العرض (⁨%1$d⁩°)</string>
+    <string name="rotate_view_right">تدوير العرض لليمين</string>
+    <string name="rotate_view_left">تدوير العرض لليسار</string>
+    <string name="reset_view_rotation">إعادة تعيين دوران العرض</string>
     <string name="save_changes">هل تريد حفظ التغييرات في “⁨%1$s⁩”؟</string>
     <string name="save_changes_about">ستفقد تغييراتك إن لم تحفظها.</string>
     <string name="dont_save">عدم الحفظ</string>
@@ -304,8 +309,8 @@
     <string name="add_note">إضافة ملاحظة</string>
     <string name="add_text_box">إضافة مربع نص</string>
     <string name="add_image">إضافة صورة…</string>
-    <string name="rotate_left">تدوير لليسار</string>
-    <string name="rotate_right">تدوير لليمين</string>
+    <string name="rotate_left">تدوير الصفحة لليسار</string>
+    <string name="rotate_right">تدوير الصفحة لليمين</string>
     <string name="extract_pages">استخراج الصفحات…</string>
     <string name="delete_pages">حذف الصفحات</string>
     <string name="duplicate_pages">تكرار الصفحات</string>

@@ -1,6 +1,6 @@
 //! Navigation history (Back and Forward) and per-page link cache for a PDF view.
 
-use crate::layout::Arrange;
+use crate::layout::{Arrange, Rotation};
 use crate::view::Fit;
 use reader_core::{Document, LinkTarget, PageLink};
 use std::collections::{HashMap, VecDeque};
@@ -23,6 +23,7 @@ pub struct Spot {
     pub arrange: Arrange,
     pub per_row_locked: bool,
     pub current: Option<usize>,
+    pub rotation: Rotation,
 }
 
 impl Spot {
@@ -31,6 +32,7 @@ impl Spot {
         self.page == o.page
             && self.fit == o.fit
             && self.arrange == o.arrange
+            && self.rotation == o.rotation
             && (self.zoom - o.zoom).abs() < 1e-3
             && (0..2).all(|i| ((self.at[i] - o.at[i]) * self.zoom).abs() < 1.0)
     }

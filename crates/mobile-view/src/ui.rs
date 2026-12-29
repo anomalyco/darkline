@@ -377,9 +377,11 @@ impl<H: Host> Ui<'_, H> {
         let selection = on_paper(self.k.c.bg_accent);
         let highlight = |r: Rect, color: Color| el().absolute(r.x0 * z, r.y0 * z).size(r.width() * z, r.height() * z).fill(color);
         let origin = s.origin();
+        let rotation = s.layout.rotation;
         for i in s.visible() {
+            let raw = s.layout.sizes[i];
             let r = s.layout.page_rect(i);
-            let mut page = s.paint.page(&s.layout, i, z, theme).absolute(r.x0, r.y0 - origin).live_offset(&s.offset);
+            let mut page = s.paint.page(&s.layout, i, z, theme);
             for (r, current) in s.hit_rects(i) {
                 let hit = if current {
                     let accent = if night { selection } else { kit(false).c.bg_accent };
@@ -392,7 +394,7 @@ impl<H: Host> Ui<'_, H> {
             let stroke = |points: &[Point], ink| {
                 let points = points.iter().map(|p| [p.x * z, p.y * z]).collect::<Vec<_>>();
                 let stroke = rune::shape::Shape::new().stroke(points, 2. * z, on_paper(ink));
-                rune::canvas(stroke).absolute(0., 0.).size(r.width(), r.height())
+                rune::canvas(stroke).absolute(0., 0.).size(raw.w * z, raw.h * z)
             };
             let mark = |t: Tool, r: Rect, ink: Color| match t {
                 Tool::Underline | Tool::Strikeout => {
@@ -439,21 +441,42 @@ impl<H: Host> Ui<'_, H> {
                 let ink = if s.tool == Some(Tool::Signature) { rune_theme_opencode::scale("blue", night, 11) } else { s.swatch(Tool::Ink).paint() };
                 page = page.child(stroke(&s.stroke, ink));
             }
-            canvas = canvas.child(self.committed(page, i, z));
+            page = self.committed(page, i, z);
+            page = if rotation.is_zero() {
+                page.absolute(r.x0, r.y0 - origin).live_offset(&s.offset)
+            } else {
+                el()
+                    .key(format!("page-{i}"))
+                    .absolute(r.x0, r.y0 - origin)
+                    .live_offset(&s.offset)
+                    .size(r.width(), r.height())
+                    .fill(reader_view_core::tiles::solid_color(Some(theme.paper())))
+                    .motion(rune::Spring::NONE)
+                    .clip_soft(0.)
+                    .child(
+                        rotation
+                            .turned_el(format!("page-turned-{i}"), raw.w * z, raw.h * z)
+                            .child(page.absolute(0., 0.)),
+                    )
+            };
+            canvas = canvas.child(page);
         }
         if !s.marking()
             && let Some([first, last]) = s.handle_edges()
         {
             // Keep the knobs outside the glyphs. The stems show the actual text boundaries.
             for (page, rect, start) in [(first.0, first.1, true), (last.0, last.1, false)] {
-                let edge = if start { rect.x0 } else { rect.x1 };
-                let pt = s.layout.to_view(page, Point::new(edge, rect.y0));
-                let x = pt.x - s.scroll[0];
-                let y = pt.y - s.scroll[1];
-                let height = rect.height() * z;
+                let (a, b) = s.handle_line((page, rect), start);
+                let knob = s.handle_knob((page, rect), start);
+                let horizontal = (b.x - a.x).abs() > (b.y - a.y).abs();
+                let stem = if horizontal {
+                    el().absolute(a.x.min(b.x), a.y.min(b.y) - 1.).size((b.x - a.x).abs().max(2.), 2.)
+                } else {
+                    el().absolute(a.x.min(b.x) - 1., a.y.min(b.y)).size(2., (b.y - a.y).abs().max(2.))
+                };
                 canvas = canvas
-                    .child(el().absolute(x - 1., y).size(2., height).fill(selection))
-                    .child(el().absolute(x - 5., if start { y - 10. } else { y + height }).size(10., 10.).radius(5.).fill(selection));
+                    .child(stem.fill(selection))
+                    .child(el().absolute(knob.x - 5., knob.y - 5.).size(10., 10.).radius(5.).fill(selection));
             }
         }
         canvas

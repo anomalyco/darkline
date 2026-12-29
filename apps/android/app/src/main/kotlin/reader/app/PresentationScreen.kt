@@ -145,7 +145,8 @@ internal fun Presentation(model: ReaderModel, pages: Pages, start: Int, keys: Ke
     val still = remember { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }
     // The page theme is frozen for the show: slides keep the look they started with.
     val theme = remember(pages) { pages.pageTheme }
-    val show = remember(pages) { Show(model, pages, start, still, theme, scope) }
+    val viewRotation by model.viewRotation.collectAsStateWithLifecycle()
+    val show = remember(pages) { Show(model, pages, start, still, theme, scope, viewRotation) }
     SideEffect {
         show.onPrint = onPrint
         show.onUri = onUri
@@ -373,7 +374,7 @@ private class Frame(val sample: TransitionFrame, val old: ImageBitmap, val new: 
  * side of it drawn next, so turning on finds them ready.
  */
 @Stable
-private class Show(private val model: ReaderModel, private val pages: Pages, start: Int, val still: Boolean, private val theme: PageTheme, private val scope: CoroutineScope) {
+private class Show(private val model: ReaderModel, private val pages: Pages, start: Int, val still: Boolean, private val theme: PageTheme, private val scope: CoroutineScope, private val rotation: Int = 0) {
     private val doc: Document = pages.doc
     val count = doc.pageCount
     var onPrint: (() -> Unit)? = null
@@ -396,6 +397,9 @@ private class Show(private val model: ReaderModel, private val pages: Pages, sta
     val autoAdvances get() = dwell != null && page < count - 1
 
     private var stage = IntSize.Zero
+    // The stage in page-display orientation (width and height swapped for a quarter turn).
+    private val stageW get() = if (rotation == 90 || rotation == 270) stage.height else stage.width
+    private val stageH get() = if (rotation == 90 || rotation == 270) stage.width else stage.height
     // Pixels a stage unit: the core's plan works in dp, so Blinds' slats are as many on every screen.
     private var unit = 1f
     private var shown by mutableStateOf<ImageBitmap?>(null)
@@ -486,10 +490,23 @@ private class Show(private val model: ReaderModel, private val pages: Pages, sta
     private fun linkAt(at: Offset): Link? {
         val r = rect(page)
         val s = doc.pageSizes.getOrNull(page) ?: return null
-        if (!r.contains(at) || s.width <= 0f) return null
-        val k = r.width / s.width
-        val x = (at.x - r.left) / k
-        val y = (at.y - r.top) / k
+        if (s.width <= 0f || s.height <= 0f) return null
+        val vx = when (rotation) {
+            90 -> at.y
+            180 -> stage.width - at.x
+            270 -> stage.height - at.y
+            else -> at.x
+        }
+        val vy = when (rotation) {
+            90 -> stage.width - at.x
+            180 -> stage.height - at.y
+            270 -> at.x
+            else -> at.y
+        }
+        if (vx < r.left || vx > r.right || vy < r.top || vy > r.bottom) return null
+        val k = min(stageW / s.width, stageH / s.height)
+        val x = (vx - r.left) / k
+        val y = (vy - r.top) / k
         return links[page]?.firstOrNull { x >= it.left && x <= it.right && y >= it.top && y <= it.bottom }
     }
 
@@ -560,8 +577,8 @@ private class Show(private val model: ReaderModel, private val pages: Pages, sta
         val o = rect(from)
         val n = rect(to)
         val u = unit
-        val w = stage.width / u
-        val h = stage.height / u
+        val w = stageW / u
+        val h = stageH / u
         return withContext(Dispatchers.Default) {
             val plan = TransitionPlan(p, still, from, to, w, h, floatArrayOf(o.left / u, o.top / u, o.right / u, o.bottom / u), floatArrayOf(n.left / u, n.top / u, n.right / u, n.bottom / u))
             if (plan.valid && plan.durationMs > 0) plan else null.also { plan.close() }
@@ -641,37 +658,49 @@ private class Show(private val model: ReaderModel, private val pages: Pages, sta
         s
     }
 
-    /** [p] fitted in the stage and centred, in pixels. */
+    /** [p] fitted in the stage and centred, in pixels (page-display orientation). */
     private fun rect(p: Int): Rect {
         val s = doc.pageSizes.getOrNull(p) ?: return Rect.Zero
         if (s.width <= 0f || s.height <= 0f) return Rect.Zero
-        val k = min(stage.width / s.width, stage.height / s.height)
+        val sw = stageW
+        val sh = stageH
+        val k = min(sw / s.width, sh / s.height)
         val w = s.width * k
         val h = s.height * k
-        val l = (stage.width - w) / 2
-        val t = (stage.height - h) / 2
+        val l = (sw - w) / 2
+        val t = (sh - h) / 2
         return Rect(l, t, l + w, t + h)
     }
 
     fun draw(d: DrawScope) = with(d) {
-        val f = frame
-        if (f != null) {
-            for (l in f.sample.layers) {
-                if (!l.present) continue
-                val img = when {
-                    l.source == Native.LAYER_OLD -> f.old
-                    l.mask != Native.TRANS_MASK_NONE && f.reveal != null -> f.reveal.image
-                    else -> f.new
+        val body: DrawScope.() -> Unit = body@{
+            val f = frame
+            if (f != null) {
+                for (l in f.sample.layers) {
+                    if (!l.present) continue
+                    val img = when {
+                        l.source == Native.LAYER_OLD -> f.old
+                        l.mask != Native.TRANS_MASK_NONE && f.reveal != null -> f.reveal.image
+                        else -> f.new
+                    }
+                    layer(l, img)
                 }
-                layer(l, img)
+                return@body
             }
-            return@with
+            val img = shown
+            if (img != null && shownPage == page) return@body image(img, rect(page))
+            // Not drawn yet (the first page, or a picture that couldn't be): the page's preview, else the page before.
+            val preview = pages.preview(page)
+            if (preview != null) image(preview.asImageBitmap(), rect(page)) else if (img != null) image(img, rect(shownPage))
         }
-        val img = shown
-        if (img != null && shownPage == page) return@with image(img, rect(page))
-        // Not drawn yet (the first page, or a picture that couldn't be): the page's preview, else the page before.
-        val preview = pages.preview(page)
-        if (preview != null) image(preview.asImageBitmap(), rect(page)) else if (img != null) image(img, rect(shownPage))
+        if (rotation == 0) return@with body()
+        withTransform({
+            when (rotation) {
+                90 -> { translate(stage.width.toFloat(), 0f); rotate(90f, pivot = Offset.Zero) }
+                180 -> { translate(stage.width.toFloat(), stage.height.toFloat()); rotate(180f, pivot = Offset.Zero) }
+                270 -> { translate(0f, stage.height.toFloat()); rotate(270f, pivot = Offset.Zero) }
+            }
+        }) { body() }
     }
 
     /** One layer of a transition's frame: its rectangle (stage dp), clipped to the union of its clips, moved, scaled about its middle, faded. */

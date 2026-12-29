@@ -337,7 +337,7 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
     }
 
     /// View points a page point at the zoom now.
-    private func zoom(_ page: Int) -> CGFloat { host.rectInScroll(CGRect(x: 0, y: 0, width: 100, height: 100), page: page).width / 100 }
+    private func zoom(_ page: Int) -> CGFloat { host.pageScale * host.pageZoom }
 
     func pageColoursChanged() {
         for e in leaving { e.view.removeFromSuperview() }
@@ -476,12 +476,17 @@ final class TextBoxEditor: NSObject, UITextViewDelegate {
         guard let page, session.sizes.indices.contains(page) else { return }
         let size = session.sizes[page]
         let r = host.rectInScroll(CGRect(origin: .zero, size: size), page: page)
+        let rot = host.pageRotation
+        let display = PageLayout.rotatedSize(size, rotation: rot)
+        let k = r.width / max(display.width, 1)
+        let corners: [CGPoint] = [r.origin, CGPoint(x: r.maxX, y: r.minY), CGPoint(x: r.maxX, y: r.maxY), CGPoint(x: r.minX, y: r.maxY)]
+        let corner = corners[PageLayout.normalizedRotation(rot) / 90]
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         v.transform = .identity
         v.bounds = CGRect(origin: .zero, size: size)
-        v.transform = CGAffineTransform(scaleX: r.width / max(size.width, 1), y: r.height / max(size.height, 1))
-        v.layer.position = r.origin
+        v.transform = CGAffineTransform(rotationAngle: CGFloat(rot) * .pi / 180).scaledBy(x: k, y: k)
+        v.layer.position = corner
         CATransaction.commit()
     }
 

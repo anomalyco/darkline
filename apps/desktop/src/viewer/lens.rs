@@ -5,7 +5,8 @@
 //! modified, and every cache is released when the lens is disabled.
 
 use crate::app::App;
-use reader_core::TileKey;
+use crate::layout::Rotation;
+use reader_core::{Point, TileKey};
 use reader_rune_view::render::{LensSolid, LensTile, PageLens as RenderPageLens};
 use rune::{Color, Pixels};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -35,6 +36,7 @@ enum CacheKey {
         pane: Option<usize>,
         cursor: (u32, u32),
         scale: u32,
+        rotation: Rotation,
     },
     DynamicSolid {
         key: TileKey,
@@ -47,6 +49,7 @@ enum CacheKey {
         pane: Option<usize>,
         cursor: (u32, u32),
         scale: u32,
+        rotation: Rotation,
     },
 }
 
@@ -190,13 +193,14 @@ impl RenderPageLens for Lens {
         let geom = geom(tile, ptr)?;
         let (math, dynamic) = classify(mode, tile, &geom)?;
         let key = if dynamic {
-            let (pane, cursor, scale) = dynamic_key(self.side, tile, &geom);
+            let (pane, cursor, scale, rotation) = dynamic_key(self.side, tile, &geom);
             CacheKey::DynamicPixels {
                 sig: px.signature(),
                 tag: math,
                 pane,
                 cursor,
                 scale,
+                rotation,
             }
         } else {
             CacheKey::Pixels {
@@ -239,7 +243,7 @@ impl RenderPageLens for Lens {
                 rgba[3],
             ])));
         }
-        let (pane, cursor, scale) = dynamic_key(self.side, tile, &geom);
+        let (pane, cursor, scale, rotation) = dynamic_key(self.side, tile, &geom);
         let key = CacheKey::DynamicSolid {
             key: *tile.key,
             color: rgba,
@@ -251,6 +255,7 @@ impl RenderPageLens for Lens {
             pane,
             cursor,
             scale,
+            rotation,
         };
         if let Some(cached) = st.cache.get(&key) {
             return Some(LensSolid::Pixels(cached));
@@ -330,17 +335,19 @@ fn geom(tile: &LensTile<'_>, pointer: [f32; 2]) -> Option<Geom> {
     let origin_y = offset[1] + pinch * (r.y0 - v.origin_y);
     let local_x = (pointer[0] - origin_x) / pinch;
     let local_y = (pointer[1] - origin_y) / pinch;
+    let raw_size = v.layout.sizes.get(tile.page).copied().unwrap_or_default();
+    let p = v.layout.rotation.to_page(Point::new(local_x / zoom, local_y / zoom), raw_size);
     Some(Geom {
-        ptr_x: local_x * scale / zoom,
-        ptr_y: local_y * scale / zoom,
+        ptr_x: p.x * scale,
+        ptr_y: p.y * scale,
         unit: zoom * pinch * dpr / scale,
     })
 }
 
-fn dynamic_key(side: Option<usize>, tile: &LensTile<'_>, g: &Geom) -> (Option<usize>, (u32, u32), u32) {
+fn dynamic_key(side: Option<usize>, tile: &LensTile<'_>, g: &Geom) -> (Option<usize>, (u32, u32), u32, Rotation) {
     let cursor_x = (tile.shown.x as f32 - g.ptr_x) * g.unit;
     let cursor_y = (tile.shown.y as f32 - g.ptr_y) * g.unit;
-    (side, (cursor_x.to_bits(), cursor_y.to_bits()), g.unit.to_bits())
+    (side, (cursor_x.to_bits(), cursor_y.to_bits()), g.unit.to_bits(), tile.view.layout.rotation)
 }
 
 /// The transform for a tile, or None when the lens leaves every pixel of it unchanged.
@@ -348,8 +355,13 @@ fn classify(mode: u8, tile: &LensTile<'_>, g: &Geom) -> Option<(u8, bool)> {
     match mode {
         1 => Some((1, false)),
         2 => {
-            let top = (tile.shown.y as f32 + 0.5 - g.ptr_y) * g.unit;
-            let bottom = (tile.shown.y as f32 + tile.shown.h as f32 - 0.5 - g.ptr_y) * g.unit;
+            let (pos, len, ptr) = if tile.view.layout.rotation.swaps_axes() {
+                (tile.shown.x as f32, tile.shown.w as f32, g.ptr_x)
+            } else {
+                (tile.shown.y as f32, tile.shown.h as f32, g.ptr_y)
+            };
+            let top = (pos + 0.5 - ptr) * g.unit;
+            let bottom = (pos + len - 0.5 - ptr) * g.unit;
             let min_abs = if top <= 0.0 && bottom >= 0.0 || bottom <= 0.0 && top >= 0.0 {
                 0.0
             } else {
@@ -411,7 +423,8 @@ fn transform(mode: u8, g: &Geom, tile: &LensTile<'_>, src: &[u8], out: &mut [u8]
             ];
             let (dx, dy) = if needs_pos {
                 let sx = tile.shown.x as f32 + x as f32 + 0.5;
-                ((sx - g.ptr_x) * g.unit, (sy - g.ptr_y) * g.unit)
+                let (dx, dy) = ((sx - g.ptr_x) * g.unit, (sy - g.ptr_y) * g.unit);
+                if mode == 2 && tile.view.layout.rotation.swaps_axes() { (dy, dx) } else { (dx, dy) }
             } else {
                 (0.0, 0.0)
             };

@@ -4,7 +4,7 @@
 use crate::view::{View, VisKey};
 use reader_core::{Document, PageRenderer, PageTheme, RenderRequest, TILE, Tile, TileJob, TileKey, TileKind};
 use reader_view_core::layout::Layout;
-pub use reader_view_core::tiles::{Plan, meets, plan, plan_with, preview_key, preview_scale, solid_color};
+pub use reader_view_core::tiles::{Plan, meets, meets_in, meets_page, plan, plan_with, preview_key, preview_scale, solid_color};
 use rune::{Color, Pixels};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -74,6 +74,7 @@ pub fn vis_key(v: &View, viewport: [f32; 2], scale: f32) -> VisKey {
         last: vis.end,
         current: v.current_page(viewport),
         cell: if l.arrange.grid() || resident(l, scale) { (0, 0) } else { ((v.scroll[0] / cell).floor() as i32, (v.scroll[1] / cell).floor() as i32) },
+        rotation: l.rotation,
     }
 }
 

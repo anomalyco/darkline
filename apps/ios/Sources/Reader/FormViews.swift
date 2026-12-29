@@ -400,7 +400,7 @@ final class FieldEditor: NSObject, UITextFieldDelegate, UITextViewDelegate {
 
     /// Screen points a page point, as the page is zoomed now.
     private func scale(_ e: Editor) -> CGFloat {
-        host.rectInScroll(e.entry.field.rect, page: e.entry.page).width / max(e.entry.field.rect.width, 0.01)
+        host.pageScale * host.pageZoom
     }
 
     private static func font(_ size: CGFloat, comb: Bool) -> UIFont {
@@ -447,11 +447,11 @@ final class FieldEditor: NSObject, UITextFieldDelegate, UITextViewDelegate {
 
     private func place(_ e: Editor) {
         let f = e.entry.field, b = box(f), r = host.rectInScroll(f.rect, page: e.entry.page)
-        let k = r.width / max(f.rect.width, 0.01)
+        let k = host.pageScale * host.pageZoom
         e.box.transform = .identity
         e.box.bounds = CGRect(x: 0, y: 0, width: b.width * k, height: b.height * k)
         e.box.center = CGPoint(x: r.midX, y: r.midY)
-        e.box.transform = CGAffineTransform(rotationAngle: CGFloat(f.rotation) * .pi / 180)
+        e.box.transform = CGAffineTransform(rotationAngle: CGFloat(f.rotation + host.pageRotation) * .pi / 180)
         e.paper.frame = e.box.bounds.insetBy(dx: k, dy: k)
         // The page as it is under the field: turned back from the box's turn.
         e.bare.transform = .identity

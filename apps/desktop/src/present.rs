@@ -6,9 +6,10 @@
 //! `present_view.rs` reads [`snapshot`] and draws it.
 
 use crate::app::App;
+use crate::layout::Rotation;
 use reader_core::presentation::{PresentationConfig, PresentationEffect, PresentationEvent, PresentationPhase};
 use reader_core::transition::{NonFullScreenPageMode, PageMode, PageTransition, RectF, TransitionFrame, TransitionPlan};
-use reader_core::{CancelToken, Document, LinkTarget, PageLink, Presentation};
+use reader_core::{CancelToken, Document, LinkTarget, PageLink, Point, Presentation};
 use rune::{Pixels, Tx};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -88,6 +89,8 @@ pub struct Session {
     /// The stage in points, and device pixels per point.
     pub stage: [f32; 2],
     pub scale: f32,
+    /// The page view's display rotation when the show began or last changed.
+    pub rotation: Rotation,
     /// Rendered pages, keyed by page: at most the page on screen and its neighbours, and a
     /// transition's two ends (see `prune`).
     pub frames: HashMap<usize, PageFrame>,
@@ -156,11 +159,11 @@ fn clock_ms(tx: &rune::Tx) -> u64 {
     (tx.clock() * 1000.0).max(0.0) as u64
 }
 
-/// The rectangle page `page` fills on `stage`: its whole size, aspect-fit and centred, as a
-/// presentation shows it.
-pub fn page_rect(doc: &Document, page: usize, stage: [f32; 2]) -> RectF {
+/// The rectangle page `page` fills on `stage`: its whole size, turned by `rotation`,
+/// aspect-fit and centred, as a presentation shows it.
+pub fn page_rect_rotated(doc: &Document, page: usize, stage: [f32; 2], rotation: Rotation) -> RectF {
     let (w, h) = (stage[0].max(1.0), stage[1].max(1.0));
-    let size = doc.page_size(page).unwrap_or_default();
+    let size = rotation.size(doc.page_size(page).unwrap_or_default());
     if !(size.w > 0.0 && size.h > 0.0) {
         return RectF::new(0.0, 0.0, w, h);
     }
@@ -169,9 +172,15 @@ pub fn page_rect(doc: &Document, page: usize, stage: [f32; 2]) -> RectF {
     RectF::new((w - pw) * 0.5, (h - ph) * 0.5, pw, ph)
 }
 
-/// A stage point mapped to page space on `page` (None off the page's rectangle).
-fn page_point(doc: &Document, page: usize, stage: [f32; 2], x: f32, y: f32) -> Option<[f32; 2]> {
-    let r = page_rect(doc, page, stage);
+/// The rectangle page `page` fills on `stage`, upright.
+pub fn page_rect(doc: &Document, page: usize, stage: [f32; 2]) -> RectF {
+    page_rect_rotated(doc, page, stage, Rotation::Cw0)
+}
+
+/// A stage point mapped to page space on `page` through `rotation` (None off the page's
+/// rectangle).
+fn page_point(doc: &Document, page: usize, stage: [f32; 2], rotation: Rotation, x: f32, y: f32) -> Option<[f32; 2]> {
+    let r = page_rect_rotated(doc, page, stage, rotation);
     if r.is_empty() {
         return None;
     }
@@ -179,9 +188,14 @@ fn page_point(doc: &Document, page: usize, stage: [f32; 2], x: f32, y: f32) -> O
     if !(size.w > 0.0 && size.h > 0.0) {
         return None;
     }
-    let px = (x - r.x) / r.w * size.w;
-    let py = (y - r.y) / r.h * size.h;
-    (px >= 0.0 && py >= 0.0 && px <= size.w && py <= size.h).then_some([px, py])
+    let display = rotation.size(size);
+    let dx = (x - r.x) / r.w * display.w;
+    let dy = (y - r.y) / r.h * display.h;
+    if !(dx >= 0.0 && dy >= 0.0 && dx <= display.w && dy <= display.h) {
+        return None;
+    }
+    let p = rotation.to_page(Point::new(dx, dy), size);
+    Some([p.x, p.y])
 }
 
 /// The link on `page` under page point `pt`, if any.
@@ -214,7 +228,7 @@ pub fn enter(s: &mut App, tx: &mut Tx) {
     // The presentation shows the pages: out of reading mode first, so the page it starts on is
     // the one reading had reached.
     crate::reading::leave(s);
-    let (tab_id, doc, page, saved_sidebar, saved_was_fullscreen, stage, scale, now_ms) = {
+    let (tab_id, doc, page, rotation, saved_sidebar, saved_was_fullscreen, stage, scale, now_ms) = {
         let Some(tab) = s.tab() else { return };
         let Some(doc) = tab.doc.clone() else { return };
         let count = doc.page_count();
@@ -224,7 +238,7 @@ pub fn enter(s: &mut App, tx: &mut Tx) {
         // The pages start at the view's size (full screen reports its own next frame).
         let stage = if s.viewport[0] > 0.0 { s.viewport } else { s.present.stage };
         let scale = if s.scale > 0.0 { s.scale } else { s.present.scale.max(1.0) };
-        (tab.id, doc, tab.view.current_page(s.viewport).min(count - 1), s.sidebar, s.present.full_screen.get(), stage, scale, clock_ms(tx))
+        (tab.id, doc, tab.view.current_page(s.viewport).min(count - 1), tab.view.rotation(), s.sidebar, s.present.full_screen.get(), stage, scale, clock_ms(tx))
     };
     // Close any document overlays that draw above the presentation layer (3D modal, fullscreen
     // media) and drop focus from any hidden document control or text field.
@@ -259,6 +273,7 @@ pub fn enter(s: &mut App, tx: &mut Tx) {
         fullscreen_seen: false,
         stage,
         scale,
+        rotation,
         frames: HashMap::new(),
         in_flight: HashSet::new(),
         layer_generation,
@@ -333,6 +348,30 @@ pub fn exit(s: &mut App, tx: &mut Tx) {
         s.sidebar = sidebar;
     }
     sess.frames.clear();
+    s.mark_dirty();
+}
+
+/// The active view's rotation changed while presenting: draw the pages turned from now on and
+/// render the cached window again at the rotated fit.
+pub fn rotation_changed(s: &mut App) {
+    let Some(mut sess) = s.present.active.take() else { return };
+    let rotation = s.tabs.iter().find(|t| t.id == sess.tab_id).map_or(sess.rotation, |t| t.view.rotation());
+    if rotation == sess.rotation {
+        s.present.active = Some(sess);
+        return;
+    }
+    sess.rotation = rotation;
+    sess.render_gen = sess.render_gen.wrapping_add(1);
+    sess.cancel.cancel();
+    sess.cancel = CancelToken::new();
+    sess.frames.clear();
+    sess.in_flight.clear();
+    sess.transition = None;
+    s.present.active = Some(sess);
+    let page = s.present.active.as_ref().map_or(0, |x| x.machine.current_page());
+    pre_render(s, page);
+    pre_render(s, page.saturating_sub(1));
+    pre_render(s, page + 1);
     s.mark_dirty();
 }
 
@@ -419,10 +458,13 @@ fn pre_render(s: &mut App, page: usize) {
         return;
     }
     // Target the stage's exact physical pixel box so the slide renders at native display DPI
-    // and can be drawn 1:1 without bilinear resampling.
+    // and can be drawn 1:1 without bilinear resampling. The fit is of the turned display size,
+    // while the render request stays in core page space and is turned when drawn.
+    let rotation = sess.rotation;
     let sw_px = (sess.stage[0] * sess.scale).round().max(1.0);
     let sh_px = (sess.stage[1] * sess.scale).round().max(1.0);
-    let fit_scale = (sw_px / size.w).min(sh_px / size.h);
+    let display = rotation.size(size);
+    let fit_scale = (sw_px / display.w).min(sh_px / display.h);
     let capped = (MAX_FRAME_PIXELS / (size.w * size.h))
         .sqrt()
         .min(MAX_FRAME_SIDE / size.w)
@@ -434,8 +476,9 @@ fn pre_render(s: &mut App, page: usize) {
     // as a light seam along the slide's edge. A part of a pixel less of the page is never seen.
     let whole = |v: f32| (v + 1e-3).floor().max(1.0) as u32;
     let max_side = MAX_FRAME_SIDE as u32;
-    let rw = whole(size.w * scale).min(sw_px as u32).min(max_side);
-    let rh = whole(size.h * scale).min(sh_px as u32).min(max_side);
+    let (max_rw, max_rh) = if rotation.swaps_axes() { (sh_px as u32, sw_px as u32) } else { (sw_px as u32, sh_px as u32) };
+    let rw = whole(size.w * scale).min(max_rw).min(max_side);
+    let rh = whole(size.h * scale).min(max_rh).min(max_side);
     let region = reader_core::PixelRect::new(0, 0, rw, rh);
     let _ = crate::background::spawn("present-page", move || {
         reader_core::memtag::set(reader_core::memtag::Tag::Render);
@@ -449,8 +492,8 @@ fn pre_render(s: &mut App, page: usize) {
 /// Build the plan for a transition and its mask canvas, from the pages' placements on the stage.
 fn begin_transition(s: &mut App, from: usize, to: usize, transition: PageTransition) {
     let Some(mut sess) = s.present.active.take() else { return };
-    let old = page_rect(&sess.doc, from, sess.stage);
-    let new = page_rect(&sess.doc, to, sess.stage);
+    let old = page_rect_rotated(&sess.doc, from, sess.stage, sess.rotation);
+    let new = page_rect_rotated(&sess.doc, to, sess.stage, sess.rotation);
     // The style is already the one Reduce Motion allows (the machine applied it).
     let plan = TransitionPlan::new(transition, false, from, to, sess.stage, old, new);
     let duration_ms = plan.duration_ms();
@@ -711,7 +754,7 @@ pub fn click_at(s: &mut App, tx: &mut Tx, x: f32, y: f32) {
     let hit = {
         let Some(sess) = s.present.active.as_ref() else { return };
         let page = sess.machine.current_page();
-        page_point(&sess.doc, page, sess.stage, x, y).and_then(|pt| link_at(&sess.doc, page, pt)).map(|link| (page, link))
+        page_point(&sess.doc, page, sess.stage, sess.rotation, x, y).and_then(|pt| link_at(&sess.doc, page, pt)).map(|link| (page, link))
     };
     // A link is the click's: never also a page turn, even when nothing came of it.
     if let Some((page, link)) = hit {
@@ -727,7 +770,7 @@ pub fn hover_at(s: &mut App, tx: &mut Tx, x: f32, y: f32) {
     let hit = {
         let Some(sess) = s.present.active.as_ref() else { return };
         let page = sess.machine.current_page();
-        page_point(&sess.doc, page, sess.stage, x, y).and_then(|pt| link_at(&sess.doc, page, pt)).map(|l| l.target)
+        page_point(&sess.doc, page, sess.stage, sess.rotation, x, y).and_then(|pt| link_at(&sess.doc, page, pt)).map(|l| l.target)
     };
     if let Some(sess) = s.present.active.as_mut() {
         sess.hover_link = hit;
@@ -779,6 +822,8 @@ pub struct Snapshot<'a> {
     /// Stage size in points and pixel scale the session's frames were rendered for.
     pub stage: [f32; 2],
     pub scale: f32,
+    /// The page view's display rotation the frames are drawn turned by.
+    pub rotation: Rotation,
     /// The reveal mask (Dissolve, Glitter, diagonal Wipe), already painted to this frame.
     pub mask: Option<&'a Pixels>,
     pub mask_size: [u32; 2],
@@ -812,6 +857,7 @@ pub fn snapshot(s: &App) -> Option<Snapshot<'_>> {
         current_exact: current_frame.is_some_and(|f| f.exact),
         stage: sess.stage,
         scale: sess.scale,
+        rotation: sess.rotation,
         mask: sess.transition.as_ref().and_then(|t| t.mask_pixels.as_ref()),
         mask_size: sess.transition.as_ref().map_or([0, 0], |t| t.mask_size),
         hover_link: sess.hover_link.as_ref(),
@@ -850,6 +896,28 @@ mod tests {
         }
         pdf.extend_from_slice(format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offsets.len()).as_bytes());
         pdf
+    }
+
+    /// A turned presentation page fills the stage by its turned size, and stage points map back
+    /// through the rotation to core page space (off-page points rejected).
+    #[test]
+    fn rotated_presentation_pages_fit_and_map_points() {
+        let doc = Document::from_bytes(make_pdf(960.0, 540.0), None).expect("open pdf");
+        let raw = doc.page_size(0).expect("page size");
+        let stage = [800.0, 900.0];
+        for rotation in Rotation::ALL {
+            let disp = rotation.size(raw);
+            let r = page_rect_rotated(&doc, 0, stage, rotation);
+            let k = (stage[0] / disp.w).min(stage[1] / disp.h);
+            assert!((r.w - disp.w * k).abs() < 1e-3 && (r.h - disp.h * k).abs() < 1e-3, "{rotation:?}: {r:?}");
+            assert!((r.x + r.w * 0.5 - stage[0] * 0.5).abs() < 1e-3 && (r.y + r.h * 0.5 - stage[1] * 0.5).abs() < 1e-3, "{rotation:?}: not centred");
+            let centre = page_point(&doc, 0, stage, rotation, stage[0] * 0.5, stage[1] * 0.5).expect("centre on page");
+            assert!((centre[0] - raw.w * 0.5).abs() < 1e-3 && (centre[1] - raw.h * 0.5).abs() < 1e-3, "{rotation:?}: centre {centre:?}");
+            let corner = page_point(&doc, 0, stage, rotation, r.x + 1.0, r.y + 1.0).expect("corner on page");
+            let want = rotation.to_page(Point::new(1.0 / k, 1.0 / k), raw);
+            assert!((corner[0] - want.x).abs() < 1e-3 && (corner[1] - want.y).abs() < 1e-3, "{rotation:?}: corner {corner:?} vs {want:?}");
+            assert!(page_point(&doc, 0, stage, rotation, r.x - 1.0, r.y + 1.0).is_none(), "{rotation:?}: off-page point accepted");
+        }
     }
 
     fn open_pdf(rt: &mut rune::Runtime<App>, width: f32, height: f32) {

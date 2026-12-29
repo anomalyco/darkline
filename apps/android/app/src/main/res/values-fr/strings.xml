@@ -3,6 +3,11 @@
 <resources>
     <string name="cancel">Annuler</string>
     <string name="save">Enregistrer</string>
+    <string name="rotate_view">Pivoter la vue</string>
+    <string name="rotate_view_active">Pivoter la vue (%1$d°)</string>
+    <string name="rotate_view_right">Pivoter la vue à droite</string>
+    <string name="rotate_view_left">Pivoter la vue à gauche</string>
+    <string name="reset_view_rotation">Réinitialiser la rotation de la vue</string>
     <string name="save_changes">Enregistrer les modifications apportées à « %1$s » ?</string>
     <string name="save_changes_about">Vos modifications seront perdues si vous ne les enregistrez pas.</string>
     <string name="dont_save">Ne pas enregistrer</string>
@@ -271,8 +276,8 @@
     <string name="add_note">Ajouter une note</string>
     <string name="add_text_box">Ajouter une zone de texte</string>
     <string name="add_image">Ajouter une image…</string>
-    <string name="rotate_left">Pivoter à gauche</string>
-    <string name="rotate_right">Pivoter à droite</string>
+    <string name="rotate_left">Pivoter la page à gauche</string>
+    <string name="rotate_right">Pivoter la page à droite</string>
     <string name="extract_pages">Extraire les pages…</string>
     <string name="delete_pages">Supprimer les pages</string>
     <string name="duplicate_pages">Dupliquer les pages</string>

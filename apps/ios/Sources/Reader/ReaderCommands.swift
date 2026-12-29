@@ -77,6 +77,13 @@ struct ReaderCommands: Commands {
                         Divider()
                         Button(Strings.pageAppearanceChangeColours) { session.settingsShown = true }
                     }
+                    Button(Strings.rotateViewRight) { session.rotateView(by: 90) }
+                        .keyboardShortcut("r", modifiers: [.control, .command])
+                    Button(Strings.rotateViewLeft) { session.rotateView(by: -90) }
+                        .keyboardShortcut("l", modifiers: [.control, .command])
+                    if session.viewRotation != 0 {
+                        Button(Strings.resetViewRotation) { session.resetViewRotation() }
+                    }
                 }
                 // While reading, the text's size (Aa's) a step; on the pages, the zoom.
                 Button(Strings.zoomIn) { if let s = session, s.readingText { s.nudgeReadingSize(1) } else { session?.surface?.zoom(.zoomIn) } }
@@ -204,6 +211,9 @@ extension ReaderSession {
         }
         if !readingText {
             add("dark-pages", Strings.pageAppearanceDark, "moon") { self.toggleDark(appDark: appDark) }
+            add("rotate-view-right", Strings.rotateViewRight, "rotate.right") { self.rotateView(by: 90) }
+            add("rotate-view-left", Strings.rotateViewLeft, "rotate.left") { self.rotateView(by: -90) }
+            if viewRotation != 0 { add("reset-view-rotation", Strings.resetViewRotation, "arrow.counterclockwise") { self.resetViewRotation() } }
         }
         add("go-to-page", Strings.goToPage, "arrow.turn.down.right") { self.goToShown = true }
         add("copy-page-text", Strings.copyPageText, "doc.on.doc") { self.copyPageText() }

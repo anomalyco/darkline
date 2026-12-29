@@ -84,6 +84,8 @@ fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, theme: &PdfViewTheme,
     let r = l.page_rect(i);
     let z = l.zoom;
     let grid = l.arrange.grid();
+    let raw = l.sizes.get(i).copied().unwrap_or_default();
+    let raw_px = (raw.w * z, raw.h * z);
     let ctx = PageLayer {
         doc: tab.doc.as_ref(),
         view: v,
@@ -107,7 +109,7 @@ fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, theme: &PdfViewTheme,
             .is_some_and(|doc| ctx.gpu.is_some_and(|g| g.has_themed(doc.id(), i, v.page_theme)));
     let cpu_lens = (mode != 0 && !gpu_ready).then_some(lens::Lens { side });
     let lens_ref: Option<&dyn PageLens> = cpu_lens.as_ref().map(|lens| lens as &dyn PageLens);
-    page_el_with_lens(
+    let mut out = page_el_with_lens(
         &ctx,
         lens_ref,
         |root| k.elevate(root, &k.elevation.raised),
@@ -118,17 +120,14 @@ fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, theme: &PdfViewTheme,
                 && !grid
                 && let Some(doc) = &tab.doc
             {
-                crate::media::page_content(app, doc, i, z, (r.width(), r.height()), e)
+                crate::media::page_content(app, doc, i, z, raw_px, e)
             } else {
                 e
             }
         },
         |mut e| {
-            if grid {
-                e = grid_marks(app, tab, v, i, r, k, e);
-            }
             // Comparing: what changed (compare.rs).
-            e = crate::compare::marks(app, tab, i, z, (r.width(), r.height()), k, e);
+            e = crate::compare::marks(app, tab, i, z, raw_px, k, e);
             // A pointed-at comment's words; its marker is drawn over the page (`notes::layer`).
             if !grid
                 && let Some(doc) = &tab.doc
@@ -138,11 +137,6 @@ fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, theme: &PdfViewTheme,
             if !focused {
                 return e;
             }
-            // 3D models: each one's badge at rest, the open one in its place.
-            if !grid {
-                let top = v.scroll[1] - r.y0;
-                e = crate::scene3d::view::page(tab, i, z, r.width(), [top, top + app.viewport[1] / v.pinch.min(1.0)], k, e);
-            }
             let e = crate::edit::markup::overlay(app, i, z, k, e);
             let e = crate::edit::measure::overlay(app, i, z, k, e);
             let e = crate::synctex::overlay(app, i, z, k, e);
@@ -150,7 +144,16 @@ fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, theme: &PdfViewTheme,
             let e = crate::snapshot::overlay(app, i, z, k, e);
             crate::plugins::overlay::page(app, v, i, k, e)
         },
-    )
+    );
+    if grid && tab.doc.is_some() && !v.flip(i).is_some_and(|f| f.leaving) {
+        out = grid_marks(app, tab, v, i, r, k, out);
+    }
+    if focused && !grid && tab.doc.is_some() && !v.flip(i).is_some_and(|f| f.leaving) {
+        // 3D models: each one's badge at rest, the open one in its place, upright on the page.
+        let top = v.scroll[1] - r.y0;
+        out = crate::scene3d::view::page(tab, i, z, r.width(), [top, top + app.viewport[1] / v.pinch.min(1.0)], k, out);
+    }
+    out
 }
 
 /// A grid page's number under it, and its highlight: every selected page gets an accent ring and

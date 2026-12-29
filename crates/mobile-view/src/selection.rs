@@ -183,16 +183,31 @@ impl MobileView {
         }
     }
 
+    /// The stem's two ends in viewport points, along the selection boundary through `rect`.
+    pub(super) fn handle_line(&self, (page, rect): (usize, Rect), start: bool) -> (Point, Point) {
+        let edge = if start { rect.x0 } else { rect.x1 };
+        let a = self.layout.to_view(page, Point::new(edge, rect.y0));
+        let b = self.layout.to_view(page, Point::new(edge, rect.y1));
+        (
+            Point::new(a.x - self.scroll[0], a.y - self.scroll[1]),
+            Point::new(b.x - self.scroll[0], b.y - self.scroll[1]),
+        )
+    }
+
+    /// The knob's center just outside the text line, in viewport points.
+    pub(super) fn handle_knob(&self, (page, rect): (usize, Rect), start: bool) -> Point {
+        let edge = if start { rect.x0 } else { rect.x1 };
+        let reach = 5. / self.zoom().max(f32::EPSILON);
+        let y = if start { rect.y0 - reach } else { rect.y1 + reach };
+        let p = self.layout.to_view(page, Point::new(edge, y));
+        Point::new(p.x - self.scroll[0], p.y - self.scroll[1])
+    }
+
     /// Preserve the grab offset: the knob sits outside the text line, but the
     /// caret and its magnified image track the middle of the line.
     pub(super) fn handle_at(&self, at: Point) -> Option<(TextPos, Point)> {
         let [first, last] = self.handle_edges()?;
-        let start_pt = self.layout.to_view(first.0, Point::new(first.1.x0, first.1.y0));
-        let end_pt = self.layout.to_view(last.0, Point::new(last.1.x1, last.1.y1));
-        let pts = [
-            Point::new(start_pt.x - self.scroll[0], start_pt.y - self.scroll[1] - 5.),
-            Point::new(end_pt.x - self.scroll[0], end_pt.y - self.scroll[1] + 5.),
-        ];
+        let pts = [self.handle_knob(first, true), self.handle_knob(last, false)];
         let radius = 24.0_f32;
         let r2 = radius * radius;
         let d0 = (at.x - pts[0].x).powi(2) + (at.y - pts[0].y).powi(2);
@@ -211,9 +226,7 @@ impl MobileView {
 
     pub(super) fn handle_points(&self) -> Option<[Point; 2]> {
         let [first, last] = self.handle_edges()?;
-        let start = self.layout.to_view(first.0, Point::new(first.1.x0, first.1.y0));
-        let end = self.layout.to_view(last.0, Point::new(last.1.x1, last.1.y1));
-        Some([Point::new(start.x - self.scroll[0], start.y - self.scroll[1]), Point::new(end.x - self.scroll[0], end.y - self.scroll[1])])
+        Some([self.handle_line(first, true).0, self.handle_line(last, false).1])
     }
 }
 

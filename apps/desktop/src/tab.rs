@@ -4,7 +4,7 @@
 use crate::layout::Arrange;
 use reader_core::{Document, LinkTarget, PageAppearance, PagePreset, PageTheme, format_hex_rgb, parse_hex_rgb};
 pub use reader_rune_view::view::{
-    BAR_REVEAL, BAR_STRIP, BAR_W, BAR_W_HOT, BarTrack, EXIT, Fit, Flip, Gesture, MOVE, Place, RETURN, Restore, Search, SearchMsg, View, VisKey, fit_zoom_of, fit_zoom_of_scaled, initial_view, initial_view_scaled, sanitize_ui_scale,
+    BAR_REVEAL, BAR_STRIP, BAR_W, BAR_W_HOT, BarTrack, EXIT, Fit, Flip, Gesture, MOVE, Place, RETURN, Restore, Search, SearchMsg, View, VisKey, fit_zoom_of, fit_zoom_of_scaled, fit_zoom_of_scaled_rotated, initial_view, initial_view_scaled, sanitize_ui_scale,
 };
 use rune::time::Instant;
 use std::collections::HashSet;

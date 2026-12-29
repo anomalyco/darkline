@@ -14,7 +14,7 @@
 
 use crate::app::App;
 use reader_i18n::t;
-use reader_core::{CancelToken, PageTheme, PixelRect, RenderRequest};
+use reader_core::{CancelToken, PageTheme, PixelRect, Point, Rect, RenderRequest};
 use reader_ops::edit::{FontSpec, Op};
 use reader_ops::edit::annots::{self, Markup, Shape, TextBoxPreview};
 use reader_ops::pdf::Ref;
@@ -565,19 +565,17 @@ pub fn paste_clip(s: &mut App, mut clip: Clip) {
     let tab_id = tab.id;
     let (v, l) = (&tab.view, &tab.view.layout);
     let page = v.current_page(viewport);
-    let (Some(sz), Some(&top), Some(&left)) = (l.sizes.get(page).copied(), l.tops.get(page), l.lefts.get(page)) else { return };
+    let (Some(sz), Some(_)) = (l.sizes.get(page).copied(), l.lefts.get(page)) else { return };
     let Shape::FreeText { rect, .. } = clip.markup.shape else { return };
-    let (pw, ph, z) = (sz.w as f64, sz.h as f64, l.zoom as f64);
+    let (pw, ph) = (sz.w as f64, sz.h as f64);
     let (w, h) = (rect[2] - rect[0], rect[3] - rect[1]);
     let at = if clip.tab == tab_id && clip.page == page {
         [rect[0] + BESIDE, rect[1] + BESIDE]
     } else {
-        let seen = |scroll: f32, start: f32, span: f32, size: f64| {
-            let a = ((scroll - start) as f64 / z).clamp(0.0, size);
-            let b = ((scroll + span - start) as f64 / z).clamp(0.0, size);
-            (a + b) / 2.0
-        };
-        [seen(v.scroll[0], left, viewport[0], pw) - w / 2.0, seen(v.scroll[1], top, viewport[1], ph) - h / 2.0]
+        let center = Point::new(v.scroll[0] + viewport[0] * 0.5, v.scroll[1] + viewport[1] * 0.5);
+        let (at_page, pt) = l.to_page(center);
+        let pt = if at_page == page { pt } else { l.to_page_on(page, center) };
+        [(pt.x as f64).clamp(0.0, pw) - w / 2.0, (pt.y as f64).clamp(0.0, ph) - h / 2.0]
     };
     let to = [at[0].clamp(0.0, (pw - w).max(0.0)), at[1].clamp(0.0, (ph - h).max(0.0))];
     let Some(shape) = clip.markup.shape.shifted([to[0] - rect[0], to[1] - rect[1]]) else { return };
@@ -651,10 +649,11 @@ pub fn menu_point(s: &App) -> Option<(f32, f32)> {
     if o.page >= l.len() {
         return None;
     }
-    let (z, r) = (l.zoom, l.page_rect(o.page));
+    let z = l.zoom;
     let d = shown(s, &s.edit.tb.text.text, layout_rect(s, o), o.size, o.fit, o.font.as_ref(), o.color, z)?;
     let b = fitted(o, &d.preview);
-    Some((s.canvas_at[0] + r.x0 + b[0] as f32 * z - tab.view.scroll[0], s.canvas_at[1] + r.y0 + b[3] as f32 * z - tab.view.scroll[1] + 4.0))
+    let vr = l.rect_to_view(o.page, Rect::new(b[0] as f32, b[1] as f32, b[2] as f32, b[3] as f32));
+    Some((s.canvas_at[0] + vr.x0 - tab.view.scroll[0], s.canvas_at[1] + vr.y1 - tab.view.scroll[1] + 4.0))
 }
 
 /// What a text box's keys reach: one is being typed in.

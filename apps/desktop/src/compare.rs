@@ -7,7 +7,7 @@
 use crate::app::App;
 use crate::tab::{Tab, View};
 use reader_core::compare::{self, Alignment, Change, Kind, Subject};
-use reader_core::{CancelToken, Rect, Size};
+use reader_core::{CancelToken, Point, Rect, Size};
 use reader_i18n::t;
 use rune::{Color, Cursor, Drag, El, Icon, Live, Phase, Pixels, PointerEvent, Tx, col, el, row, text};
 use rune_kit::shell::SidebarRow;
@@ -196,6 +196,11 @@ fn view_g(m: &Map, side: usize, v: &View, y: f32) -> f32 {
         return 0.0;
     }
     let p = l.page_at(y).min(l.len() - 1);
+    if !l.rotation.is_zero() {
+        let r = l.page_rect(p);
+        let pt = l.to_page_on(p, Point::new(r.x0 + r.width() * 0.5, y));
+        return m.g(side, p, pt.y);
+    }
     m.g(side, p, (y - l.tops[p]) / l.zoom.max(1e-4))
 }
 
@@ -203,6 +208,10 @@ fn g_view(m: &Map, side: usize, v: &View, g: f32) -> f32 {
     let l = &v.layout;
     let (p, y) = m.page_of(side, g);
     let p = p.min(l.len().saturating_sub(1));
+    if !l.rotation.is_zero() {
+        let raw = l.sizes.get(p).copied().unwrap_or_default();
+        return l.to_view(p, Point::new(raw.w * 0.5, y)).y;
+    }
     l.tops.get(p).copied().unwrap_or(0.0) + y * l.zoom
 }
 
@@ -621,7 +630,7 @@ fn put(s: &mut App, side: usize, g: f32, fx: Option<f32>) -> bool {
         let y = g_view(m, side, v, g);
         let (p, _) = m.page_of(side, g);
         let p = p.min(v.layout.len().saturating_sub(1));
-        let x = fx.map(|fx| v.layout.lefts.get(p).copied().unwrap_or(0.0) + fx * v.layout.sizes.get(p).map_or(0.0, |s| s.w) * v.layout.zoom - v.viewport[0] * 0.5);
+        let x = fx.map(|fx| v.layout.lefts.get(p).copied().unwrap_or(0.0) + fx * v.layout.display_size(p).w * v.layout.zoom - v.viewport[0] * 0.5);
         (y - v.viewport[1] * 0.5, x)
     };
     // The focused pane's size is the app's (`View::viewport` is the other's).
@@ -732,14 +741,17 @@ pub fn go(s: &mut App, i: usize) {
         (None, Some(sp)) => (0, sp.clone()),
         _ => return,
     };
-    let (y0, y1) = span_extent(&sp);
-    let mid = (y0 + y1.unwrap_or(y0)) * 0.5;
+    let rect = sp.rects.iter().copied().reduce(|a, b| Rect::new(a.x0.min(b.x0), a.y0.min(b.y0), a.x1.max(b.x1), a.y1.max(b.y1)));
+    let Some(rect) = rect else { return };
     crate::split::route(s, Some(side_pane(s, side)), |s| {
         let vp = s.viewport;
         let Some(tab) = s.tab() else { return };
         let l = &tab.view.layout;
-        let Some(top) = l.tops.get(sp.page) else { return };
-        let dy = top + mid * l.zoom - vp[1] * 0.5 - tab.view.scroll[1];
+        if sp.page >= l.len() {
+            return;
+        }
+        let vr = l.rect_to_view(sp.page, rect);
+        let dy = (vr.y0 + vr.y1) * 0.5 - vp[1] * 0.5 - tab.view.scroll[1];
         s.pan(0.0, dy);
     });
     crate::tiles::sync(s);

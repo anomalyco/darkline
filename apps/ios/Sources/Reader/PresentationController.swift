@@ -16,6 +16,8 @@ final class PresentationController: UIViewController {
     private let doc: PdfDocument
     /// The resolved colours on entering presentation: frozen while the show runs.
     private let pageTheme: PageTheme
+    /// The whole document's view rotation on entering presentation, in degrees clockwise.
+    private let rotation: Int
     private let linksDoc: PdfDocument
     private let model = PresentationModel()
     private let stage = PresentationStage()
@@ -57,6 +59,7 @@ final class PresentationController: UIViewController {
         doc = session.pagesDocument
         pageTheme = session.surface?.pageTheme ?? PageThemePrefs.resolve(override: session.pageThemeOverride,
                                                                           appDark: PageThemePrefs.appDark(systemDark: UITraitCollection.current.userInterfaceStyle == .dark))
+        rotation = PageLayout.normalizedRotation(session.viewRotation)
         linksDoc = session.document
         self.page = page
         shown = page
@@ -99,6 +102,7 @@ final class PresentationController: UIViewController {
         stage.backgroundColor = .black
         stage.clipsToBounds = true
         for s in slots { stage.layer.addSublayer(s.container) }
+        layoutSlots()
         view.addSubview(stage)
         stage.onTouch = { [weak self] on in self?.touch(on) }
         stage.onScroll = { [weak self] by in self?.turn(by: by) ?? false }
@@ -170,18 +174,33 @@ final class PresentationController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        for s in slots { s.container.frame = stage.bounds }
-        CATransaction.commit()
         guard stage.bounds.size != size, stage.bounds.width > 0 else { return }
         // Turned or resized: the turn in flight lands, the page is fitted again at once (its
         // bitmap scaled till the new one is in), and the pages around it rendered again.
         size = stage.bounds.size
         screenScale = view.window?.screen.scale ?? screenScale
+        layoutSlots()
         if running != nil { finishTransition() }
         showStill()
         prefetch()
+    }
+
+    /// The stage in page-display orientation: the physical stage with its sides swapped for a
+    /// quarter turn, its slots turned onto the stage.
+    private var pageSpace: CGSize { PageLayout.rotatedSize(size, rotation: rotation) }
+
+    private func layoutSlots() {
+        let rot = PageLayout.normalizedRotation(rotation)
+        let corners: [CGPoint] = [CGPoint.zero, CGPoint(x: size.width, y: 0), CGPoint(x: size.width, y: size.height), CGPoint(x: 0, y: size.height)]
+        let transform = rot == 0 ? CGAffineTransform.identity : CGAffineTransform(rotationAngle: CGFloat(rot) * .pi / 180)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for s in slots {
+            s.container.bounds = CGRect(origin: .zero, size: pageSpace)
+            s.container.setAffineTransform(transform)
+            s.container.position = corners[rot / 90]
+        }
+        CATransaction.commit()
     }
 
     // MARK: Pages
@@ -204,13 +223,14 @@ final class PresentationController: UIViewController {
     /// Page `i` fitted whole in the stage, centred, its edges on the pixel grid (between pixels the
     /// page's edge blends with what's behind it: a light hairline on a dark slide).
     private func fit(_ i: Int) -> CGRect {
-        guard sizes.indices.contains(i), size.width > 0, size.height > 0 else { return .zero }
+        let space = pageSpace
+        guard sizes.indices.contains(i), space.width > 0, space.height > 0 else { return .zero }
         let p = sizes[i]
-        let f = min(size.width / max(p.width, 1), size.height / max(p.height, 1))
+        let f = min(space.width / max(p.width, 1), space.height / max(p.height, 1))
         let w = p.width * f, h = p.height * f
         let s = screenScale
         let snap = { (v: CGFloat) in (v * s).rounded() / s }
-        return CGRect(x: snap((size.width - w) / 2), y: snap((size.height - h) / 2), width: snap(w), height: snap(h))
+        return CGRect(x: snap((space.width - w) / 2), y: snap((space.height - h) / 2), width: snap(w), height: snap(h))
     }
 
     /// Pixels a point for page `i`: the screen's at its fitted size, capped at `maxPixels`.
@@ -315,7 +335,7 @@ final class PresentationController: UIViewController {
         let p = presentation(to) ?? PagePresentation(transition: nil, duration: nil)
         let oldRect = fit(from), newRect = fit(to)
         guard let plan = TransitionPlan(presentation: p, reducedMotion: UIAccessibility.isReduceMotionEnabled, fromPage: from, toPage: to,
-                                        stage: size, oldRect: oldRect, newRect: newRect),
+                                        stage: pageSpace, oldRect: oldRect, newRect: newRect),
             plan.durationMs > 0
         else { return arrive(to) }
         let reveal = plan.hasMask ? Reveal(width: Int((newRect.width * screenScale).rounded()), height: Int((newRect.height * screenScale).rounded())) : nil
@@ -399,6 +419,7 @@ final class PresentationController: UIViewController {
         let reveal = CALayer()
 
         init() {
+            container.anchorPoint = .zero
             container.addSublayer(content)
             content.contentsGravity = .resize
             clip.fillColor = UIColor.black.cgColor
@@ -592,10 +613,17 @@ final class PresentationController: UIViewController {
     }
 
     private func link(at p: CGPoint) -> PageLink? {
+        let q: CGPoint
+        switch PageLayout.normalizedRotation(rotation) {
+        case 90: q = CGPoint(x: p.y, y: size.width - p.x)
+        case 180: q = CGPoint(x: size.width - p.x, y: size.height - p.y)
+        case 270: q = CGPoint(x: size.height - p.y, y: p.x)
+        default: q = p
+        }
         let r = fit(shown)
-        guard r.contains(p), sizes.indices.contains(shown), let l = links[shown] else { return nil }
+        guard r.contains(q), sizes.indices.contains(shown), let l = links[shown] else { return nil }
         let f = r.width / max(sizes[shown].width, 1)
-        let point = CGPoint(x: (p.x - r.minX) / f, y: (p.y - r.minY) / f)
+        let point = CGPoint(x: (q.x - r.minX) / f, y: (q.y - r.minY) / f)
         return l.first { $0.rect.insetBy(dx: -4, dy: -4).contains(point) }
     }
 

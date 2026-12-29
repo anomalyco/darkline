@@ -9,7 +9,7 @@
 use super::markup;
 use crate::app::App;
 use reader_core::outline::PageAnnot;
-use reader_core::{Document, notes};
+use reader_core::{Document, Point, Rect, Size, notes};
 use reader_i18n::t;
 use reader_ops::edit::annots;
 use reader_ops::edit::Op;
@@ -212,11 +212,19 @@ pub fn placed(doc: &Document, p: usize, z: f32, room: f32) -> Vec<Placed> {
         .collect()
 }
 
+/// Unrotated page-local view point `(x, y)` turned into display-page-local view points.
+fn turned(l: &crate::layout::Layout, page: usize, x: f32, y: f32) -> (f32, f32) {
+    let z = l.zoom;
+    let raw = l.sizes.get(page).copied().unwrap_or_default();
+    let d = l.rotation.to_display(Point::new(x, y), Size::new(raw.w * z, raw.h * z));
+    (d.x, d.y)
+}
+
 /// The free view points beside the shown pages, each side.
 pub fn room(s: &App, page: usize) -> f32 {
     let Some(tab) = s.tab() else { return 0.0 };
     let l = &tab.view.layout;
-    let w = l.sizes.get(page).map_or(0.0, |z| z.w * l.zoom);
+    let w = l.display_size(page).w * l.zoom;
     ((s.viewport[0] - w) / 2.0).max(0.0)
 }
 
@@ -236,13 +244,16 @@ pub fn picked_marker_span(s: &App) -> Option<[f32; 2]> {
     Some([wx, wx + side])
 }
 
-/// The note whose marker is under page point `pt` of page `page` at zoom `z`, topmost first
+/// The note whose marker is under page point `pt` of page `page` in layout `l`, topmost first
 /// (a markup's comment marker takes its own clicks: `markers`).
-pub fn under(doc: &Document, page: usize, pt: [f64; 2], z: f32) -> Option<PageAnnot> {
-    let (x, y) = (pt[0] as f32 * z, pt[1] as f32 * z);
+pub fn under(doc: &Document, page: usize, pt: [f64; 2], l: &crate::layout::Layout) -> Option<PageAnnot> {
+    let z = l.zoom;
+    let raw = l.sizes.get(page).copied().unwrap_or_default();
+    let raw_px = Size::new(raw.w * z, raw.h * z);
+    let d = l.rotation.to_display(Point::new(pt[0] as f32 * z, pt[1] as f32 * z), raw_px);
     doc.annots(page).iter().rev().filter(|a| a.note() && a.reply_to.is_none()).find(|a| {
-        let (mx, my) = (a.rect[0] * z, a.rect[1] * z);
-        x >= mx - 2.0 && x <= mx + MARKER + 2.0 && y >= my - 2.0 && y <= my + MARKER + 2.0
+        let m = l.rotation.to_display(Point::new(a.rect[0] * z, a.rect[1] * z), raw_px);
+        d.x >= m.x - 2.0 && d.x <= m.x + MARKER + 2.0 && d.y >= m.y - 2.0 && d.y <= m.y + MARKER + 2.0
     }).cloned()
 }
 
@@ -331,7 +342,8 @@ pub(super) fn window_point(s: &App, page: usize, x: f32, y: f32) -> Option<(f32,
         return None;
     }
     let r = l.page_rect(page);
-    Some((s.canvas_at[0] + r.x0 + x - tab.view.scroll[0], s.canvas_at[1] + r.y0 + y - tab.view.scroll[1]))
+    let (dx, dy) = turned(l, page, x, y);
+    Some((s.canvas_at[0] + r.x0 + dx - tab.view.scroll[0], s.canvas_at[1] + r.y0 + dy - tab.view.scroll[1]))
 }
 
 /// A group's menu at `at`: each of its notes by name; a pick opens that one's bubble.
@@ -402,12 +414,17 @@ fn group(members: Vec<Placed>, i: usize, doc: &Document, (px, py): (f32, f32), v
     let first = &members[0];
     let z = v.layout.zoom;
     let (hx, hy) = hold(first, z);
-    let anchor = [first.x + hx * first.side, first.y + hy * first.side];
-    let (x, y) = (anchor[0] - hx * MARKER, anchor[1] - hy * MARKER);
+    let anchor_u = [first.x + hx * first.side, first.y + hy * first.side];
+    let (ax, ay) = turned(&v.layout, i, anchor_u[0], anchor_u[1]);
+    let (x, y) = (ax - hx * MARKER, ay - hy * MARKER);
+    let anchor = [ax, ay];
     let names: Vec<(usize, String)> = members.iter().map(|m| (m.annot.index, marker_name(doc, i, &m.annot))).collect();
     let label = names.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join("; ");
     let c = &paper().c;
-    let below = (x, y + MARKER + 4.0);
+    let raw = v.layout.sizes.get(i).copied().unwrap_or_default();
+    let raw_px = Size::new(raw.w * z, raw.h * z);
+    let below = v.layout.rotation.to_page(Point::new(x, y + MARKER + 4.0), raw_px);
+    let below = (below.x, below.y);
     let mut e = el()
         .key(format!("notes-{i}-{}", first.annot.index))
         .size(MARKER, MARKER)
@@ -456,8 +473,10 @@ pub fn layer(s: &App, v: &crate::tab::View, doc: &Document, i: usize, k: &Kit, f
     let flip = v.flip(i);
     let off = markup::moving(s).filter(|_| picked(s).is_some_and(|(p, _)| p == i));
     let held = picked(s);
-    let (pw, ph) = doc.page_size(i).map_or((612.0, 792.0), |s| (s.w, s.h));
-    let (pw, ph) = (pw * z, ph * z);
+    let ds = v.layout.display_size(i);
+    let (pw, ph) = (ds.w * z, ds.h * z);
+    let raw = v.layout.sizes.get(i).copied().unwrap_or_default();
+    let raw_px = Size::new(raw.w * z, raw.h * z);
     for g in markers {
         let m = match g {
             Shown::One(m) => m,
@@ -467,13 +486,15 @@ pub fn layer(s: &App, v: &crate::tab::View, doc: &Document, i: usize, k: &Kit, f
             }
         };
         let at = (i, m.annot.index);
-        let (mut x, mut y) = (m.x, m.y);
+        let (mut ux, mut uy) = (m.x, m.y);
         if let Some(o) = off
             && held == Some(at)
             && !m.comment
         {
-            (x, y) = (x + o[0] as f32 * z, y + o[1] as f32 * z);
+            (ux, uy) = (ux + o[0] as f32 * z, uy + o[1] as f32 * z);
         }
+        let dp = v.layout.rotation.to_display(Point::new(ux, uy), raw_px);
+        let (x, y) = (dp.x, dp.y);
         let (hx, hy) = hold(&m, z);
         let anchor = [x + hx * m.side, y + hy * m.side];
         let fixed = |e: El| {
@@ -519,8 +540,10 @@ pub fn layer(s: &App, v: &crate::tab::View, doc: &Document, i: usize, k: &Kit, f
                 if d.phase == rune::Phase::Down {
                     select(s, at.0, at.1);
                 }
-                let z = s.tab().map_or(1.0, |t| t.view.layout.zoom) as f64;
-                markup::note_drag(s, d.phase, [d.dx as f64 / z, d.dy as f64 / z]);
+                let (z, rot) = s.tab().map_or((1.0, crate::layout::Rotation::Cw0), |t| (t.view.layout.zoom, t.view.layout.rotation));
+                let [dx, dy] = rot.delta_to_page(d.dx, d.dy);
+                let z = z as f64;
+                markup::note_drag(s, d.phase, [dx as f64 / z, dy as f64 / z]);
             });
             mk = mk.on_key(move |s: &mut App, ev: &KeyEvent, _tx: &mut Tx| match &ev.key {
                 Key::Enter => {
@@ -551,7 +574,10 @@ pub fn layer(s: &App, v: &crate::tab::View, doc: &Document, i: usize, k: &Kit, f
             // Under its marker, clear of the line it's on (a comment's words stay in sight),
             // centred on it and inside the page; above the line where the page ends first.
             let cw = 260.0f32.min(pw - 8.0);
-            let line = m.annot.lines.last().map(|l| (l[1] * z, l[3] * z));
+            let line = m.annot.lines.last().map(|l| {
+                let d = v.layout.rotation.rect_to_display(Rect::new(l[0] * z, l[1] * z, l[2] * z, l[3] * z), raw_px);
+                (d.y0, d.y1)
+            });
             let bottom = line.map_or(y + m.side, |l| l.1.max(y + m.side));
             let top = line.map_or(y, |l| l.0.min(y));
             let cx = (x + m.side / 2.0 - cw / 2.0).clamp(4.0, (pw - cw - 4.0).max(4.0));
@@ -614,12 +640,13 @@ pub fn select(s: &mut App, page: usize, index: usize) {
     if page >= l.len() {
         return;
     }
-    let z = l.zoom;
-    let (top, bottom) = (l.tops[page] + a.rect[1] * z, l.tops[page] + a.rect[3].max(a.rect[1] + MARKER / z) * z);
+    let vr = l.rect_to_view(page, Rect::new(a.rect[0], a.rect[1], a.rect[2], a.rect[3]));
+    let at = l.to_view(page, Point::new(a.rect[0], a.rect[1]));
+    let (top, bottom) = (vr.y0.min(at.y), vr.y1.max(at.y + MARKER));
     if top < tab.view.scroll[1] || bottom > tab.view.scroll[1] + viewport[1] {
         tab.view.scroll[1] = top - viewport[1] * 0.35;
     }
-    let x = l.lefts[page] + a.rect[0] * z;
+    let x = vr.x0.min(at.x);
     if x < tab.view.scroll[0] || x + MARKER > tab.view.scroll[0] + viewport[0] {
         tab.view.scroll[0] = x - viewport[0] * 0.2;
     }

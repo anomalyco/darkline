@@ -15,6 +15,18 @@ enum Strings {
     static var cancel: String { NSLocalizedString("cancel", comment: "") }
     /// All apps, saves the changes into the file: the desktop's File menu item; the phones' More menu item (iOS: also ⌘S); and the button of the question on closing a document with unsaved changes.
     static var save: String { NSLocalizedString("save", comment: "") }
+    /// All apps, View menu and reader: turns the view a quarter turn clockwise without changing the file.
+    static var rotateView: String { NSLocalizedString("rotate-view", comment: "") }
+    /// All apps, View menu and reader: the view rotation on the menu item; $angle is the rotation in degrees.
+    static func rotateViewActive(_ angle: Int) -> String {
+        String(format: NSLocalizedString("rotate-view-active", comment: ""), locale: locale, angle)
+    }
+    /// All apps, View menu and reader: turns the view a quarter turn clockwise without changing the file.
+    static var rotateViewRight: String { NSLocalizedString("rotate-view-right", comment: "") }
+    /// All apps, View menu and reader: turns the view a quarter turn counter-clockwise without changing the file.
+    static var rotateViewLeft: String { NSLocalizedString("rotate-view-left", comment: "") }
+    /// All apps, View menu and reader: returns the view to upright without changing the file.
+    static var resetViewRotation: String { NSLocalizedString("reset-view-rotation", comment: "") }
     /// All apps, the question when closing a document with unsaved changes (the phones: Back); $name is its title.
     static func saveChanges(_ name: String) -> String {
         String(format: NSLocalizedString("save-changes", comment: ""), locale: locale, name)
@@ -607,9 +619,9 @@ enum Strings {
     static var addTextBox: String { NSLocalizedString("mobile-add-text-box", comment: "") }
     /// Both apps, a command in the reader's search: puts a picture from the photos on the page (the desktop's Add image…).
     static var addImage: String { NSLocalizedString("mobile-add-image", comment: "") }
-    /// Both apps, a command in the reader's search and the selected pages' menu: turns the pages a quarter turn counter-clockwise (the desktop's Rotate left).
+    /// Both apps, a command in the reader's search and the selected pages' menu: turns the pages a quarter turn counter-clockwise (the desktop's Rotate page left).
     static var rotateLeft: String { NSLocalizedString("mobile-rotate-left", comment: "") }
-    /// Both apps, a command in the reader's search: turns the selected pages (else the page in view) a quarter turn clockwise (the desktop's Rotate right).
+    /// Both apps, a command in the reader's search: turns the selected pages (else the page in view) a quarter turn clockwise (the desktop's Rotate page right).
     static var rotateRight: String { NSLocalizedString("mobile-rotate-right", comment: "") }
     /// Both apps, a command in the reader's search: saves the selected pages (else the page in view) as a new PDF, put where the person picks (the desktop's Extract pages…).
     static var extractPages: String { NSLocalizedString("mobile-extract-pages", comment: "") }

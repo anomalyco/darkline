@@ -22,8 +22,6 @@ impl<H: Host> Ui<'_, H> {
         let mut input = rune::text_input(&s.input, self.field_style(options))
             .key("mobile-input")
             .label(options.label.clone())
-            .absolute(r.x0, r.y0)
-            .size(r.width(), r.height())
             .px(2. * s.zoom())
             .py(2. * s.zoom())
             .fill(self.paper())
@@ -42,7 +40,15 @@ impl<H: Host> Ui<'_, H> {
         } else {
             input = input.single_line().align_y(rune::Align::Center).on_submit(|host: &mut H, _: &mut Tx| host.mobile().finish_form_input());
         }
-        root.child(input)
+        if s.layout.rotation.is_zero() {
+            root.child(input.absolute(r.x0, r.y0).size(r.width(), r.height()))
+        } else {
+            let z = s.zoom();
+            let raw = s.field_at.and_then(|(page, _)| s.layout.sizes.get(page).copied()).unwrap_or_default();
+            let (raw_w, raw_h) = (raw.w * z, raw.h * z);
+            let turn = s.layout.rotation.turned_el("mobile-input-turn", raw_w, raw_h).child(input.absolute(0., 0.).size(raw_w, raw_h));
+            root.child(el().absolute(r.x0, r.y0).size(r.width(), r.height()).child(turn))
+        }
     }
 
     /// Keep the typed value over the old appearance until the edited page swaps.

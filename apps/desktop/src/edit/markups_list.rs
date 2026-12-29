@@ -923,12 +923,13 @@ fn select_row(s: &mut App, page: usize, annot: Ref, rect: [f32; 4]) {
         return;
     }
     let marker = super::notes::MARKER;
-    let z = l.zoom;
-    let (top, bottom) = (l.tops[page] + rect[1] * z, l.tops[page] + rect[3].max(rect[1] + marker / z) * z);
+    let vr = l.rect_to_view(page, reader_core::Rect::new(rect[0], rect[1], rect[2], rect[3]));
+    let at = l.to_view(page, reader_core::Point::new(rect[0], rect[1]));
+    let (top, bottom) = (vr.y0.min(at.y), vr.y1.max(at.y + marker));
     if top < tab.view.scroll[1] || bottom > tab.view.scroll[1] + viewport[1] {
         tab.view.scroll[1] = top - viewport[1] * 0.35;
     }
-    let x = l.lefts[page] + rect[0] * z;
+    let x = vr.x0.min(at.x);
     if x < tab.view.scroll[0] || x + marker > tab.view.scroll[0] + viewport[0] {
         tab.view.scroll[0] = x - viewport[0] * 0.2;
     }

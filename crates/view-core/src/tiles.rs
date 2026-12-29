@@ -1,5 +1,5 @@
-use crate::layout::Layout;
-use reader_core::{Document, PageTheme, Rect, TILE, TileJob, TileKind, TileKey};
+use crate::layout::{Layout, Rotation};
+use reader_core::{Document, PageTheme, Point, Rect, Size, TILE, TileJob, TileKind, TileKey};
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -10,26 +10,34 @@ pub fn preview_scale(w: f32, h: f32) -> f32 {
 }
 
 /// The tile column and row ranges of `page_rect` that intersect `view` at render scale `rs`.
-fn tile_bounds(page_rect: Rect, view: Rect, zoom: f32, rs: f32) -> Option<(u32, u32, u32, u32)> {
+/// Tiles are always in core page space, so the visible rect is mapped back through `rotation`.
+fn tile_bounds(page_rect: Rect, view: Rect, zoom: f32, rs: f32, raw_size: Size, rotation: Rotation) -> Option<(u32, u32, u32, u32)> {
     let r = page_rect.intersect(&view);
     if r.is_empty() {
         return None;
     }
-    let k = rs / zoom; // pixels per view point
-    let fw = (page_rect.width() * k).ceil();
-    let fh = (page_rect.height() * k).ceil();
+    let disp = Rect::new(
+        (r.x0 - page_rect.x0) / zoom,
+        (r.y0 - page_rect.y0) / zoom,
+        (r.x1 - page_rect.x0) / zoom,
+        (r.y1 - page_rect.y0) / zoom,
+    );
+    let core = rotation.rect_to_page(disp, raw_size);
     let t = TILE as f32;
-    let c0 = (((r.x0 - page_rect.x0) * k) / t).floor().max(0.0) as u32;
-    let c1 = (((r.x1 - page_rect.x0) * k).min(fw) / t).ceil() as u32;
-    let r0 = (((r.y0 - page_rect.y0) * k) / t).floor().max(0.0) as u32;
-    let r1 = (((r.y1 - page_rect.y0) * k).min(fh) / t).ceil() as u32;
+    let fw = (raw_size.w * rs).ceil();
+    let fh = (raw_size.h * rs).ceil();
+    let c0 = (((core.x0 * rs) / t).floor().max(0.0)) as u32;
+    let c1 = (((core.x1 * rs).min(fw) / t).ceil()) as u32;
+    let r0 = (((core.y0 * rs) / t).floor().max(0.0)) as u32;
+    let r1 = (((core.y1 * rs).min(fh) / t).ceil()) as u32;
     Some((c0, c1, r0, r1))
 }
 
 /// The tiles of `page_rect` (view points) that intersect `view` at render scale `rs`.
-fn tiles_in(doc: (u64, u64, PageTheme), page: usize, page_rect: Rect, view: Rect, zoom: f32, rs: f32, out: &mut Vec<TileKey>) {
+fn tiles_in(doc: (u64, u64, PageTheme), page: usize, l: &Layout, view: Rect, rs: f32, out: &mut Vec<TileKey>) {
     let (doc, layers, theme) = doc;
-    let Some((c0, c1, r0, r1)) = tile_bounds(page_rect, view, zoom, rs) else { return };
+    let raw_size = l.sizes.get(page).copied().unwrap_or_default();
+    let Some((c0, c1, r0, r1)) = tile_bounds(l.page_rect(page), view, l.zoom, rs, raw_size, l.rotation) else { return };
     if c0 >= c1 || r0 >= r1 {
         return;
     }
@@ -79,14 +87,17 @@ pub fn plan_themed(doc: &Document, l: &Layout, scroll: [f32; 2], viewport: [f32;
     let grid = l.arrange.grid();
     let mut tiles = Vec::new();
     for i in vis.clone().filter(|i| !grid && !gpu(*i)) {
-        tiles_in((id, layers, theme), i, l.page_rect(i), shown_view, zoom, rs, &mut tiles);
+        tiles_in((id, layers, theme), i, l, shown_view, rs, &mut tiles);
     }
     let centre = view.center();
-    let px = TILE as f32 * scale.recip();
     let tile_centre = |k: &TileKey| {
-        let (TileKind::Tile { col, row }, r) = (k.kind, l.page_rect(k.page as usize)) else { return 0.0 };
-        let (x, y) = (r.x0 + (col as f32 + 0.5) * px, r.y0 + (row as f32 + 0.5) * px);
-        (x - centre.x).powi(2) + (y - centre.y).powi(2)
+        let TileKind::Tile { col, row } = k.kind else { return 0.0 };
+        let core = Point::new(
+            (col as f32 + 0.5) * TILE as f32 / rs,
+            (row as f32 + 0.5) * TILE as f32 / rs,
+        );
+        let v = l.to_view(k.page as usize, core);
+        (v.x - centre.x).powi(2) + (v.y - centre.y).powi(2)
     };
     tiles.sort_by(|a, b| tile_centre(a).total_cmp(&tile_centre(b)));
     let cap = vis.len() + tiles.len() + near.len();
@@ -115,7 +126,8 @@ pub fn plan_themed(doc: &Document, l: &Layout, scroll: [f32; 2], viewport: [f32;
     }
     let ahead_view = Rect::new(view.x0, view.y0 - vh * 0.5, view.x1, view.y1 + vh * 0.5);
     for i in l.range(ahead_view.y0, ahead_view.y1).filter(|i| !grid && !gpu(*i)) {
-        let Some((c0, c1, r0, r1)) = tile_bounds(l.page_rect(i), ahead_view, zoom, rs) else { continue };
+        let raw_size = l.sizes.get(i).copied().unwrap_or_default();
+        let Some((c0, c1, r0, r1)) = tile_bounds(l.page_rect(i), ahead_view, zoom, rs, raw_size, l.rotation) else { continue };
         for row in r0..r1 {
             for col in c0..c1 {
                 let k = TileKey::tile(id, i, rs, col, row).with_layers(layers).with_theme(theme);
@@ -150,6 +162,49 @@ pub fn meets(k: &TileKey, r: Rect, view: &Rect, scale: f32) -> bool {
     }
 }
 
+/// Whether tile or preview `k` of a page at `page_rect` meets `view` (content points) at
+/// `zoom` and `rotation`.
+pub fn meets_page(k: &TileKey, page_rect: Rect, raw_size: Size, zoom: f32, rotation: Rotation, view: &Rect, scale: f32) -> bool {
+    if rotation.is_zero() {
+        return meets(k, page_rect, view, scale);
+    }
+    match k.kind {
+        TileKind::Preview => page_rect.intersects(view),
+        TileKind::Tile { col, row } => {
+            if !zoom.is_finite() || zoom <= 0.0 {
+                return false;
+            }
+            let rs = zoom * scale.max(0.1);
+            let t = TILE as f32;
+            let core = Rect::new(
+                col as f32 * t / rs,
+                row as f32 * t / rs,
+                (col as f32 + 1.0) * t / rs,
+                (row as f32 + 1.0) * t / rs,
+            );
+            let disp = rotation.rect_to_display(core, raw_size);
+            let z = zoom;
+            let x = Rect::new(
+                page_rect.x0 + disp.x0 * z,
+                page_rect.y0 + disp.y0 * z,
+                page_rect.x0 + disp.x1 * z,
+                page_rect.y0 + disp.y1 * z,
+            );
+            x.intersects(view)
+        }
+    }
+}
+
+/// Whether tile or preview `k` meets `view` (content points) in `l`'s rotation.
+pub fn meets_in(k: &TileKey, l: &Layout, view: &Rect, scale: f32) -> bool {
+    let page = k.page as usize;
+    if page >= l.len() {
+        return false;
+    }
+    let raw_size = l.sizes.get(page).copied().unwrap_or_default();
+    meets_page(k, l.page_rect(page), raw_size, l.zoom, l.rotation, view, scale)
+}
+
 /// Decodes a solid tile's sRGB RGBA8 bytes (`Tile::solid`) into Rune's linear sRGB `Color`,
 /// matching the sRGB-to-linear decode Rune performs when sampling adjacent `Pixels` tiles.
 pub fn solid_color(solid: Option<[u8; 4]>) -> rune::Color {
@@ -160,3 +215,69 @@ pub fn solid_color(solid: Option<[u8; 4]>) -> rune::Color {
         a: a as f32 / 255.0,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::Arrange;
+    use std::sync::Arc;
+
+    fn single_page(raw: Size, rotation: Rotation) -> Layout {
+        Layout::arranged_rotated(Arc::new(vec![raw]), 1.0, [1200.0, 1200.0], 1.0, Arrange::default(), rotation)
+    }
+
+    #[test]
+    fn tile_bounds_corners_follow_core_space_at_every_rotation() {
+        let raw = Size::new(612.0, 792.0);
+        let cases = [
+            (Rotation::Cw0, 0u32, 0u32),
+            (Rotation::Cw90, 0, 1),
+            (Rotation::Cw180, 1, 1),
+            (Rotation::Cw270, 1, 0),
+        ];
+        for (rotation, col, row) in cases {
+            let l = single_page(raw, rotation);
+            let pr = l.page_rect(0);
+            let full = tile_bounds(pr, pr, l.zoom, l.zoom, raw, rotation).unwrap();
+            assert_eq!(full, (0, 2, 0, 2), "{rotation:?}");
+
+            let view = Rect::from_xywh(pr.x0 + 10.0, pr.y0 + 10.0, 80.0, 80.0);
+            let bounds = tile_bounds(pr, view, l.zoom, l.zoom, raw, rotation).unwrap();
+            assert_eq!(bounds, (col, col + 1, row, row + 1), "{rotation:?}");
+            let k = TileKey::tile(7, 0, l.zoom, col, row);
+            assert!(meets_in(&k, &l, &view, 1.0), "{rotation:?}");
+            let opposite = TileKey::tile(7, 0, l.zoom, 1 - col, 1 - row);
+            assert!(!meets_in(&opposite, &l, &view, 1.0), "{rotation:?}");
+
+            let core = l.rotation.to_page(Point::new(40.0, 40.0), raw);
+            let v = l.to_view(0, core);
+            assert!(view.contains(v), "{rotation:?} {v:?} in {view:?}");
+        }
+    }
+
+    #[test]
+    fn meets_in_matches_meets_when_unrotated() {
+        let raw = Size::new(612.0, 792.0);
+        let l = Layout::arranged_rotated(Arc::new(vec![raw]), 1.5, [1200.0, 1200.0], 2.0, Arrange::default(), Rotation::Cw0);
+        let pr = l.page_rect(0);
+        let views = [
+            Rect::from_xywh(pr.x0 - 20.0, pr.y0 - 20.0, 100.0, 100.0),
+            Rect::from_xywh(pr.x0 + 300.0, pr.y0 + 400.0, 200.0, 150.0),
+            Rect::from_xywh(pr.x1, pr.y1, 50.0, 50.0),
+            Rect::from_xywh(pr.x0 + 100.0, pr.y0 + 900.0, 80.0, 80.0),
+        ];
+        for col in 0..3 {
+            for row in 0..3 {
+                let k = TileKey::tile(3, 0, l.zoom * 2.0, col, row);
+                for view in &views {
+                    assert_eq!(meets_in(&k, &l, view, 2.0), meets(&k, pr, view, 2.0), "tile {col},{row} {view:?}");
+                }
+            }
+        }
+        let preview = TileKey::preview(3, 0, 0.5);
+        for view in &views {
+            assert_eq!(meets_in(&preview, &l, view, 2.0), meets(&preview, pr, view, 2.0));
+        }
+    }
+}
+

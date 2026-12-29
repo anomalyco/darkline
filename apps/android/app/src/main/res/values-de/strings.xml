@@ -3,6 +3,11 @@
 <resources>
     <string name="cancel">Abbrechen</string>
     <string name="save">Speichern</string>
+    <string name="rotate_view">Ansicht drehen</string>
+    <string name="rotate_view_active">Ansicht drehen (%1$d°)</string>
+    <string name="rotate_view_right">Ansicht nach rechts drehen</string>
+    <string name="rotate_view_left">Ansicht nach links drehen</string>
+    <string name="reset_view_rotation">Ansichtsdrehung zurücksetzen</string>
     <string name="save_changes">Änderungen an „%1$s“ speichern?</string>
     <string name="save_changes_about">Ohne Speichern gehen die Änderungen verloren.</string>
     <string name="dont_save">Nicht speichern</string>
@@ -260,8 +265,8 @@
     <string name="add_note">Notiz hinzufügen</string>
     <string name="add_text_box">Textfeld hinzufügen</string>
     <string name="add_image">Bild hinzufügen …</string>
-    <string name="rotate_left">Nach links drehen</string>
-    <string name="rotate_right">Nach rechts drehen</string>
+    <string name="rotate_left">Seite nach links drehen</string>
+    <string name="rotate_right">Seite nach rechts drehen</string>
     <string name="extract_pages">Seiten extrahieren …</string>
     <string name="delete_pages">Seiten löschen</string>
     <string name="duplicate_pages">Seiten duplizieren</string>

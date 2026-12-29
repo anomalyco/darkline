@@ -428,10 +428,9 @@ fn page_point_in(s: &App, page: usize, d: &Drag) -> Option<[f64; 2]> {
     let tab = s.tab()?;
     let l = &tab.view.layout;
     let sz = l.sizes.get(page)?;
-    let left = *l.lefts.get(page)?;
-    let top = *l.tops.get(page)?;
-    let x = ((tab.view.scroll[0] + d.x - left) / l.zoom).clamp(0.0, sz.w);
-    let y = ((tab.view.scroll[1] + d.y - top) / l.zoom).clamp(0.0, sz.h);
+    let p = l.to_page_on(page, Point::new(tab.view.scroll[0] + d.x, tab.view.scroll[1] + d.y));
+    let x = p.x.clamp(0.0, sz.w);
+    let y = p.y.clamp(0.0, sz.h);
     Some([x as f64, y as f64])
 }
 

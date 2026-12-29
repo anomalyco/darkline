@@ -14,6 +14,25 @@ final class ReaderSession: Hashable, Identifiable {
     private(set) var document: PdfDocument
     /// The reader menu overrides Settings for this open document only.
     var pageThemeOverride: PagePreset?
+    /// The whole document's view rotation, clockwise in degrees: 0, 90, 180 or 270. Display only:
+    /// it never edits the file, dirties it or adds undo, and works on read-only and locked files.
+    var viewRotation: Int = 0
+
+    /// Turns the view a quarter turn (or more, for a larger delta), clockwise for a positive
+    /// `delta`, kept at 0, 90, 180 or 270.
+    func rotateView(by delta: Int) {
+        let r = ((viewRotation + delta) % 360 + 360) % 360
+        guard r != viewRotation else { return }
+        viewRotation = r
+        surface?.viewRotationChanged()
+    }
+
+    /// The view upright again.
+    func resetViewRotation() {
+        guard viewRotation != 0 else { return }
+        viewRotation = 0
+        surface?.viewRotationChanged()
+    }
     /// The document the pages render from: the one opened, then as edited.
     @ObservationIgnored private(set) var pagesDocument: PdfDocument
     /// Each page's revision: an edit that redraws a page moves it on (its old images go as the new

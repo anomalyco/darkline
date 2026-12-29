@@ -344,6 +344,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     val showNotes by model.showNotes.collectAsStateWithLifecycle()
     val openNote by model.openNote.collectAsStateWithLifecycle()
     val fitPage by model.fitPage.collectAsStateWithLifecycle()
+    val viewRotation by model.viewRotation.collectAsStateWithLifecycle()
     val source by model.source.collectAsStateWithLifecycle()
     val edits by model.edits.collectAsStateWithLifecycle()
     val editable = model.isEditable && edits != null
@@ -700,6 +701,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     // go in first; reading mode and a tool give way to the pages.
     var presenting by rememberSaveable { mutableStateOf(false) }
     var pageAppearanceOpen by remember { mutableStateOf(false) }
+    var rotateViewOpen by remember { mutableStateOf(false) }
     val offerPresent by model.offerPresent.collectAsStateWithLifecycle()
     val present: () -> Unit = {
         commitFilling(false)
@@ -1158,6 +1160,8 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                 e.keyCode == KeyEvent.KEYCODE_ESCAPE && para != null -> closePara()
                 // The search field, a form's text field and the text being edited type (and undo their own typing); everything else reads.
                 searching || filling != null || para != null -> return@handler false
+                ctrl && e.isShiftPressed && e.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT -> if (!reading.on) model.rotateView(90)
+                ctrl && e.isShiftPressed && e.keyCode == KeyEvent.KEYCODE_DPAD_LEFT -> if (!reading.on) model.rotateView(-90)
                 ctrl && e.keyCode == KeyEvent.KEYCODE_Z -> if (canEdit) { if (e.isShiftPressed) model.redo() else model.undo() }
                 ctrl && e.keyCode == KeyEvent.KEYCODE_Y -> if (canEdit) model.redo()
                 canEdit && annot != null && (e.keyCode == KeyEvent.KEYCODE_DEL || e.keyCode == KeyEvent.KEYCODE_FORWARD_DEL) -> annot?.let(model::deleteAnnot)
@@ -1378,6 +1382,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                             }
                             stampActionLabels = arrayOf(R.string.stamps_turn_right, R.string.stamps_turn_left, R.string.move_left, R.string.move_right, R.string.stamps_move_up, R.string.stamps_move_down, R.string.stamps_bigger, R.string.stamps_smaller, R.string.delete).map(resources::getString).toTypedArray()
                             setPages(pages)
+                            this.viewRotation = model.viewRotation.value
                             // A tab shown again: as it was left, its zoom too (1, and the left edge, otherwise).
                             goTo(model.page, model.offset, model.zoom, model.across)
                             view = this
@@ -1408,6 +1413,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                         v.setHits(search.hits, search.current)
                         v.dim = if (dim) DIM_AMOUNT else 0f
                         v.fitPage = fitPage
+                        v.viewRotation = viewRotation
                         v.markable = editable
                         v.tool = if (!editable) PageView.TOOL_NONE else when (mode) {
                             ON_DRAW -> tool
@@ -1493,7 +1499,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                 // note is first brought into the view's upper part: the bubble under it and the keyboard
                 // its words take fit below (a popup's window running under the keyboard is panned).
                 var noteAnchor by remember { mutableStateOf<RectF?>(null) }
-                LaunchedEffect(openNote) {
+                LaunchedEffect(openNote, viewRotation) {
                     val n = openNote
                     val v = view
                     if (n == null || v == null) {
@@ -1636,6 +1642,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                     MenuDivider()
                                     // Names what it switches to.
                                     MenuRow(if (fitPage) R.drawable.ic_m_fit_width else R.drawable.ic_m_fit_page, stringResource(if (fitPage) R.string.fit_width else R.string.fit_page), onClick = act { model.setFitPage(!fitPage) })
+                                    RotateViewMenuRow(model) { close(); rotateViewOpen = true }
                                     PageAppearanceMenuRow(model) { close(); pageAppearanceOpen = true }
                                     if (!pageTheme.isDark) MenuRow(R.drawable.ic_r_light_mode, stringResource(R.string.dim_pages), checked = dim, onClick = act { model.setDim(!dim) })
                                     // Notes' markers on the pages (highlights stay: they're the page's marks).
@@ -1927,6 +1934,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     }
 
     PageAppearanceHost(model, pageAppearanceOpen) { pageAppearanceOpen = false }
+    RotateViewHost(model, rotateViewOpen) { rotateViewOpen = false }
 
     noteAt?.let { at ->
         TextDialog(stringResource(R.string.note), "", null, onDismiss = { noteAt = null }) { text ->
@@ -2175,6 +2183,54 @@ private fun PageAppearanceMenuRow(model: ReaderModel, onOpen: () -> Unit) {
         PagePreset.CUSTOM -> stringResource(R.string.page_appearance_custom)
     }
     MenuRow(R.drawable.ic_m_dim, stringResource(R.string.page_appearance) + ": " + label, onClick = onOpen)
+}
+
+@Composable
+private fun RotateViewMenuRow(model: ReaderModel, onOpen: () -> Unit) {
+    val rotation by model.viewRotation.collectAsStateWithLifecycle()
+    val label = if (rotation == 0) stringResource(R.string.rotate_view) else stringResource(R.string.rotate_view_active, rotation)
+    MenuRow(R.drawable.ic_r_rotate_right, label, checked = rotation != 0, onClick = onOpen)
+}
+
+@Composable
+private fun RotateViewHost(model: ReaderModel, open: Boolean, onDismiss: () -> Unit) {
+    if (!open) return
+    val rotation by model.viewRotation.collectAsStateWithLifecycle()
+    RotateViewSheet(
+        rotation = rotation,
+        onDismiss = onDismiss,
+        onRotate = { model.rotateView(it) },
+        onReset = { model.resetViewRotation() },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RotateViewSheet(rotation: Int, onDismiss: () -> Unit, onRotate: (Int) -> Unit, onReset: () -> Unit) {
+    val t = LocalTokens.current
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberOpenSheet(), containerColor = t.bgBase, scrimColor = Color.Transparent, shape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 20.dp).selectableGroup()) {
+            RotateViewRow(R.drawable.ic_r_rotate_right, stringResource(R.string.rotate_view_right)) { onRotate(90) }
+            RotateViewRow(R.drawable.ic_r_rotate_left, stringResource(R.string.rotate_view_left)) { onRotate(-90) }
+            if (rotation != 0) {
+                HorizontalDivider(Modifier.padding(vertical = 8.dp), thickness = 1.dp, color = t.border)
+                RotateViewRow(R.drawable.ic_undo, stringResource(R.string.reset_view_rotation)) { onReset() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RotateViewRow(icon: Int, label: String, onClick: () -> Unit) {
+    val t = LocalTokens.current
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(painterResource(icon), null, Modifier.size(22.dp), tint = t.icon)
+        Text(label, Modifier.weight(1f).padding(vertical = 12.dp), style = MaterialTheme.typography.labelLarge, color = t.text)
+    }
 }
 
 @Composable

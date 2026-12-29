@@ -57,6 +57,7 @@ fn listed(s: &App) -> Vec<&'static Command> {
             q.is_empty()
                 || e.name_for(s).to_lowercase().contains(&q)
                 || e.layer().scope().name().to_lowercase().contains(&q)
+                || e.group().to_lowercase().contains(&q)
                 || keymap::chords(e.id()).iter().any(|ch| keymap::caps(ch).to_lowercase().contains(&q))
         })
         .collect()
@@ -198,7 +199,9 @@ fn shortcut_row(s: &App, k: &Kit, e: &'static Command) -> El {
     } else {
         el().size(24.0, 24.0)
     };
-    let line = row().key(format!("scrow-{id}")).w_full().h(36.0).gap(8.0).center_y().child(text(name).font(k.ty.ui).color(c.text_base).grow(1.0).shrink().min_w(0.0).truncate()).child(chord).child(reset);
+    // Its menu or submenu, when that isn't already the row's scope (matching the palette's tag).
+    let tag = (!e.menu().is_empty() && e.group() != e.layer().scope().name()).then(|| text(e.group()).font(k.ty.small).color(c.text_faint));
+    let line = row().key(format!("scrow-{id}")).w_full().h(36.0).gap(8.0).center_y().child(text(name).font(k.ty.ui).color(c.text_base).grow(1.0).shrink().min_w(0.0).truncate()).children(tag).child(chord).child(reset);
     // Always a column, so the chord keeps its place in the tree (and its focus) as a notice comes.
     match s.settings.notice.as_ref().filter(|n| n.id == id) {
         // While typing a chord, how to get out, under the row (a tooltip would cover the next).

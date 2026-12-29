@@ -1092,7 +1092,6 @@ pub fn layer(s: &App, v: &View, doc: &Document, i: usize, focused: bool, out: &m
     let page = v.layout.page_rect(i);
     let (px, py) = (page.x0, page.y0 - v.origin_y);
     let (pw, ph) = (page.width(), page.height());
-    let z = v.layout.zoom;
     let flip = v.flip(i);
     let paper = crate::chrome::kit(false);
     let rtl = crate::i18n::direction() == Direction::Rtl;
@@ -1107,7 +1106,8 @@ pub fn layer(s: &App, v: &View, doc: &Document, i: usize, focused: bool, out: &m
     };
     for m in doc.media(i).iter().filter(|m| shown(m)) {
         let key = key_of(doc, m);
-        let [x0, y0, x1, y1] = m.rect.map(|v| v * z);
+        let lr = v.layout.rect_to_local(i, reader_core::Rect::new(m.rect[0], m.rect[1], m.rect[2], m.rect[3]));
+        let [x0, y0, x1, y1] = [lr.x0, lr.y0, lr.x1, lr.y1];
         let w = x1 - x0;
         let hovered = s.media.hover == Some(key);
         match state(s, key) {
