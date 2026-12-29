@@ -436,7 +436,7 @@ pub(super) fn commit(s: &mut App) -> bool {
 }
 
 /// Whether something here isn't an edit yet.
-#[cfg(any(test, feature = "updates"))]
+#[cfg(any(test, all(feature = "updates", not(feature = "mas"))))]
 pub(super) fn has_uncommitted(s: &App) -> bool {
     s.edit.el.nudge.is_some() || table_edit::has_uncommitted(s)
 }

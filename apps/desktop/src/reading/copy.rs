@@ -250,7 +250,7 @@ fn whole(doc: &reader_core::Document, pass: Option<Arc<Pass>>, cancel: &CancelTo
 }
 
 /// Read the whole selection without setting the clipboard request flag.
-#[cfg(feature = "agents")]
+#[cfg(all(feature = "agents", not(feature = "mas")))]
 pub(crate) fn passage_all(tab: &crate::tab::Tab) -> Receiver<Option<String>> {
     let (send, rx) = channel();
     let (doc, pass) = (tab.doc.clone(), tab.reading.pass.clone());

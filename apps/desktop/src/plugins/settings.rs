@@ -25,35 +25,40 @@ const PAD_H: f32 = 160.0;
 const STROKE: f32 = 2.5;
 
 fn plugins(s: &App, k: &Kit) -> El {
-    let import = Button::new(t::plugins_import())
-        .variant(ButtonVariant::Neutral)
-        .control_size(ControlSize::Regular)
-        .on_press(super::import)
-        .build(k)
-        .key("plugins-import");
-    let mut top = col().key("plugins-top").w_full().gap(12.0).child(
-        row()
-            .w_full()
-            .gap(16.0)
-            .center_y()
-            .child(
-                text(t::plugins_about())
-                    .font(k.ty.small)
-                    .color(k.c.text_muted)
-                    .wrap()
-                    .grow(1.0)
-                    .shrink()
-                    .min_w(0.0),
-            )
-            .child(import),
+    let header = row()
+        .w_full()
+        .gap(16.0)
+        .center_y()
+        .child(
+            text(t::plugins_about())
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0),
+        );
+    // App Store builds ship only the bundled plugins: no import button or hint.
+    #[cfg(not(feature = "mas"))]
+    let header = header.child(
+        Button::new(t::plugins_import())
+            .variant(ButtonVariant::Neutral)
+            .control_size(ControlSize::Regular)
+            .on_press(super::import)
+            .build(k)
+            .key("plugins-import"),
     );
-    top = top.child(
-        text(t::plugins_import_hint())
-            .font(k.ty.small)
-            .color(k.c.text_muted)
-            .wrap()
-            .w_full(),
-    );
+    let mut top = col().key("plugins-top").w_full().gap(12.0).child(header);
+    #[cfg(not(feature = "mas"))]
+    {
+        top = top.child(
+            text(t::plugins_import_hint())
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap()
+                .w_full(),
+        );
+    }
     if let Some(error) = &s.plugins.error {
         top = top.child(crate::chrome::inline_error("plugins-import-error", error.clone(), k));
     }

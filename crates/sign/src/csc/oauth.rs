@@ -132,30 +132,40 @@ pub struct LoopbackListener {
 #[cfg(not(target_arch = "wasm32"))]
 impl LoopbackListener {
     pub fn bind() -> Result<Self, CscError> {
-        use std::net::TcpListener;
+        #[cfg(feature = "mas")]
+        {
+            Err(CscError::new(
+                CscErrorKind::Network,
+                "loopback sign-in callback is unavailable in this build",
+            ))
+        }
+        #[cfg(not(feature = "mas"))]
+        {
+            use std::net::TcpListener;
 
-        let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|_| {
-            CscError::new(
-                CscErrorKind::Network,
-                "could not bind loopback callback listener",
-            )
-        })?;
-        listener.set_nonblocking(true).map_err(|_| {
-            CscError::new(
-                CscErrorKind::Network,
-                "could not configure loopback callback listener",
-            )
-        })?;
-        let port = listener
-            .local_addr()
-            .map_err(|_| {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|_| {
                 CscError::new(
                     CscErrorKind::Network,
-                    "could not read loopback callback port",
+                    "could not bind loopback callback listener",
                 )
-            })?
-            .port();
-        Ok(Self { listener, port })
+            })?;
+            listener.set_nonblocking(true).map_err(|_| {
+                CscError::new(
+                    CscErrorKind::Network,
+                    "could not configure loopback callback listener",
+                )
+            })?;
+            let port = listener
+                .local_addr()
+                .map_err(|_| {
+                    CscError::new(
+                        CscErrorKind::Network,
+                        "could not read loopback callback port",
+                    )
+                })?
+                .port();
+            Ok(Self { listener, port })
+        }
     }
 
     pub fn redirect_uri(&self) -> String {

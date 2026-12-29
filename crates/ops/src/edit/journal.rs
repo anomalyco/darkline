@@ -663,12 +663,12 @@ pub fn keep_base(base: &Path, data: &[u8], from: Option<&Path>) -> std::io::Resu
     })()
     .is_some();
     if !copied {
-        let _ = std::fs::remove_file(&tmp);
+        crate::pdf::durable::remove_temp(&tmp);
         return crate::pdf::durable::write(base, data);
     }
     let r = std::fs::File::open(&tmp).and_then(|f| crate::pdf::durable::sync_file(&f)).and_then(|_| std::fs::rename(&tmp, base)).and_then(|_| crate::pdf::durable::sync_dir(base));
     if r.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        crate::pdf::durable::remove_temp(&tmp);
     }
     r
 }

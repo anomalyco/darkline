@@ -229,7 +229,7 @@ pub fn password(path: &Path) -> Option<String> {
 }
 
 /// A password the person gave an agent's request or a duplicated memory tab: remembered as if typed to open it.
-#[cfg(any(feature = "agents", not(feature = "fs")))]
+#[cfg(any(test, all(feature = "agents", not(feature = "mas")), not(feature = "fs")))]
 pub(crate) fn remember_password(path: &Path, pw: String) {
     set_password(path, Some(pw));
 }
@@ -651,11 +651,16 @@ fn compress(doc: EditDoc, path: &Path, level: usize, target: u64, linearize: boo
     };
     match made {
         Ok((reduced, fit)) => Ok(Compressed { temp, reduced, fit }),
-        // Only for a job no longer wanted: poll drops its result.
-        Err(Failed::Cancelled) => Err(String::new()),
-        Err(Failed::Write(e)) => Err(e.to_string()),
-        Err(Failed::DoesntOpen(e)) => Err(t::result_doesnt_open(e)),
-        Err(Failed::PageCount { got, want }) => Err(t::result_page_count(got as u64, want)),
+        Err(e) => {
+            crate::files::remove(&temp);
+            match e {
+                // Only for a job no longer wanted: poll drops its result.
+                Failed::Cancelled => Err(String::new()),
+                Failed::Write(e) => Err(e.to_string()),
+                Failed::DoesntOpen(e) => Err(t::result_doesnt_open(e)),
+                Failed::PageCount { got, want } => Err(t::result_page_count(got as u64, want)),
+            }
+        }
     }
 }
 
@@ -4203,6 +4208,7 @@ mod tests {
         }
 
         // 1d. Agent-requested password dialog with 80-char filename and long unbroken agent name.
+        #[cfg(all(feature = "agents", not(feature = "mas")))]
         {
             let mut rt = crate::build_headless_app(WINDOW).headless_runtime(WINDOW, rune::Env::new(false, 1.0));
             rt.frame(FRAME);

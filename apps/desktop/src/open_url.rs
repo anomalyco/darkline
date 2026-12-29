@@ -31,7 +31,7 @@ pub fn open(uri: &str, trace: bool) {
 
 /// Only the native handoff can construct this link. Keep document links on the
 /// web/mail allowlist above, and never log a prompt. Called on a worker.
-#[cfg(feature = "agents")]
+#[cfg(all(feature = "agents", not(feature = "mas")))]
 pub(crate) fn open_session(uri: &str) -> bool {
     if dry() || !(uri == "opencode://new-session" || uri.starts_with("opencode://new-session?directory=")) {
         return false;

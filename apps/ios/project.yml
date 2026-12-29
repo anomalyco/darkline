@@ -7,6 +7,9 @@ options:
     iOS: "26.0"
   createIntermediateGroups: true
   generateEmptyDirectories: false
+  fileTypes:
+    xcprivacy:
+      buildPhase: resources
 settings:
   base:
     SWIFT_VERSION: "6.0"

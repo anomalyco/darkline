@@ -63,7 +63,7 @@ struct TempFiles(Vec<PathBuf>);
 impl Drop for TempFiles {
     fn drop(&mut self) {
         for p in &self.0 {
-            let _ = std::fs::remove_file(p);
+            durable::remove_temp(p);
         }
     }
 }
@@ -195,7 +195,7 @@ where
         let printed = print::print_document(&doc, &print_opts, &tmp_path);
         drop(doc);
         if cancel.load(Ordering::Relaxed) {
-            let _ = std::fs::remove_file(&tmp_path);
+            durable::remove_temp(&tmp_path);
             cancel_rest(&items[i..], &mut outcomes);
             return Ok(summarize(outcomes, true, None));
         }
@@ -211,7 +211,7 @@ where
                 });
             }
             Err(e) => {
-                let _ = std::fs::remove_file(&tmp_path);
+                durable::remove_temp(&tmp_path);
                 outcomes.push(BatchOutcome::Failed { id: item.id, title: item.title.clone(), reason: e.message });
             }
         }
@@ -227,7 +227,7 @@ where
         let part = &parts[0];
         match move_single(part, out) {
             Ok(()) => {
-                let _ = std::fs::remove_file(part);
+                durable::remove_temp(part);
                 return Ok(summarize(outcomes, false, Some(out.to_path_buf())));
             }
             Err(e) => return Err(io_err(out, e)),
@@ -243,23 +243,26 @@ where
 }
 
 fn move_single(part: &Path, out: &Path) -> std::io::Result<()> {
-    match std::fs::rename(part, out) {
+    // Replace through the durable path so `out`'s permissions and extended attributes are kept
+    // and its folder is synced (on all platforms, sandbox item replacement included).
+    match durable::replace(part, out) {
         Ok(()) => Ok(()),
-        Err(_) => {
-            // A different volume, or Windows refusing to rename over an existing file: copy to a
-            // temporary file beside `out` and replace it atomically.
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::CrossesDevices | std::io::ErrorKind::PermissionDenied) => {
+            // A different volume or a sandboxed parent folder: copy to a temporary file beside
+            // `out` (or its item-replacement directory) and replace it atomically.
             let (tmp, mut file) = durable::create_beside(out, "batch")?;
             let copy = std::fs::File::open(part).and_then(|mut src| {
                 std::io::copy(&mut src, &mut file)?;
-                reader_core::private::sync_file(&file)
+                durable::sync_file(&file)
             });
             drop(file);
             let r = copy.and_then(|_| durable::replace(&tmp, out));
             if r.is_err() {
-                let _ = std::fs::remove_file(&tmp);
+                durable::remove_temp(&tmp);
             }
             r
         }
+        Err(e) => Err(e),
     }
 }
 
@@ -300,19 +303,19 @@ fn merge_parts(parts: &[PathBuf], out: &Path, cancel: &AtomicBool) -> Result<Opt
     let saved = doc.save_to(file, &save);
     drop(doc);
     if let Err(e) = saved {
-        let _ = std::fs::remove_file(&tmp);
+        durable::remove_temp(&tmp);
         return Err(e);
     }
     if cancel.load(Ordering::Relaxed) {
-        let _ = std::fs::remove_file(&tmp);
+        durable::remove_temp(&tmp);
         return Ok(None);
     }
     if let Err(e) = durable::replace(&tmp, out) {
-        let _ = std::fs::remove_file(&tmp);
+        durable::remove_temp(&tmp);
         return Err(io_err(out, e));
     }
     if cancel.load(Ordering::Relaxed) {
-        let _ = std::fs::remove_file(out);
+        durable::remove_temp(out);
         return Ok(None);
     }
     Ok(Some(out.to_path_buf()))

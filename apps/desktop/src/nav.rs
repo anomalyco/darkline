@@ -491,6 +491,7 @@ fn open_remote(s: &mut App, tx: &mut Tx, path: std::path::PathBuf, dest: Option<
     }
     s.gotor_notice = None;
     // Tabs opened by path are canonical: an outside name (approved lexically) is made to match.
+    let (path, _scope) = crate::files::resolve_scope(&path);
     let path = path.canonicalize().unwrap_or(path);
     if let Some(i) = s.tabs.iter().position(|t| same_path(&t.path, &path)) {
         open_existing(s, i, dest);
@@ -517,6 +518,7 @@ fn open_remote(s: &mut App, tx: &mut Tx, path: std::path::PathBuf, dest: Option<
 fn replace_tab(s: &mut App, path: std::path::PathBuf, dest: Option<reader_core::gotor::RemoteDest>) {
     crate::link_preview::dismiss(s);
     let Some(tab) = s.tab_mut() else { return };
+    let scope = crate::files::acquire_scope(&path);
     tab.title = path_name(&path);
     tab.path = path.clone();
     tab.pending_remote_dest = dest;
@@ -527,6 +529,7 @@ fn replace_tab(s: &mut App, path: std::path::PathBuf, dest: Option<reader_core::
     tab.error = None;
     tab.failure = None;
     tab.details = false;
+    tab._scope = scope;
     let id = tab.id;
     s.start_open(id, path);
     s.mark_dirty();

@@ -158,7 +158,7 @@ pub fn reduce_with_options(doc: &EditDoc, level: Level, linearize: bool, to: &Pa
     let r = copy.save(to, false, &o).map_err(Failed::Write)?;
     let checked = cancelled(cancel).and_then(|_| check(doc, Document::open_with_password(to, doc.source(0).password())));
     if checked.is_err() {
-        let _ = std::fs::remove_file(to);
+        crate::pdf::durable::remove_temp(to);
     }
     checked.map(|_| Reduced { before: before(doc), after: r.bytes, images })
 }
@@ -290,7 +290,7 @@ impl Trial {
     fn persist(mut self, to: &Path) -> std::result::Result<(), Failed> {
         let from = self.0.take().expect("a trial put in place once");
         crate::pdf::durable::replace(&from, to).map_err(|e| {
-            let _ = std::fs::remove_file(&from);
+            crate::pdf::durable::remove_temp(&from);
             Failed::Write(Error::new(ErrorKind::Io, format!("{}: {e}", to.display())))
         })
     }
@@ -299,7 +299,7 @@ impl Trial {
 impl Drop for Trial {
     fn drop(&mut self) {
         if let Some(p) = &self.0 {
-            let _ = std::fs::remove_file(p);
+            crate::pdf::durable::remove_temp(p);
         }
     }
 }

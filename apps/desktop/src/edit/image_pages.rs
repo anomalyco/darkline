@@ -25,7 +25,7 @@ fn read(s: &mut App, files: &[PathBuf]) -> Option<Vec<ImageData>> {
     let mut out = Vec::with_capacity(files.len());
     for f in files {
         let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        match std::fs::read(f) {
+        match crate::files::read(f) {
             Ok(b) => out.push(ImageData { name, bytes: Arc::new(b) }),
             Err(e) => {
                 s.edit.error = Some(t::cant_read(name, e));
