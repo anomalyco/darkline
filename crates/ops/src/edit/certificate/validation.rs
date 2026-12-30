@@ -75,7 +75,7 @@ fn append_stamp_dss(
 
 /// Append an archive document timestamp as its own incremental revision. Returns the update, the
 /// timestamp token and the `/Contents` capacity its field reserved.
-fn add_document_timestamp(doc: &mut EditDoc, server: &reader_sign::TimestampServer, field: Option<&str>) -> Result<(Vec<u8>, Vec<u8>, usize)> {
+fn add_document_timestamp(doc: &mut EditDoc, server: &reader_sign::TimestampServer, field: Option<&str>) -> Result<(Vec<u8>, Vec<u8>, usize, String)> {
     let (root, mut catalog) = catalog_of(doc)?;
     let (af, mut form) = sub_dict(doc, &catalog, b"AcroForm");
     if form.has(b"XFA") {
@@ -123,7 +123,7 @@ fn add_document_timestamp(doc: &mut EditDoc, server: &reader_sign::TimestampServ
     let token = reader_sign::document_timestamp(server, &stamp.parts(doc.sources[0].data())).map_err(|e| invalid(e.to_string()))?;
     stamp.fill(&token)?;
     let capacity = stamp.contents.len() / 2 - 1;
-    Ok((stamp.update, token, capacity))
+    Ok((stamp.update, token, capacity, name))
 }
 
 pub(super) fn extend(bytes: Vec<u8>, options: &Options<'_>, evidence: &LongTerm, revision: &Revision, cms: &[u8], password: Option<&str>) -> Result<(Vec<u8>, Vec<String>)> {
@@ -148,7 +148,7 @@ pub(super) fn extend(bytes: Vec<u8>, options: &Options<'_>, evidence: &LongTerm,
     let mut stamp = None;
     let bytes = if evidence.archive {
         append(bytes, password, |doc| {
-            let (update, token, capacity) = add_document_timestamp(doc, server, None)?;
+            let (update, token, capacity, _) = add_document_timestamp(doc, server, None)?;
             stamp = Some((token, capacity));
             Ok(update)
         })?
@@ -198,19 +198,28 @@ pub(super) fn extend(bytes: Vec<u8>, options: &Options<'_>, evidence: &LongTerm,
     Ok((bytes, notes))
 }
 
+pub(super) struct Stamped {
+    pub bytes: Vec<u8>,
+    pub notes: Vec<String>,
+    pub crls: usize,
+    pub ocsps: usize,
+    pub field: String,
+}
+
 /// Append a standalone document timestamp, carrying its authority's revocation material in a
 /// `/DSS` entry keyed to the stamp when given or fetched.
 pub(super) fn document_timestamp(
     mut doc: EditDoc,
     server: &reader_sign::TimestampServer,
     field: Option<&str>,
-    mut crls: Vec<Vec<u8>>,
+    crls: Vec<Vec<u8>>,
     mut ocsps: Vec<Vec<u8>>,
     fetch: bool,
-) -> Result<(Vec<u8>, Vec<String>, usize, usize)> {
+) -> Result<Stamped> {
+    let mut crls = crls.iter().map(|raw| reader_sign::crl_der(raw).map_err(|e| invalid(e.to_string()))).collect::<Result<Vec<_>>>()?;
     let base = doc.sources[0].data().to_vec();
     let password = doc.sources[0].password().map(str::to_owned);
-    let (update, token, capacity) = add_document_timestamp(&mut doc, server, field)?;
+    let (update, token, capacity, field) = add_document_timestamp(&mut doc, server, field)?;
     drop(doc);
     let mut bytes = base;
     bytes.extend_from_slice(&update);
@@ -230,7 +239,7 @@ pub(super) fn document_timestamp(
     let crls_count = crls.len();
     let ocsps_count = ocsps.len();
     let bytes = append_stamp_dss(bytes, password.as_deref(), &token, capacity, &certs, &crls, &ocsps)?;
-    Ok((bytes, notes, crls_count, ocsps_count))
+    Ok(Stamped { bytes, notes, crls: crls_count, ocsps: ocsps_count, field })
 }
 
 /// Read shared validation material once per document. Keep verification

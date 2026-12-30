@@ -903,7 +903,7 @@ fn document_timestamp(a: &SignArgs, g: &Global) -> Result<(), Fail> {
     let stamped = certificate::document_timestamp_copy(doc, Path::new(output), &server, a.field.as_deref(), crls, ocsps, a.fetch_revocation).map_err(Fail::from)?;
     let mut report = WriteReport::new("sign", vec![input.into()], false);
     report.warnings = stamped.notes;
-    let mut details = serde_json::json!({"doc_timestamp": true});
+    let mut details = serde_json::json!({"field": stamped.field, "doc_timestamp": true});
     if stamped.crls > 0 || stamped.ocsps > 0 {
         details["revocation"] = serde_json::json!({"crls": stamped.crls, "ocsps": stamped.ocsps});
     }

@@ -53,6 +53,7 @@ pub struct Signed {
 /// The outcome of appending a standalone document timestamp.
 pub struct Timestamped {
     pub bytes: u64,
+    pub field: String,
     pub notes: Vec<String>,
     pub crls: usize,
     pub ocsps: usize,
@@ -668,11 +669,17 @@ pub fn document_timestamp_copy(
     }
     let (tmp, mut file) = durable::create_beside(path, "stamp").map_err(io)?;
     let result = (|| {
-        let (bytes, notes, crls, ocsps) = validation::document_timestamp(doc, server, field, crls, ocsps, fetch)?;
-        file.write_all(&bytes).and_then(|_| durable::sync_file(&file)).map_err(io)?;
+        let stamped = validation::document_timestamp(doc, server, field, crls, ocsps, fetch)?;
+        file.write_all(&stamped.bytes).and_then(|_| durable::sync_file(&file)).map_err(io)?;
         drop(file);
         durable::publish_new(&tmp, path).map_err(io)?;
-        Ok(Timestamped { bytes: bytes.len() as u64, notes, crls, ocsps })
+        Ok(Timestamped {
+            bytes: stamped.bytes.len() as u64,
+            field: stamped.field,
+            notes: stamped.notes,
+            crls: stamped.crls,
+            ocsps: stamped.ocsps,
+        })
     })();
     if result.is_err() {
         durable::remove_temp(&tmp);
