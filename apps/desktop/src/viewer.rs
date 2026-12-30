@@ -1338,6 +1338,42 @@ mod tests {
         &s.tab().expect("a tab").view
     }
 
+    #[test]
+    fn short_pans_show_newly_visible_tiles() {
+        let mut s = app([480.0, 480.0]);
+        s.headless = true;
+        s.gpu = None;
+        crate::tiles::sync(&mut s);
+
+        // Each pan exposes a new tile while the scroll offset stays in the
+        // same half-tile cell used for read-ahead.
+        let shown = |s: &App, col, row| s.tiles.keys().any(|k| k.page == 0 && k.kind == reader_core::TileKind::Tile { col, row });
+        assert!(shown(&s, 0, 0));
+        s.pan(80.0, 0.0);
+        assert!(shown(&s, 1, 0));
+        s.pan(0.0, 80.0);
+        assert!(shown(&s, 0, 1) && shown(&s, 1, 1));
+
+        // Sub-0.1 scale shares `meets`'s `.max(0.1)` clamp with `vis_key`.
+        let scale = 0.08_f32;
+        let viewport = [480.0_f32, 600.0];
+        let mut low = app(viewport);
+        low.headless = true;
+        low.gpu = None;
+        low.scale = scale;
+        {
+            let tab = low.tab_mut().expect("tab");
+            let sizes = tab.view.layout.sizes.clone();
+            tab.view.layout = crate::layout::Layout::new(sizes, 16.0, viewport, scale);
+            tab.view.scroll = [4650.0, 0.0];
+            tab.view.apply_scroll(viewport, scale);
+        }
+        crate::tiles::sync(&mut low);
+        assert!(!shown(&low, 1, 0));
+        low.pan(30.0, 0.0);
+        assert!(shown(&low, 1, 0));
+    }
+
     #[cfg(windows)]
     #[test]
     fn middle_hold_scrolls_toward_the_pointer_until_release() {

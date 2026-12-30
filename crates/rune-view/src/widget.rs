@@ -534,8 +534,11 @@ impl PdfView {
     /// Re-lay out after the widget's allocated Rune rect or display scale changed.
     pub fn set_bounds(&mut self, rect: [f32; 4]) -> bool {
         let resized = (rect[2] - self.bounds[2]).abs() > 0.5 || (rect[3] - self.bounds[3]).abs() > 0.5;
-        self.bounds = rect;
+        self.bounds[0] = rect[0];
+        self.bounds[1] = rect[1];
         if resized {
+            self.bounds[2] = rect[2];
+            self.bounds[3] = rect[3];
             self.relayout();
             true
         } else {
@@ -1638,5 +1641,21 @@ fn a11y_page_label(doc: &reader_core::Document, page: usize) -> String {
     match label {
         Some(label) => format!("{label} / {}", doc.page_count()),
         None => format!("{} / {}", page + 1, doc.page_count()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sub_half_point_set_bounds_does_not_drift_viewport_without_relayout() {
+        let mut pdf = PdfView::new();
+        assert!(pdf.set_bounds([0.0, 0.0, 256.0, 600.0]));
+        assert_eq!(pdf.viewport(), [256.0, 600.0]);
+        assert!(!pdf.set_bounds([4.0, 8.0, 256.5, 600.0]));
+        assert_eq!(pdf.bounds(), [4.0, 8.0, 256.0, 600.0]);
+        assert!(pdf.set_bounds([4.0, 8.0, 257.0, 600.0]));
+        assert_eq!(pdf.viewport(), [257.0, 600.0]);
     }
 }

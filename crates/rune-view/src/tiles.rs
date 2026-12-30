@@ -63,18 +63,43 @@ pub fn plan_themed(doc: &Document, l: &Layout, scroll: [f32; 2], viewport: [f32;
     p
 }
 
-/// What, if it changes while scrolling, needs the view rebuilt: the visible pages, the
-/// current page, and which half-tile cell the view's corner is in.
+// Sum of the first and past-the-last visible tile indices along one page axis,
+// clamped to the page's tile count so every `meets` transition is seen
+// (including trailing 1-2 px tiles on fractional scales and partial-tile
+// overhangs) without firing past the page's last tile.
+// At fractional scales, division can round an exact boundary to either side;
+// compare the nearest boundary in view points in the same order as `meets`.
+fn tile_edges(start: f32, end: f32, lo: f32, count: i32, tile: f32) -> i32 {
+    let nearest = |p: f32| ((p - lo) / tile).round() as u16;
+    let a = nearest(start);
+    let first = (i32::from(a) - i32::from(a > 0 && lo + f32::from(a - 1) * tile + tile > start)).min(count);
+    let b = nearest(end);
+    let past = (i32::from(b) + i32::from(lo + f32::from(b) * tile < end)).min(count);
+    first + past
+}
+
+/// What, if it changes while scrolling, needs the view rebuilt.
 pub fn vis_key(v: &View, viewport: [f32; 2], scale: f32) -> VisKey {
     let l = &v.layout;
     let vis = l.range(v.scroll[1], v.scroll[1] + viewport[1]);
-    let cell = TILE as f32 / scale.max(0.1) * 0.5;
-    VisKey {
-        first: vis.start,
-        last: vis.end,
-        current: v.current_page(viewport),
-        cell: if l.arrange.grid() || resident(l, scale) { (0, 0) } else { ((v.scroll[0] / cell).floor() as i32, (v.scroll[1] / cell).floor() as i32) },
+    let mut cell = (0, 0);
+    if !l.arrange.grid() && !resident(l, scale) {
+        let [x, y] = v.scroll;
+        let tile = TILE as f32 / scale.max(0.1);
+        let half = tile * 0.5;
+        let k = if l.zoom > 0.0 { (l.zoom * scale) / l.zoom } else { scale.max(0.1) };
+        let count = |len: f32| ((len * k).ceil() / TILE as f32).ceil().min(f32::from(u16::MAX) + 1.0).max(0.0) as i32;
+        cell = ((x / half).floor() as i32, (y / half).floor() as i32);
+        // Keep half-tile read-ahead, but upload a tile as soon as any edge
+        // exposes it. For a fixed page range all indices on an axis move in
+        // the same direction, so adding them can't hide a crossing.
+        for i in vis.clone() {
+            let r = l.page_rect(i);
+            cell.0 = cell.0.wrapping_add(tile_edges(x, x + viewport[0], r.x0, count(r.width()), tile));
+            cell.1 = cell.1.wrapping_add(tile_edges(y, y + viewport[1], r.y0, count(r.height()), tile));
+        }
     }
+    VisKey { first: vis.start, last: vis.end, current: v.current_page(viewport), cell }
 }
 
 /// Optional trace hook invoked when a tile is uploaded in [`show_landed`].
@@ -142,4 +167,56 @@ pub fn show_landed(
         changed = true;
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reader_core::{Rect, Size};
+
+    #[test]
+    fn vis_key_tracks_fractional_trailing_tile_and_partial_overhang() {
+        // Fractional scale (1.5) at large y0 where `lo + 2 * tile == r.y1` in f32
+        // while the page renders a 1 px third row (`row = 2`).
+        let scale = 1.5_f32;
+        let viewport = [480.0_f32, 600.0];
+        let zoom = (331.0_f32 / 256.0) / scale;
+        let sizes = Arc::new(vec![Size::new(612.0, 792.0); 378]);
+        let mut v = View::new();
+        v.layout = Layout::new(sizes, zoom, viewport, scale);
+        let page = 377;
+        let r = v.layout.page_rect(page);
+        let key_row2 = TileKey::tile(1, page, v.layout.zoom * scale, 0, 2);
+
+        v.scroll = [0.0, 261_982.0];
+        let before_rect = Rect::from_xywh(v.scroll[0], v.scroll[1], viewport[0], viewport[1]);
+        assert!(!meets(&key_row2, r, &before_rect, scale));
+        let k0 = vis_key(&v, viewport, scale);
+
+        v.scroll = [0.0, 261_986.0];
+        let after_rect = Rect::from_xywh(v.scroll[0], v.scroll[1], viewport[0], viewport[1]);
+        assert!(meets(&key_row2, r, &after_rect, scale));
+        let k1 = vis_key(&v, viewport, scale);
+        assert_ne!(k0, k1, "trailing 1 px tile crossing must change vis_key");
+
+        // Partial last tile overhang when panning left across `r.x0 + tile` while `start >= r.x1`.
+        let scale = 1.0_f32;
+        let viewport = [280.0_f32, 600.0];
+        let sizes = Arc::new(vec![Size::new(400.0, 600.0), Size::new(1200.0, 600.0)]);
+        let mut v = View::new();
+        v.layout = Layout::new(sizes, 1.0, viewport, scale);
+        let r0 = v.layout.page_rect(0);
+        let tile0 = TileKey::tile(1, 0, 1.0, 0, 0);
+
+        v.scroll = [930.0, 300.0];
+        let before_rect = Rect::from_xywh(v.scroll[0], v.scroll[1], viewport[0], viewport[1]);
+        assert!(!meets(&tile0, r0, &before_rect, scale));
+        let k0 = vis_key(&v, viewport, scale);
+
+        v.scroll = [920.0, 300.0];
+        let after_rect = Rect::from_xywh(v.scroll[0], v.scroll[1], viewport[0], viewport[1]);
+        assert!(meets(&tile0, r0, &after_rect, scale));
+        let k1 = vis_key(&v, viewport, scale);
+        assert_ne!(k0, k1, "partial-tile overhang crossing must change vis_key");
+    }
 }

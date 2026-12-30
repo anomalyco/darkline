@@ -3,7 +3,7 @@
 //! split (split.rs) the other pane's pages are fed too, after the focused pane's.
 
 use crate::app::App;
-use reader_core::{Document, PageRenderer, PageTheme, Rect, TILE, TileJob, TileKey, TileKind};
+use reader_core::{Document, PageRenderer, PageTheme, Rect, TileJob, TileKey, TileKind};
 pub use reader_rune_view::tiles::{Shown, plan_themed, resident, vis_key};
 pub use reader_view_core::tiles::*;
 use rune::time::Instant;
@@ -328,18 +328,7 @@ fn sync_view(s: &mut App, uncapped_grid: bool, uncovered: Option<&mut Vec<TileKe
     // margin are kept; new ones wait until they scroll in (a scroll that reaches them syncs in
     // the same frame). Each made bitmap is copied and uploaded, so the first frame stays light.
     let view = Rect::from_xywh(tab.view.scroll[0], tab.view.scroll[1], vw, vh);
-    let on_screen = |k: &TileKey| -> bool {
-        let r = tab.view.layout.page_rect(k.page as usize);
-        match k.kind {
-            TileKind::Tile { col, row } => {
-                let px = TILE as f32 / scale;
-                let x0 = r.x0 + col as f32 * px;
-                let y0 = r.y0 + row as f32 * px;
-                Rect::new(x0, y0, x0 + px, y0 + px).intersects(&view)
-            }
-            TileKind::Preview => r.intersects(&view),
-        }
-    };
+    let on_screen = |k: &TileKey| meets(k, tab.view.layout.page_rect(k.page as usize), &view, scale);
     let mut missing_tiles: HashSet<u32> = tiles.iter().filter(|k| on_screen(k) && !s.tiles.contains_key(k) && !s.renderer.has(k)).map(|k| k.page).collect();
     // Pages without CPU tiles that would otherwise show bare paper: moving to a new layout (one
     // fading in shows no GPU scene until it's opaque), or drawn by the GPU without a scene yet.
