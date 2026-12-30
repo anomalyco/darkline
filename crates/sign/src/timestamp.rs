@@ -629,14 +629,14 @@ pub fn verify_document_timestamp(cms: &[u8], parts: &[&[u8]], trust: &crate::Tru
         } else {
             trust.evidence()
         };
-        let (time, provider, _, _) = verify(&data, Expected::Document(parts), trust.timestamp.as_ref(), evidence, trust.eutl.as_deref())?;
+        let (time, provider, covered, _) = verify(&data, Expected::Document(parts), trust.timestamp.as_ref(), evidence, trust.eutl.as_deref())?;
         let date = der::DateTime::from_unix_duration(Duration::from_secs(time.as_secs()))?;
-        Ok((date.to_string(), provider))
+        Ok((date.to_string(), provider, covered))
     })();
     let mut report = crate::Verification::invalid("invalid document timestamp");
     report.revocation_notes = notes;
     match checked {
-        Ok((time, provider)) => {
+        Ok((time, provider, covered)) => {
             report.integrity = "valid".into();
             report.error = None;
             report.signer = Some(provider.clone());
@@ -644,6 +644,7 @@ pub fn verify_document_timestamp(cms: &[u8], parts: &[&[u8]], trust: &crate::Tru
             report.timestamp_time = Some(time);
             report.timestamp = "valid".into();
             report.trust = "trusted".into();
+            report.revocation = if covered { "good".into() } else { "not_checked".into() };
             report.content_changed = Some(false);
             report.certificate_valid = Some(true);
             report.certificate_usage = Some(true);
