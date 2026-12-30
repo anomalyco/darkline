@@ -1316,15 +1316,18 @@ impl Run<'_> {
                 let more = pages.len() > MAX_PAGES;
                 let mut out = Vec::new();
                 for p in pages.into_iter().take(MAX_PAGES) {
-                    for a in annots::list(self.d, p).map_err(|e| e.to_string())? {
+                    for a in annots::list_all(self.d, p).map_err(|e| e.to_string())? {
                         if out.len() >= MAX_ITEMS {
                             return Ok(json!({"annotations": out, "more": "list fewer pages at a time"}));
                         }
-                        let mut v = json!({"page": p + 1, "id": ref_id(a.annot), "kind": a.subtype, "rect": round4(a.rect), "editable": a.markup.is_some()});
-                        if a.subtype == "3D"
-                            && let Some(model) = self.d.model_meta(p, a.annot)
-                        {
-                            v["model"] = serde_json::to_value(&model).unwrap_or_default();
+                        let mut v = json!({"page": p + 1, "kind": a.subtype, "rect": round4(a.rect), "editable": a.annot.is_some() && a.markup.is_some()});
+                        if let Some(annot) = a.annot {
+                            v["id"] = json!(ref_id(annot));
+                            if a.subtype == "3D"
+                                && let Some(model) = self.d.model_meta(p, annot)
+                            {
+                                v["model"] = serde_json::to_value(&model).unwrap_or_default();
+                            }
                         }
                         if let Some(m) = &a.markup {
                             v["color"] = json!(hex(m.color));
@@ -1353,7 +1356,9 @@ impl Run<'_> {
                         }
                         let mut v = serde_json::to_value(&l).unwrap_or_default();
                         v["page"] = json!(p + 1);
-                        v["id"] = json!(ref_id(l.annot));
+                        if let Some(annot) = l.annot {
+                            v["id"] = json!(ref_id(annot));
+                        }
                         out.push(v);
                     }
                 }

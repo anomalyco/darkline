@@ -424,7 +424,18 @@ impl Inspector {
         let mut annotations = 0;
         let per = par_pages(self.page_count(), |i| {
             let Some(p) = self.pdf.pages().get(i) else { return (Vec::new(), false) };
-            let annots: Vec<Dict<'_>> = p.raw().get::<Array<'_>>(b"Annots").map(|a| a.iter::<Dict<'_>>().collect()).unwrap_or_default();
+            let annots: Vec<Dict<'_>> = p
+                .raw()
+                .get::<Array<'_>>(b"Annots")
+                .map(|a| {
+                    a.raw_iter()
+                        .filter_map(|m| match self.get(m) {
+                            Some(Object::Dict(d)) => Some(d),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             let js = aa_js(p.raw()) || annots.iter().any(|d| aa_js(d) || d.get::<Dict<'_>>(b"A").is_some_and(|a| js_action(&a, 0)));
             (annots.iter().map(|d| name(d, b"Subtype").unwrap_or_else(|| "Unknown".into())).collect::<Vec<_>>(), js)
         });
@@ -486,7 +497,8 @@ impl Inspector {
                 return true;
             }
             if let Some(annots) = p.raw().get::<Array<'_>>(b"Annots") {
-                for d in annots.iter::<Dict<'_>>() {
+                for m in annots.raw_iter() {
+                    let Some(Object::Dict(d)) = self.get(m) else { continue };
                     if aa_js(&d) || d.get::<Dict<'_>>(b"A").is_some_and(|a| js_action(&a, 0)) {
                         js = true;
                         break;

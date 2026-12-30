@@ -1726,3 +1726,60 @@ fn paper_removal_handles_shadowed_gradient_tinted_glare_and_large_solid_yellow()
     let mcol = [out[mid], out[mid + 1], out[mid + 2], out[mid + 3]];
     assert!(mcol[3] >= 250 && mcol[0] >= 250 && (212..=220).contains(&mcol[1]) && mcol[2] <= 5, "large solid yellow center eroded to {mcol:?}");
 }
+#[test]
+fn direct_dict_annots_listed_counted_moved_and_redacted() {
+    let bytes = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 500] >>".to_string(),
+        concat!(
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [",
+            " null 999 0 R ",
+            "<</Type /Annot /Subtype /Link /Rect [100 320 160 280] /Border [0 0 0] ",
+            "/A << /Type /Action /S /JavaScript /JS < FEFF0061006c006500720074002800310029 > >> >> ",
+            "<</Type /Annot /Subtype /Text /Rect [20 400 44 424] /Contents (TOPSECRET inline note) >> ",
+            "5 0 R",
+            " ] >>"
+        ).to_string(),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        "<< /Type /Annot /Subtype /Link /Rect [200 100 280 120] /A << /S /URI /URI (https://example.org/ind) >> >>".to_string(),
+    ]);
+
+    // Inspector counts every valid direct and indirect annotation after null/dangling entries.
+    let insp = Inspector::open(Arc::new(Bytes::Owned(bytes.clone())), None).unwrap();
+    let counts = insp.annotation_counts();
+    let count_of = |st: &str| counts.iter().find(|c| c.subtype == st).map(|c| c.count).unwrap_or(0);
+    assert_eq!(count_of("Link"), 2, "{counts:?}");
+    assert_eq!(count_of("Text"), 1, "{counts:?}");
+    assert_eq!(insp.summary().links, 2);
+
+    // Edit links::list and annots::list_all both include direct dictionaries; annots::list keeps only indirect refs.
+    let d = open(&bytes);
+    let listed_links = edit::links::list(&d, 0).unwrap();
+    assert_eq!(listed_links.len(), 2, "{listed_links:?}");
+    assert!(listed_links[0].annot.is_none());
+    assert_eq!(listed_links[0].kind, "javascript");
+    assert!((listed_links[0].rect[0] - 100.0).abs() < 0.05 && (listed_links[0].rect[1] - 180.0).abs() < 0.05);
+    assert!((listed_links[0].rect[2] - 160.0).abs() < 0.05 && (listed_links[0].rect[3] - 220.0).abs() < 0.05);
+    assert!(listed_links[1].annot.is_some());
+    assert_eq!(listed_links[1].kind, "uri");
+    assert_eq!(listed_links[1].uri.as_deref(), Some("https://example.org/ind"));
+
+    let all_annots = annots::list_all(&d, 0).unwrap();
+    assert_eq!(all_annots.len(), 3, "{all_annots:?}");
+    assert_eq!(annots::list(&d, 0).unwrap().len(), 1);
+
+    // Expanding page margins shifts both direct-dictionary and indirect annotation rects.
+    let mut expanded = open(&bytes);
+    edit::crop::expand_pages(&mut expanded, &[0], [25.0, 0.0, 0.0, 40.0], false).unwrap();
+    let moved_links = edit::links::list(&expanded, 0).unwrap();
+    assert_eq!(moved_links.len(), 2);
+    assert!((moved_links[0].rect[0] - 140.0).abs() < 0.2, "direct link x0 shifted by +40: {:?}", moved_links[0].rect);
+    assert!((moved_links[0].rect[1] - 205.0).abs() < 0.2, "direct link y0 shifted by +25: {:?}", moved_links[0].rect);
+
+    // Redaction detects and scrubs secret text inside direct-dictionary annotations.
+    let mut redacted = open(&bytes);
+    let report = edit::redact::redact(&mut redacted, &[], &[], None, &["TOPSECRET".into()], true).unwrap();
+    assert!(report.hidden.iter().any(|h| h.place == "annotation" && h.removed), "{report:?}");
+    let saved = redacted.to_bytes(&SaveOptions { mode: edit::SaveMode::Rewrite, ..Default::default() }).unwrap();
+    assert!(!saved.windows(b"TOPSECRET".len()).any(|w| w == b"TOPSECRET"), "secret text survived in direct annotation");
+}

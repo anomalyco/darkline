@@ -433,7 +433,15 @@ fn page_may_draw_images(page: &Page<'_>) -> bool {
         return true;
     }
     if let Some(annots) = page.raw().get::<Array<'_>>(b"Annots") {
-        for annot in annots.iter::<Dict<'_>>() {
+        for item in annots.raw_iter() {
+            let annot = match item {
+                hayro_interpret::hayro_syntax::object::MaybeRef::Ref(r) => match annots.resolve_ref(r) {
+                    Some(Object::Dict(d)) => d,
+                    _ => continue,
+                },
+                hayro_interpret::hayro_syntax::object::MaybeRef::NotRef(Object::Dict(d)) => d,
+                _ => continue,
+            };
             if probe.annotation_may_draw(&annot, 0) {
                 return true;
             }

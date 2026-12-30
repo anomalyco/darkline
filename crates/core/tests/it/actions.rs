@@ -127,3 +127,35 @@ fn submit_and_launch_actions_decode_on_links_and_buttons() {
     );
     assert_eq!(doc.widget_actions(0, 8), vec![LinkTarget::Launch { target: "helper.exe".into() }]);
 }
+#[test]
+fn direct_dict_annots_reversed_rect_hex_js_and_null_entries() {
+    // EasyEDA-style direct-dictionary /Link with reversed /Rect [x0 y1 x1 y0] (y1 < y0) and a
+    // UTF-16BE hex /JS string padded with spaces, preceded by null and a dangling ref in /Annots.
+    let bytes = pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        concat!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 848.88 601.59] /Annots [",
+            " null 999 0 R ",
+            "<</Type /Annot /Subtype /Link /Rect [324.72 460.80 336.96 445.68] /Border [0 0 0] ",
+            "/A << /Type /Action /S /JavaScript /JS < FEFF0061006c006500720074002800310029 > >> >> ",
+            "<</Type /Annot /Subtype /Widget /FT /Btn /T (inline_btn) /Ff 65536 /Rect [10 10 40 30] /A << /S /Named /N /NextPage >> >> ",
+            "<</Type /Annot /Subtype /Text /Rect [50 50 70 70] /Contents (inline note) >> ",
+            "4 0 R",
+            " ] >>"
+        ).as_bytes().to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [10 200 110 220] /A << /S /URI /URI (https://example.org/indirect) >> >>".to_vec(),
+    ]);
+    let doc = Document::from_bytes(bytes, None).unwrap();
+    let links = doc.links(0);
+    assert_eq!(links.len(), 2, "both direct and indirect links after null/dangling entries must be read: {links:?}");
+    assert_eq!(links[0].target, LinkTarget::JavaScript("alert(1)".into()));
+    // Reversed user-space rect [324.72, 460.80, 336.96, 445.68] on 601.59pt page -> normalized page-space rect.
+    assert!(links[0].rect[0] < links[0].rect[2] && links[0].rect[1] < links[0].rect[3], "rect must be normalized: {:?}", links[0].rect);
+    assert!((links[0].rect[0] - 324.72).abs() < 0.05 && (links[0].rect[2] - 336.96).abs() < 0.05);
+    assert!((links[0].rect[1] - (601.59 - 460.80)).abs() < 0.05 && (links[0].rect[3] - (601.59 - 445.68)).abs() < 0.05);
+    assert_eq!(links[1].target, LinkTarget::Uri("https://example.org/indirect".into()));
+    assert!(doc.has_markup(0), "direct markup after null/dangling entries must be detected");
+    assert_eq!(doc.form_fields(0), 1, "direct widget after null/dangling entries must be counted");
+    assert!(doc.widget_actions(0, 3).is_empty(), "direct widget must not match enclosing page object number");
+}

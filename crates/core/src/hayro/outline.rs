@@ -119,11 +119,23 @@ pub(crate) fn read(pdf: &Pdf, pages: &PageRefs) -> Vec<OutlineItem> {
     children(&mut ctx, &outlines, 0)
 }
 
+/// Every dictionary entry in an `/Annots` array (indirect refs and direct dictionaries), skipping
+/// nulls, dangling references and non-dictionaries instead of stopping early. Direct dictionaries
+/// yield `None` for their ref so callers do not mistake the enclosing page's object id for the
+/// annotation's own.
+fn annot_dicts<'a>(pdf: &'a Pdf, annots: &Array<'a>) -> impl Iterator<Item = (Option<ObjRef>, Dict<'a>)> + 'a {
+    annots.raw_iter().take(MAX_ITEMS).filter_map(|item| match item {
+        MaybeRef::Ref(r) => pdf.xref().get::<Dict<'_>>(r.into()).map(|d| (Some(r), d)),
+        MaybeRef::NotRef(Object::Dict(d)) => Some((None, d)),
+        MaybeRef::NotRef(_) => None,
+    })
+}
+
 /// Whether page `page` has annotations other than links, form fields and popups.
 pub(crate) fn has_markup(pdf: &Pdf, page: usize) -> bool {
     let Some(p) = pdf.pages().get(page) else { return false };
     let Some(annots) = p.raw().get::<Array<'_>>(b"Annots") else { return false };
-    annots.iter::<Dict<'_>>().take(MAX_ITEMS).any(|a| {
+    annot_dicts(pdf, &annots).any(|(_, a)| {
         a.get::<Name<'_>>(b"Subtype").is_some_and(|s| !matches!(s.as_str(), "Link" | "Widget" | "Popup") && !crate::media::is_media_subtype(s.as_str()))
     })
 }
@@ -203,7 +215,7 @@ pub(crate) fn annots(pdf: &Pdf, page: usize, vis: &OcgVisibility) -> Vec<PageAnn
 pub(crate) fn form_fields(pdf: &Pdf, page: usize) -> usize {
     let Some(p) = pdf.pages().get(page) else { return 0 };
     let Some(annots) = p.raw().get::<Array<'_>>(b"Annots") else { return 0 };
-    annots.iter::<Dict<'_>>().take(MAX_ITEMS).filter(|a| a.get::<Name<'_>>(b"Subtype").is_some_and(|s| s.as_str() == "Widget")).count()
+    annot_dicts(pdf, &annots).filter(|(_, a)| a.get::<Name<'_>>(b"Subtype").is_some_and(|s| s.as_str() == "Widget")).count()
 }
 
 /// Page `page`'s links to places in the document and to URIs.
@@ -213,14 +225,14 @@ pub(crate) fn links(pdf: &Pdf, page: usize, pages: &PageRefs, vis: &OcgVisibilit
     let Some(ctx) = context(pdf, pages) else { return Vec::new() };
     let tr = p.initial_transform(true).to_kurbo();
     let mut out = Vec::new();
-    for a in annots.iter::<Dict<'_>>().take(MAX_ITEMS) {
+    for (r, a) in annot_dicts(pdf, &annots) {
         if a.get::<Name<'_>>(b"Subtype").is_none_or(|s| s.as_str() != "Link") || !shown_by_layers(&a, vis) {
             continue;
         }
         let action = a.get::<Dict<'_>>(b"A");
         // A link can carry a media action (a rendition on a text link, the media9 button's
         // RichMediaExecute behind a skipped script): a media target when it isn't navigation.
-        let owner = a.obj_id().map(|id| crate::media::ObjId::new(id.obj_number, id.gen_number.max(0) as u16));
+        let owner = r.map(|id| crate::media::ObjId::new(id.obj_number, id.gen_number.max(0) as u16));
         let media = crate::media::rendition::activation(pdf, &a, owner, &crate::media::rendition::Capabilities::default());
         // The action's own target (URI, GoTo, GoToR, Named, JavaScript), then what it chains to.
         // A media action is reported only when the link has no navigation target of its own.
@@ -262,8 +274,8 @@ pub(crate) fn widget_actions(pdf: &Pdf, page: usize, annot_obj: u32, pages: &Pag
     let Some(p) = pdf.pages().get(page) else { return Vec::new() };
     let Some(annots) = p.raw().get::<Array<'_>>(b"Annots") else { return Vec::new() };
     let Some(ctx) = context(pdf, pages) else { return Vec::new() };
-    for a in annots.iter::<Dict<'_>>().take(MAX_ITEMS) {
-        if a.obj_id().map(|id| id.obj_number) != Some(annot_obj) {
+    for (r, a) in annot_dicts(pdf, &annots) {
+        if r.map(|id| id.obj_number) != Some(annot_obj) {
             continue;
         }
         if a.get::<Name<'_>>(b"Subtype").is_none_or(|s| s.as_str() != "Widget") || !shown_by_layers(&a, vis) {
@@ -279,7 +291,7 @@ pub(crate) fn widget_actions(pdf: &Pdf, page: usize, annot_obj: u32, pages: &Pag
         }
         // A media action anywhere in `/A` or `/Next` (a rendition, sound, movie or
         // RichMediaExecute) is data for the media player, never run here.
-        let owner = a.obj_id().map(|id| crate::media::ObjId::new(id.obj_number, id.gen_number.max(0) as u16));
+        let owner = r.map(|id| crate::media::ObjId::new(id.obj_number, id.gen_number.max(0) as u16));
         if let Some(action) = crate::media::rendition::activation(pdf, &a, owner, &crate::media::rendition::Capabilities::default()) {
             out.push(LinkTarget::Media(Box::new(action)));
         }

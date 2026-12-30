@@ -436,3 +436,55 @@ fn made_object_ids_are_the_saved_ones() {
     let reply = ann(&m2)["annotations"].as_array().unwrap().iter().find(|a| a["contents"] == "MCP reply").unwrap().clone();
     assert_eq!(reply["in_reply_to"], mid.as_str(), "{reply}");
 }
+#[test]
+fn mcp_lists_direct_dict_links_and_annotations() {
+    let d = tmp("mcp-direct-annots");
+    let objs: &[&[u8]] = &[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        concat!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 848.88 601.59] /Annots [",
+            " null ",
+            "<</Type /Annot /Subtype /Link /Rect [324.72 460.80 336.96 445.68] /Border [0 0 0] ",
+            "/A << /Type /Action /S /JavaScript /JS < FEFF0061006c006500720074002800310029 > >> >> ",
+            "4 0 R",
+            " ] >>"
+        ).as_bytes(),
+        b"<< /Type /Annot /Subtype /Link /Rect [20 500 120 520] /A << /S /URI /URI (https://example.org/ind) >> >>",
+    ];
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, body) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    let file = d.join("direct.pdf");
+    std::fs::write(&file, &out).unwrap();
+
+    let links_resp = mcp_op(&d, "list_links", serde_json::json!({"file": s(&file)}));
+    let links_arr = links_resp["links"].as_array().unwrap();
+    assert_eq!(links_arr.len(), 2, "{links_resp}");
+    assert_eq!(links_arr[0]["kind"], "javascript");
+    assert!(links_arr[0].get("id").is_none(), "direct link has no indirect object id: {}", links_arr[0]);
+    let r0 = links_arr[0]["rect"].as_array().unwrap();
+    assert!(r0[0].as_f64().unwrap() < r0[2].as_f64().unwrap() && r0[1].as_f64().unwrap() < r0[3].as_f64().unwrap());
+    assert_eq!(links_arr[1]["kind"], "uri");
+    assert!(links_arr[1]["id"].as_str().is_some(), "indirect link keeps its id: {}", links_arr[1]);
+
+    let annots_resp = mcp_op(&d, "list", serde_json::json!({"file": s(&file)}));
+    let annots_arr = annots_resp["annotations"].as_array().unwrap();
+    assert_eq!(annots_arr.len(), 2, "{annots_resp}");
+    assert_eq!(annots_arr[0]["kind"], "Link");
+    assert_eq!(annots_arr[0]["editable"], false);
+    assert!(annots_arr[0].get("id").is_none());
+    assert_eq!(annots_arr[1]["kind"], "Link");
+    assert!(annots_arr[1]["id"].as_str().is_some());
+}
