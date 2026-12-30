@@ -418,8 +418,28 @@ fn handle_ui_forward(s: &mut App, tx: &mut Tx, pdf: PathBuf, matched: ForwardMat
     }
     if !background {
         tx.focus_window("main");
+        #[cfg(target_os = "macos")]
+        activate_for_forward_search();
     }
     Ok(reloaded)
+}
+
+// A socket request from an editor carries no macOS activation context. Ask Launch Services
+// to activate this app as well as focusing its window, without opening the PDF a second time.
+#[cfg(target_os = "macos")]
+fn activate_for_forward_search() {
+    use objc2_app_kit::{NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration};
+
+    let app = NSRunningApplication::currentApplication();
+    if app.isActive() {
+        return;
+    }
+    let Some(url) = app.bundleURL() else { return };
+    let config = NSWorkspaceOpenConfiguration::configuration();
+    config.setAllowsRunningApplicationSubstitution(false);
+    config.setPromptsUserIfNeeded(false);
+    config.setAddsToRecentItems(false);
+    NSWorkspace::sharedWorkspace().openApplicationAtURL_configuration_completionHandler(&url, &config, None);
 }
 
 fn apply_forward_jump(s: &mut App, i: usize, matched: &ForwardMatch, highlight: bool) {
