@@ -560,8 +560,17 @@ impl<'a> Face<'a> {
             .collect()
     }
 
-    /// The text code `code` stands for.
+    /// The text code `code` stands for. A soft hyphen the page's own font draws (it has width) is
+    /// the hyphen the reader sees, as the page's text has it: TeX's fonts map theirs to U+00AD, and
+    /// a block's text keeps U+00AD for words broken at a line's end, drawn only there.
     fn decode(&self, code: u32) -> Option<String> {
+        let text = self.mapped_text(code)?;
+        let drawn = || self.info.widths.get(&code).copied().unwrap_or(self.info.default) * self.info.scale > 0.15;
+        Some(if text == "\u{AD}" && self.written.is_none() && drawn() { "-".into() } else { text })
+    }
+
+    /// The text the font maps code `code` to.
+    fn mapped_text(&self, code: u32) -> Option<String> {
         match &self.font {
             Some(f) => match f.glyph(f.map_code(code), code) {
                 FontGlyph::Outline(g) => g.as_unicode().map(|b| match b {

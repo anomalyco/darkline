@@ -75,8 +75,12 @@ pub fn lines_text(tp: &TextPage, vocab: &Vocabulary) -> String {
             let right: String = chars(next).skip(lead).take_while(|c| !c.is_whitespace()).collect();
             let token: String = right.trim_end_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
             let keep = crate::doc::compound_hyphen_in(&stem, &token, has);
-            if !keep {
+            // (A kept soft hyphen, as TeX's fonts map theirs, is written as the hyphen it's drawn as.)
+            if !keep || out.ends_with('\u{00AD}') {
                 out.truncate(out.len() - hy);
+                if keep {
+                    out.push('-');
+                }
             }
             out.push_str(&right);
             skip = lead + right.chars().count();

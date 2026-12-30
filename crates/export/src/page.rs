@@ -283,12 +283,8 @@ fn read_line(tp: &TextPage, li: usize, flags: &[Flags], links: &[(Rect, Link)], 
             push(&mut spans, (prev.bold, prev.italic, prev.mono && !mono, prev_sup, prev_link), &SPACES[..count]);
             continue;
         }
-        // A soft hyphen inside a line: drawn (it has width), it's a hyphen the reader sees (TeX's
-        // fonts map theirs to U+00AD: the CV's "high-impact"); undrawn, nothing.
+        // A soft hyphen left inside a line isn't drawn (the page's text reads a drawn one as "-").
         if ch.c == '\u{00AD}' && k + 1 < idx.len() {
-            if ch.quad.bbox().width() > 0.15 * ch.size {
-                push(&mut spans, (prev.bold, prev.italic, prev.mono && !mono, prev_sup, prev_link), "-");
-            }
             continue;
         }
         let f = flag(i);

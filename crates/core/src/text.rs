@@ -1076,8 +1076,16 @@ impl TextPage {
         let wstart = self.words.len();
         let mut bbox = Rect::EMPTY;
         let mut word: Option<(usize, Rect)> = None;
-        for (c, q, size, synthetic, style) in cells {
+        let end = start + cells.len();
+        for (mut c, q, size, synthetic, style) in cells {
             let idx = self.chars.len();
+            // A soft hyphen inside a line, drawn (it has width), is a hyphen the reader sees (TeX's
+            // fonts map theirs to U+00AD: the CV's "high-impact"). One at the line's end stays: it
+            // may split a word.
+            let [a, b, ..] = q.points;
+            if c == '\u{00AD}' && idx + 1 < end && (b.x - a.x).hypot(b.y - a.y) > 0.15 * size {
+                c = '-';
+            }
             let qb = q.bbox();
             if synthetic {
                 if let Some((ws, wb)) = word.take() {

@@ -158,3 +158,43 @@ fn paired_label_percentage_hull_does_not_shadow_paragraph_below() {
     assert_eq!(done.replaced, 1, "refused: {:?}", done.refused);
     assert!(done.refused.is_empty(), "{:?}", done.refused);
 }
+
+#[test]
+fn a_drawn_soft_hyphen_is_found_and_kept_as_a_hyphen() {
+    // TeX's fonts map their hyphen to U+00AD: Find missed "high-impact", and replacing another word
+    // of its paragraph took its hyphen off the page.
+    let mut c = String::new();
+    for (y, s) in [
+        (640.0, "Seeking high-impact opportunities in fast-growing companies that run Kubernetes"),
+        (628.0, "with fifteen years of hands-on engineering across services, tooling and cloud-"),
+        (616.0, "native platforms."),
+    ] {
+        c += &format!("BT /F1 10 Tf 40 {y} Td ({s}) Tj ET\n");
+    }
+    let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n1 begincodespacerange <00> <FF> endcodespacerange\n\
+                3 beginbfrange <20> <2C> <0020> <2D> <2D> <00AD> <2E> <7E> <002E> endbfrange\nendcmap end end";
+    let bytes = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{c}\nendstream", c.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 6 0 R >>".into(),
+        format!("<< /Length {} >>\nstream\n{cmap}\nendstream", cmap.len()),
+    ]);
+    let (view, mut d) = open(bytes);
+    let tp = view.text_page(0).unwrap();
+    let find = |q: &str| tp.find(q, reader_core::SearchOptions::default());
+    assert_eq!(find("high-impact").len(), 1, "{:?}", tp.text());
+    // At a line's end it may still split a word.
+    assert_eq!(find("cloudnative").len(), 1, "{:?}", tp.text());
+
+    let h = hit(&view, &d, "Kubernetes");
+    let done = replace::replace(&mut d, &view, &[h], "K8s", &CancelToken::new()).unwrap();
+    assert_eq!((done.replaced, done.refused.len()), (1, 0), "{:?}", done.refused);
+    let mut runs = text::runs(&d, 0).unwrap();
+    runs.sort_by(|a, b| a.rect[1].total_cmp(&b.rect[1]).then(a.rect[0].total_cmp(&b.rect[0])));
+    let after = runs.iter().map(|r| r.text.trim()).collect::<Vec<_>>().join(" ");
+    for word in ["high-impact", "fast-growing", "hands-on", "K8s"] {
+        assert!(after.contains(word), "{word} isn't in {after:?}");
+    }
+}
