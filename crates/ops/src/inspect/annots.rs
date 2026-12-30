@@ -1165,7 +1165,7 @@ impl Inspector {
         let mut out = Vec::new();
         let Some(annots) = p.raw().get::<Array<'_>>(b"Annots") else { return Ok(out) };
         // One metadata pass for the page's models, only when it lists a 3D annotation.
-        let has_3d = annots.iter::<Dict<'_>>().any(|a| name(&a, b"Subtype").as_deref() == Some("3D"));
+        let has_3d = annots.raw_iter().any(|m| matches!(self.get(m), Some(Object::Dict(a)) if name(&a, b"Subtype").as_deref() == Some("3D")));
         let models = if has_3d { self.models_3d(page, false).unwrap_or_default() } else { Vec::new() };
         for (index, m) in annots.raw_iter().enumerate() {
             let id = m.as_obj_ref().map(ObjectIdentifier::from);

@@ -338,7 +338,7 @@ pub fn build(runtime: &Runtime, actions: &DocumentActions, members: &HashSet<Str
 /// Whether `name` can be a document global: a plain identifier the bundle may declare with `var`,
 /// not one of the engine's or the prelude's globals (declaring it would hide the real one), not
 /// the bundle's own (`__…`), and not one of the document's own properties or methods.
-fn is_document_global(name: &str, members: &HashSet<String>) -> bool {
+pub(crate) fn is_document_global(name: &str, members: &HashSet<String>) -> bool {
     let mut chars = name.chars();
     let plain = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');

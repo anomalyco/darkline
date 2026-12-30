@@ -897,6 +897,28 @@ mod tests {
         assert!(app.tabs[0].js.present);
         assert_eq!(value(&app, "out"), Some(Value::Text("ran".into())));
     }
+
+    /// Regression (#1121): clicking a real PDF Link annotation whose `/S /JavaScript` action calls
+    /// a document-level `/Names /JavaScript` function resolves and runs it cleanly end to end.
+    #[test]
+    fn a_links_script_calls_a_document_level_names_javascript_function() {
+        let bytes = pdf(&[
+            b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DA (/Helv 10 Tf 0 g) >> /Names << /JavaScript << /Names [(comp) 7 0 R] >> >> >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R 6 0 R] >>".to_vec(),
+            b"<< /Length 0 >>\nstream\n\nendstream".to_vec(),
+            b"<< /FT /Tx /T (out) /V () /Type /Annot /Subtype /Widget /Rect [20 200 120 220] /P 3 0 R >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Link /Rect [20 120 120 160] /A << /S /JavaScript /JS (ShowCompProps_R1\\(\"10k\"\\);) >> >>".to_vec(),
+            b"<< /S /JavaScript /JS (function ShowCompProps_R1\\(v\\) { this.getField\\(\"out\"\\).value = \"R1:\" + v; }) >>".to_vec(),
+        ]);
+        let mut app = app_with(bytes);
+        let links = app.tabs[0].doc.as_ref().unwrap().links(0);
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].target, LinkTarget::JavaScript(r#"ShowCompProps_R1("10k");"#.into()));
+        let mut tx = Tx::default();
+        assert!(crate::nav::follow_link(&mut app, &mut tx, 0, &links[0]));
+        assert_eq!(value(&app, "out"), Some(Value::Text("R1:10k".into())));
+    }
     /// Regression for desktop-ui tear replay: jumping back to page 0 right after leaving the grid
     /// on page 1 (`GoTo(1) -> PagesPerRow(8) -> PagesPerRow(1) -> Fit(Width) + GoTo(0)`) must not
     /// leave page 0 suppressed by its stale `leaving` flip, so its form field stays live and

@@ -28,10 +28,6 @@ pub(crate) fn page_index_of(pdf: &Pdf, r: ObjRef) -> Option<usize> {
     (0..pdf.pages().len()).find(|&i| pdf.pages().page_dict(i).and_then(|p| p.obj_id()).map(ObjRef::from) == Some(r))
 }
 
-fn obj_id(d: &Dict<'_>) -> Option<ObjId> {
-    d.obj_id().map(|id| ObjId::new(id.obj_number, id.gen_number.max(0) as u16))
-}
-
 /// A page's media annotations, in `/Annots` order. Dictionaries only; no clip is decoded.
 pub(crate) fn read(pdf: &Arc<Pdf>, page: usize) -> Vec<PageMedia> {
     let Some(p) = pdf.pages().get(page) else { return Vec::new() };
@@ -51,10 +47,10 @@ pub(crate) fn read(pdf: &Arc<Pdf>, page: usize) -> Vec<PageMedia> {
         if out.len() >= MAX_MEDIA_PER_PAGE {
             break;
         }
-        let d = match item {
-            MaybeRef::Ref(r) => pdf.xref().get::<Dict<'_>>(r.into()),
-            MaybeRef::NotRef(Object::Dict(d)) => Some(d),
-            _ => None,
+        let (owner, d) = match item {
+            MaybeRef::Ref(r) => (Some(ObjId::new(r.obj_number, r.gen_number.max(0) as u16)), pdf.xref().get::<Dict<'_>>(r.into())),
+            MaybeRef::NotRef(Object::Dict(d)) => (None, Some(d)),
+            _ => (None, None),
         };
         let Some(d) = d else { continue };
         let Some(subtype) = d.get::<Name<'_>>(b"Subtype").map(|n| n.as_str().to_string()) else { continue };
@@ -63,7 +59,6 @@ pub(crate) fn read(pdf: &Arc<Pdf>, page: usize) -> Vec<PageMedia> {
         }
         // An annotation written inline in /Annots has no object number of its own; it is still
         // a media annotation to list and play, at the default id.
-        let owner = obj_id(&d);
         let obj = owner.unwrap_or_default();
         let Some(rect) = media_rect(&tr, &d, user_unit, rotation) else { continue };
         let flags = d.get::<i64>(b"F").unwrap_or(0);
@@ -128,13 +123,12 @@ pub(crate) fn read(pdf: &Arc<Pdf>, page: usize) -> Vec<PageMedia> {
 /// or another Screen carrying the click. Only called for a Screen with no action of its own.
 fn aimed_at(pdf: &Pdf, list: &Array<'_>, caps: &Capabilities, screen: ObjId) -> Option<MediaAction> {
     for item in list.raw_iter().take(MAX_ANNOTS) {
-        let d = match item {
-            MaybeRef::Ref(r) => pdf.xref().get::<Dict<'_>>(r.into()),
-            MaybeRef::NotRef(Object::Dict(d)) => Some(d),
-            _ => None,
+        let (owner, d) = match item {
+            MaybeRef::Ref(r) => (Some(ObjId::new(r.obj_number, r.gen_number.max(0) as u16)), pdf.xref().get::<Dict<'_>>(r.into())),
+            MaybeRef::NotRef(Object::Dict(d)) => (None, Some(d)),
+            _ => (None, None),
         };
         let Some(d) = d else { continue };
-        let owner = obj_id(&d);
         if owner == Some(screen) {
             continue;
         }

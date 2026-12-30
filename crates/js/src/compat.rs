@@ -185,6 +185,10 @@ pub(crate) enum Place<'a> {
     /// A handler body, which sees the document's globals (`bound`) as declared: a write to one
     /// is a write to the document's, not a new local.
     Handler(&'a BTreeSet<String>),
+    /// A standalone script (such as a link's `/S /JavaScript`) compiled outside `__bundle`'s
+    /// lexical scope: free references to names in `bound` rewrite through `{tag}d.<name>` so they
+    /// share live two-way bindings with the document's globals.
+    External(&'a BTreeSet<String>),
 }
 
 /// One prepared script and what the bundle needs to know about its scope.
@@ -211,8 +215,20 @@ pub(crate) struct Prepared {
 /// nothing reported about it: the engine then reports (or compiles) it on its own.
 pub(crate) fn prepare(source: &str, place: Place<'_>, tag: &str) -> Prepared {
     let text = strip_html_comments(source);
-    let prepared = on_stack(&text, INLINE_STACK, || transform(&text, place, tag)).flatten();
+    let prepared = on_stack(&text, INLINE_STACK, || transform(&text, place, tag).ok()).flatten();
     prepared.unwrap_or(Prepared { source: text, ..Prepared::default() })
+}
+
+/// Prepare a standalone script (a link's or widget's `/S /JavaScript`) against the document's
+/// live globals (`bound`). Rejects unparseable or overly nested sources with `Err` rather than
+/// falling back to raw text, so malformed input cannot break out of `function __link(event) { … }`.
+pub(crate) fn prepare_external(source: &str, bound: &BTreeSet<String>, tag: &str) -> Result<String, String> {
+    let text = strip_html_comments(source);
+    match on_stack(&text, INLINE_STACK, || transform(&text, Place::External(bound), tag)) {
+        Some(Ok(prepared)) => Ok(prepared.source),
+        Some(Err(message)) => Err(message),
+        None => Err("Program is nested too deeply to compile.".to_string()),
+    }
 }
 
 /// The code `eval` runs, as a module whose value is `function ({tag}s, {tag}d) {…}`: called with
@@ -257,8 +273,8 @@ pub fn strip_html_comments(source: &str) -> String {
     out
 }
 
-/// Parse and transform; `None` when the parser rejects the source.
-fn transform(source: &str, place: Place<'_>, tag: &str) -> Option<Prepared> {
+/// Parse and transform; `Err` with the first syntax diagnostic when the parser rejects the source.
+fn transform(source: &str, place: Place<'_>, tag: &str) -> Result<Prepared, String> {
     let allocator = Allocator::default();
     // PDF field scripts frequently use top-level `return;` (they run inside a handler function).
     let opts = ParseOptions {
@@ -268,15 +284,19 @@ fn transform(source: &str, place: Place<'_>, tag: &str) -> Option<Prepared> {
     let parsed = Parser::new(&allocator, source, SourceType::script())
         .with_options(opts)
         .parse();
-    if !parsed.diagnostics.is_empty() {
-        return None;
+    if let Some(error) = parsed.diagnostics.first() {
+        return Err(error.message.to_string());
     }
     let mut scan = Scan::new(tag);
-    if let Place::Handler(bound) = place {
-        scan.outer = bound.clone();
+    match place {
+        // A document script's own top level is the document's: `eval` reaches those names through it.
+        Place::Document => scan.program_is_document = true,
+        Place::Handler(bound) => scan.outer = Some(bound),
+        Place::External(bound) => {
+            scan.outer = Some(bound);
+            scan.rewrite_outer = true;
+        }
     }
-    // A document script's own top level is the document's: `eval` reaches those names through it.
-    scan.program_is_document = matches!(place, Place::Document);
     scan.visit_program(&parsed.program);
     scan.finish_eval_sites();
 
@@ -304,7 +324,7 @@ fn transform(source: &str, place: Place<'_>, tag: &str) -> Option<Prepared> {
     if matches!(place, Place::Document) && parsed.program.body.iter().any(|s| matches!(s, Statement::FunctionDeclaration(_))) {
         (functions, out) = split_functions(&out, SourceType::script());
     }
-    Some(Prepared { source: out, this_writes: scan.this_writes, declared, undeclared: scan.undeclared, top_return: scan.top_return, functions })
+    Ok(Prepared { source: out, this_writes: scan.this_writes, declared, undeclared: scan.undeclared, top_return: scan.top_return, functions })
 }
 
 /// `prepare_eval`'s parse and transform, on a stack that holds them.
@@ -716,7 +736,7 @@ struct Frame {
 }
 
 #[derive(Default)]
-struct Scan {
+struct Scan<'b> {
     frames: Vec<Frame>,
     /// Names written but bound nowhere: the `var` list to prepend.
     undeclared: BTreeSet<String>,
@@ -725,8 +745,10 @@ struct Scan {
     /// Stripped constructors that are an outer `new`'s direct callee, as the call span to
     /// parenthesise (`new new String(1)` -> `new (String(1))`).
     wraps: Vec<Span>,
-    /// Names bound outside the script (the document's globals, for a handler).
-    outer: BTreeSet<String>,
+    /// Names bound outside the script (the document's globals, for a handler or external script).
+    outer: Option<&'b BTreeSet<String>>,
+    /// Standalone script (`Place::External`): rewrite free references to `outer` through `{tag}d`.
+    rewrite_outer: bool,
     /// Properties written on the script's own `this`.
     this_writes: BTreeSet<String>,
     /// Nesting of functions and classes that bind their own `this` (arrows don't).
@@ -783,9 +805,17 @@ fn bare_callee<'b, 'a>(expr: &'b Expression<'a>) -> Option<&'b oxc_ast::ast::Ide
     }
 }
 
-impl Scan {
-    fn new(tag: &str) -> Scan {
+impl<'b> Scan<'b> {
+    fn new(tag: &str) -> Scan<'b> {
         Scan { tag: tag.to_string(), ..Scan::default() }
+    }
+
+    fn is_outer(&self, name: &str) -> bool {
+        self.outer.is_some_and(|bound| bound.contains(name))
+    }
+
+    fn call_without_receiver(&self, name: &str) -> bool {
+        self.rewrite_outer || self.eval_scope.as_ref().is_some_and(|scope| scope.contains(name))
     }
 
     /// `this` where the code stands, as a sloppy function sees it: the document when called
@@ -842,20 +872,26 @@ impl Scan {
         names
     }
 
-    /// What a free name in evaluated code becomes: the caller's binding, nothing (a global), or the
-    /// document's property. `None` outside evaluated code and for a name the code binds itself.
+    /// What a free name becomes: in evaluated code, the caller's binding, nothing (a global), or
+    /// the document's property; in a standalone script (`Place::External`), the document's property
+    /// for bound document globals. `None` otherwise and for any name the code binds itself.
     fn free_name(&self, name: &str) -> Option<String> {
-        let scope = self.eval_scope.as_ref()?;
         if self.bound(name) {
             return None;
         }
-        if scope.contains(name) {
-            return Some(format!("{}s.{name}", self.tag));
+        if let Some(scope) = &self.eval_scope {
+            if scope.contains(name) {
+                return Some(format!("{}s.{name}", self.tag));
+            }
+            if self.globals.contains(name) || is_internal_global(name) || name.starts_with("AF") {
+                return None;
+            }
+            return Some(format!("{}d.{name}", self.tag));
         }
-        if self.globals.contains(name) || is_internal_global(name) || name.starts_with("AF") {
-            return None;
+        if self.rewrite_outer && self.is_outer(name) {
+            return Some(format!("{}d.{name}", self.tag));
         }
-        Some(format!("{}d.{name}", self.tag))
+        None
     }
 
     fn push(&mut self, names: Vec<String>) {
@@ -874,7 +910,7 @@ impl Scan {
 
     fn write(&mut self, name: &str) {
         // Evaluated code writes a free name through the caller's scope or the document instead.
-        if self.eval_scope.is_none() && !self.bound(name) && !is_known_global(name) && !self.outer.contains(name) {
+        if self.eval_scope.is_none() && !self.bound(name) && !is_known_global(name) && !self.is_outer(name) {
             self.undeclared.insert(name.to_string());
         }
     }
@@ -971,13 +1007,10 @@ fn pattern_names(pattern: &BindingPattern<'_>, out: &mut Vec<String>) {
     }
 }
 
-/// The `var` and function declarations of a function body — what hoists to its frame — without
-/// entering a nested function or class.
+/// The `var` declarations of a function body — what hoists to its frame — without entering a
+/// nested function or class. Direct-child `function` declarations are added by `lexical_names`;
+/// block-nested `function` declarations are block-scoped in this engine and stay in their block.
 fn function_vars(statements: &[Statement<'_>], out: &mut Vec<String>) {
-    hoisted(statements, out, true);
-}
-
-fn hoisted(statements: &[Statement<'_>], out: &mut Vec<String>, functions: bool) {
     for statement in statements {
         match statement {
             Statement::VariableDeclaration(decl) if decl.kind == VariableDeclarationKind::Var => {
@@ -985,16 +1018,11 @@ fn hoisted(statements: &[Statement<'_>], out: &mut Vec<String>, functions: bool)
                     pattern_names(&declarator.id, out);
                 }
             }
-            Statement::FunctionDeclaration(func) if functions => {
-                if let Some(id) = &func.id {
-                    out.push(id.name.to_string());
-                }
-            }
-            Statement::BlockStatement(block) => hoisted(&block.body, out, functions),
+            Statement::BlockStatement(block) => function_vars(&block.body, out),
             Statement::IfStatement(stmt) => {
-                hoisted(std::slice::from_ref(&stmt.consequent), out, functions);
+                function_vars(std::slice::from_ref(&stmt.consequent), out);
                 if let Some(alternate) = &stmt.alternate {
-                    hoisted(std::slice::from_ref(alternate), out, functions);
+                    function_vars(std::slice::from_ref(alternate), out);
                 }
             }
             Statement::ForStatement(stmt) => {
@@ -1006,7 +1034,7 @@ fn hoisted(statements: &[Statement<'_>], out: &mut Vec<String>, functions: bool)
                         pattern_names(&declarator.id, out);
                     }
                 }
-                hoisted(std::slice::from_ref(&stmt.body), out, functions);
+                function_vars(std::slice::from_ref(&stmt.body), out);
             }
             Statement::ForInStatement(stmt) => {
                 if let oxc_ast::ast::ForStatementLeft::VariableDeclaration(decl) = &stmt.left
@@ -1016,7 +1044,7 @@ fn hoisted(statements: &[Statement<'_>], out: &mut Vec<String>, functions: bool)
                         pattern_names(&declarator.id, out);
                     }
                 }
-                hoisted(std::slice::from_ref(&stmt.body), out, functions);
+                function_vars(std::slice::from_ref(&stmt.body), out);
             }
             Statement::ForOfStatement(stmt) => {
                 if let oxc_ast::ast::ForStatementLeft::VariableDeclaration(decl) = &stmt.left
@@ -1026,32 +1054,32 @@ fn hoisted(statements: &[Statement<'_>], out: &mut Vec<String>, functions: bool)
                         pattern_names(&declarator.id, out);
                     }
                 }
-                hoisted(std::slice::from_ref(&stmt.body), out, functions);
+                function_vars(std::slice::from_ref(&stmt.body), out);
             }
             Statement::WhileStatement(stmt) => {
-                hoisted(std::slice::from_ref(&stmt.body), out, functions);
+                function_vars(std::slice::from_ref(&stmt.body), out);
             }
             Statement::DoWhileStatement(stmt) => {
-                hoisted(std::slice::from_ref(&stmt.body), out, functions);
+                function_vars(std::slice::from_ref(&stmt.body), out);
             }
             Statement::LabeledStatement(stmt) => {
-                hoisted(std::slice::from_ref(&stmt.body), out, functions);
+                function_vars(std::slice::from_ref(&stmt.body), out);
             }
             Statement::WithStatement(stmt) => {
-                hoisted(std::slice::from_ref(&stmt.body), out, functions);
+                function_vars(std::slice::from_ref(&stmt.body), out);
             }
             Statement::TryStatement(stmt) => {
-                hoisted(&stmt.block.body, out, functions);
+                function_vars(&stmt.block.body, out);
                 if let Some(handler) = &stmt.handler {
-                    hoisted(&handler.body.body, out, functions);
+                    function_vars(&handler.body.body, out);
                 }
                 if let Some(finalizer) = &stmt.finalizer {
-                    hoisted(&finalizer.body, out, functions);
+                    function_vars(&finalizer.body, out);
                 }
             }
             Statement::SwitchStatement(stmt) => {
                 for case in &stmt.cases {
-                    hoisted(&case.consequent, out, functions);
+                    function_vars(&case.consequent, out);
                 }
             }
             _ => {}
@@ -1083,7 +1111,7 @@ fn lexical_names(statements: &[Statement<'_>], out: &mut Vec<String>) {
     }
 }
 
-impl<'a> Visit<'a> for Scan {
+impl<'a> Visit<'a> for Scan<'_> {
     fn visit_program(&mut self, program: &oxc_ast::ast::Program<'a>) {
         // Record top-level `var`, `let`, `const`, `function` and `class` bindings so a write to
         // a top-level `let x = 1; x = 2;` is never re-hoisted as `var x;` (which would collide).
@@ -1223,12 +1251,18 @@ impl<'a> Visit<'a> for Scan {
     }
 
     fn visit_switch_statement(&mut self, stmt: &oxc_ast::ast::SwitchStatement<'a>) {
+        // The discriminant is evaluated in the outer scope, before entering the switch block.
+        self.visit_expression(&stmt.discriminant);
         let mut names = Vec::new();
         for case in &stmt.cases {
             lexical_names(&case.consequent, &mut names);
         }
         let names = self.own(names);
-        self.frame_with(names, |scan| walk::walk_switch_statement(scan, stmt));
+        self.frame_with(names, |scan| {
+            for case in &stmt.cases {
+                scan.visit_switch_case(case);
+            }
+        });
     }
 
     fn visit_class(&mut self, class: &oxc_ast::ast::Class<'a>) {
@@ -1317,13 +1351,13 @@ impl<'a> Visit<'a> for Scan {
                 arguments: self.has_arguments.last() == Some(&true),
             });
             self.rewrites.push((id.span.start, id.span.end, String::new()));
-        }
-        // Evaluated code calling one of the caller's functions calls it without a receiver, as the
-        // caller would: `(0, {tag}s.f)(…)`, not `{tag}s.f(…)` with the scope object as `this`.
-        if let Some(id) = bare_callee(&call.callee)
+        } else if let Some(id) = bare_callee(&call.callee)
             && let Some(text) = self.free_name(&id.name)
-            && self.eval_scope.as_ref().is_some_and(|scope| scope.contains(id.name.as_str()))
+            && self.call_without_receiver(&id.name)
         {
+            // Calling a caller's binding or a document global through its property accessor runs
+            // without a receiver, as a bare call does: `(0, {tag}s.f)(…)` or `(0, {tag}d.f)(…)`,
+            // so strict functions get `undefined` and sloppy functions get `doc` via their wrapper.
             self.rewrites.push((id.span.start, id.span.end, format!("(0, {text})")));
             for argument in &call.arguments {
                 self.visit_argument(argument);
@@ -1334,10 +1368,10 @@ impl<'a> Visit<'a> for Scan {
     }
 
     fn visit_tagged_template_expression(&mut self, expr: &oxc_ast::ast::TaggedTemplateExpression<'a>) {
-        // A tag is called too: one of the caller's functions without a receiver.
+        // A tag is called too: a caller's binding or document global without a receiver.
         if let Some(id) = bare_callee(&expr.tag)
             && let Some(text) = self.free_name(&id.name)
-            && self.eval_scope.as_ref().is_some_and(|scope| scope.contains(id.name.as_str()))
+            && self.call_without_receiver(&id.name)
         {
             self.rewrites.push((id.span.start, id.span.end, format!("(0, {text})")));
             self.visit_template_literal(&expr.quasi);
@@ -1347,11 +1381,13 @@ impl<'a> Visit<'a> for Scan {
     }
 
     fn visit_unary_expression(&mut self, expr: &oxc_ast::ast::UnaryExpression<'a>) {
-        // `delete x` of a caller's binding deletes nothing, as a sloppy script's of a variable.
+        // `delete x` of a caller's binding or document global deletes nothing, as a sloppy
+        // script's of a variable (and keeps the document's `__docGlobal` accessor intact).
         if expr.operator == oxc_syntax::operator::UnaryOperator::Delete
             && let Some(id) = bare_callee(&expr.argument)
-            && self.eval_scope.as_ref().is_some_and(|scope| scope.contains(id.name.as_str()))
             && !self.bound(&id.name)
+            && ((self.rewrite_outer && self.is_outer(&id.name))
+                || self.eval_scope.as_ref().is_some_and(|scope| scope.contains(id.name.as_str())))
         {
             self.rewrites.push((expr.span.start, expr.span.end, "false".to_string()));
             return;

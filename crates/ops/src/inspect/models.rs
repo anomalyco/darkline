@@ -246,8 +246,12 @@ impl Inspector {
         // A page without an /Annots entry of subtype 3D pays no document construction.
         let p = self.page(page)?;
         let Some(annots) = p.raw().get::<hayro_interpret::hayro_syntax::object::Array<'_>>(b"Annots") else { return Ok(Vec::new()) };
-        let has = annots.iter::<hayro_interpret::hayro_syntax::object::Dict<'_>>().any(|a| {
-            a.get::<hayro_interpret::hayro_syntax::object::Name<'_>>(b"Subtype").is_some_and(|s| s.as_str() == "3D")
+        let has = annots.raw_iter().any(|m| {
+            matches!(
+                self.get(m),
+                Some(hayro_interpret::hayro_syntax::object::Object::Dict(a))
+                    if a.get::<hayro_interpret::hayro_syntax::object::Name<'_>>(b"Subtype").is_some_and(|s| s.as_str() == "3D")
+            )
         });
         if !has {
             return Ok(Vec::new());
