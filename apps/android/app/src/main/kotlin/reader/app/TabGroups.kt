@@ -319,7 +319,7 @@ private fun AddToGroupDialog(row: Tabs.Row, groups: List<Tabs.Group>, tabs: Read
                 }
                 if (groups.isNotEmpty()) Spacer(Modifier.height(4.dp))
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable {
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button) {
                         val used = groups.map { it.color }.toSet()
                         val color = (0 until 8).firstOrNull { it !in used } ?: (groups.size % 8)
                         tabs.newGroup(row.id, defaultName, color)

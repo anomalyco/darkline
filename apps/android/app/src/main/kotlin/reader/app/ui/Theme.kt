@@ -1,5 +1,6 @@
 package reader.app.ui
 
+import android.app.UiModeManager
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -14,9 +15,15 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -143,6 +150,41 @@ internal fun themed(base: Tokens, c: ThemeColor?, dark: Boolean): Tokens {
 }
 
 /**
+ * Lifts the quiet text and borders toward the text colour as the system's contrast setting rises
+ * (0: unchanged, 1: high contrast): muted, faint and icon by up to half, the borders by up to a
+ * third, matching Rune's Kit::increased_contrast.
+ */
+internal fun Tokens.withContrast(contrast: Float): Tokens {
+    val k = contrast.coerceIn(0f, 1f)
+    if (k <= 0f) return this
+    val ink = k * 0.5f
+    val line = k / 3f
+    return copy(
+        textMuted = lerp(textMuted, text, ink),
+        textFaint = lerp(textFaint, text, ink),
+        icon = lerp(icon, text, ink),
+        border = lerp(border, text, line),
+        borderStrong = lerp(borderStrong, text, line),
+    )
+}
+
+/** The system's contrast setting (API 34+: 0 standard, 1 high contrast), live while the screen shows. */
+@Composable
+internal fun rememberSystemContrast(): Float {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return 0f
+    val context = LocalContext.current
+    var contrast by remember { mutableFloatStateOf(runCatching { context.getSystemService(UiModeManager::class.java)?.contrast ?: 0f }.getOrDefault(0f)) }
+    DisposableEffect(context) {
+        val manager = runCatching { context.getSystemService(UiModeManager::class.java) }.getOrNull() ?: return@DisposableEffect onDispose {}
+        val listener = UiModeManager.ContrastChangeListener { contrast = it }
+        runCatching { manager.addContrastChangeListener(context.mainExecutor, listener) }
+        contrast = runCatching { manager.contrast }.getOrDefault(contrast)
+        onDispose { runCatching { manager.removeContrastChangeListener(listener) } }
+    }
+    return contrast
+}
+
+/**
  * The accent on paper in light or dark (the pages, reading mode's column): a theme colour's light
  * accent, or Black and white's ink or graphite.
  */
@@ -196,7 +238,7 @@ fun ReaderTheme(content: @Composable () -> Unit) {
         }
     }
     val colour = AppThemeColor.current(LocalContext.current)
-    val t = themed(if (dark) DarkTokens else LightTokens, colour, dark)
+    val t = themed(if (dark) DarkTokens else LightTokens, colour, dark).withContrast(rememberSystemContrast())
     MaterialTheme(colorScheme = if (dark) darkScheme else lightScheme, typography = typography, shapes = shapes) {
         // A text field's handles and selection in the accent.
         val selection = TextSelectionColors(handleColor = t.textAccent, backgroundColor = t.textAccent.copy(alpha = 0.4f))

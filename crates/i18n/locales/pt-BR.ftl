@@ -3165,6 +3165,18 @@ a11y-sec-person = Precisa de uma pessoa
 # Section summary: how many checks failed in this section.
 a11y-sec-fails = { $fail } de { $total } falham
 a11y-sec-all-pass = Todas as { $total } passam
+a11y-status-pass = Aprovado
+a11y-status-fail = Falha
+a11y-status-warn = Aviso
+a11y-status-info = Info
+a11y-status-not-applicable = Não se aplica
+a11y-pane-label = Visualizações do inspetor
+a11y-sec-warns = { $count ->
+    [one] 1 aviso
+   *[other] { $count } avisos
+}
+a11y-figure-alt-saved = Texto alternativo salvo para a página { $page }, figura { $index }
+a11y-figure-decorative-saved = Página { $page }, figura { $index } marcada como decorativa
 # Head strip states.
 a11y-checking-pages = Verificando { $pages } páginas…
 a11y-head-fails = { $fail ->

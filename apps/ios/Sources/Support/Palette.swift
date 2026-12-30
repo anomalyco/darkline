@@ -103,6 +103,42 @@ enum Palette {
 
     /// The selection's handles: its colour, solid.
     static var handle: UIColor { accent }
+
+    /// The neutral chrome colours, made higher contrast at Accessibility ▸ Increase Contrast as
+    /// Rune's Kit does: muted and faint text and icons mix half toward primary text, and borders a
+    /// third, while normal contrast keeps the asset catalog's colours unchanged.
+    static let textMuted = UIColor { traits in
+        let base = UIColor(resource: .textMuted).resolvedColor(with: traits)
+        guard traits.accessibilityContrast == .high else { return base }
+        return mix(base, UIColor.label.resolvedColor(with: traits), 0.5)
+    }
+    static let textFaint = UIColor { traits in
+        let base = UIColor(resource: .textFaint).resolvedColor(with: traits)
+        guard traits.accessibilityContrast == .high else { return base }
+        return mix(base, UIColor.label.resolvedColor(with: traits), 0.5)
+    }
+    static let icon = UIColor { traits in
+        let base = UIColor(resource: .icon).resolvedColor(with: traits)
+        guard traits.accessibilityContrast == .high else { return base }
+        return mix(base, UIColor.label.resolvedColor(with: traits), 0.5)
+    }
+    static let border = UIColor { traits in
+        let base = UIColor(resource: .border).resolvedColor(with: traits)
+        guard traits.accessibilityContrast == .high else { return base }
+        return mix(base, UIColor.label.resolvedColor(with: traits), 1.0 / 3.0)
+    }
+    static let borderStrong = UIColor { traits in
+        let base = UIColor(resource: .borderStrong).resolvedColor(with: traits)
+        guard traits.accessibilityContrast == .high else { return base }
+        return mix(base, UIColor.label.resolvedColor(with: traits), 1.0 / 3.0)
+    }
+
+    private static func mix(_ a: UIColor, _ b: UIColor, _ amount: CGFloat) -> UIColor {
+        var ar: CGFloat = 0, ag: CGFloat = 0, ab: CGFloat = 0, aa: CGFloat = 0
+        var br: CGFloat = 0, bg: CGFloat = 0, bb: CGFloat = 0, ba: CGFloat = 0
+        guard a.getRed(&ar, green: &ag, blue: &ab, alpha: &aa), b.getRed(&br, green: &bg, blue: &bb, alpha: &ba) else { return a }
+        return UIColor(red: ar + (br - ar) * amount, green: ag + (bg - ag) * amount, blue: ab + (bb - ab) * amount, alpha: aa + (ba - aa) * amount)
+    }
 }
 
 /// The theme colour (Settings ▸ Theme colour, `theme-color`; Verdigris by default, none for Black and

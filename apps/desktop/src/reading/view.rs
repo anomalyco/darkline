@@ -243,6 +243,7 @@ fn block(s: &App, r: &Reading, rw: &super::Row, st: &Style, i: &Ink, k: &Kit) ->
                 .role("heading")
                 .level(6)
                 .label(if *empty { format!("{}, {}", t::page_n(p + 1), t::reading_page_no_text()) } else { t::page_n(p + 1).to_string() })
+                .hit_slop_xy(0.0, 6.0)
                 .cursor(rune::Cursor::Pointer)
                 .on_press({
                     let key = key.clone();
@@ -340,15 +341,24 @@ fn block(s: &App, r: &Reading, rw: &super::Row, st: &Style, i: &Ink, k: &Kit) ->
                     let go = move |s: &mut App| crate::nav::jump(s, move |s| super::go(s, p, top));
                     c = c.child(
                         row()
-                            .w_full()
-                            .pl(*depth as f32 * em * 1.1)
-                            .gap(em * 0.6)
-                            .cursor(rune::Cursor::Pointer)
-                            .on_press(go)
-                            .child(text(title).font(body(st)).color(i.text).wrap_anywhere().selectable(true).selection_color(i.selection).key(super::copy::piece_key(&key, piece - 2)).grow(1.0).shrink().min_w(0.0))
-                            .child(text(num).font(body(st).features("'tnum' 1")).color(i.muted).selectable(true).selection_color(i.selection).key(super::copy::piece_key(&key, piece - 1)))
+                            .key(format!("li{n}"))
                             .role("listitem")
-                            .key(format!("li{n}")),
+                            .w_full()
+                            .child(
+                                row()
+                                    .w_full()
+                                    .pl(*depth as f32 * em * 1.1)
+                                    .gap(em * 0.6)
+                                    .cursor(rune::Cursor::Pointer)
+                                    .role("button")
+                                    .focusable(true)
+                                    .press_on_return()
+                                    .focus_ring(2.0, 2.0, i.accent)
+                                    .min_h(24.0)
+                                    .on_press(go)
+                                    .child(text(title).font(body(st)).color(i.text).wrap_anywhere().selectable(true).selection_color(i.selection).key(super::copy::piece_key(&key, piece - 2)).grow(1.0).shrink().min_w(0.0))
+                                    .child(text(num).font(body(st).features("'tnum' 1")).color(i.muted).selectable(true).selection_color(i.selection).key(super::copy::piece_key(&key, piece - 1))),
+                            ),
                     );
                     continue;
                 }
@@ -361,7 +371,7 @@ fn block(s: &App, r: &Reading, rw: &super::Row, st: &Style, i: &Ink, k: &Kit) ->
                     .into_iter()
                     .map(|m| {
                         let cur = current.as_ref().is_some_and(|(k, c)| *k == key && c.start == m.start + at && c.end == m.end + at);
-                        let h = TextHighlight::new(m, if cur { i.current } else { i.hit });
+                        let h = TextHighlight::new(m, if cur { i.current } else { i.hit }).mark(true);
                         if cur { h.key("hit") } else { h }
                     })
                     .collect();
@@ -470,11 +480,13 @@ fn inline(spans: &[FlowSpan], font: TextStyle, ink: Color, i: &Ink, key: &str, p
         styled.push(st);
     }
     debug_assert_eq!(s, plain);
-    let hits: Vec<TextHighlight> = super::matches(&s, query)
-        .into_iter()
+    let ranges = super::matches(&s, query);
+    let hits: Vec<TextHighlight> = ranges
+        .iter()
+        .cloned()
         .map(|m| {
             let cur = current.is_some_and(|(k, c)| k == key && *c == m);
-            let h = TextHighlight::new(m, if cur { i.current } else { i.hit });
+            let h = TextHighlight::new(m, if cur { i.current } else { i.hit }).mark(true);
             if cur { h.key("hit") } else { h }
         })
         .collect();

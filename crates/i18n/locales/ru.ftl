@@ -3277,6 +3277,20 @@ a11y-sec-person = Нужна проверка
 # Section summary: how many checks failed in this section.
 a11y-sec-fails = Не пройдено: { $fail } из { $total }
 a11y-sec-all-pass = Пройдено проверок: { $total }
+a11y-status-pass = Пройдено
+a11y-status-fail = Не пройдено
+a11y-status-warn = Предупреждение
+a11y-status-info = Сведения
+a11y-status-not-applicable = Не применимо
+a11y-pane-label = Виды инспектора
+a11y-sec-warns = { $count ->
+    [one] { $count } предупреждение
+    [few] { $count } предупреждения
+    [many] { $count } предупреждений
+   *[other] { $count } предупреждения
+}
+a11y-figure-alt-saved = Сохранён альтернативный текст для страницы { $page }, рисунок { $index }
+a11y-figure-decorative-saved = Страница { $page }, рисунок { $index } помечен как декоративный
 # Head strip states.
 a11y-checking-pages = Проверка страниц: { $pages }…
 a11y-head-fails = { $fail ->

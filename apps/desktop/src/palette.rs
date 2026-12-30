@@ -199,6 +199,7 @@ pub fn layer(s: &App, k: &Kit, window: Option<[f32; 2]>, layer: &mut Vec<El>) {
         .min_w(0.0)
         .color(c.text_base)
         .caret(c.text_base, k.selection())
+        .hit_slop_xy(0.0, 4.0)
         .on_edit(|s: &mut App| &mut s.palette.query)
         .on_input_change(|s: &mut App, _tx: &mut Tx| s.palette.at = 0);
     let empty = list.is_empty();
@@ -212,7 +213,8 @@ pub fn layer(s: &App, k: &Kit, window: Option<[f32; 2]>, layer: &mut Vec<El>) {
                     e.tool.map_or_else(|| el().size(16.0, 16.0), |(_, g)| icon(g, 16.0).color(c.icon_base))
                 };
                 let name = e.name_for(s);
-                row()
+                let group = e.group();
+                let mut r = row()
                     .key(format!("cmd-{}", e.id()))
                     .role("option")
                     .label(name.clone())
@@ -224,16 +226,24 @@ pub fn layer(s: &App, k: &Kit, window: Option<[f32; 2]>, layer: &mut Vec<El>) {
                     .radius(k.radius.md)
                     .child(glyph)
                     .child(text(name).font(k.ty.ui).color(c.text_base).truncate().grow(1.0).shrink().min_w(0.0))
-                    .child(text(e.group()).font(k.ty.small).color(c.text_faint))
+                    .child(text(group.clone()).font(k.ty.small).color(c.text_faint).a11y_hidden())
                     .child(
-                        text(keys)
+                        text(keys.clone())
                             .font(k.ty.small.features(crate::chrome::TNUM))
                             .color(c.text_muted)
                             .dir(rune::Direction::Ltr)
                             .w(keys_w)
-                            .align(rune::Align::End),
+                            .align(rune::Align::End)
+                            .a11y_hidden(),
                     )
-                    .on_press(move |s: &mut App, tx: &mut Tx| run_builtin(s, e, tx))
+                    .on_press(move |s: &mut App, tx: &mut Tx| run_builtin(s, e, tx));
+                if !group.trim().is_empty() {
+                    r = r.description(group);
+                }
+                if !keys.trim().is_empty() {
+                    r = r.shortcut_hint(keys);
+                }
+                r
             }
             Item::Plugin(action) => {
                 let label = action.label.clone();
@@ -249,11 +259,13 @@ pub fn layer(s: &App, k: &Kit, window: Option<[f32; 2]>, layer: &mut Vec<El>) {
                     .radius(k.radius.md)
                     .child(icon(&ic::EXTENSIONS, 16.0).color(c.icon_base))
                     .child(text(label).font(k.ty.ui).color(c.text_base).truncate().grow(1.0).shrink().min_w(0.0))
-                    .child(text(t::plugins_title()).font(k.ty.small).color(c.text_faint))
+                    .child(text(t::plugins_title()).font(k.ty.small).color(c.text_faint).a11y_hidden())
                     .child(el().w(keys_w))
+                    .description(t::plugins_title())
                     .on_press(move |s: &mut App, tx: &mut Tx| run_plugin(s, &action, tx))
             }
         };
+        let r = r.checked(i == at);
         let r = if i == at { r.fill(c.pressed).focus_selected(true) } else { r };
         k.interactive(r)
     });

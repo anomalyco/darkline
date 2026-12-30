@@ -133,6 +133,8 @@ pub mod toolbox;
 pub mod tools;
 pub mod viewer;
 pub mod whats_new;
+#[cfg(test)]
+mod a11y_tests;
 // The browser's files beside app_bg.wasm (i18n locales, standard fonts and cmaps): installed
 // before the first words are drawn.
 #[cfg(target_arch = "wasm32")]
@@ -159,6 +161,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     }
     edit::sign::graph::motion(s, cx.is_reduced_motion());
     s.reduced_motion.set(cx.is_reduced_motion());
+    s.a11y_active.set(cx.a11y_active() || cx.system_screen_reader());
     s.hover_none.set(cx.hover_none());
     present::observe_full_screen(s, cx.is_full_screen());
     #[cfg(target_arch = "wasm32")]
@@ -171,6 +174,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     // The strip's width matters only while the tabs can't all have their full width.
     let fits = chrome::full_strip_w(s.tabs.len());
     let strip_w = cx.layout_with(chrome::STRIP, move |r| (r[2] < fits).then_some(r[2])).flatten();
+    chrome::set_increased_contrast(cx.system_increased_contrast() || cx.system_contrast().is_some());
     let k = chrome::kit(dark);
     launch::mark("app.kit");
     cx.caption_color(chrome::caption(k));

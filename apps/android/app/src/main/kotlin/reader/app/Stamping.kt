@@ -18,6 +18,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -273,6 +275,7 @@ private fun StampCell(model: ReaderModel, c: Cell, version: Int, onPick: () -> U
 }
 
 /** A stamp of words: its fields filled in when placed, a colour, a frame; Save stamp keeps it and places it. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TextStampDialog(onDismiss: () -> Unit, onSave: (words: String, colour: FloatArray, border: Int, label: String) -> Unit) {
     val t = LocalTokens.current
@@ -294,11 +297,11 @@ private fun TextStampDialog(onDismiss: () -> Unit, onSave: (words: String, colou
                         TextButton(onClick = { words += (if (words.isEmpty() || words.endsWith(" ") || words.endsWith("\n")) "" else " ") + "{" + key + "}" }) { Text(stringResource(name)) }
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Stamping.COLOURS.forEachIndexed { i, (rgb, name) ->
                         val desc = stringResource(name)
                         Box(
-                            Modifier.size(36.dp).selectable(i == colour, role = Role.RadioButton) { colour = i }.semantics { contentDescription = desc },
+                            Modifier.size(48.dp).selectable(i == colour, role = Role.RadioButton) { colour = i }.semantics { contentDescription = desc },
                             contentAlignment = Alignment.Center,
                         ) {
                             Box(Modifier.size(26.dp).background(Color(rgb[0], rgb[1], rgb[2]), CircleShape).then(if (i == colour) Modifier.border(2.dp, t.text, CircleShape) else Modifier))

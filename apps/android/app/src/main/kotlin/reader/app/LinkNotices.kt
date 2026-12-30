@@ -18,6 +18,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import reader.app.ui.LocalTokens
 
@@ -29,7 +32,7 @@ import reader.app.ui.LocalTokens
 @Composable
 internal fun PresentBanner(onPresent: () -> Unit, onClose: () -> Unit) {
     val t = LocalTokens.current
-    Row(Modifier.fillMaxWidth().background(t.layer01).padding(start = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().background(t.layer01).padding(start = 8.dp, end = 4.dp).semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically) {
         TextButton(onClick = onPresent, shape = MaterialTheme.shapes.small) {
             Icon(painterResource(R.drawable.ic_r_fullscreen), null, Modifier.size(20.dp), tint = t.icon)
             Spacer(Modifier.width(8.dp))

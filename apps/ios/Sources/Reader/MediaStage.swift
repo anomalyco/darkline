@@ -272,7 +272,7 @@ final class MediaBadgeView: UIControl, MediaAccessible {
         if item.hasPoster {
             // On the poster: the pills' base surface, framed, raised a little.
             content.backgroundColor = UIColor(resource: .bgBase)
-            content.layer.borderColor = UIColor(resource: .border).cgColor
+            content.layer.borderColor = Palette.border.cgColor
             content.layer.borderWidth = 1
             content.layer.shadowColor = UIColor.black.cgColor
             content.layer.shadowOpacity = 0.18
@@ -436,7 +436,7 @@ final class MediaProblemView: UIView, MediaAccessible {
     init(problem: MediaPlayback.Problem) {
         super.init(frame: .zero)
         backgroundColor = UIColor(resource: .bgBase)
-        layer.borderColor = UIColor(resource: .border).cgColor
+        layer.borderColor = Palette.border.cgColor
         layer.borderWidth = 1
         layer.shadowColor = UIColor.black.cgColor
         layer.shadowOpacity = 0.18

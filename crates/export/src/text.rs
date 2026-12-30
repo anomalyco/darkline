@@ -31,13 +31,17 @@ impl Vocabulary {
 /// page spells the word with it and not without, or its second half makes compounds.
 pub fn lines_text(tp: &TextPage, vocab: &Vocabulary) -> String {
     let chars = |l: &reader_core::TextLine| tp.chars[l.chars.clone()].iter().map(|c| c.c);
+    let drawn_shy = |c: &reader_core::TextChar| {
+        let [a, b, ..] = c.quad.points;
+        (b.x - a.x).hypot(b.y - a.y) > 0.15 * c.size
+    };
     let lines: Vec<&reader_core::TextLine> = tp.lines.iter().filter(|l| chars(l).any(|c| !c.is_whitespace())).collect();
     let broken = |a: &reader_core::TextLine, b: &reader_core::TextLine| {
         let mut it = chars(a).rev().filter(|c| !c.is_whitespace());
         matches!(it.next(), Some('-' | '\u{2010}' | '\u{00AD}')) && it.next().is_some_and(char::is_alphabetic) && chars(b).find(|c| !c.is_whitespace()).is_some_and(char::is_lowercase)
     };
-    // Most pages have no broken word: their text as it is.
-    if !lines.windows(2).any(|w| broken(w[0], w[1])) {
+    // Most pages have no broken word and no soft hyphen: their text as it is.
+    if !lines.windows(2).any(|w| broken(w[0], w[1])) && !tp.chars.iter().any(|c| c.c == '\u{00AD}') {
         return tp.text();
     }
     // The page's own words with the document's.
@@ -56,30 +60,58 @@ pub fn lines_text(tp: &TextPage, vocab: &Vocabulary) -> String {
         if i > 0 && !out.is_empty() && !out.ends_with('\n') {
             out.push('\n');
         }
-        let mut cs = chars(l).skip(skip).peekable();
+        let line_chars = &tp.chars[l.chars.clone()];
+        let last_vis = line_chars.iter().rposition(|c| !c.c.is_whitespace());
+        let mut cs = line_chars.iter().enumerate().skip(skip).peekable();
         if skip > 0 {
-            while cs.next_if(|c| c.is_whitespace()).is_some() {}
+            while cs.next_if(|(_, c)| c.c.is_whitespace()).is_some() {}
         }
-        out.extend(cs);
+        for (idx, c) in cs {
+            if c.c == '\u{00AD}' && Some(idx) != last_vis {
+                continue;
+            }
+            out.push(c.c);
+        }
         while out.ends_with(char::is_whitespace) && out.len() > start {
             out.pop();
         }
         skip = 0;
+        let trailing_drawn = last_vis.map(|k| &line_chars[k]).is_some_and(|c| c.c == '\u{00AD}' && drawn_shy(c));
         if let Some(next) = lines.get(i + 1)
             && broken(l, next)
         {
             let stem_start = out.rfind(char::is_whitespace).map_or(0, |k| k + 1);
             let hy = out.chars().last().map_or(0, char::len_utf8);
             let stem = out[stem_start..out.len() - hy].to_string();
-            let lead = chars(next).take_while(|c| c.is_whitespace()).count();
-            let right: String = chars(next).skip(lead).take_while(|c| !c.is_whitespace()).collect();
-            let token: String = right.trim_end_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+            let next_chars = &tp.chars[next.chars.clone()];
+            let next_last_vis = next_chars.iter().rposition(|c| !c.c.is_whitespace());
+            let lead = next_chars.iter().take_while(|c| c.c.is_whitespace()).count();
+            let right_slice: Vec<(usize, &reader_core::TextChar)> = next_chars
+                .iter()
+                .enumerate()
+                .skip(lead)
+                .take_while(|(_, c)| !c.c.is_whitespace())
+                .collect();
+            let right_clean: String = right_slice
+                .iter()
+                .filter_map(|&(idx, c)| if c.c == '\u{00AD}' && Some(idx) != next_last_vis { None } else { Some(c.c) })
+                .collect();
+            let token: String = right_clean.trim_end_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
             let keep = crate::doc::compound_hyphen_in(&stem, &token, has);
-            if !keep {
+            let soft = out.ends_with('\u{AD}');
+            if !keep || soft {
                 out.truncate(out.len() - hy);
             }
-            out.push_str(&right);
-            skip = lead + right.chars().count();
+            if keep && soft && trailing_drawn {
+                out.push('-');
+            }
+            out.push_str(&right_clean);
+            skip = lead + right_slice.len();
+        } else if out.ends_with('\u{AD}') {
+            out.pop();
+            if trailing_drawn {
+                out.push('-');
+            }
         }
     }
     out

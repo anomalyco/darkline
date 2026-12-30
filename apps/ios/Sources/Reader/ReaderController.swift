@@ -743,7 +743,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         }
         let vis = visibleRect
         let w = scroll.bounds.width / target, h = scroll.bounds.height / target
-        scroll.zoom(to: CGRect(x: vis.midX - w / 2, y: vis.midY - h / 2, width: w, height: h), animated: true)
+        scroll.zoom(to: CGRect(x: vis.midX - w / 2, y: vis.midY - h / 2, width: w, height: h), animated: !UIAccessibility.isReduceMotionEnabled)
     }
 
     // MARK: Presentation
@@ -912,9 +912,17 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         withText(page) { [weak self] t in
             self?.withLinks(page) { links in
                 guard let self, v.page == page, !v.described else { return }
+                let fields = (self.session.fields(on: page) ?? [])
+                    .filter { $0.shown && ($0.kind != .other || $0.pushButton) }
+                    .map { f -> PageView.FormField in
+                        let activate: (@MainActor () -> Void)? = self.session.takesTap(f) ? { @MainActor [weak self] in
+                            self?.activateField(widget: f.widget, page: page)
+                        } : nil
+                        return PageView.FormField(field: f, activate: activate)
+                    }
                 v.describe(lines: Self.lines(t), links: links.map { l in
                     (self.label(l, t), l.rect, { @MainActor [weak self] in self?.session.follow(l) })
-                })
+                }, fields: fields)
             }
         }
     }
@@ -1021,9 +1029,13 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     /// The pages' zoom now.
     var pageZoom: CGFloat { scroll.zoomScale }
 
-    /// Page `page`'s fields were read (or changed): their tint and the one typed in.
+    /// Page `page`'s fields were read (or changed): their tint, the one typed in, and VoiceOver's
+    /// description of the page (it carries their labels, values and states).
     func fieldsChanged(_ page: Int) {
-        if let v = views[page] { applyHighlights(v) }
+        guard let v = views[page] else { return }
+        applyHighlights(v)
+        v.forgetDescription()
+        if UIAccessibility.isVoiceOverRunning { describe(v) }
     }
 
     /// Typing in a field on the page (FieldEditor), ended, and a field's text sent.
@@ -1066,7 +1078,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         let mid = view.convert(CGPoint(x: view.bounds.midX, y: (top + bottom) / 2), to: scroll)
         let at = CGPoint(x: mid.x - scroll.bounds.minX, y: mid.y - scroll.bounds.minY)
         let c = CGPoint(x: frames[page].minX + rect.midX * fit, y: frames[page].minY + rect.midY * fit)
-        scroll.zoom(to: CGRect(x: c.x - at.x / scale, y: c.y - at.y / scale, width: scroll.bounds.width / scale, height: scroll.bounds.height / scale), animated: true)
+        scroll.zoom(to: CGRect(x: c.x - at.x / scale, y: c.y - at.y / scale, width: scroll.bounds.width / scale, height: scroll.bounds.height / scale), animated: !UIAccessibility.isReduceMotionEnabled)
     }
 
     /// The pages on screen have their fields read (the session's begun).
@@ -1209,13 +1221,14 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     }
 
     @objc private func doubleTap(_ g: UITapGestureRecognizer) {
+        let animated = !UIAccessibility.isReduceMotionEnabled
         if scroll.zoomScale > 1.01 {
-            scroll.setZoomScale(1, animated: true)
+            scroll.setZoomScale(1, animated: animated)
         } else {
             let c = g.location(in: content)
             let z: CGFloat = 2.5
             let size = CGSize(width: scroll.bounds.width / z, height: scroll.bounds.height / z)
-            scroll.zoom(to: CGRect(x: c.x - size.width / 2, y: c.y - size.height / 2, width: size.width, height: size.height), animated: true)
+            scroll.zoom(to: CGRect(x: c.x - size.width / 2, y: c.y - size.height / 2, width: size.width, height: size.height), animated: animated)
         }
     }
 
@@ -1281,11 +1294,26 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     @objc private func fieldTapped(_ g: UITapGestureRecognizer) {
         if markup.picked != nil { return markup.unpick() }
         guard let (page, point, f) = fillable(at: g.location(in: scroll)) else { return }
+        activateField(f, page: page, at: point)
+    }
+
+    /// A field tapped (by a finger or VoiceOver): a picked annotation lets go first, as a tap away
+    /// does; then a signature field's signature is picked (else the signatures), any other field
+    /// filled.
+    private func activateField(_ f: DocumentEdit.Field, page: Int, at point: CGPoint) {
+        if markup.picked != nil { return markup.unpick() }
         if f.kind == .signature {
             markup.pickSignature(at: point, page: page) { [weak self] in self?.session.activate(f, page: page) }
         } else {
             session.activate(f, page: page)
         }
+    }
+
+    /// VoiceOver activates a field on `page`: its current record (its value may have changed since
+    /// the element was described), taken in its middle like a tap there.
+    private func activateField(widget: UInt64, page: Int) {
+        guard let f = session.fields(on: page)?.first(where: { $0.widget == widget }), f.shown, session.takesTap(f) else { return }
+        activateField(f, page: page, at: CGPoint(x: f.rect.midX, y: f.rect.midY))
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {

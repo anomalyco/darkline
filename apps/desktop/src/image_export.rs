@@ -961,7 +961,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .key("img-export-range");
         body = body.child(input);
         if let Some(e) = range_bad(s, st) {
-            body = body.child(text(e).font(k.ty.small).color(k.c.text_muted).wrap().w_full());
+            body = body.child(text(e).font(k.ty.small).color(k.c.text_muted).wrap().w_full().role("alert"));
         }
     }
     match mode {
@@ -1089,11 +1089,14 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     } else {
         t::img_export_btn_many(total as u64)
     };
-    let primary = crate::chrome::busy_button(&label, busy, ButtonVariant::Submit, k)
+    let mut primary = crate::chrome::busy_button(&label, busy, ButtonVariant::Submit, k)
         .shortcut("↩")
         .on_press(choose)
         .build(k)
         .key("img-export-ok");
+    if busy {
+        primary = primary.live_region(rune::LiveRegion::Polite);
+    }
     let show_primary = match mode {
         Mode::Pages => true,
         Mode::Embedded => !empty_embed && !st.counting && st.count.is_some(),

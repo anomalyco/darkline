@@ -144,7 +144,7 @@ final class Model3DBadge: UIButton {
         // Drawn on the page, as the page's own marks: one size whatever the text size.
         pill.font = .systemFont(ofSize: 12, weight: .semibold)
         pill.textAlignment = .center
-        pill.textColor = UIColor(resource: .textMuted)
+        pill.textColor = Palette.textMuted
         pill.backgroundColor = UIColor(resource: .bgBase)
         pill.layer.borderWidth = 1
         pill.layer.cornerRadius = Self.height / 2
@@ -165,7 +165,7 @@ final class Model3DBadge: UIButton {
     required init?(coder: NSCoder) { fatalError() }
 
     private func recolour() {
-        pill.layer.borderColor = UIColor(resource: .border).resolvedColor(with: traitCollection).cgColor
+        pill.layer.borderColor = Palette.border.resolvedColor(with: traitCollection).cgColor
     }
 
     /// In `rect` (the page view's points) at the pages' `zoom`.

@@ -4867,6 +4867,18 @@ a11y-sec-person = Needs review
 # Section summary: how many checks failed in this section.
 a11y-sec-fails = { $fail } of { $total } fail
 a11y-sec-all-pass = All { $total } pass
+a11y-status-pass = Pass
+a11y-status-fail = Fail
+a11y-status-warn = Warning
+a11y-status-info = Info
+a11y-status-not-applicable = Not applicable
+a11y-pane-label = Inspector views
+a11y-sec-warns = { $count ->
+    [one] 1 warning
+   *[other] { $count } warnings
+}
+a11y-figure-alt-saved = Saved alternate text for page { $page }, figure { $index }
+a11y-figure-decorative-saved = Marked page { $page }, figure { $index } as decorative
 # Head strip states.
 a11y-checking-pages = Checking { $pages } pages…
 a11y-head-fails = { $fail ->

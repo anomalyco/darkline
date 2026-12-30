@@ -682,6 +682,21 @@ fn with_state<R>(f: impl FnOnce(&State) -> R) -> R {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn with_test_keymap<R>(toml: &str, f: impl FnOnce() -> R) -> R {
+    struct Restore(Option<State>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let prev = self.0.take();
+            TEST_STATE.with(|cell| *cell.borrow_mut() = prev);
+        }
+    }
+    crate::config::with_test(toml, || {
+        let _guard = Restore(TEST_STATE.with(|cell| cell.borrow_mut().replace(read())));
+        f()
+    })
+}
+
 /// The settings file changed: its shortcuts in use, and in the menu bar.
 pub fn reread() {
     #[cfg(test)]

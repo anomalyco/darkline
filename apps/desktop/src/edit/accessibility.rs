@@ -290,6 +290,8 @@ struct PendingRepair {
     before_fails: usize,
     before_fail_ids: HashSet<String>,
     figure_fixes: usize,
+    /// Guided figure fixes applied: (1-based page, 1-based display index, decorative).
+    figure_details: Vec<(usize, usize, bool)>,
 }
 
 /// One row of the flattened Findings list: sections, claims note, checks, expanded instances and
@@ -300,6 +302,7 @@ enum FindingRow {
         section: CheckSection,
         total: usize,
         fail: usize,
+        warn: usize,
         show_summary: bool,
     },
     ClaimsNote,
@@ -419,6 +422,7 @@ pub struct State {
     pub jump_pill: Option<(String, Instant)>,
     draft_tab: Option<u64>,
     check_failed: bool,
+    check_error: Option<String>,
     checking_pages: usize,
 }
 
@@ -462,6 +466,7 @@ impl Default for State {
             jump_pill: None,
             draft_tab: None,
             check_failed: false,
+            check_error: None,
             checking_pages: 0,
         }
     }
@@ -547,6 +552,7 @@ pub fn ensure_cached(s: &mut App) {
         st.rx = Some(rx);
         st.job_key = Some(key);
         st.check_failed = false;
+        st.check_error = None;
         st.checking_pages = doc.page_count();
         st.job
     };
@@ -877,7 +883,7 @@ fn sync_draft(s: &mut App) {
 }
 
 /// Poll the background check, its result and expiring hint pills. True when the view changed.
-pub fn poll(s: &mut App) -> bool {
+pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let mut changed = clear_stale_repair(s);
     let mut msgs = Vec::new();
     if let Some(rx) = &s.edit.a11y.rx {
@@ -885,6 +891,7 @@ pub fn poll(s: &mut App) -> bool {
             msgs.push(msg);
         }
     }
+    let mut announcements: Vec<(String, rune::LiveRegion)> = Vec::new();
     for msg in msgs {
         if msg.job != s.edit.a11y.job {
             continue;
@@ -900,15 +907,24 @@ pub fn poll(s: &mut App) -> bool {
         match msg.result {
             Ok(checked) => {
                 if current_key(s) == Some(msg.key) {
+                    let open = s.edit.a11y.open;
                     let pending = s
                         .edit
                         .a11y
                         .pending_repair
                         .take()
                         .filter(|p| p.key == msg.key);
+                    let mut repair_announcement: Option<String> = None;
+                    let mut check_announcement: Option<String> = None;
                     if let Some(p) = pending {
-                        let fixed_ids: HashSet<String> = p
-                            .before_fail_ids
+                        let PendingRepair {
+                            before_fails,
+                            before_fail_ids,
+                            figure_fixes,
+                            figure_details,
+                            ..
+                        } = p;
+                        let fixed_ids: HashSet<String> = before_fail_ids
                             .into_iter()
                             .filter(|id| {
                                 checked
@@ -920,11 +936,9 @@ pub fn poll(s: &mut App) -> bool {
                             })
                             .collect();
                         let remaining = checked.report.fail_count;
-                        let fixed = fixed_ids
-                            .len()
-                            .max(p.before_fails.saturating_sub(remaining));
-                        let pill_count = if fixed == 0 && p.figure_fixes > 0 {
-                            p.figure_fixes
+                        let fixed = fixed_ids.len().max(before_fails.saturating_sub(remaining));
+                        let pill_count = if fixed == 0 && figure_fixes > 0 {
+                            figure_fixes
                         } else {
                             fixed
                         };
@@ -932,18 +946,48 @@ pub fn poll(s: &mut App) -> bool {
                         st.repaired_key = Some(msg.key);
                         // Avoid "Fixed 0 of 1 failing checks. 1 still fail." on partial figure
                         // fixes (e.g. 1 of 2 figures given alt text while figures-alt stays Fail).
-                        st.before_fails = if !fixed_ids.is_empty() || remaining < p.before_fails {
-                            Some(p.before_fails)
+                        st.before_fails = if !fixed_ids.is_empty() || remaining < before_fails {
+                            Some(before_fails)
                         } else {
                             None
                         };
                         st.fixed_ids = fixed_ids;
                         st.undone_banner = false;
                         st.done_pill = Some((t::a11y_repaired(pill_count as u64), Instant::now()));
+                        let repair_text = if fixed > 0 {
+                            if remaining == 0 {
+                                Some(t::a11y_head_repaired_all(fixed as u64))
+                            } else {
+                                let effective_before = before_fails.max(fixed + remaining);
+                                Some(t::a11y_head_repaired(
+                                    fixed as u64,
+                                    effective_before as u64,
+                                    remaining as u64,
+                                ))
+                            }
+                        } else if figure_details.len() == 1 {
+                            let (page, index, decorative) = figure_details[0];
+                            Some(if decorative {
+                                t::a11y_figure_decorative_saved(page as u64, index as u64)
+                            } else {
+                                t::a11y_figure_alt_saved(page as u64, index as u64)
+                            })
+                        } else if !figure_details.is_empty() || pill_count > 0 {
+                            Some(t::a11y_repaired(pill_count as u64))
+                        } else {
+                            None
+                        };
+                        repair_announcement = repair_text;
+                        if repair_announcement.is_none() && open {
+                            check_announcement = Some(check_summary(&checked.report));
+                        }
+                    } else if open {
+                        check_announcement = Some(check_summary(&checked.report));
                     }
                     {
                         let st = &mut s.edit.a11y;
                         st.check_failed = false;
+                        st.check_error = None;
                         st.report_ver = st.report_ver.wrapping_add(1);
                         st.cached = Some((msg.key.0, msg.key.1, Arc::new(checked.report)));
                         // The edit behind a new report may have moved, turned or replaced what a
@@ -959,17 +1003,33 @@ pub fn poll(s: &mut App) -> bool {
                     }
                     sync_draft(s);
                     pump_crops(s);
+                    if let Some(text) = repair_announcement {
+                        announcements.push((text, rune::LiveRegion::Polite));
+                    } else if let Some(text) = check_announcement {
+                        announcements.push((text, rune::LiveRegion::Polite));
+                    }
                 }
             }
             Err(e) => {
                 tracing::warn!("accessibility check failed: {e}");
                 if current_key(s) == Some(msg.key) {
+                    let open = s.edit.a11y.open;
                     let st = &mut s.edit.a11y;
                     st.pending_repair = None;
                     st.check_failed = true;
+                    st.check_error = Some(e);
+                    if open {
+                        announcements.push((
+                            t::a11y_check_failed_title().to_string(),
+                            rune::LiveRegion::Assertive,
+                        ));
+                    }
                 }
             }
         }
+    }
+    for (text, how) in announcements {
+        tx.announce(text, how);
     }
     if !(s.edit.a11y.open && s.edit.a11y.pane == Pane::Repair)
         && (s.edit.a11y.crop_job.is_some()
@@ -1032,12 +1092,27 @@ fn fail_color(k: &Kit) -> Color {
 }
 
 fn status_glyph(status: CheckStatus, k: &Kit) -> El {
-    match status {
+    let glyph = match status {
         CheckStatus::Pass => icon(&ic::CHECK_SMALL, 16.0).color(pass_color(k)),
         CheckStatus::Fail => icon(&ic::CIRCLE_EXCLAMATION, 16.0).color(fail_color(k)),
         CheckStatus::Warn => icon(&TRIANGLE_EXCLAMATION, 16.0).color(warn_color(k)),
         CheckStatus::Review => icon(&ic::OUTLINE_EYE, 16.0).color(k.c.icon_muted),
-        CheckStatus::Info | CheckStatus::NotApplicable => icon(&ic::MINUS, 16.0).color(k.c.text_base),
+        CheckStatus::Info | CheckStatus::NotApplicable => {
+            icon(&ic::MINUS, 16.0).color(k.c.text_base)
+        }
+    };
+    glyph.a11y_hidden()
+}
+
+/// The localized word for a check's status, exposed to assistive technology on every check row.
+fn status_label(status: CheckStatus) -> String {
+    match status {
+        CheckStatus::Pass => t::a11y_status_pass().to_string(),
+        CheckStatus::Fail => t::a11y_status_fail().to_string(),
+        CheckStatus::Warn => t::a11y_status_warn().to_string(),
+        CheckStatus::Info => t::a11y_status_info().to_string(),
+        CheckStatus::NotApplicable => t::a11y_status_not_applicable().to_string(),
+        CheckStatus::Review => t::a11y_needs_person().to_string(),
     }
 }
 
@@ -1084,6 +1159,26 @@ fn claim_banner_fails(report: &StandardsReport) -> Option<(usize, String)> {
         })
         .count();
     (pdfa_fails > 0).then_some((pdfa_fails, label))
+}
+
+fn summary_with_warns(base: String, warn: usize) -> String {
+    if warn > 0 {
+        format!("{base} · {}", t::a11y_sec_warns(warn as u64))
+    } else {
+        base
+    }
+}
+
+fn check_summary(report: &StandardsReport) -> String {
+    let base = if report.fail_count > 0 {
+        match claim_banner_fails(report) {
+            Some((claim_fails, claim)) => t::a11y_head_claim_fails(claim_fails as u64, claim),
+            None => t::a11y_head_fails(report.fail_count as u64, report.review_count as u64),
+        }
+    } else {
+        t::a11y_head_all_pass(report.pass_count as u64, report.review_count as u64)
+    };
+    summary_with_warns(base, report.warn_count)
 }
 
 fn title_needed(report: &StandardsReport) -> bool {
@@ -1247,8 +1342,12 @@ fn build_findings_rows(
             .iter()
             .filter(|&&i| report.checks[i].status == CheckStatus::Fail)
             .count();
+        let warn = indices
+            .iter()
+            .filter(|&&i| report.checks[i].status == CheckStatus::Warn)
+            .count();
         let show_summary = !matches!(section, CheckSection::Claims | CheckSection::NeedsPerson);
-        rows.push(FindingRow::SectionHeader { section, total, fail, show_summary });
+        rows.push(FindingRow::SectionHeader { section, total, fail, warn, show_summary });
         if section == CheckSection::Claims {
             rows.push(FindingRow::ClaimsNote);
         }
@@ -1381,7 +1480,7 @@ fn clear_error(s: &mut App, _tx: &mut Tx) {
     s.edit.a11y.error = None;
 }
 
-fn jump_to(s: &mut App, page: usize, item: String) {
+fn jump_to(s: &mut App, page: usize, item: String, tx: &mut Tx) {
     let total = s
         .tab()
         .and_then(|t| t.doc.as_ref().map(|d| d.page_count()))
@@ -1392,12 +1491,15 @@ fn jump_to(s: &mut App, page: usize, item: String) {
     let page = page.min(total.saturating_sub(1));
     close(s);
     crate::nav::jump(s, |s| s.go_to_page(page, None));
-    let st = &mut s.edit.a11y;
-    st.done_pill = None;
-    st.jump_pill = Some((
-        t::a11y_jump_pill((page + 1) as u64, item),
-        Instant::now(),
-    ));
+    {
+        let st = &mut s.edit.a11y;
+        st.done_pill = None;
+        st.jump_pill = Some((
+            t::a11y_jump_pill((page + 1) as u64, item),
+            Instant::now(),
+        ));
+    }
+    tx.focus_when_shown("a11y-pill-back", false);
 }
 
 fn lang_input_invalid(st: &State, report: &StandardsReport) -> bool {
@@ -1408,7 +1510,7 @@ fn lang_input_invalid(st: &State, report: &StandardsReport) -> bool {
     !tag.is_empty() && !validate_bcp47(tag)
 }
 
-fn undo_repair(s: &mut App) {
+fn undo_repair(s: &mut App, tx: &mut Tx) {
     if clear_stale_repair(s) || !super::can_undo(s) {
         return;
     }
@@ -1429,10 +1531,11 @@ fn undo_repair(s: &mut App) {
         st.jump_pill = None;
         st.error = None;
     }
+    tx.announce(t::a11y_head_undone(), rune::LiveRegion::Polite);
     ensure_cached(s);
 }
 
-fn apply(s: &mut App) {
+fn apply(s: &mut App, tx: &mut Tx) {
     let Some(report) = cached_arc(s) else { return };
     if !report.modify_permitted || lang_input_invalid(&s.edit.a11y, &report) {
         return;
@@ -1454,6 +1557,7 @@ fn apply(s: &mut App) {
         spec_lang = Some(lang_text);
     }
     let mut figures = Vec::new();
+    let mut figure_details = Vec::new();
     for f in &report.figures_missing_alt {
         let key = figure_key(f);
         let page = f.page.saturating_sub(1);
@@ -1464,6 +1568,7 @@ fn apply(s: &mut App) {
                 elem_ref: f.elem_ref.clone(),
                 fix: FigureAltFix::Decorative,
             });
+            figure_details.push((f.page, f.display_index.max(1), true));
         } else {
             let alt = alt_for(s, &key);
             if !alt.is_empty() {
@@ -1473,6 +1578,7 @@ fn apply(s: &mut App) {
                     elem_ref: f.elem_ref.clone(),
                     fix: FigureAltFix::Text(alt),
                 });
+                figure_details.push((f.page, f.display_index.max(1), false));
             }
         }
     }
@@ -1523,13 +1629,16 @@ fn apply(s: &mut App) {
                     before_fails,
                     before_fail_ids,
                     figure_fixes,
+                    figure_details,
                 });
             }
             ensure_cached(s);
+            tx.focus_when_shown("a11y-pane", false);
         }
         None => {
             let st = &mut s.edit.a11y;
             st.error = Some(t::a11y_repair_failed().to_string());
+            tx.announce(t::a11y_repair_failed(), rune::LiveRegion::Assertive);
         }
     }
 }
@@ -1561,6 +1670,7 @@ fn section_header(
     section: CheckSection,
     total: usize,
     fail: usize,
+    warn: usize,
     k: &Kit,
     show_summary: bool,
 ) -> El {
@@ -1575,11 +1685,15 @@ fn section_header(
                 .font(k.ty.small_medium)
                 .color(k.c.text_muted)
                 .grow(1.0)
-                .min_w(0.0),
+                .min_w(0.0)
+                .role("heading")
+                .level(2),
         );
     if show_summary && total > 0 {
         let summary = if fail > 0 {
             t::a11y_sec_fails(fail as u64, total as u64)
+        } else if warn > 0 {
+            t::a11y_sec_warns(warn as u64)
         } else {
             t::a11y_sec_all_pass(total as u64)
         };
@@ -1615,6 +1729,19 @@ fn check_row(s: &App, k: &Kit, check: &StandardCheck, expanded: bool) -> El {
         && s.edit.a11y.fixed_ids.contains(&check.id);
     let has_instances = !check.instances.is_empty();
     let id = check.id.clone();
+    let status = status_label(check.status);
+    let label = format!("{}: {}", check.title, status);
+    let mut details = Vec::new();
+    if !check.rule.is_empty() {
+        details.push(check.rule.clone());
+    }
+    if let Some(value) = claim_value(check) {
+        details.push(value);
+    }
+    if fixed {
+        details.push(t::a11y_fixed_now().to_string());
+    }
+    let description = details.join(" · ");
     let mut line = row()
         .w_full()
         .min_h(CHECK_ROW_H)
@@ -1622,7 +1749,7 @@ fn check_row(s: &App, k: &Kit, check: &StandardCheck, expanded: bool) -> El {
         .items_center()
         .children(Some(if check.section == CheckSection::Claims {
             // Keep the same 16 pt leading slot as status rows so Claim titles align.
-            el().w(16.0).h(16.0)
+            el().w(16.0).h(16.0).a11y_hidden()
         } else {
             status_glyph(check.status, k)
         }))
@@ -1631,6 +1758,7 @@ fn check_row(s: &App, k: &Kit, check: &StandardCheck, expanded: bool) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(1.0)
+                .a11y_hidden()
                 .child(
                     text(check.title.clone())
                         .font(k.ty.ui)
@@ -1657,11 +1785,14 @@ fn check_row(s: &App, k: &Kit, check: &StandardCheck, expanded: bool) -> El {
                         })),
                 ),
         )
-        .children(fixed.then(|| tag(t::a11y_fixed_now().to_string(), pass_color(k), k)))
         .children(
-            (check.status == CheckStatus::Review)
-                .then(|| tag(t::a11y_needs_person().to_string(), c.text_muted, k)),
+            fixed.then(|| {
+                tag(t::a11y_fixed_now().to_string(), pass_color(k), k).a11y_hidden()
+            }),
         )
+        .children((check.status == CheckStatus::Review).then(|| {
+            tag(t::a11y_needs_person().to_string(), c.text_muted, k).a11y_hidden()
+        }))
         .children(has_instances.then(|| {
             icon(
                 if expanded {
@@ -1672,12 +1803,17 @@ fn check_row(s: &App, k: &Kit, check: &StandardCheck, expanded: bool) -> El {
                 14.0,
             )
             .color(c.icon_muted)
+            .a11y_hidden()
         }));
     if has_instances {
         let id2 = id.clone();
         line = line
             .role("button")
-            .label(check.title.clone())
+            .label(label)
+            .focusable(true)
+            .expanded(expanded)
+            .press_on_return()
+            .focus_ring(2.0, -1.0, c.border_focus)
             .cursor(rune::Cursor::Pointer)
             .on_press(move |s: &mut App, _tx: &mut Tx| {
                 {
@@ -1691,6 +1827,11 @@ fn check_row(s: &App, k: &Kit, check: &StandardCheck, expanded: bool) -> El {
                 }
                 rebuild_findings_rows(s);
             });
+    } else {
+        line = line.role("group").label(label);
+    }
+    if !description.is_empty() {
+        line = line.description(description);
     }
     line
 }
@@ -1729,10 +1870,11 @@ fn instance_row(k: &Kit, check: &StandardCheck, idx: usize, is_last: bool) -> El
             Button::new(t::a11y_go_to_page(page as u64))
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
-                .on_press(move |s: &mut App, _tx: &mut Tx| {
-                    jump_to(s, go_page.saturating_sub(1), item.clone())
+                .on_press(move |s: &mut App, tx: &mut Tx| {
+                    jump_to(s, go_page.saturating_sub(1), item.clone(), tx)
                 })
                 .build(k)
+                .hit_slop_xy(4.0, 2.0)
                 .key(format!("a11y-goto-{}-{idx}", check.id)),
         );
     }
@@ -1744,12 +1886,14 @@ fn show_all_row(k: &Kit, check: &StandardCheck, total: usize) -> El {
     Button::new(t::a11y_show_all(total as u64))
         .variant(ButtonVariant::Ghost)
         .control_size(ControlSize::Small)
-        .on_press(move |s: &mut App, _tx: &mut Tx| {
+        .on_press(move |s: &mut App, tx: &mut Tx| {
             s.edit.a11y.show_all.insert(id.clone());
             s.edit.a11y.findings_ver = s.edit.a11y.findings_ver.wrapping_add(1);
             rebuild_findings_rows(s);
+            tx.focus_when_shown(format!("a11y-check-{}", id), false);
         })
         .build(k)
+        .hit_slop_xy(4.0, 2.0)
         .ml(26.0)
 }
 
@@ -1765,8 +1909,8 @@ fn section_row_key(section: CheckSection) -> &'static str {
 
 fn finding_row(s: &App, k: &Kit, report: &StandardsReport, row: FindingRow) -> El {
     match row {
-        FindingRow::SectionHeader { section, total, fail, show_summary } => {
-            section_header(section, total, fail, k, show_summary)
+        FindingRow::SectionHeader { section, total, fail, warn, show_summary } => {
+            section_header(section, total, fail, warn, k, show_summary)
         }
         FindingRow::ClaimsNote => text(t::a11y_claims_note())
             .font(k.ty.small)
@@ -1816,6 +1960,7 @@ fn filled_checking(s: &App, k: &Kit) -> El {
         .pt(24.0)
         .gap(8.0)
         .items_center()
+        .role("status")
         .child(
             text(t::a11y_checking_pages(pages as u64))
                 .font(k.ty.ui)
@@ -1831,12 +1976,14 @@ fn check_failed_state(k: &Kit) -> El {
         .pt(20.0)
         .gap(8.0)
         .items_center()
+        .role("alert")
         .child(
             el()
                 .size(44.0, 44.0)
                 .radius(12.0)
                 .fill(c.layer_02)
                 .center()
+                .a11y_hidden()
                 .child(icon(&ic::CIRCLE_EXCLAMATION, 22.0).color(c.icon_base)),
         )
         .child(
@@ -1908,8 +2055,9 @@ fn pane_head(s: &App, k: &Kit, report: Option<&StandardsReport>) -> El {
                             Button::new(t::undo())
                                 .variant(ButtonVariant::Ghost)
                                 .control_size(ControlSize::Small)
-                                .on_press(|s: &mut App, _tx: &mut Tx| undo_repair(s))
+                                .on_press(|s: &mut App, tx: &mut Tx| undo_repair(s, tx))
                                 .build(k)
+                                .hit_slop_xy(4.0, 2.0)
                                 .key("a11y-head-undo"),
                         );
                 } else if st.undone_banner {
@@ -1931,6 +2079,7 @@ fn pane_head(s: &App, k: &Kit, report: Option<&StandardsReport>) -> El {
                             rep.review_count as u64,
                         ),
                     };
+                    let words = summary_with_warns(words, rep.warn_count);
                     head = head.child(
                         text(words)
                             .font(k.ty.small_medium)
@@ -1940,11 +2089,15 @@ fn pane_head(s: &App, k: &Kit, report: Option<&StandardsReport>) -> El {
                             .min_w(0.0),
                     );
                 } else {
-                    head = head.child(
-                        text(t::a11y_head_all_pass(
+                    let words = summary_with_warns(
+                        t::a11y_head_all_pass(
                             rep.pass_count as u64,
                             rep.review_count as u64,
-                        ))
+                        ),
+                        rep.warn_count,
+                    );
+                    head = head.child(
+                        text(words)
                         .font(k.ty.small_medium)
                         .color(c.text_base)
                         .wrap()
@@ -2092,6 +2245,8 @@ fn findings_body(s: &App, k: &Kit, report: Option<&Arc<StandardsReport>>) -> El 
     };
     col()
         .key("a11y-findings-body")
+        .role("region")
+        .label(t::a11y_pane_findings())
         .w_full()
         .grow(1.0)
         .shrink()
@@ -2115,6 +2270,7 @@ fn repair_empty_state(k: &Kit) -> El {
                 .radius(12.0)
                 .fill(c.layer_02)
                 .center()
+                .a11y_hidden()
                 .child(icon(&crate::tools::ACCESSIBILITY, 22.0).color(c.icon_base)),
         )
         .child(
@@ -2157,6 +2313,12 @@ fn figure_row(
     let label = t::a11y_figure_label(f.page as u64, f.display_index.max(1) as u64);
     let decorative = st.figure_decorative.contains(key);
     let alt_text = alt_edit.text.trim().to_string();
+    let filename = s
+        .tab()
+        .and_then(|t| t.path.file_name())
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    let weak = !decorative && !alt_text.is_empty() && is_weak_alt(&alt_text, filename);
     // Keyed by tab too: another tab's figure of the same key mounts a tile of its own.
     let tab = st.draft_tab.unwrap_or_default();
     let mut tile = el()
@@ -2166,7 +2328,8 @@ fn figure_row(
         .fill(Color::WHITE)
         .border(1.0, c.border_base)
         .clip_soft(0.0)
-        .center();
+        .center()
+        .a11y_hidden();
     if let Some((px, w, h)) = st.crops.get(key) {
         let side = FIGURE_TILE;
         let scale = (side / w.max(1.0)).min(side / h.max(1.0));
@@ -2197,10 +2360,11 @@ fn figure_row(
             Button::new(t::a11y_go_to_page(f.page as u64))
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
-                .on_press(move |s: &mut App, _tx: &mut Tx| {
-                    jump_to(s, go_page.saturating_sub(1), item.clone())
+                .on_press(move |s: &mut App, tx: &mut Tx| {
+                    jump_to(s, go_page.saturating_sub(1), item.clone(), tx)
                 })
                 .build(k)
+                .hit_slop_xy(4.0, 2.0)
                 .key(format!("a11y-figure-goto-{key}")),
         );
 
@@ -2218,7 +2382,7 @@ fn figure_row(
             )
     } else {
         let kk = key.to_string();
-        TextInput::new(alt_edit)
+        let mut input = TextInput::new(alt_edit)
             .label(label.clone())
             .placeholder(t::a11y_figure_placeholder())
             .width(None)
@@ -2231,7 +2395,11 @@ fn figure_row(
                     .or_insert_with(|| TextEdit::new(""))
             })
             .on_change(clear_error)
-            .on_submit(|s: &mut App, _tx: &mut Tx| apply(s))
+            .on_submit(|s: &mut App, tx: &mut Tx| apply(s, tx));
+        if weak {
+            input = input.description(t::a11y_alt_weak());
+        }
+        input
             .build(k)
             .key(format!("a11y-alt-{key}"))
             .grow(1.0)
@@ -2240,6 +2408,7 @@ fn figure_row(
     let dec_key = key.to_string();
     let dec = Checkbox::new(decorative)
         .label(t::a11y_decorative())
+        .description(label.clone())
         .on_toggle(move |s: &mut App| {
             let st = &mut s.edit.a11y;
             if !st.figure_decorative.remove(&dec_key) {
@@ -2256,12 +2425,6 @@ fn figure_row(
         .child(field)
         .child(dec);
 
-    let filename = s
-        .tab()
-        .and_then(|t| t.path.file_name())
-        .and_then(|n| n.to_str())
-        .unwrap_or("");
-    let weak = !decorative && !alt_text.is_empty() && is_weak_alt(&alt_text, filename);
     let warning_row = row()
         .key(format!("a11y-weak-{key}"))
         .w_full()
@@ -2273,6 +2436,7 @@ fn figure_row(
                 .color(warn_color(k))
                 .truncate()
                 .min_w(0.0)
+                .role("status")
         }));
 
     row()
@@ -2383,6 +2547,7 @@ fn repair_body(s: &App, k: &Kit, report: Option<&Arc<StandardsReport>>) -> El {
                                 s.edit.a11y.what_changes_open = !s.edit.a11y.what_changes_open;
                             })
                             .build(k)
+                            .hit_slop_xy(4.0, 2.0)
                             .key("a11y-what-changes"),
                     ),
                 );
@@ -2396,7 +2561,7 @@ fn repair_body(s: &App, k: &Kit, report: Option<&Arc<StandardsReport>>) -> El {
                                 .min_h(20.0)
                                 .gap(6.0)
                                 .items_center()
-                                .child(icon(&ic::MINUS, 12.0).color(c.icon_muted))
+                                .child(icon(&ic::MINUS, 12.0).color(c.icon_muted).a11y_hidden())
                                 .child(
                                     text(change.clone())
                                         .font(k.ty.small)
@@ -2422,7 +2587,9 @@ fn repair_body(s: &App, k: &Kit, report: Option<&Arc<StandardsReport>>) -> El {
                         text(t::a11y_guided_title())
                             .font(k.ty.small)
                             .color(c.text_muted)
-                            .w(148.0),
+                            .w(148.0)
+                            .role("heading")
+                            .level(2),
                     )
                     .child(
                         TextInput::new(&st.title)
@@ -2431,7 +2598,7 @@ fn repair_body(s: &App, k: &Kit, report: Option<&Arc<StandardsReport>>) -> El {
                             .width(None)
                             .on_edit(|s: &mut App| &mut s.edit.a11y.title)
                             .on_change(clear_error)
-                            .on_submit(|s: &mut App, _tx: &mut Tx| apply(s))
+                            .on_submit(|s: &mut App, tx: &mut Tx| apply(s, tx))
                             .build(k)
                             .key("a11y-title")
                             .grow(1.0)
@@ -2450,6 +2617,7 @@ fn repair_body(s: &App, k: &Kit, report: Option<&Arc<StandardsReport>>) -> El {
                                 s.edit.a11y.error = None;
                             })
                             .build(k)
+                            .hit_slop_xy(4.0, 2.0)
                             .key("a11y-use-heading"),
                     );
                 }
@@ -2487,7 +2655,9 @@ fn repair_body(s: &App, k: &Kit, report: Option<&Arc<StandardsReport>>) -> El {
                         text(t::a11y_guided_lang())
                             .font(k.ty.small)
                             .color(c.text_muted)
-                            .w(148.0),
+                            .w(148.0)
+                            .role("heading")
+                            .level(2),
                     )
                     .child(
                         TextInput::new(&st.lang)
@@ -2497,7 +2667,7 @@ fn repair_body(s: &App, k: &Kit, report: Option<&Arc<StandardsReport>>) -> El {
                             .invalid(invalid)
                             .on_edit(|s: &mut App| &mut s.edit.a11y.lang)
                             .on_change(clear_error)
-                            .on_submit(|s: &mut App, _tx: &mut Tx| apply(s))
+                            .on_submit(|s: &mut App, tx: &mut Tx| apply(s, tx))
                             .build(k)
                             .key("a11y-lang")
                             .grow(1.0)
@@ -2522,7 +2692,9 @@ fn repair_body(s: &App, k: &Kit, report: Option<&Arc<StandardsReport>>) -> El {
                     .font(k.ty.small_medium)
                     .color(c.text_base)
                     .pt(4.0)
-                    .key("a11y-figures-heading");
+                    .key("a11y-figures-heading")
+                    .role("heading")
+                    .level(2);
                 let list = col()
                     .key(format!("a11y-figures-list-{}", st.figures_list_gen))
                     .w_full()
@@ -2563,6 +2735,8 @@ fn repair_body(s: &App, k: &Kit, report: Option<&Arc<StandardsReport>>) -> El {
     };
     col()
         .key("a11y-repair-body")
+        .role("region")
+        .label(t::a11y_pane_repair())
         .w_full()
         .grow(1.0)
         .shrink()
@@ -2618,7 +2792,7 @@ fn footer(s: &App, k: &Kit, report: Option<&StandardsReport>) -> El {
                         Button::new(t::a11y_apply(count as u64))
                             .variant(ButtonVariant::Submit)
                             .disabled(disabled)
-                            .on_press(|s: &mut App, _tx: &mut Tx| apply(s))
+                            .on_press(|s: &mut App, tx: &mut Tx| apply(s, tx))
                             .build(k)
                             .key("a11y-apply")
                             .w(w),
@@ -2638,7 +2812,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let picked = if st.pane == Pane::Repair { 1 } else { 0 };
     let pane_switch = SegmentedControl::new(&labels, Some(picked))
         .width(None)
-        .label(t::a11y_title())
+        .label(t::a11y_pane_label())
         .on_pick(|s: &mut App, i, _tx: &mut Tx| {
             let pane = if i == 1 { Pane::Repair } else { Pane::Findings };
             if s.edit.a11y.pane != pane {
@@ -2753,8 +2927,9 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
         let undo = Button::new(t::undo())
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Small)
-            .on_press(|s: &mut App, _tx: &mut Tx| undo_repair(s))
+            .on_press(|s: &mut App, tx: &mut Tx| undo_repair(s, tx))
             .build(chrome::capsule_kit(k.dark))
+            .hit_slop_xy(4.0, 2.0)
             .key("a11y-pill-undo");
         return Some(pill_row(
             s,
@@ -2777,6 +2952,7 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
                 open(s, Pane::Findings, tx);
             })
             .build(chrome::capsule_kit(k.dark))
+            .hit_slop_xy(4.0, 2.0)
             .key("a11y-pill-back");
         return Some(pill_row(
             s,
@@ -3527,7 +3703,7 @@ mod tests {
             ),
             3
         );
-        apply(&mut rt2.state);
+        rt2.update(apply);
         assert!(rt2.state.edit.a11y.error.is_none(), "apply failed: {:?}", rt2.state.edit.a11y.error);
         let new_doc = rt2.state.tab().and_then(|t| t.doc.clone()).expect("edited doc");
         let after = run_check(&new_doc, &tmp.1, None, &CancelToken::new())
@@ -3858,6 +4034,372 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn status_check(id: &str, status: CheckStatus, section: CheckSection) -> StandardCheck {
+        StandardCheck {
+            id: id.to_string(),
+            section,
+            title: format!("Check {id}"),
+            rule: "7.1".into(),
+            status,
+            value: String::new(),
+            auto_fixable: false,
+            guided_fixable: false,
+            instances: Vec::new(),
+        }
+    }
+
+    fn status_report() -> StandardsReport {
+        let mut figures = status_check("figures-alt", CheckStatus::Fail, CheckSection::Structure);
+        figures.instances = vec![
+            reader_ops::inspect::CheckInstance {
+                page: 1,
+                label: "Figure 1".into(),
+                detail: None,
+                bbox: None,
+                elem_ref: None,
+            },
+            reader_ops::inspect::CheckInstance {
+                page: 1,
+                label: "Figure 2".into(),
+                detail: None,
+                bbox: None,
+                elem_ref: None,
+            },
+        ];
+        let mut checks = vec![
+            status_check("pdfua-claim", CheckStatus::Info, CheckSection::Claims),
+            status_check("check-pass", CheckStatus::Pass, CheckSection::DocumentMetadata),
+            status_check("check-fail", CheckStatus::Fail, CheckSection::DocumentMetadata),
+            status_check("check-warn", CheckStatus::Warn, CheckSection::DocumentMetadata),
+            status_check("check-na", CheckStatus::NotApplicable, CheckSection::FontsText),
+            status_check("check-review", CheckStatus::Review, CheckSection::NeedsPerson),
+            figures,
+        ];
+        checks[0].value = "1".into();
+        StandardsReport {
+            checks,
+            pass_count: 1,
+            fail_count: 2,
+            warn_count: 1,
+            review_count: 1,
+            tagged_marked: true,
+            has_struct_tree: true,
+            display_doc_title: true,
+            modify_permitted: true,
+            figures_total: 2,
+            figures_missing_alt: vec![synthetic_figure(0), synthetic_figure(1)],
+            ..StandardsReport::default()
+        }
+    }
+
+    fn dialog_a11y_issues(rt: &Rt, label: &str) -> Vec<String> {
+        let issues = rt.a11y_audit();
+        let mut dialog = Vec::new();
+        let mut other = Vec::new();
+        for issue in &issues {
+            let in_dialog = issue
+                .key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("a11y") || k == "accessibility-dialog");
+            if in_dialog {
+                dialog.push(format!(
+                    "{:?} on {:?} ({}): {}",
+                    issue.rule, issue.key, issue.role, issue.detail
+                ));
+            } else {
+                other.push(format!(
+                    "{:?} on {:?} ({}): {}",
+                    issue.rule, issue.key, issue.role, issue.detail
+                ));
+            }
+        }
+        if !other.is_empty() {
+            println!("{label}: a11y issues outside the Accessibility dialog: {other:#?}");
+        }
+        dialog
+    }
+
+    #[test]
+    fn accessibility_dialog_passes_a11y_audit_on_findings_and_repair() {
+        let mut rt = synthetic_runtime(figures_pdf(1), (1180.0, 860.0), 1.0);
+        install_findings_report(&mut rt, status_report());
+        rt.update(|s, _| {
+            s.edit.a11y.expanded.insert("figures-alt".into());
+            s.edit.a11y.findings_ver = s.edit.a11y.findings_ver.wrapping_add(1);
+            rebuild_findings_rows(s);
+        });
+        settle_rt(&mut rt);
+        let issues = dialog_a11y_issues(&rt, "findings");
+        assert!(issues.is_empty(), "findings issues: {issues:#?}");
+
+        let mut rt = synthetic_runtime(figures_pdf(2), (1180.0, 860.0), 1.0);
+        install_repair_report(&mut rt, figures_report(2), None);
+        rt.update(|s, _| {
+            s.edit.a11y.figure_alts.insert("1:0".into(), TextEdit::new("image"));
+        });
+        settle_rt(&mut rt);
+        let issues = dialog_a11y_issues(&rt, "repair");
+        assert!(issues.is_empty(), "repair issues: {issues:#?}");
+    }
+
+    #[test]
+    fn check_rows_expose_status_and_expand_from_the_keyboard() {
+        let mut rt = synthetic_runtime(figures_pdf(1), (1180.0, 860.0), 1.0);
+        install_findings_report(&mut rt, status_report());
+
+        let find = |rt: &Rt, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing element {key}"))
+        };
+        let expandable = find(&rt, "a11y-check-figures-alt");
+        assert!(expandable.focusable, "expandable check row is focusable");
+        assert_eq!(expandable.role, "button");
+        assert_eq!(expandable.expanded, Some(false));
+        let name = expandable
+            .accessible_name
+            .as_deref()
+            .or(expandable.label.as_deref())
+            .unwrap_or("");
+        assert!(
+            name.contains(t::a11y_status_fail()),
+            "expandable row name {name:?} carries its status"
+        );
+        assert!(
+            expandable.description.as_deref().is_some_and(|d| d.contains("7.1")),
+            "expandable row description carries its rule"
+        );
+
+        for (id, status) in [
+            ("check-pass", t::a11y_status_pass()),
+            ("check-fail", t::a11y_status_fail()),
+            ("check-warn", t::a11y_status_warn()),
+            ("check-review", t::a11y_needs_person()),
+        ] {
+            let e = find(&rt, &format!("a11y-check-{id}"));
+            let name = e
+                .accessible_name
+                .as_deref()
+                .or(e.label.as_deref())
+                .unwrap_or("");
+            assert!(
+                name.contains(status),
+                "check {id} name {name:?} does not carry status {status:?}"
+            );
+        }
+
+        rt.update(|_, tx| tx.focus("a11y-check-figures-alt", true));
+        settle_rt(&mut rt);
+        assert!(find(&rt, "a11y-check-figures-alt").focused, "row takes focus");
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Text(" ".into()),
+            mods: rune::Mods::default(),
+        });
+        settle_rt(&mut rt);
+        assert!(rt.state.edit.a11y.expanded.contains("figures-alt"), "Space expands");
+        assert_eq!(find(&rt, "a11y-check-figures-alt").expanded, Some(true));
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Enter,
+            mods: rune::Mods::default(),
+        });
+        settle_rt(&mut rt);
+        assert!(!rt.state.edit.a11y.expanded.contains("figures-alt"), "Return collapses");
+    }
+
+    #[test]
+    fn warning_only_section_summary_names_warnings() {
+        let mut rt = synthetic_runtime(figures_pdf(1), (1180.0, 860.0), 1.0);
+        let report = StandardsReport {
+            checks: vec![
+                status_check("warn-a", CheckStatus::Warn, CheckSection::DocumentMetadata),
+                status_check("warn-b", CheckStatus::Warn, CheckSection::DocumentMetadata),
+            ],
+            warn_count: 2,
+            tagged_marked: true,
+            has_struct_tree: true,
+            display_doc_title: true,
+            modify_permitted: true,
+            ..StandardsReport::default()
+        };
+        install_findings_report(&mut rt, report);
+        let elems = rt.elements();
+        let warns = t::a11y_sec_warns(2);
+        let all_pass = t::a11y_sec_all_pass(2);
+        assert!(
+            elems
+                .iter()
+                .any(|e| e.role == "text" && e.text.as_deref() == Some(warns.as_str())),
+            "warning-only section shows {warns:?}"
+        );
+        assert!(
+            !elems
+                .iter()
+                .any(|e| e.role == "text" && e.text.as_deref() == Some(all_pass.as_str())),
+            "warning-only section does not say all pass"
+        );
+        let heading = section_title(CheckSection::DocumentMetadata);
+        assert!(
+            elems.iter().any(|e| {
+                e.role == "heading" && e.level == Some(2) && e.text.as_deref() == Some(heading)
+            }),
+            "section title is a level 2 heading"
+        );
+    }
+
+    fn inject_check_result(rt: &mut Rt, result: Result<Checked, String>) {
+        rt.update(move |s, _| {
+            let key = current_key(s).expect("active tab key");
+            let (send, rx) = channel();
+            let job = {
+                let st = &mut s.edit.a11y;
+                st.open = true;
+                st.pane = Pane::Findings;
+                st.job = st.job.wrapping_add(1);
+                st.rx = Some(rx);
+                st.job_key = Some(key);
+                st.check_failed = false;
+                st.check_error = None;
+                st.job
+            };
+            send.send(CheckMsg { job, key, result }).expect("send check result");
+        });
+        settle_rt(rt);
+    }
+
+    #[test]
+    fn check_completion_and_failure_announcements() {
+        let mut rt = synthetic_runtime(figures_pdf(1), (1180.0, 860.0), 1.0);
+        let _ = rt.take_announcements();
+        let mut report = dialog_report();
+        report.warn_count = 1;
+        let expected = check_summary(&report);
+        inject_check_result(
+            &mut rt,
+            Ok(Checked { report: report.clone(), plans: HashMap::new() }),
+        );
+        let anns = rt.take_announcements();
+        assert_eq!(anns, vec![(expected, rune::LiveRegion::Polite)]);
+
+        inject_check_result(&mut rt, Err("boom".into()));
+        let anns = rt.take_announcements();
+        assert_eq!(
+            anns,
+            vec![(t::a11y_check_failed_title().to_string(), rune::LiveRegion::Assertive)]
+        );
+        assert_eq!(rt.state.edit.a11y.check_error.as_deref(), Some("boom"));
+        assert!(rt.state.edit.a11y.check_failed);
+    }
+
+    #[test]
+    fn repair_completion_announces_flipped_count_and_figure_fix() {
+        let mut rt = synthetic_runtime(figures_pdf(1), (1180.0, 860.0), 1.0);
+        let _ = rt.take_announcements();
+        let after = StandardsReport {
+            checks: vec![
+                status_check("document-title", CheckStatus::Pass, CheckSection::DocumentMetadata),
+                status_check("figures-alt", CheckStatus::Fail, CheckSection::Structure),
+            ],
+            pass_count: 1,
+            fail_count: 1,
+            tagged_marked: true,
+            has_struct_tree: true,
+            display_doc_title: true,
+            modify_permitted: true,
+            ..StandardsReport::default()
+        };
+        rt.update(|s, _| {
+            let key = current_key(s).expect("active tab key");
+            s.edit.a11y.pending_repair = Some(PendingRepair {
+                key,
+                before_fails: 2,
+                before_fail_ids: ["document-title".to_string(), "figures-alt".to_string()]
+                    .into_iter()
+                    .collect(),
+                figure_fixes: 0,
+                figure_details: Vec::new(),
+            });
+        });
+        inject_check_result(
+            &mut rt,
+            Ok(Checked { report: after.clone(), plans: HashMap::new() }),
+        );
+        let anns = rt.take_announcements();
+        assert_eq!(
+            anns,
+            vec![(t::a11y_head_repaired(1, 2, 1), rune::LiveRegion::Polite)]
+        );
+
+        let after_figure = StandardsReport {
+            checks: vec![status_check("figures-alt", CheckStatus::Fail, CheckSection::Structure)],
+            fail_count: 1,
+            tagged_marked: true,
+            has_struct_tree: true,
+            display_doc_title: true,
+            modify_permitted: true,
+            ..StandardsReport::default()
+        };
+        rt.update(|s, _| {
+            let key = current_key(s).expect("active tab key");
+            s.edit.a11y.pending_repair = Some(PendingRepair {
+                key,
+                before_fails: 0,
+                before_fail_ids: HashSet::new(),
+                figure_fixes: 1,
+                figure_details: vec![(2, 3, false)],
+            });
+        });
+        inject_check_result(
+            &mut rt,
+            Ok(Checked { report: after_figure, plans: HashMap::new() }),
+        );
+        let anns = rt.take_announcements();
+        assert_eq!(
+            anns,
+            vec![(t::a11y_figure_alt_saved(2, 3), rune::LiveRegion::Polite)]
+        );
+    }
+
+    #[test]
+    fn undo_repair_announces_politely() {
+        let tmp = write_temp_pdf("a11y-announce-undo", figures_pdf(2));
+        crate::init_headless_process();
+        let mut rt = crate::build_headless_app((1180.0, 860.0))
+            .headless_runtime((1180.0, 860.0), rune::Env::new(false, 1.0));
+        let path = tmp.1.clone();
+        rt.update(move |s, _| {
+            s.tabs.clear();
+            s.open_path(path);
+        });
+        settle_rt(&mut rt);
+        crate::edit::editor_at(&mut rt.state, 0).expect("editor opens");
+        assert!(
+            crate::edit::apply(
+                &mut rt.state,
+                Op::RepairAccessibility {
+                    spec: AccessibilityRepairSpec {
+                        auto_fix: false,
+                        title: Some("Report".into()),
+                        lang: None,
+                        figures: Vec::new(),
+                    },
+                },
+            )
+            .is_some(),
+            "repair applies"
+        );
+        let _ = rt.take_announcements();
+        rt.update(undo_repair);
+        settle_rt(&mut rt);
+        let anns = rt.take_announcements();
+        assert!(
+            anns.iter().any(|(text, how)| {
+                text == t::a11y_head_undone() && *how == rune::LiveRegion::Polite
+            }),
+            "undo announcement missing: {anns:?}"
+        );
     }
 
     fn write_temp_pdf(name: &str, bytes: Vec<u8>) -> TempPdf {

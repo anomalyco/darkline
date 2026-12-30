@@ -308,7 +308,11 @@ final class FlowTextLayer: UIView, UITextInput {
         case .ended, .cancelled, .failed:
             // Carried on a little by the finger's speed, as a scroll view coasts.
             let to = min(max(s.grid.contentOffset.x - g.velocity(in: self).x * 0.15, 0), most)
-            UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { s.grid.contentOffset.x = to }
+            if UIAccessibility.isReduceMotionEnabled {
+                s.grid.contentOffset.x = to
+            } else {
+                UIView.animate(withDuration: 0.25, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) { s.grid.contentOffset.x = to }
+            }
             scrolling = nil
         default: break
         }

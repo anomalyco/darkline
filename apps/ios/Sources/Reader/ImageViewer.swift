@@ -652,9 +652,10 @@ private final class ZoomPage: UICollectionViewCell, UIScrollViewDelegate {
     func scrollViewDidZoom(_ scrollView: UIScrollView) { center() }
 
     @objc private func doubleTapped(_ g: UITapGestureRecognizer) {
-        if zoomed { return scroll.setZoomScale(1, animated: true) }
+        let animated = !UIAccessibility.isReduceMotionEnabled
+        if zoomed { return scroll.setZoomScale(1, animated: animated) }
         let p = g.location(in: picture), size = CGSize(width: scroll.bounds.width / 2, height: scroll.bounds.height / 2)
-        scroll.zoom(to: CGRect(x: p.x - size.width / 2, y: p.y - size.height / 2, width: size.width, height: size.height), animated: true)
+        scroll.zoom(to: CGRect(x: p.x - size.width / 2, y: p.y - size.height / 2, width: size.width, height: size.height), animated: animated)
     }
 
     override func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {

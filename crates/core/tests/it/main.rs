@@ -11,6 +11,7 @@
 //! too fine dashes leaving light seams, a tile scrolled away from and back to while drawn never
 //! coming, and an enlarged image's columns a pixel off a tile's along a page-wide row.
 
+mod a11y;
 mod actions;
 mod arabic_rtl;
 mod cjk_and_jpx;

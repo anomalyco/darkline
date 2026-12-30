@@ -301,7 +301,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         | watermarks::poll(s)
         | pdfa::poll(s)
         | greyscale::poll(s)
-        | accessibility::poll(s)
+        | accessibility::poll(s, tx)
         | (crate::commands::has_editable_document(s) && markups_list::poll(s))
         | measure::poll(s)
         | tool_palette::poll(s)

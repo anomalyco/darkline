@@ -3,6 +3,7 @@
 
 use crate::brand;
 use crate::layout::{GAP, Layout};
+use reader_i18n::t;
 use crate::session::{self, SavedTab, Session};
 use crate::tab::{Fit, OutlineRow, SearchMsg, Tab};
 use crate::tiles::{self, Shown};
@@ -184,6 +185,31 @@ pub enum Opened {
     Form { tab: u64, source: u64, fields: Vec<reader_ops::edit::forms::FormField>, scripts: bool, signed: bool },
 }
 
+/// How often rapid page turns or zoom changes may announce: a change inside the window is held
+/// to one trailing announcement of the settled value.
+const ANNOUNCE_SETTLE: f64 = 0.25;
+
+/// Last announced navigation state and the throttles for page turns and zoom changes.
+#[derive(Default)]
+pub struct Announced {
+    initialized: bool,
+    tab_id: Option<u64>,
+    doc_id: Option<u64>,
+    start: bool,
+    path: Option<PathBuf>,
+    title: Option<String>,
+    tab_count: usize,
+    page: usize,
+    zoom_pct: u32,
+    search: Option<(String, usize, Option<usize>)>,
+    last_page_at: Option<f64>,
+    pending_page: Option<(f64, String)>,
+    last_zoom_at: Option<f64>,
+    pending_zoom: Option<(f64, String)>,
+    last_text: Option<String>,
+    identity_at: Option<f64>,
+}
+
 pub struct App {
     pub tabs: Vec<Tab>,
     pub active: usize,
@@ -242,6 +268,13 @@ pub struct App {
     /// Reduce Motion as the last view saw it (`Cx::is_reduced_motion`): a mouse wheel's notches
     /// land at once rather than glide.
     pub reduced_motion: std::cell::Cell<bool>,
+    /// Whether an assistive client or OS screen reader is active (`Cx::a11y_active` or
+    /// `Cx::system_screen_reader`): gates the PDF page semantic accessibility overlay so non-AT
+    /// sessions pay zero extraction cost on open and scroll.
+    pub a11y_active: std::cell::Cell<bool>,
+    /// Polite screen-reader announcements for document/tab switches, page turns, zoom and search,
+    /// with throttles so rapid changes say only where they settle (`announce`).
+    pub announced: Announced,
     /// Whether the primary pointer cannot hover (`Cx::hover_none`), as the last view saw it:
     /// hover-revealed controls stay visible on touchscreens instead of hiding a live hit target.
     pub hover_none: std::cell::Cell<bool>,
@@ -610,6 +643,8 @@ fn restored(headless: bool) -> App {
         trace: std::env::var_os(brand::env_var("TRACE")).is_some(),
         headless,
         reduced_motion: Default::default(),
+        a11y_active: Default::default(),
+        announced: Default::default(),
         hover_none: Default::default(),
         quit_requested: false,
         sync_wheel_glide: false,
@@ -885,6 +920,221 @@ pub fn setup(s: &mut App, waker: Waker) {
     s.waker = Some(waker);
 }
 
+fn announced_page(s: &App) -> Option<(usize, usize)> {
+    let tab = s.tab()?;
+    let count = tab.doc.as_ref().map_or(tab.view.layout.len(), |d| d.page_count()).max(1);
+    let page = crate::reading::current_page(s).unwrap_or(tab.view.vis.current).min(count - 1);
+    Some((page, count))
+}
+
+fn announced_zoom(tab: &Tab) -> u32 {
+    let pct = (tab.view.user_zoom() * 100.0).round();
+    if pct.is_finite() { pct.clamp(0.0, 100_000.0) as u32 } else { 0 }
+}
+
+fn say(ann: &mut Announced, tx: &mut Tx, text: String) {
+    if text.trim().is_empty() || ann.last_text.as_deref() == Some(text.as_str()) {
+        return;
+    }
+    ann.last_text = Some(text.clone());
+    tx.announce(text, rune::LiveRegion::Polite);
+}
+
+/// Polite screen-reader announcements (`tx.announce`) for document/tab switches, page turns,
+/// zoom changes and finished searches, with trailing-edge throttles so rapid turns say only where
+/// they settle. Never marks the frame changed.
+fn announce(s: &mut App, now: f64, tx: &mut Tx) {
+    let active = s.tab();
+    let tab_id = active.map(|t| t.id);
+    let doc_id = active.and_then(|t| t.doc.as_ref()).map(|d| d.id());
+    let tab_count = s.tabs.len();
+    let page_now = announced_page(s);
+    let pinching = active.is_some_and(|t| (t.view.pinch - 1.0).abs() > 0.001);
+    let zoom_now = active.map(announced_zoom);
+    let start_now = active.is_some_and(|t| t.start);
+    let has_active = active.is_some();
+    let path_now = active.and_then(|t| {
+        let p = t.path.as_os_str();
+        (!p.is_empty()).then_some(t.path.as_path())
+    });
+    let title_now = active.map(|t| t.title.as_str());
+    let initialized = s.announced.initialized;
+    let same_tab = s.announced.tab_id == tab_id;
+    let same_doc = s.announced.doc_id == doc_id;
+    let same_start = s.announced.start == start_now;
+    let same_place = match (s.announced.path.as_deref(), path_now) {
+        (Some(a), Some(b)) => a == b,
+        (None, None) => s.announced.title.as_deref() == title_now,
+        _ => false,
+    };
+    // An edit, undo/redo or reload can replace the document in place with a fresh id: same tab,
+    // start state and path. That revision keeps the announced identity, search and throttles.
+    let revision = same_tab && s.announced.doc_id.is_some() && doc_id.is_some() && same_start && same_place;
+    let identity_changed = !revision && (!same_tab || !same_doc || !same_start || !same_place);
+    let initial_path = (!initialized).then(|| path_now.map(|p| p.to_path_buf()));
+    let initial_title = (!initialized).then(|| path_now.is_none().then(|| title_now.unwrap_or_default().to_string()));
+    let new_path = identity_changed.then(|| path_now.map(|p| p.to_path_buf()));
+    let new_title = identity_changed.then(|| path_now.is_none().then(|| title_now.unwrap_or_default().to_string()));
+    let open_title = (identity_changed && !start_now).then(|| active.filter(|t| t.doc.is_some()).map(|t| t.title.clone())).flatten();
+    let mut search_change = None;
+    let mut search_clear = false;
+    if initialized && !identity_changed {
+        let search_now = active.and_then(|t| {
+            let q = t.search.query.trim();
+            (s.search_open && !q.is_empty() && t.search.error.is_none() && t.search.done)
+                .then(|| (t.search.query.as_str(), t.search.total(), t.search.position()))
+        });
+        match search_now {
+            Some((q, total, pos)) => {
+                let old = &s.announced.search;
+                let same = old.as_ref().is_some_and(|(oq, ot, op)| oq.as_str() == q && *ot == total && *op == pos);
+                if !same {
+                    let query_changed = old.as_ref().is_some_and(|(oq, _, _)| oq.as_str() != q);
+                    search_change = Some((q.to_string(), total, pos, query_changed));
+                }
+            }
+            None => search_clear = s.announced.search.is_some(),
+        }
+    }
+
+    let ann = &mut s.announced;
+    if !ann.initialized {
+        ann.initialized = true;
+        ann.tab_id = tab_id;
+        ann.doc_id = doc_id;
+        ann.start = start_now;
+        if let Some(p) = initial_path {
+            ann.path = p;
+        }
+        if let Some(t) = initial_title {
+            ann.title = t;
+        }
+        ann.tab_count = tab_count;
+        ann.page = page_now.map_or(0, |(p, _)| p);
+        ann.zoom_pct = zoom_now.unwrap_or(0);
+        ann.search = None;
+        ann.identity_at = Some(now);
+        return;
+    }
+    if identity_changed {
+        let had_tabs = ann.tab_count > 0;
+        ann.tab_id = tab_id;
+        ann.doc_id = doc_id;
+        ann.start = start_now;
+        if let Some(p) = new_path {
+            ann.path = p;
+        }
+        if let Some(t) = new_title {
+            ann.title = t;
+        }
+        ann.tab_count = tab_count;
+        ann.pending_page = None;
+        ann.pending_zoom = None;
+        ann.last_page_at = None;
+        ann.last_zoom_at = None;
+        ann.search = None;
+        ann.last_text = None;
+        ann.identity_at = Some(now);
+        ann.page = page_now.map_or(0, |(p, _)| p);
+        ann.zoom_pct = zoom_now.unwrap_or(0);
+        let words = if start_now {
+            Some(t::open_a_pdf().to_string())
+        } else if let Some(title) = open_title {
+            Some(title)
+        } else if !has_active {
+            (had_tabs && tab_count == 0).then(|| t::open_a_pdf().to_string())
+        } else {
+            None
+        };
+        if let Some(words) = words {
+            say(ann, tx, words);
+        }
+        return;
+    }
+    if ann.doc_id != doc_id {
+        ann.doc_id = doc_id;
+    }
+    ann.tab_count = tab_count;
+
+    // Page turns: announce at once when the last one settled, else hold the latest page until
+    // the turns rest.
+    if let Some((due, msg)) = ann.pending_page.take() {
+        if now >= due {
+            ann.last_page_at = Some(now);
+            say(ann, tx, msg);
+        } else {
+            ann.pending_page = Some((due, msg));
+            tx.wake_after(Duration::from_secs_f64((due - now).max(0.0)));
+        }
+    }
+    if let Some((page, count)) = page_now
+        && page != ann.page
+    {
+        ann.page = page;
+        let msg = t::mobile_page_of_count(page + 1, count);
+        let immediate = ann.pending_page.is_none() && ann.last_page_at.is_none_or(|t| now - t >= ANNOUNCE_SETTLE);
+        if immediate {
+            ann.last_page_at = Some(now);
+            say(ann, tx, msg);
+        } else {
+            ann.pending_page = Some((now + ANNOUNCE_SETTLE, msg));
+            tx.wake_after(Duration::from_millis(250));
+        }
+    }
+
+    // Zoom changes: the same trailing edge, and a pinch's live camera waits for the settled zoom.
+    // A newly opened or switched document's fit/relayout settles silently before zoom speaks.
+    if !pinching && let Some(pct) = zoom_now {
+        let zoom_quiet = ann.identity_at.is_some_and(|at| now - at < ANNOUNCE_SETTLE);
+        if zoom_quiet {
+            ann.zoom_pct = pct;
+            ann.pending_zoom = None;
+        } else {
+            if let Some((due, msg)) = ann.pending_zoom.take() {
+                if now >= due {
+                    ann.last_zoom_at = Some(now);
+                    say(ann, tx, msg);
+                } else {
+                    ann.pending_zoom = Some((due, msg));
+                    tx.wake_after(Duration::from_secs_f64((due - now).max(0.0)));
+                }
+            }
+            if pct != ann.zoom_pct {
+                ann.zoom_pct = pct;
+                let msg = format!("{} {}", t::zoom(), t::zoom_percent(pct));
+                let immediate = ann.pending_zoom.is_none() && ann.last_zoom_at.is_none_or(|t| now - t >= ANNOUNCE_SETTLE);
+                if immediate {
+                    ann.last_zoom_at = Some(now);
+                    say(ann, tx, msg);
+                } else {
+                    ann.pending_zoom = Some((now + ANNOUNCE_SETTLE, msg));
+                    tx.wake_after(Duration::from_millis(250));
+                }
+            }
+        }
+    }
+
+    // Search: only a finished search, and only when the result (query, total, current hit)
+    // changes: "No matches", "3 of 12", or "12 matches".
+    if let Some((query, total, pos, query_changed)) = search_change {
+        ann.search = Some((query, total, pos));
+        if query_changed {
+            ann.last_text = None;
+        }
+        let msg = if total == 0 {
+            t::find_no_matches().to_string()
+        } else if let Some(p) = pos {
+            t::mobile_match_count(p + 1, total)
+        } else {
+            t::mobile_match_total(total as u64)
+        };
+        say(ann, tx, msg);
+    } else if search_clear {
+        ann.search = None;
+        ann.last_text = None;
+    }
+}
+
 pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let mut changed = false;
     s.flush_quit(tx);
@@ -1127,6 +1377,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= crate::edit::autosave::poll(s, now, tx);
     // After auto-save so a save landing on this poll clears the macOS close-button dot at once.
     sync_document_edited(s, tx);
+    announce(s, now, tx);
     if let Some(t) = s.session_dirty
         && t.elapsed() > Duration::from_millis(800)
     {

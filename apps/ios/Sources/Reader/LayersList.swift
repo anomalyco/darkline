@@ -140,7 +140,7 @@ private struct LayerRowView: View {
     private var heading: some View {
         Text(name)
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(Color(.textMuted))
+            .foregroundStyle(Color(uiColor: Palette.textMuted))
             .lineLimit(1)
             .truncationMode(.middle)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -181,7 +181,7 @@ private struct LayerRowView: View {
 
     private var label: some View {
         Text(name)
-            .foregroundStyle(row.isVisible ? Color.primary : Color(.textFaint))
+            .foregroundStyle(row.isVisible ? Color.primary : Color(uiColor: Palette.textFaint))
             .lineLimit(1)
             .truncationMode(.middle)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -201,7 +201,7 @@ private struct Eye: View {
             .overlay {
                 if radio {
                     WithThemeColor { c in
-                        Circle().strokeBorder(shown ? Color(Palette.accent(c)) : Color(.borderStrong), lineWidth: shown ? 2 : 1)
+                        Circle().strokeBorder(shown ? Color(Palette.accent(c)) : Color(uiColor: Palette.borderStrong), lineWidth: shown ? 2 : 1)
                     }
                 }
             }

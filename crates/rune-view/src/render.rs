@@ -74,6 +74,8 @@ struct LensDraw<'a> {
 }
 
 fn show_lensed(e: El, key: &TileKey, s: &Shown, lens: Option<LensDraw<'_>>) -> El {
+    // Rasterized page previews and tiles are purely visual; page semantics live in the a11y overlay.
+    let e = e.a11y_hidden();
     if let Some(draw) = lens {
         let tile = LensTile {
             page: draw.page,

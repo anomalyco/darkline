@@ -513,6 +513,53 @@ ET";
     assert_eq!(tp.text().trim(), "हि कि दी fi");
 }
 
+/// TeX's fonts map their hyphen to U+00AD: a CV's "Front-end" was read "Front\u{AD}end", which Find
+/// couldn't find as it's printed and copied without its hyphen.
+#[test]
+fn a_soft_hyphen_drawn_inside_a_line_is_a_hyphen() {
+    let letters: Vec<(u16, char)> = ('a'..='z').chain([' ']).map(|c| (c as u16, c)).chain([(0x2d, '\u{AD}')]).collect();
+    let hex = |s: &str| s.chars().map(|c| format!("{:04X}", c as u32)).collect::<String>();
+    let content = format!("BT /F1 6 Tf 10 120 Td <{}> Tj 0 -8 Td <{}> Tj ET", hex("front-end may - june cloud-"), hex("native"));
+    let tp = text_page(page(&content, [cid_truetype("ArialMT", Some("7 0 R"), ""), vec![to_unicode("Adobe-Identity-UCS", &letters)]].concat()));
+    assert_eq!(tp.text(), "front-end may - june cloud\u{AD}\nnative");
+    for q in ["front-end", "may - june", "cloudnative"] {
+        assert_eq!(tp.find(q, reader_core::SearchOptions::default()).len(), 1, "{q}");
+    }
+
+    // 90-degree rotated line with mid-line drawn U+00AD still becomes '-'.
+    let rot_content = format!("BT /F1 6 Tf 0 1 -1 0 100 20 Tm <{}> Tj ET", hex("front-end"));
+    let tp_rot = text_page(page(&rot_content, [cid_truetype("ArialMT", Some("7 0 R"), ""), vec![to_unicode("Adobe-Identity-UCS", &letters)]].concat()));
+    assert_eq!(tp_rot.text(), "front-end");
+    assert_eq!(tp_rot.find("front-end", reader_core::SearchOptions::default()).len(), 1);
+
+    // Zero-width undrawn soft hyphen (/W [45 [0]]) must NOT turn into '-'.
+    let mut zero_w = cid_truetype("ArialMT", Some("7 0 R"), "");
+    zero_w[1] = obj("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ArialMT /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 6 0 R /W [45 [0]] >>");
+    zero_w.push(to_unicode("Adobe-Identity-UCS", &letters));
+    let tp_zero = text_page(page(&format!("BT /F1 6 Tf 10 120 Td <{}> Tj ET", hex("foo-bar")), zero_w));
+    assert!(!tp_zero.text().contains('-'), "zero-width U+00AD became '-': {:?}", tp_zero.text());
+    assert_eq!(tp_zero.find("foobar", reader_core::SearchOptions::default()).len(), 1);
+
+    // Line-end drawn U+00AD followed by a trailing invisible (U+200E) stays a line-end soft hyphen.
+    let map_trail = to_unicode(
+        "Adobe-Identity-UCS",
+        &[('P' as u16, 'P'), ('D' as u16, 'D'), ('F' as u16, 'F'), ('S' as u16, 'S'), ('p' as u16, 'p'), ('e' as u16, 'e'), ('c' as u16, 'c'), (0x2d, '\u{AD}'), (0x2e, '\u{200E}')],
+    );
+    let trail_content = format!("BT /F1 6 Tf 10 120 Td <{}> Tj 0 -8 Td <{}> Tj ET", hex("PDF-."), hex("Spec"));
+    let tp_trail = text_page(page(&trail_content, [cid_truetype("ArialMT", Some("7 0 R"), ""), vec![map_trail]].concat()));
+    assert!(tp_trail.text().contains("PDF\u{AD}"), "trailing invisible turned line-end soft hyphen into '-': {:?}", tp_trail.text());
+    assert_eq!(tp_trail.find("PDFSpec", reader_core::SearchOptions::default()).len(), 1);
+
+    // Drawn U+00AD between digits on a Hebrew RTL line keeps numeric range order (1990-2000).
+    let rtl_map = to_unicode(
+        "Adobe-Identity-UCS",
+        &[(1, 'ש'), (2, 'ל'), (3, 'ו'), (4, 'ם'), (5, ' '), (6, '1'), (7, '9'), (8, '0'), (9, '2'), (0x2d, '\u{AD}')],
+    );
+    let rtl_content = "BT /F1 10 Tf 10 120 Td <0006000700070008002D000900080008000800050004000300020001> Tj ET";
+    let tp_rtl = text_page(page(rtl_content, [cid_truetype("ArialMT", Some("7 0 R"), ""), vec![rtl_map]].concat()));
+    assert!(tp_rtl.text().contains("1990-2000"), "RTL numeric range reversed: {:?}", tp_rtl.text());
+}
+
 #[test]
 fn actual_text_preserves_soft_hyphen_and_blocks_spoofing_and_malformed_bdc() {
     let helv = vec![obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")];
