@@ -202,7 +202,7 @@ pub struct SignArgs {
     /// PAdES profile. Defaults to b-b offline or b-t with --tsa. Higher profiles require --tsa.
     #[arg(long, value_enum, conflicts_with_all = ["listing", "pkcs7"])]
     pades: Option<Pades>,
-    /// Embed a DER certificate revocation list. Repeat for multiple issuers.
+    /// Embed a DER or PEM certificate revocation list. Repeat for multiple issuers.
     #[arg(long, value_name = "FILE")]
     crl: Vec<String>,
     /// Embed an issuer-signed DER OCSP response for b-lt or b-lta. Repeat for each certificate.
@@ -835,7 +835,7 @@ impl SignArgs {
         }
         let archive = matches!(profile, Pades::Archival);
         if self.crl.len() + self.ocsp.len() > 64 {
-            return Err(Fail::usage("provide at most 64 DER revocation files"));
+            return Err(Fail::usage("provide at most 64 revocation files"));
         }
         let mut remaining = 32 << 20;
         let mut read = |path: &String| {
@@ -845,7 +845,7 @@ impl SignArgs {
             remaining = remaining.checked_sub(bytes.len() as u64).ok_or_else(|| Fail::usage("revocation files exceed 32 MiB in total"))?;
             Ok(bytes)
         };
-        let crls = self.crl.iter().map(&mut read).collect::<Result<_, Fail>>()?;
+        let crls = self.crl.iter().map(|path| read(path).and_then(|bytes| certificate::crl_der(&bytes).map_err(|e| Fail::usage(format!("{path}: {e}"))))).collect::<Result<_, Fail>>()?;
         let ocsps = self.ocsp.iter().map(read).collect::<Result<_, Fail>>()?;
         Ok((if archive { "PAdES-B-LTA" } else { "PAdES-B-LT" }, Some(LongTerm { crls, ocsps, archive, fetch: self.fetch_revocation })))
     }
@@ -885,7 +885,7 @@ fn document_timestamp(a: &SignArgs, g: &Global) -> Result<(), Fail> {
     let pages = doc.page_count();
     let server = TimestampServer::new(url, a.timestamp_root.as_deref()).map_err(|e| Fail::usage(format!("timestamp: {e}")))?;
     if a.crl.len() + a.ocsp.len() > 64 {
-        return Err(Fail::usage("provide at most 64 DER revocation files"));
+        return Err(Fail::usage("provide at most 64 revocation files"));
     }
     let mut remaining = 32 << 20;
     let mut read = |path: &String| {
@@ -895,7 +895,7 @@ fn document_timestamp(a: &SignArgs, g: &Global) -> Result<(), Fail> {
         remaining = remaining.checked_sub(bytes.len() as u64).ok_or_else(|| Fail::usage("revocation files exceed 32 MiB in total"))?;
         Ok(bytes)
     };
-    let crls = a.crl.iter().map(&mut read).collect::<Result<Vec<Vec<u8>>, Fail>>()?;
+    let crls = a.crl.iter().map(|path| read(path).and_then(|bytes| certificate::crl_der(&bytes).map_err(|e| Fail::usage(format!("{path}: {e}"))))).collect::<Result<Vec<Vec<u8>>, Fail>>()?;
     let ocsps = a.ocsp.iter().map(read).collect::<Result<Vec<Vec<u8>>, Fail>>()?;
     if !crls.is_empty() || !ocsps.is_empty() {
         certificate::check_evidence(&crls, &ocsps).map_err(|e| Fail::usage(e.to_string()))?;

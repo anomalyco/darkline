@@ -9,7 +9,7 @@ use crate::util::{encode_text, invalid};
 use reader_core::{Error, ErrorKind, Result};
 pub use reader_sign::{
     Algorithm, Candidate, CertificateInfo, CertPurpose, Identity, IneligibleCertificate, IneligibleReason, NoIdentities, Source,
-    TimestampServer, Token, Trust, UsagePolicy, Verification, check_evidence, create_local, csc, eid_module, eutl, tokens,
+    TimestampServer, Token, Trust, UsagePolicy, Verification, check_evidence, crl_der, create_local, csc, eid_module, eutl, tokens,
 };
 use std::{
     collections::{HashMap, HashSet},

@@ -25,17 +25,27 @@ pub fn vri_key(contents: &[u8]) -> String {
 
 pub fn check_evidence(crls: &[Vec<u8>], ocsps: &[Vec<u8>]) -> Result<()> {
     if crls.is_empty() && ocsps.is_empty() {
-        return Err("provide up to 64 DER revocation files, at most 32 MiB in total".into());
+        return Err("provide up to 64 revocation files, at most 32 MiB in total".into());
     }
     parse_evidence(crls, ocsps).map(drop)
 }
 
+/// A CRL file as DER: PEM input is decoded, DER is returned as it came.
+pub fn crl_der(raw: &[u8]) -> Result<Vec<u8>> {
+    if raw.starts_with(b"-----BEGIN") {
+        let (_, der) = pem_rfc7468::decode_vec(raw)?;
+        Ok(der)
+    } else {
+        Ok(raw.to_vec())
+    }
+}
+
 fn parse_evidence(crls: &[Vec<u8>], ocsps: &[Vec<u8>]) -> Result<Vec<super::ocsp::Response>> {
     if crls.len() + ocsps.len() > 64 || crls.iter().chain(ocsps).map(Vec::len).sum::<usize>() > 32 << 20 {
-        return Err("provide up to 64 DER revocation files, at most 32 MiB in total".into());
+        return Err("provide up to 64 revocation files, at most 32 MiB in total".into());
     }
     for bytes in crls {
-        webpki::BorrowedCertRevocationList::from_der(bytes)?;
+        webpki::BorrowedCertRevocationList::from_der(&crl_der(bytes)?)?;
     }
     ocsps.iter().map(|raw| super::ocsp::parse(raw)).collect()
 }
@@ -193,7 +203,7 @@ pub fn validation_certs_with_policy_and_fetch(
     let info = data.signer_infos.0.get(0).ok_or("missing CMS signer")?;
     let attrs = info.unsigned_attrs.as_ref().ok_or("missing timestamp")?;
     let timestamp = decode_cms(&require(attrs, STAMP)?.to_der()?, false)?;
-    let mut merged_crls = crls.to_vec();
+    let mut merged_crls = crls.iter().map(|raw| crl_der(raw)).collect::<Result<Vec<_>>>()?;
     let mut merged_ocsps = ocsps.to_vec();
     let mut notes = Vec::new();
     if fetch {

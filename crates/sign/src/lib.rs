@@ -993,7 +993,7 @@ pub use timestamp::{document_timestamp, document_timestamp_certs, verify_documen
 pub use fetch::{Fetched, fetch_revocation, signer_revocation};
 #[cfg(feature = "timestamp")]
 pub use validation::{
-    ValidationEvidence, check_evidence, validation_certs, validation_certs_with_policy, validation_certs_with_policy_and_fetch, vri_key,
+    ValidationEvidence, check_evidence, crl_der, validation_certs, validation_certs_with_policy, validation_certs_with_policy_and_fetch, vri_key,
 };
 #[cfg(feature = "timestamp")]
 mod cms_ber;
