@@ -683,14 +683,14 @@ private struct RecentRow: View {
             ZStack {
                 if let thumb, entry.locked != true {
                     Image(uiImage: thumb).resizable().aspectRatio(contentMode: .fit)
-                        .overlay(Rectangle().strokeBorder(Color(.border), lineWidth: 0.5))
+                        .overlay(Rectangle().strokeBorder(Color(uiColor: Palette.border), lineWidth: 0.5))
                 } else {
                     Rectangle().fill(Color(.layer01))
                         .aspectRatio(1 / 1.414, contentMode: .fit)
-                        .overlay(Rectangle().strokeBorder(Color(.border), lineWidth: 0.5))
+                        .overlay(Rectangle().strokeBorder(Color(uiColor: Palette.border), lineWidth: 0.5))
                 }
                 if entry.locked == true {
-                    Image(systemName: "lock.fill").font(.system(size: 13, weight: .semibold)).foregroundStyle(Color(.icon))
+                    Image(systemName: "lock.fill").font(.system(size: 13, weight: .semibold)).foregroundStyle(Color(uiColor: Palette.icon))
                 }
             }
             .frame(width: Library.thumbWidth, height: 44)

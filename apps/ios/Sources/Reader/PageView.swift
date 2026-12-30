@@ -3,7 +3,7 @@ import UIKit
 /// One page on the canvas: paper with a shadow, its preview stretched over it, sharp tiles on
 /// top, then search hits and the selection. Layers change without implicit animation: everything
 /// appears complete on the next frame. For VoiceOver it's a container: the page's name as a
-/// heading, then its lines (the core's text) and links in reading order.
+/// heading, then its lines (the core's text), links and form fields in reading order.
 @MainActor
 final class PageView: UIView {
     private(set) var page = -1
@@ -149,14 +149,71 @@ final class PageView: UIView {
     /// Its lines and links are set (they come from the core once VoiceOver needs them).
     private(set) var described = false
 
-    /// The page's lines and links, in page points, for VoiceOver to read and follow.
-    func describe(lines: [(String, CGRect)], links: [(String, CGRect, @MainActor () -> Void)]) {
+    /// A form field on the page, for VoiceOver: its current field record and what activating it
+    /// does (nil for a read-only field).
+    struct FormField {
+        let field: DocumentEdit.Field
+        let activate: (@MainActor () -> Void)?
+    }
+
+    /// The page's lines, links and form fields, in page points, for VoiceOver to read and follow.
+    func describe(lines: [(String, CGRect)], links: [(String, CGRect, @MainActor () -> Void)], fields: [FormField] = []) {
         var all = lines.map { PageElement(self, label: $0.0, rect: $0.1, traits: .staticText, activate: nil) }
         all += links.map { PageElement(self, label: $0.0, rect: $0.1, traits: .link, activate: $0.2) }
-        // Reading order: top to bottom, a link where it falls among the lines.
+        all += fields.map { item in
+            let f = item.field
+            return PageElement(self, label: Self.fieldLabel(f), value: Self.fieldValue(f), rect: f.rect,
+                               traits: Self.fieldTraits(f), activate: item.activate)
+        }
+        // Reading order: top to bottom, a link or field where it falls among the lines.
         reading = all.sorted { ($0.pageRect.minY, $0.pageRect.minX) < ($1.pageRect.minY, $1.pageRect.minX) }
         for e in reading { e.accessibilityFrameInContainerSpace = e.pageRect.applying(.init(scaleX: scale, y: scale)) }
         described = true
+    }
+
+    /// A field's name for VoiceOver: its tooltip/label (already its name when it has none), else a
+    /// kind name from the strings the app has.
+    private static func fieldLabel(_ f: DocumentEdit.Field) -> String {
+        if !f.label.isEmpty { return f.label }
+        if !f.name.isEmpty { return f.name }
+        switch f.kind {
+        case .text: return Strings.text
+        case .signature: return Strings.signHere
+        case .choice: return Strings.choiceOther
+        case .checkbox, .radio, .other: return String(describing: f.kind)
+        }
+    }
+
+    /// A field's current value: checked state for boxes and radios, chosen option or typed text
+    /// for choices and text fields (a password's text is never read out).
+    private static func fieldValue(_ f: DocumentEdit.Field) -> String? {
+        switch f.kind {
+        case .checkbox, .radio:
+            return f.checked ? Strings.on : Strings.off
+        case .choice:
+            let chosen = f.options.filter(\.selected).map { $0.text.isEmpty ? $0.export : $0.text }.filter { !$0.isEmpty }
+            if !chosen.isEmpty { return chosen.joined(separator: ", ") }
+            return f.value.isEmpty ? nil : f.value
+        case .text:
+            return f.password || f.value.isEmpty ? nil : f.value
+        case .signature:
+            return f.value.isEmpty ? nil : f.value
+        case .other:
+            return nil
+        }
+    }
+
+    /// Read-only fields are static, dimmed text; editable fields (and push buttons) are buttons, with
+    /// checked boxes and radios selected.
+    private static func fieldTraits(_ f: DocumentEdit.Field) -> UIAccessibilityTraits {
+        if f.readOnly || (f.kind == .other && !f.pushButton) {
+            var traits: UIAccessibilityTraits = [.staticText, .notEnabled]
+            if (f.kind == .checkbox || f.kind == .radio), f.checked { traits.insert(.selected) }
+            return traits
+        }
+        var traits: UIAccessibilityTraits = .button
+        if (f.kind == .checkbox || f.kind == .radio), f.checked { traits.insert(.selected) }
+        return traits
     }
 
     /// Its lines and links are read again when VoiceOver next needs them (the layers changed).
@@ -390,16 +447,17 @@ final class PageView: UIView {
         without { selectionLayer.path = rects.isEmpty ? nil : p.cgPath }
     }
 
-    /// A line or a link of the page, for VoiceOver.
+    /// A line, a link or a form field of the page, for VoiceOver.
     private final class PageElement: UIAccessibilityElement {
         let pageRect: CGRect
         private let activate: (@MainActor () -> Void)?
 
-        init(_ container: PageView, label: String, rect: CGRect, traits: UIAccessibilityTraits, activate: (@MainActor () -> Void)?) {
+        init(_ container: PageView, label: String, value: String? = nil, rect: CGRect, traits: UIAccessibilityTraits, activate: (@MainActor () -> Void)?) {
             pageRect = rect
             self.activate = activate
             super.init(accessibilityContainer: container)
             accessibilityLabel = label
+            accessibilityValue = value
             accessibilityTraits = traits
         }
 

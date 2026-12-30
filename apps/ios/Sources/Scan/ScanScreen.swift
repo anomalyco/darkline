@@ -83,7 +83,7 @@ private struct TopBar: View {
                 let hasTorch = model.source?.hasTorch == true
                 Button { model.torch.toggle() } label: {
                     Image(systemName: model.torch ? "bolt.fill" : "bolt.slash")
-                        .font(.system(size: 17, weight: .semibold))
+                        .font(.body.weight(.semibold))
                         .foregroundStyle(model.torch ? AnyShapeStyle(Color(white: 0.086)) : AnyShapeStyle(.primary))
                         .frame(width: 44, height: 44)
                         // On: a white disc of its own; off: a surface.
@@ -114,7 +114,7 @@ struct GlassIcon: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 17, weight: .semibold))
+                .font(.body.weight(.semibold))
                 .frame(width: 44, height: 44)
                 .surface(in: .circle, interactive: true)
                 .contentShape(.circle)
@@ -470,11 +470,11 @@ struct ReviewSheet: View {
                         Image(systemName: "hand.raised.fill")
                             .foregroundStyle(.orange)
                         Text(Strings.thumbOverText)
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.footnote.weight(.medium))
                             .foregroundStyle(.primary)
                         Spacer()
                         Button(Strings.retake) { model.retake(page) }
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.caption.weight(.semibold))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 5)
                             .onPrimaryInk()
@@ -509,7 +509,7 @@ struct ReviewSheet: View {
                         .frame(maxWidth: .infinity)
                 }
                 .frame(width: 112)
-                Rectangle().fill(Color(.border)).frame(width: 1)
+                Rectangle().fill(Color(uiColor: Palette.border)).frame(width: 1)
                 if let page = current {
                     PageBox(model: model, page: page)
                         .frame(width: 390, height: 518)
@@ -532,26 +532,26 @@ struct ReviewSheet: View {
     private var header: some View {
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(Strings.pageCount(pages.count)).font(.system(size: 22, weight: .bold)).foregroundStyle(Color(.accent))
+                Text(Strings.pageCount(pages.count)).font(.title2.weight(.bold)).foregroundStyle(Color(.accent))
                 Group {
                     if let problem = model.problem ?? (model.saveFailed ? Strings.scanNotSaved(pages.count) : nil) {
                         Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(Color(.danger))
                     } else {
-                        Text(Strings.scanSize(Self.bytes(total))).foregroundStyle(Color(.textMuted)).opacity(total > 0 ? 1 : 0)
+                        Text(Strings.scanSize(Self.bytes(total))).foregroundStyle(Color(uiColor: Palette.textMuted)).opacity(total > 0 ? 1 : 0)
                     }
                 }
-                .font(.system(size: 13))
+                .font(.footnote)
                 .monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 12)
             Button { model.reviewing = false } label: {
                 HStack(spacing: 7) {
-                    Image(systemName: "camera").font(.system(size: 18)).foregroundStyle(Color(.icon))
-                    Text(Strings.keepScanning).font(.system(size: 15, weight: .semibold)).foregroundStyle(Color(.accent))
+                    Image(systemName: "camera").font(.body).foregroundStyle(Color(uiColor: Palette.icon))
+                    Text(Strings.keepScanning).font(.subheadline.weight(.semibold)).foregroundStyle(Color(.accent))
                 }
                 .padding(.horizontal, 14)
-                .frame(height: 40)
+                .frame(minHeight: 44)
                 .background(Color(.buttonNeutral), in: .rect(cornerRadius: 10))
                 .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Color(.buttonNeutralRing), lineWidth: 0.5))
                 .shadow(color: Color(.buttonNeutralShadow), radius: 1, y: 1)
@@ -584,7 +584,7 @@ struct ReviewSheet: View {
                 .background(.white)
                 .overlay(Rectangle().strokeBorder(.black.opacity(0.18), lineWidth: 0.5))
                 .overlay { if on { RoundedRectangle(cornerRadius: 3).strokeBorder(Color(.accent), lineWidth: 2).padding(-5) } }
-                Text("\(i + 1)").font(.system(size: 12, weight: on ? .bold : .regular)).monospacedDigit().foregroundStyle(on ? Color(.accent) : Color(.textFaint))
+                Text("\(i + 1)").font(.caption.weight(on ? .bold : .regular)).monospacedDigit().foregroundStyle(on ? Color(.accent) : Color(uiColor: Palette.textFaint))
             }
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(.rect)
@@ -628,7 +628,7 @@ struct ReviewSheet: View {
         Button { if model.draft.target.entry == nil { naming = WindowModel.newScanName() } else { model.save() } } label: {
             ZStack {
                 Text(model.draft.target.name.map { Strings.addPages(pages.count, $0) } ?? Strings.saveAsPdf)
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.body.weight(.semibold))
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .opacity(model.saving ? 0 : 1)
@@ -683,10 +683,10 @@ private struct PageBox: View {
                 if model.processing.contains(page.id) {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.mini).frame(width: 14, height: 14)
-                        Text(Strings.straightening).font(.system(size: 12.5, weight: .semibold))
+                        Text(Strings.straightening).font(.caption.weight(.semibold))
                     }
                     .padding(.horizontal, 10)
-                    .frame(height: 28)
+                    .frame(minHeight: 28)
                     .surface(in: .rect(cornerRadius: 14))
                     .padding(10)
                 }
@@ -742,19 +742,20 @@ private struct PageActionLabel: View {
     var body: some View {
         if row {
             HStack(spacing: 12) {
-                Image(systemName: symbol).font(.system(size: 22)).foregroundStyle(Color(.icon)).frame(width: 26)
-                Text(title).font(.system(size: 15)).foregroundStyle(Color(.accent))
+                Image(systemName: symbol).font(.title2).foregroundStyle(Color(uiColor: Palette.icon)).frame(width: 26)
+                Text(title).font(.subheadline).foregroundStyle(Color(.accent))
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 10)
-            .frame(height: 44)
+            .frame(minHeight: 44)
             .contentShape(.rect)
         } else {
             VStack(spacing: 4) {
-                Image(systemName: symbol).font(.system(size: 22)).foregroundStyle(Color(.icon))
-                Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(Color(.accent)).lineLimit(1).minimumScaleFactor(0.8)
+                Image(systemName: symbol).font(.title2).foregroundStyle(Color(uiColor: Palette.icon))
+                Text(title).font(.caption.weight(.semibold)).foregroundStyle(Color(.accent)).lineLimit(1).minimumScaleFactor(0.8)
             }
-            .frame(width: 76, height: 56)
+            .frame(width: 76)
+            .frame(minHeight: 56)
             .contentShape(.rect)
         }
     }
@@ -777,6 +778,8 @@ private struct ModeControl: View {
     let sizes: [Int]
     let dark: Bool
     @Environment(\.colorScheme) private var scheme
+    @ScaledMetric(relativeTo: .subheadline) private var nameSize: CGFloat = 14
+    @ScaledMetric(relativeTo: .caption) private var sizeSize: CGFloat = 12
 
     var body: some View {
         let isDark = dark || scheme == .dark
@@ -786,12 +789,12 @@ private struct ModeControl: View {
                 let size = sizes.indices.contains(m.rawValue) ? sizes[m.rawValue] : 0
                 Button { mode = m } label: {
                     VStack(spacing: 2) {
-                        Text(m.name).font(.system(size: 14, weight: .semibold)).foregroundStyle(on ? Color(.accent) : Color(.textMuted))
+                        Text(m.name).font(.system(size: nameSize, weight: .semibold)).foregroundStyle(on ? Color(.accent) : Color(uiColor: Palette.textMuted))
                         if !dark {
                             Text(size > 0 ? ReviewSheet.bytes(size) : "0 kB")
-                                .font(.system(size: 12, weight: .medium))
+                                .font(.system(size: sizeSize, weight: .medium))
                                 .monospacedDigit()
-                                .foregroundStyle(on ? Color(.textMuted) : Color(.textFaint))
+                                .foregroundStyle(on ? Color(uiColor: Palette.textMuted) : Color(uiColor: Palette.textFaint))
                                 .opacity(size > 0 ? 1 : 0)
                         }
                     }
@@ -799,7 +802,7 @@ private struct ModeControl: View {
                     .background {
                         if on {
                             RoundedRectangle(cornerRadius: 9).fill(isDark ? Color(.layer03) : Color(.bgBase))
-                                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color(.border), lineWidth: 0.5))
+                                .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Color(uiColor: Palette.border), lineWidth: 0.5))
                                 .shadow(color: .black.opacity(0.12), radius: 1.5, y: 1)
                         }
                     }
@@ -844,7 +847,7 @@ struct CornerEditor: View {
             Color.black.ignoresSafeArea()
             VStack(spacing: 0) {
                 ZStack {
-                    Text(Strings.page(number)).font(.system(size: 16, weight: .semibold)).foregroundStyle(.white)
+                    Text(Strings.page(number)).font(.callout.weight(.semibold)).foregroundStyle(.white)
                     HStack {
                         GlassIcon(symbol: "xmark", label: Strings.cancel) { dismiss() }
                         Spacer()
@@ -852,14 +855,14 @@ struct CornerEditor: View {
                     }
                 }
                 .padding(.horizontal, 16)
-                .frame(height: 48)
+                .frame(minHeight: 48)
                 picture
                 Spacer(minLength: 14)
                 VStack(spacing: 14) {
                     ModeControl(mode: $page.mode, sizes: [], dark: true)
                     HStack(spacing: 12) {
                         Button { page.corners = page.found } label: {
-                            Text(Strings.reset).font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
+                            Text(Strings.reset).font(.body.weight(.semibold)).foregroundStyle(.white)
                                 .frame(maxWidth: .infinity, minHeight: 50)
                                 .background(Color(.buttonNeutral), in: .rect(cornerRadius: 12))
                                 .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color(.buttonNeutralRing), lineWidth: 0.5))
@@ -869,7 +872,7 @@ struct CornerEditor: View {
                             model.update(page)
                             dismiss()
                         } label: {
-                            Text(Strings.done).font(.system(size: 17, weight: .semibold)).onPrimaryInk()
+                            Text(Strings.done).font(.body.weight(.semibold)).onPrimaryInk()
                                 .frame(maxWidth: .infinity, minHeight: 50)
                                 .primaryBackground(in: .rect(cornerRadius: 12))
                         }
@@ -1029,7 +1032,7 @@ struct MarginBrushEditor: View {
             Color.black.ignoresSafeArea()
             VStack(spacing: 0) {
                 ZStack {
-                    Text(Strings.cleanMargin).font(.system(size: 16, weight: .semibold)).foregroundStyle(.white)
+                    Text(Strings.cleanMargin).font(.callout.weight(.semibold)).foregroundStyle(.white)
                     HStack {
                         GlassIcon(symbol: "xmark", label: Strings.cancel) { dismiss() }
                         Spacer()
@@ -1038,7 +1041,7 @@ struct MarginBrushEditor: View {
                             guardedShare = nil
                             model.clearMargin(page)
                         }
-                        .font(.system(size: 14, weight: .medium))
+                        .font(.subheadline.weight(.medium))
                         .foregroundStyle(.white)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
@@ -1046,7 +1049,7 @@ struct MarginBrushEditor: View {
                     }
                 }
                 .padding(.horizontal, 16)
-                .frame(height: 48)
+                .frame(minHeight: 48)
 
                 ZStack(alignment: .bottom) {
                     GeometryReader { geo in
@@ -1087,7 +1090,7 @@ struct MarginBrushEditor: View {
 
                     if guardedShare != nil {
                         Text(Strings.textProtected)
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.caption.weight(.medium))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 7)
@@ -1099,18 +1102,18 @@ struct MarginBrushEditor: View {
 
                 VStack(spacing: 12) {
                     HStack(spacing: 10) {
-                        Text(Strings.brush).font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.85))
+                        Text(Strings.brush).font(.footnote.weight(.medium)).foregroundStyle(.white.opacity(0.85))
                         Slider(value: $radius, in: 0.025...0.11).tint(.orange)
                     }
                     HStack(spacing: 10) {
                         Button(Strings.clear) { strokes = [] }
-                            .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                             .frame(maxWidth: .infinity, minHeight: 48)
                             .background(Color.white.opacity(0.16), in: .rect(cornerRadius: 12))
                         Button { applyMask() } label: {
                             ZStack {
                                 if busy { ProgressView().onPrimaryTint() }
-                                else { Text(Strings.apply).font(.system(size: 15, weight: .semibold)).onPrimaryInk() }
+                                else { Text(Strings.apply).font(.subheadline.weight(.semibold)).onPrimaryInk() }
                             }
                             .frame(maxWidth: .infinity, minHeight: 48)
                             .primaryBackground(in: .rect(cornerRadius: 12))
@@ -1118,7 +1121,7 @@ struct MarginBrushEditor: View {
                         .disabled(strokes.isEmpty || busy)
                         .opacity(strokes.isEmpty ? 0.45 : 1)
                         Button(Strings.done) { dismiss() }
-                            .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                            .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                             .frame(maxWidth: .infinity, minHeight: 48)
                             .background(Color.white.opacity(0.16), in: .rect(cornerRadius: 12))
                     }

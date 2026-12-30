@@ -564,11 +564,15 @@ impl<H: Host> Ui<'_, H> {
         // A landscape IME can leave a single line of usable screen. Keep the same
         // focused field, with its actions beside it rather than under the keyboard.
         if available < 186. && (sheet == Input || (sheet == Sign && s.sign.mode == 1 && s.sign.creating)) {
+            let label = if sheet == Sign {
+                t::mobile_sign_new()
+            } else {
+                s.field.as_deref().unwrap_or_else(|| s.tool.map_or(t::menu_edit(), tool_name))
+            };
             let input = if sheet == Sign {
                 self.sign_text_field().w(48.).grow(1.)
             } else {
-                let title = s.field.as_deref().unwrap_or_else(|| s.tool.map_or(t::menu_edit(), tool_name));
-                self.field(title).min_h(0.).h(48.)
+                self.field(label).min_h(0.).h(48.)
             };
             let done = if sheet == Sign {
                 el().h(48.)
@@ -592,6 +596,7 @@ impl<H: Host> Ui<'_, H> {
                     .pl(left + 4.)
                     .pr(right + 4.)
                     .role("dialog")
+                    .label(label.to_string())
                     .child(self.glyph(t::close(), &ic::CLOSE, MobileView::back))
                     .child(input)
                     .child(done),
@@ -616,7 +621,7 @@ impl<H: Host> Ui<'_, H> {
                 .fill(k.c.bg_base)
                 .border(1., k.c.border_base)
                 .center_y()
-                .child(el().size(44., 48.).center().child(icon(&ic::MAGNIFYING_GLASS, 20.).color(k.c.icon_muted)))
+                .child(el().size(44., 48.).center().a11y_hidden().child(icon(&ic::MAGNIFYING_GLASS, 20.).color(k.c.icon_muted)))
                 .child(self.find_field(t::find()));
             let close = self.glyph(t::close(), &ic::CLOSE, MobileView::back);
             let steps = row()
@@ -625,7 +630,8 @@ impl<H: Host> Ui<'_, H> {
                     text(if s.input.text.trim().is_empty() { String::new() } else { s.search.count() })
                         .font(k.ty.ui.features("'tnum' 1"))
                         .color(k.c.text_base)
-                        .px(12.),
+                        .px(12.)
+                        .role("status"),
                 )
                 .child(self.glyph(t::previous_match(), &CHEVRON_UP, |s| s.step_hit(false)))
                 .child(self.glyph(t::next_match(), &ic::CHEVRON_DOWN, |s| s.step_hit(true)));
@@ -1377,6 +1383,7 @@ impl<H: Host> Ui<'_, H> {
         }
         panel = panel
             .role("dialog")
+            .a11y_modal()
             .label(title.to_string())
             .child(head)
             .child(body)
@@ -1401,6 +1408,7 @@ impl<H: Host> Ui<'_, H> {
             .absolute(0., 0.)
             .size(w, h)
             .fill(Color::BLACK.alpha(if sheet == Read { 0.12 } else { 0.35 }))
+            .a11y_hidden()
             .on_background_press(|h: &mut H| h.mobile().back());
         root.child(scrim).child(panel)
     }

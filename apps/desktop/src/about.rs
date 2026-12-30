@@ -169,7 +169,7 @@ pub(crate) fn display(k: &Kit, size: f32) -> TextStyle {
 /// The card's links and Back, as Rune's ghost buttons: a subtle rounded fill under the pointer,
 /// deeper while pressed, and the kit's ring for keyboard focus. The words keep their colour.
 fn ghost(k: &Kit, e: El) -> El {
-    k.interactive(e.px(6.0).py(3.0).radius(k.radius.md).cursor(Cursor::Pointer).focusable(true).focus_ring(2.0, 2.0, k.c.border_focus))
+    k.interactive(e.px(6.0).py(3.0).radius(k.radius.md).cursor(Cursor::Pointer).focusable(true).focus_ring(2.0, 2.0, k.c.border_focus).hit_slop_xy(0.0, 3.0))
 }
 
 /// A link, ↗ when it leaves the app.
@@ -213,6 +213,7 @@ fn copy_button(s: &App, k: &Kit) -> El {
         .control_size(ControlSize::Regular)
         .on_press(|s: &mut App, tx: &mut Tx| {
             tx.copy(report());
+            tx.announce(t::about_copied(), rune::LiveRegion::Polite);
             // Pressed again, it counts from now.
             s.about.copied_until = Some(tx.clock() + COPIED_FOR);
             tx.wake_after(std::time::Duration::from_secs_f64(COPIED_FOR));
@@ -257,7 +258,7 @@ fn head(s: &App, k: &Kit, icon: f32) -> El {
     col()
         .items_center()
         .child(mark(icon))
-        .child(text(brand::NAME).font(display(k, 28.0)).color(c.text_strong).mt(22.0))
+        .child(text(brand::NAME).font(display(k, 28.0)).color(c.text_strong).mt(22.0).role("heading").level(1))
         .child(text(t::about_tagline()).font(k.ty.ui).color(c.text_muted).wrap().align(rune::Align::Center).max_w(SIZE.0 - 48.0).mt(4.0))
         .child(version(k).mt(18.0))
         .child(copy_button(s, k).mt(14.0))

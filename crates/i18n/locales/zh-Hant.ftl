@@ -2904,6 +2904,17 @@ a11y-sec-person = 需要人工確認
 # Section summary: how many checks failed in this section.
 a11y-sec-fails = { $total } 項中有 { $fail } 項未通過
 a11y-sec-all-pass = 全部 { $total } 項皆通過
+a11y-status-pass = 通過
+a11y-status-fail = 未通過
+a11y-status-warn = 警告
+a11y-status-info = 資訊
+a11y-status-not-applicable = 不適用
+a11y-pane-label = 檢查器檢視
+a11y-sec-warns = { $count ->
+   *[other] { $count } 項警告
+}
+a11y-figure-alt-saved = 已為第 { $page } 頁的圖形 { $index } 儲存替代文字
+a11y-figure-decorative-saved = 已將第 { $page } 頁的圖形 { $index } 標記為裝飾
 # Head strip states.
 a11y-checking-pages = 正在檢查 { $pages } 頁…
 a11y-head-fails = { $fail ->

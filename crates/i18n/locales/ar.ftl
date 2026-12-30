@@ -3407,6 +3407,22 @@ a11y-sec-person = يحتاج إلى شخص
 # Section summary: how many checks failed in this section.
 a11y-sec-fails = فشل { $fail } من أصل { $total }
 a11y-sec-all-pass = نجحت جميع الفحوص ({ $total })
+a11y-status-pass = نجح
+a11y-status-fail = فشل
+a11y-status-warn = تحذير
+a11y-status-info = معلومة
+a11y-status-not-applicable = لا ينطبق
+a11y-pane-label = طرق عرض الفاحص
+a11y-sec-warns = { $count ->
+    [zero] لا توجد تحذيرات
+    [one] تحذير واحد
+    [two] تحذيران
+    [few] { $count } تحذيرات
+    [many] { $count } تحذيرًا
+   *[other] { $count } تحذير
+}
+a11y-figure-alt-saved = تم حفظ النص البديل للصفحة { $page }، الشكل { $index }
+a11y-figure-decorative-saved = تم تحديد الصفحة { $page }، الشكل { $index } كعنصر زخرفي
 # Head strip states.
 a11y-checking-pages = جارٍ فحص الصفحات ({ $pages })…
 a11y-head-fails = { $fail ->

@@ -79,7 +79,9 @@ import reader.app.ui.LocalTokens
 import reader.app.ui.TokensTheme
 import reader.app.ui.paperAccent
 import reader.app.ui.rememberOpenSheet
+import reader.app.ui.rememberSystemContrast
 import reader.app.ui.themed
+import reader.app.ui.withContrast
 import reader.engine.Cancel
 import reader.engine.Document
 import reader.engine.FlowBlock
@@ -372,6 +374,7 @@ fun ReadingChrome(reading: Reading, window: android.view.Window, bars: Boolean =
     val system = isSystemInDarkTheme()
     val style = reading.style
     val dark = style.dark(system)
+    val contrast = rememberSystemContrast()
     val t = when {
         style.theme == ReadingStyle.Theme.SEPIA -> ReadingStyle.Colors.sepia.let { c ->
             LightTokens.copy(
@@ -381,7 +384,7 @@ fun ReadingChrome(reading: Reading, window: android.view.Window, bars: Boolean =
         }
         dark -> DarkTokens
         else -> LightTokens
-    }.let { themed(it, AppThemeColor.current(LocalContext.current), dark) }
+    }.let { themed(it, AppThemeColor.current(LocalContext.current), dark) }.withContrast(contrast)
     // The status and navigation bars' icons readable on the theme's paper; as they were once reading ends.
     if (bars) DisposableEffect(dark, window) {
         val c = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)

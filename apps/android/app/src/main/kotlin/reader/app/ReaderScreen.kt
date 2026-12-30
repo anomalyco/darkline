@@ -323,7 +323,7 @@ private fun Failed(s: ReaderModel.State.Failed, onBack: () -> Unit, onOpenAnothe
 @Composable
 private fun ReadOnlyBanner(formatName: String, onConvert: (() -> Unit)?, onClose: () -> Unit) {
     val t = LocalTokens.current
-    Row(Modifier.fillMaxWidth().background(t.layer01).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().background(t.layer01).padding(start = 16.dp, end = 4.dp).semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically) {
         Text(stringResource(R.string.format_read_only_notice, formatName), Modifier.weight(1f).padding(vertical = 12.dp), style = MaterialTheme.typography.bodyMedium, color = t.text)
         if (onConvert != null) TextButton(onClick = onConvert, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.convert_to_pdf), color = t.text) }
         IconButton(onClick = onClose) { Icon(painterResource(R.drawable.ic_r_close), stringResource(R.string.close), Modifier.size(20.dp), tint = t.icon) }
@@ -1363,6 +1363,29 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                             shareLabel = resources.getString(R.string.share)
                             searchLabel = resources.getString(R.string.search)
                             pageLabel = { p, n -> resources.getString(R.string.page_of_count, p + 1, n) }
+                            linkName = { l ->
+                                when {
+                                    l.kind == Link.SET_OCG_STATE -> resources.getString(R.string.layers)
+                                    l.kind == Link.GOTO_3D -> l.view?.takeIf { it.isNotBlank() } ?: resources.getString(R.string.scene3d_open)
+                                    l.kind == Link.NAMED -> when (l.named?.code) {
+                                        Native.NAMED_NEXT_PAGE -> resources.getString(R.string.next_page)
+                                        Native.NAMED_PREV_PAGE -> resources.getString(R.string.previous_page)
+                                        Native.NAMED_PRINT -> resources.getString(R.string.print)
+                                        Native.NAMED_GO_BACK -> resources.getString(R.string.back)
+                                        else -> l.named?.name.orEmpty()
+                                    }
+                                    l.kind == Link.GOTOR -> l.remote?.file.orEmpty()
+                                    l.kind == Link.SUBMIT_FORM -> l.submit?.url.orEmpty()
+                                    l.kind == Link.LAUNCH -> l.uri ?: ""
+                                    l.kind == Link.URI -> l.uri ?: resources.getString(R.string.script_open_link)
+                                    l.kind == Link.GOTO && l.page >= 0 -> resources.getString(R.string.go_to_page_number, l.page + 1)
+                                    else -> l.uri ?: l.named?.name ?: l.remote?.file ?: l.submit?.url ?: resources.getString(R.string.script_open_link)
+                                }
+                            }
+                            fieldName = { f ->
+                                val value = if (f.password || f.kind == Edit.FIELD_CHECKBOX || f.kind == Edit.FIELD_RADIO) "" else f.value
+                                listOf(f.title, value).filter { it.isNotEmpty() }.joinToString(", ")
+                            }
                             markLabels = arrayOf(resources.getString(R.string.highlight), resources.getString(R.string.underline), resources.getString(R.string.strike_through))
                             addNoteLabel = resources.getString(R.string.add_note)
                             noteIcon = ContextCompat.getDrawable(ctx, R.drawable.ic_r_note)?.mutate()
@@ -2376,7 +2399,7 @@ private fun SearchSteps(search: ReaderModel.Search, onStep: (Int) -> Unit, onLis
         }
         // With matches, the count opens the list of them with their context.
         val listLabel = stringResource(R.string.show_matches)
-        val open = if (search.hits.isNotEmpty()) Modifier.clip(CAPSULE).clickable(onClickLabel = listLabel, onClick = onList) else Modifier
+        val open = if (search.hits.isNotEmpty()) Modifier.clip(CAPSULE).clickable(onClickLabel = listLabel, role = Role.Button, onClick = onList) else Modifier
         // A live region: a screen reader hears the count change ("3 of 12", "No matches").
         Box(open.fillMaxHeight().semantics { liveRegion = LiveRegionMode.Polite }.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
             Text(status, style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"), color = t.textMuted, maxLines = 1)
@@ -2704,14 +2727,14 @@ private fun Matches(model: ReaderModel, search: ReaderModel.Search, onGo: (Int) 
     val t = LocalTokens.current
     val list = rememberLazyListState(initialFirstVisibleItemIndex = maxOf(0, search.current - 2))
     Column(Modifier.fillMaxWidth().height(520.dp).windowInsetsPadding(WindowInsets.navigationBars)) {
-        Text(stringResource(R.string.matches), Modifier.padding(start = 20.dp, top = 4.dp, bottom = 8.dp), style = MaterialTheme.typography.titleMedium, color = t.text)
+        Text(stringResource(R.string.matches), Modifier.padding(start = 20.dp, top = 4.dp, bottom = 8.dp).semantics { heading() }, style = MaterialTheme.typography.titleMedium, color = t.text)
         LazyColumn(Modifier.fillMaxSize(), state = list) {
             items(search.hits.size) { i ->
                 val hit = search.hits[i]
                 val snippet by produceState<Snippet?>(null, hit) { value = model.snippet(hit) }
                 val here = i == search.current
                 Column(
-                    Modifier.fillMaxWidth().background(if (here) t.layer02 else Color.Transparent).clickable { onGo(i) }.padding(horizontal = 20.dp, vertical = 10.dp),
+                    Modifier.fillMaxWidth().background(if (here) t.layer02 else Color.Transparent).clickable(role = Role.Button) { onGo(i) }.padding(horizontal = 20.dp, vertical = 10.dp),
                 ) {
                     Text(stringResource(R.string.page, hit.page + 1), style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"), color = if (here) t.text else t.textMuted)
                     val s = snippet
@@ -2762,12 +2785,12 @@ private fun Outline(items: List<OutlineItem>, count: Int, onGo: (Int, Float) -> 
                 Row(
                     Modifier.fillMaxWidth().then(
                         when {
-                            action != null -> Modifier.combinedClickable(onLongClick = if (item.page < 0) null else ({ menu = k })) {
+                            action != null -> Modifier.combinedClickable(role = Role.Button, onLongClick = if (item.page < 0) null else ({ menu = k })) {
                                 onLayers(action)
                                 if (item.page >= 0) onGo(item.page, if (item.top.isNaN()) 0f else max(0f, item.top))
                             }
                             item.page < 0 -> Modifier
-                            else -> Modifier.combinedClickable(onLongClick = { menu = k }) { onGo(item.page, 0f) }
+                            else -> Modifier.combinedClickable(role = Role.Button, onLongClick = { menu = k }) { onGo(item.page, 0f) }
                         },
                     ).padding(start = (16 + depth * 16).dp, end = 16.dp).height(48.dp),
                     verticalAlignment = Alignment.CenterVertically,

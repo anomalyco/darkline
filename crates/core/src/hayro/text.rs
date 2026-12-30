@@ -1258,7 +1258,11 @@ impl<'a> Device<'a> for Collect {
         self.last_fill = None;
         // The transform maps the image's pixel grid.
         let (w, h) = (image.width() as f64, image.height() as f64);
-        self.out.images.push(quad(props.transform, 0.0, 0.0, w, h));
+        let q = quad(props.transform, 0.0, 0.0, w, h);
+        if let Some(mcid) = self.marked.iter().rev().find_map(|m| m.mcid) {
+            self.out.image_mcids.push((mcid, q));
+        }
+        self.out.images.push(q);
     }
     fn pop_clip(&mut self) {
         self.last_fill = None;

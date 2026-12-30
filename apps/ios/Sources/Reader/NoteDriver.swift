@@ -369,25 +369,29 @@ struct NoteBubble: View {
                 }
                 .accessibilityElement(children: .combine)
             }
-            HStack(spacing: 8) {
+            HStack(spacing: 0) {
                 ForEach(Palette.Markup.allCases) { c in
                     Button { pick(c) } label: {
                         Circle().fill(Color(uiColor: c.color)).frame(width: 22, height: 22)
                             .padding(3)
                             .overlay(Circle().strokeBorder(Color(uiColor: Palette.current), lineWidth: model.colour == c ? 2 : 0))
+                            .frame(width: 44, height: 44)
+                            .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel(c.name)
                     .accessibilityAddTraits(model.colour == c ? .isSelected : [])
                 }
-                Spacer(minLength: 4)
-                Button(role: .destructive, action: delete) { Image(systemName: "trash").frame(width: 32, height: 32) }
-                    .accessibilityLabel(model.note.kind.removalLabel)
-                    .accessibilityIdentifier("note-delete")
+                Spacer(minLength: 0)
+                Button(role: .destructive, action: delete) {
+                    Image(systemName: "trash").frame(width: 44, height: 44).contentShape(.rect)
+                }
+                .accessibilityLabel(model.note.kind.removalLabel)
+                .accessibilityIdentifier("note-delete")
             }
         }
         .padding(14)
-        .frame(width: 300)
+        .frame(width: 336)
         .onAppear { typing = true }
     }
 }

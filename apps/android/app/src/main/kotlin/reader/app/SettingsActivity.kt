@@ -407,7 +407,7 @@ private fun GroupRows(g: Group, v: Values, change: (Values, (Context) -> Unit) -
 private fun ValueRow(title: String, value: String?, onClick: (() -> Unit)?) {
     val t = LocalTokens.current
     val said = listOfNotNull(title, value).joinToString(", ")
-    Column(Modifier.fillMaxWidth().semantics { contentDescription = said }.then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).heightIn(min = 56.dp).padding(horizontal = 20.dp, vertical = 10.dp), verticalArrangement = Arrangement.Center) {
+    Column(Modifier.fillMaxWidth().semantics { contentDescription = said }.then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier).heightIn(min = 56.dp).padding(horizontal = 20.dp, vertical = 10.dp), verticalArrangement = Arrangement.Center) {
         Text(title, style = MaterialTheme.typography.bodyLarge, color = t.text)
         if (value != null) Text(tabularDigits(value), style = MaterialTheme.typography.bodyMedium, color = t.textMuted)
     }

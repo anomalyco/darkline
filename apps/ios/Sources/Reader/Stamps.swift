@@ -51,6 +51,7 @@ struct StampsSheet: View {
     @State private var camera = false
     @State private var writing = false
     @State private var problem: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
 
@@ -154,7 +155,7 @@ struct StampsSheet: View {
     }
 
     private func delete(_ m: StampLibrary.Mine) -> some View {
-        Button(role: .destructive) { withAnimation { library.remove(m) } } label: { Label(Strings.stampsDelete, systemImage: "trash") }
+        Button(role: .destructive) { withAnimation(reduceMotion ? nil : .default) { library.remove(m) } } label: { Label(Strings.stampsDelete, systemImage: "trash") }
     }
 
     private func paste(_ providers: [NSItemProvider]) {

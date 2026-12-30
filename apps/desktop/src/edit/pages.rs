@@ -524,7 +524,7 @@ fn thumb(s: &App, i: usize, dark: bool) -> El {
     let Some(&sz) = tab.view.layout.sizes.get(i) else { return el() };
     let f = fit(sz);
     let (w, h) = (sz.w * f, sz.h * f);
-    let mut page = el().key("thumb").size(w, h).fill(crate::tiles::solid_color(Some(tab.view.page_theme.paper())));
+    let mut page = el().key("thumb").size(w, h).fill(crate::tiles::solid_color(Some(tab.view.page_theme.paper()))).a11y_hidden();
     if let Some(doc) = &tab.doc {
         let now = thumb_key(doc.id(), doc.layer_generation(), tab.view.page_theme, i, sz, s.scale);
         // The thumbnail for the layers now, or the one the page had until it lands.

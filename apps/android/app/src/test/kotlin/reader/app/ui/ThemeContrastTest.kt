@@ -2,6 +2,7 @@ package reader.app.ui
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.max
@@ -37,6 +38,28 @@ class ThemeContrastTest {
                     )
                 }
             }
+        }
+    }
+
+    @Test
+    fun contrastLiftingLeavesStandardContrastUnchangedAndStrengthensHighContrast() {
+        for (dark in listOf(false, true)) {
+            val base = if (dark) DarkTokens else LightTokens
+            assertEquals(base, base.withContrast(0f))
+            val half = base.withContrast(0.5f)
+            val full = base.withContrast(1f)
+            val bg = base.bgBase
+            for (name in listOf("textMuted", "textFaint")) {
+                val pick: (Tokens) -> Color = if (name == "textMuted") { t -> t.textMuted } else { t -> t.textFaint }
+                val c0 = contrast(pick(base), bg)
+                val cHalf = contrast(pick(half), bg)
+                val c1 = contrast(pick(full), bg)
+                assertTrue("dark=$dark $name half $cHalf must be above $c0", cHalf > c0)
+                assertTrue("dark=$dark $name full $c1 must be above $cHalf", c1 > cHalf)
+            }
+            assertTrue("dark=$dark border alpha must rise at half", half.border.alpha > base.border.alpha)
+            assertTrue("dark=$dark border alpha must rise at full", full.border.alpha > half.border.alpha)
+            assertTrue("dark=$dark borderStrong alpha must rise at full", full.borderStrong.alpha > base.borderStrong.alpha)
         }
     }
 }

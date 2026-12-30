@@ -3126,6 +3126,18 @@ a11y-sec-structure = Estructura
 a11y-sec-person = Requiere una persona
 a11y-sec-fails = { $fail } de { $total } fallan
 a11y-sec-all-pass = Las { $total } pasan
+a11y-status-pass = Aprobado
+a11y-status-fail = Fallido
+a11y-status-warn = Advertencia
+a11y-status-info = Info
+a11y-status-not-applicable = No aplicable
+a11y-pane-label = Vistas del inspector
+a11y-sec-warns = { $count ->
+    [one] 1 advertencia
+   *[other] { $count } advertencias
+}
+a11y-figure-alt-saved = Texto alternativo guardado para la página { $page }, figura { $index }
+a11y-figure-decorative-saved = Página { $page }, figura { $index } marcada como decorativa
 a11y-checking-pages = Comprobando { $pages } páginas…
 a11y-head-fails = { $fail ->
     [one] 1 comprobación falla · { $review } necesitan una persona

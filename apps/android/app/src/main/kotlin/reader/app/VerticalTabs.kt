@@ -446,6 +446,7 @@ private fun RailNewTab(tabs: ReaderTabs, closed: Boolean, onNew: () -> Unit) {
         Row(
             Modifier.fillMaxWidth().fillMaxHeight().clip(CircleShape)
                 .combinedClickable(
+                    role = Role.Button,
                     onLongClickLabel = recentLabel.takeIf { closed },
                     onLongClick = { if (closed) recent = tabs.closed() },
                     onClick = onNew,

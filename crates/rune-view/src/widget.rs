@@ -1217,6 +1217,14 @@ impl PdfView {
         self.events.push(PdfViewEvent::LinkClicked { page, target });
     }
 
+    fn activate_link_index(&mut self, page: usize, index: usize) -> bool {
+        let Some(doc) = self.doc.clone() else { return false };
+        let Ok(semantics) = doc.page_semantics(page) else { return false };
+        let Some(link) = semantics.links.get(index).cloned() else { return false };
+        self.activate_link(page, link.target);
+        true
+    }
+
     fn on_secondary_press(&mut self, p: PointerEvent) {
         self.view.stop_scroll_motion();
         let vp = self.effective_viewport();
@@ -1357,6 +1365,7 @@ where
         empty_placeholder: None,
         on_event: None,
         reduced_motion: false,
+        a11y_active: false,
     }
 }
 
@@ -1373,6 +1382,7 @@ pub struct PdfViewBuilder<'a, S, G, M> {
     empty_placeholder: Option<El>,
     on_event: Option<EventCallback<S>>,
     reduced_motion: bool,
+    a11y_active: bool,
 }
 
 impl<'a, S, G, M> PdfViewBuilder<'a, S, G, M>
@@ -1412,6 +1422,13 @@ where
         self
     }
 
+    /// Attach the invisible, pointer-transparent semantic accessibility overlay for up to
+    /// [`crate::a11y::MAX_A11Y_PAGES`] visible pages (off by default).
+    pub fn a11y_active(mut self, on: bool) -> Self {
+        self.a11y_active = on;
+        self
+    }
+
     /// Register a host callback that receives [`PdfViewEvent`]s as soon as interactions produce
     /// them. Events dispatched to this callback are drained so they aren't duplicated in
     /// [`PdfView::take_events`].
@@ -1423,6 +1440,7 @@ where
     /// Build the Rune [`El`] ready to drop into any Rune `col()`, `row()`, or sub-rect container.
     pub fn build(self) -> El {
         let pdf = (self.get)(self.state);
+        let a11y_active = self.a11y_active;
         pdf.reduced_motion.set(self.reduced_motion);
         let theme = self.theme_override.unwrap_or(&pdf.theme);
         let get_mut = self.get_mut;
@@ -1446,6 +1464,7 @@ where
             .w_full()
             .min_h(0.0)
             .clip_soft(0.0)
+            .a11y_clip()
             .focusable(true)
             .fill(viewport_bg(pdf.doc.is_some(), theme));
 
@@ -1511,6 +1530,7 @@ where
             }
         });
 
+        let d_a11y = dispatch.clone();
         if self.handle_keys {
             let d_key = dispatch;
             body = body.on_key(move |s: &mut S, e: &KeyEvent, tx: &mut Tx| {
@@ -1552,9 +1572,18 @@ where
         let pages = v.with_flips(vis);
         let passing = |i: &usize| v.flip(*i).is_some_and(|f| f.passing);
         let grid = l.arrange.grid();
+        let a11y_pages = if a11y_active && !grid {
+            let active = v.current_page([pdf.effective_viewport()[0], height]);
+            crate::a11y::limit_pages(pages.clone().filter(|i| !v.flip(*i).is_some_and(|f| f.leaving)), active)
+        } else {
+            Vec::new()
+        };
 
         for i in pages.clone().filter(passing).chain(pages.filter(|i| !passing(i))) {
             let r = l.page_rect(i);
+            let a11y = a11y_pages.contains(&i);
+            let a11y_label = a11y.then(|| a11y_page_label(doc, i));
+            let page_dispatch = d_a11y.clone();
             let ctx = PageLayer {
                 doc: Some(doc),
                 view: v,
@@ -1570,7 +1599,30 @@ where
                 &ctx,
                 |root| apply_theme_elevation(root, theme),
                 |e| e,
-                |e| if grid { grid_marks_el(v, &pdf.search, i, r, theme, e) } else { e },
+                |e| {
+                    let e = if grid { grid_marks_el(v, &pdf.search, i, r, theme, e) } else { e };
+                    let Some(label) = a11y_label else { return e };
+                    let link_scope = root_key.clone();
+                    let overlay = crate::a11y::page_overlay_scoped::<S>(
+                        &root_key,
+                        doc,
+                        i,
+                        l.zoom,
+                        r.width(),
+                        r.height(),
+                        label,
+                        move |s: &mut S, key, action, tx| {
+                            if action != rune::a11y::Action::Click {
+                                return false;
+                            }
+                            let Some((page, index)) = crate::a11y::parse_scoped_link_key(&link_scope, key) else { return false };
+                            let handled = (get_mut)(s).activate_link_index(page, index);
+                            page_dispatch(s, tx);
+                            handled
+                        },
+                    );
+                    e.child(overlay)
+                },
             );
             world = world.child(p);
         }
@@ -1578,5 +1630,13 @@ where
         body = body.child(world).dir(rune::Direction::Ltr);
         let bars = scroll_bars_el(v, theme);
         col().key(root_key).grow(1.0).w_full().min_h(0.0).child(body).child(bars)
+    }
+}
+
+fn a11y_page_label(doc: &reader_core::Document, page: usize) -> String {
+    let label = doc.page_label(page).filter(|s| !s.trim().is_empty());
+    match label {
+        Some(label) => format!("{label} / {}", doc.page_count()),
+        None => format!("{} / {}", page + 1, doc.page_count()),
     }
 }

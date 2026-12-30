@@ -437,7 +437,7 @@ pub fn section(k: &Kit, key: &str, title: Option<&str>, rows: Vec<El>) -> El {
         .key(format!("settings-section-{key}"))
         .w_full()
         .gap(12.0)
-        .children(title.map(|t| text(t.to_owned()).font(k.ty.ui_medium).color(k.c.text_strong)))
+        .children(title.map(|t| text(t.to_owned()).font(k.ty.ui_medium).color(k.c.text_strong).role("heading").level(2)))
         .child(card(k, key, rows))
 }
 

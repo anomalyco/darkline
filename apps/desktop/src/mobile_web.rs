@@ -319,6 +319,7 @@ fn view(b: &Browser, cx: &mut Cx<Browser>) -> El {
     // Sheets lay out against the bottom inset from `visualViewport`; latching the keyboard makes
     // Rune leave the canvas in place and reset iOS Safari's scroll drift.
     let _ = cx.keyboard_inset();
+    chrome::set_increased_contrast(cx.system_increased_contrast() || cx.system_contrast().is_some());
     b.reader.embedded::<Browser>(chrome::kit(b.reader.dark))
 }
 fn poll(b: &mut Browser, now: f64, tx: &mut Tx) -> bool {

@@ -330,6 +330,7 @@ impl<H: Host> Ui<'_, H> {
             .size(w, h)
             .fill(self.k.c.layer_02)
             .clip_soft(0.)
+            .a11y_clip()
             .on_wheel(|host: &mut H, event: rune::WheelEvent, _: &mut Tx| {
                 host.mobile().pan(-event.dx, -event.dy);
                 true
@@ -377,6 +378,11 @@ impl<H: Host> Ui<'_, H> {
         let selection = on_paper(self.k.c.bg_accent);
         let highlight = |r: Rect, color: Color| el().absolute(r.x0 * z, r.y0 * z).size(r.width() * z, r.height() * z).fill(color);
         let origin = s.origin();
+        let a11y_pages = if s.a11y_active() {
+            crate::render::limit_pages(s.visible(), s.page())
+        } else {
+            Vec::new()
+        };
         for i in s.visible() {
             let r = s.layout.page_rect(i);
             let mut page = s.paint.page(&s.layout, i, z, theme).absolute(r.x0, r.y0 - origin).live_offset(&s.offset);
@@ -439,7 +445,13 @@ impl<H: Host> Ui<'_, H> {
                 let ink = if s.tool == Some(Tool::Signature) { rune_theme_opencode::scale("blue", night, 11) } else { s.swatch(Tool::Ink).paint() };
                 page = page.child(stroke(&s.stroke, ink));
             }
-            canvas = canvas.child(self.committed(page, i, z));
+            let mut page = self.committed(page, i, z);
+            if a11y_pages.contains(&i) {
+                let page_text = doc.page_label(i).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| (i + 1).to_string());
+                let label = t::mobile_page_of_count(page_text, doc.page_count());
+                page = page.child(crate::render::page_overlay::<H>(doc, i, z, r.width(), r.height(), label));
+            }
+            canvas = canvas.child(page);
         }
         if !s.marking()
             && let Some([first, last]) = s.handle_edges()

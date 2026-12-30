@@ -681,16 +681,36 @@ pub fn heading_text(glyphs: &[crate::backend::RawGlyph], mcids: &[i32]) -> Optio
     let mine: Vec<&crate::backend::RawGlyph> = glyphs.iter().filter(|g| g.mcid.is_some_and(|m| mcids.contains(&m)) && !g.invisible).collect();
     let bbox = mine.iter().fold(crate::geom::Rect::EMPTY, |r, g| r.union(&g.quad.bbox()));
     let mut text = String::new();
+    let mut dir = crate::geom::Point::new(1.0, 0.0);
+    let mut dir_set = false;
     let mut right = f32::MIN;
     let mut base = f32::MIN;
     for g in &mine {
         let [tl, tr, _, bl] = g.quad.points;
-        if !text.is_empty() && !text.ends_with(' ') && (tl.x > right + 0.2 * g.size || (bl.y - base).abs() > 0.5 * g.size) {
+        let top_dx = tr.x - tl.x;
+        let top_dy = tr.y - tl.y;
+        let has_dir = top_dx.is_finite() && top_dy.is_finite() && top_dx * top_dx + top_dy * top_dy > 1e-8;
+        let gd = g.quad.direction();
+        if !dir_set && has_dir {
+            dir = gd;
+            dir_set = true;
+        }
+        let same_dir = gd.x * dir.x + gd.y * dir.y > 0.95;
+        let along = |p: crate::geom::Point| p.x * dir.x + p.y * dir.y;
+        let across = |p: crate::geom::Point| -p.x * dir.y + p.y * dir.x;
+        let tl_along = along(tl);
+        let bl_across_old = across(bl);
+        if !text.is_empty() && !text.ends_with(' ') && (!same_dir || tl_along > right + 0.2 * g.size || (bl_across_old - base).abs() > 0.5 * g.size) {
             text.push(' ');
         }
+        if !same_dir && has_dir {
+            dir = gd;
+        }
+        let tr_along = tr.x * dir.x + tr.y * dir.y;
+        let bl_across = -bl.x * dir.y + bl.y * dir.x;
         text.push_str(&g.text);
-        right = tr.x;
-        base = bl.y;
+        right = tr_along;
+        base = bl_across;
     }
     let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
     (!text.is_empty()).then_some((text, bbox))

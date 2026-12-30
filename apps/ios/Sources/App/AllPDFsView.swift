@@ -176,8 +176,8 @@ private struct PdfRow: View {
         HStack(spacing: 12) {
             Rectangle().fill(Color(.layer01))
                 .aspectRatio(1 / 1.414, contentMode: .fit)
-                .overlay(Rectangle().strokeBorder(Color(.border), lineWidth: 0.5))
-                .overlay { Image(systemName: "doc.text").font(.system(size: 13)).foregroundStyle(Color(.icon)) }
+                .overlay(Rectangle().strokeBorder(Color(uiColor: Palette.border), lineWidth: 0.5))
+                .overlay { Image(systemName: "doc.text").font(.system(size: 13)).foregroundStyle(Color(uiColor: Palette.icon)) }
                 .frame(width: Library.thumbWidth, height: 44)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {

@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -120,7 +119,7 @@ private fun SheetButton(modifier: Modifier, main: Boolean, text: String, spinnin
     val fg = if (main) t.onContrast else t.text
     val label = stringResource(R.string.exporting)
     Box(
-        modifier.height(44.dp).clip(RoundedCornerShape(10.dp)).background(if (main) t.contrast else Color.Transparent)
+        modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp)).background(if (main) t.contrast else Color.Transparent)
             .then(if (main) Modifier else Modifier.border(1.dp, t.border, RoundedCornerShape(10.dp)))
             .then(if (spinning) Modifier.semantics { contentDescription = label } else Modifier.clickable(role = Role.Button, onClick = onClick)),
         contentAlignment = Alignment.Center,

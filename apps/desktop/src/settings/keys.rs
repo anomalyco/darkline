@@ -165,9 +165,10 @@ fn shortcut_row(s: &App, k: &Kit, e: &'static Command) -> El {
         .role("button")
         .label(t::shortcuts_row_label(name.clone(), said));
     if locked(e) {
-        chord = chord.opacity(0.6).help(set_by());
+        chord = chord.opacity(0.6).help(set_by()).aria_disabled(true);
     } else {
         chord = chord
+            .checked(recording)
             .focusable(true)
             .press_on_return()
             .cursor(rune::Cursor::Pointer)
@@ -195,6 +196,7 @@ fn shortcut_row(s: &App, k: &Kit, e: &'static Command) -> El {
             .build(k)
             .key(format!("sc-reset-{id}"))
             .preserve_focus_on_press(true)
+            .hit_slop(2.0)
     } else {
         el().size(24.0, 24.0)
     };
@@ -208,12 +210,12 @@ fn shortcut_row(s: &App, k: &Kit, e: &'static Command) -> El {
             .child(text(t::shortcuts_hint(crate::i18n::keycap("Esc"), if rune::KeyPlatform::current() == rune::KeyPlatform::Mac { "⌫" } else { crate::i18n::keycap("Backspace") })).font(k.ty.small).color(c.text_faint).pb(6.0).key(format!("sc-hint-{id}"))),
         None => col().w_full().child(line),
         Some(n) => {
-            let mut note = row().key(format!("sc-note-{id}")).w_full().gap(8.0).pb(6.0).center_y().child(text(n.text.clone()).font(k.ty.small).color(c.text_muted).grow(1.0).wrap());
+            let mut note = row().key(format!("sc-note-{id}")).role("alert").w_full().gap(8.0).pb(6.0).center_y().child(text(n.text.clone()).font(k.ty.small).color(c.text_muted).grow(1.0).wrap());
             if let Some((other, sc)) = n.swap {
                 note = note
                     // Swap is the notice's default: Return (`swap_now`), Esc is Cancel.
-                    .child(Button::new(t::shortcuts_swap()).variant(ButtonVariant::Neutral).control_size(ControlSize::Small).shortcut("↩").on_press(move |s: &mut App| swap(s, id, other, sc)).build(k).key("sc-swap"))
-                    .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(|s: &mut App| s.settings.notice = None).build(k).key("sc-cancel"));
+                    .child(Button::new(t::shortcuts_swap()).variant(ButtonVariant::Neutral).control_size(ControlSize::Small).shortcut("↩").on_press(move |s: &mut App| swap(s, id, other, sc)).build(k).key("sc-swap").hit_slop_xy(0.0, 2.0))
+                    .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(|s: &mut App| s.settings.notice = None).build(k).key("sc-cancel").hit_slop_xy(0.0, 2.0));
             }
             col().w_full().child(line).child(note)
         }

@@ -299,6 +299,32 @@ pub(crate) fn widget_actions(pdf: &Pdf, page: usize, annot_obj: u32, pages: &Pag
     }
     Vec::new()
 }
+/// Link annotations' `/Contents` text and page-space rectangle: labels for links without
+/// visible text. Hidden links and links on hidden layers are left out like in `links`.
+pub(crate) fn link_contents(pdf: &Pdf, page: usize, vis: &OcgVisibility) -> Vec<(crate::geom::Rect, String)> {
+    let Some(p) = pdf.pages().get(page) else { return Vec::new() };
+    let Some(annots) = p.raw().get::<Array<'_>>(b"Annots") else { return Vec::new() };
+    let tr = p.initial_transform(true).to_kurbo();
+    let mut out = Vec::new();
+    for (_, a) in annot_dicts(pdf, &annots) {
+        if a.get::<Name<'_>>(b"Subtype").is_none_or(|s| s.as_str() != "Link") || !shown_by_layers(&a, vis) {
+            continue;
+        }
+        let Some(text) = a.get::<PdfString<'_>>(b"Contents").map(|s| decode_text_lines(s.as_bytes())).filter(|s| !s.is_empty()) else { continue };
+        let Some(r) = a.get::<Array<'_>>(b"Rect").map(|r| r.iter::<f64>().collect::<Vec<_>>()).filter(|r| r.len() == 4) else { continue };
+        let pts = [(r[0], r[1]), (r[2], r[1]), (r[0], r[3]), (r[2], r[3])].map(|(x, y)| tr * kurbo::Point::new(x, y));
+        let (xs, ys) = (pts.map(|p| p.x as f32), pts.map(|p| p.y as f32));
+        let rect = crate::geom::Rect::new(
+            xs.iter().copied().fold(f32::MAX, f32::min),
+            ys.iter().copied().fold(f32::MAX, f32::min),
+            xs.iter().copied().fold(f32::MIN, f32::max),
+            ys.iter().copied().fold(f32::MIN, f32::max),
+        );
+        out.push((rect, text));
+    }
+    out
+}
+
 /// A named destination in this document (`/Names /Dests`, then the catalog's `/Dests`) as a page
 /// and the top in page space.
 pub(crate) fn resolve_named(pdf: &Pdf, name: &str, pages: &PageRefs) -> Option<(usize, Option<f32>)> {

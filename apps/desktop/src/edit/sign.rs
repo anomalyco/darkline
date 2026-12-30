@@ -1215,7 +1215,7 @@ fn pad(s: &App, c: &Create, k: &Kit) -> El {
                         _ => shape.stroke(pts, STROKE, color),
                     };
                 }
-                p.child(canvas(shape).absolute(0.0, 0.0).size(PAD[0], PAD[1]))
+                p.child(canvas(shape).absolute(0.0, 0.0).size(PAD[0], PAD[1]).a11y_hidden())
             } else {
                 p.child(el().absolute(0.0, 0.0).size(PAD[0], PAD[1]).center().child(text(t::sign_here()).font(k.ty.small).color(paper.c.text_faint)))
             };
@@ -1228,7 +1228,7 @@ fn pad(s: &App, c: &Create, k: &Kit) -> El {
         for st in &c.strokes {
             shape = if st.len() == 1 { shape.line(st[0], st[0], STROKE, LineCap::Round, color) } else { shape.stroke(st.clone(), STROKE, color) };
         }
-        p = p.child(canvas(shape).absolute(0.0, 0.0).size(PAD[0], PAD[1]));
+        p = p.child(canvas(shape).absolute(0.0, 0.0).size(PAD[0], PAD[1]).a11y_hidden());
         if c.strokes.is_empty() {
             p = p.child(text(t::sign_here()).font(k.ty.small).color(paper.c.text_faint).absolute(24.0, BASELINE + 6.0));
         }
@@ -1247,7 +1247,7 @@ fn pad(s: &App, c: &Create, k: &Kit) -> El {
 }
 
 fn inks(c: &Create, k: &Kit) -> El {
-    row().gap(6.0).role("radiogroup").label(t::sign_ink()).children((0..INKS.len()).map(|i| {
+    row().gap(6.0).role("radiogroup").label(t::sign_ink()).focus_group().children((0..INKS.len()).map(|i| {
         let on = i == c.ink;
         let ring = if on { k.c.border_focus } else { Color { a: 0.0, ..k.c.border_focus } };
         el().key(format!("sign-ink-{i}"))
@@ -1262,6 +1262,7 @@ fn inks(c: &Create, k: &Kit) -> El {
             .radius(12.0)
             .border(2.0, ring)
             .child(super::markup::swatch(ink_color(i), 16.0, k).border(1.0, if i==0 {k.c.text_faint} else {k.c.border_base}))
+            .hit_slop(2.0)
             .on_press(move |s: &mut App| {
                 if let Some(c) = s.edit.sg.create.as_mut() {
                     c.ink = i;

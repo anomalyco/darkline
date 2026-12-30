@@ -19,11 +19,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -502,7 +504,7 @@ internal fun Modes(mode: Int, sizes: LongArray?, withSizes: Boolean, onMode: (In
     val names = listOf(R.string.auto, R.string.text_mode, R.string.colour_mode)
     val shape = RoundedCornerShape(14.dp)
     val group = stringResource(R.string.colour_mode_label)
-    Row(Modifier.fillMaxWidth().height(if (withSizes) 54.dp else 48.dp).clip(shape).border(1.dp, t.borderStrong, shape).selectableGroup().semantics { contentDescription = group }) {
+    Row(Modifier.fillMaxWidth().heightIn(min = if (withSizes) 54.dp else 48.dp).height(IntrinsicSize.Min).clip(shape).border(1.dp, t.borderStrong, shape).selectableGroup().semantics { contentDescription = group }) {
         for (m in 0..2) {
             if (m > 0) Box(Modifier.width(1.dp).fillMaxHeight().background(t.borderStrong))
             val on = m == mode
@@ -511,7 +513,8 @@ internal fun Modes(mode: Int, sizes: LongArray?, withSizes: Boolean, onMode: (In
             Column(
                 Modifier.weight(1f).fillMaxHeight().background(if (on) t.layer03 else Color.Transparent)
                     .selectable(selected = on, role = Role.RadioButton) { onMode(m) }
-                    .semantics(mergeDescendants = true) { contentDescription = if (withSizes && size != null) "$label, $size" else label },
+                    .semantics(mergeDescendants = true) { contentDescription = if (withSizes && size != null) "$label, $size" else label }
+                    .padding(vertical = 4.dp),
                 verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Row(Modifier.clearAndSetSemantics {}, verticalAlignment = Alignment.CenterVertically) {
@@ -772,12 +775,12 @@ internal fun MarginBrushEditor(model: ScanModel, index: Int, onClose: () -> Unit
 
     Column(Modifier.fillMaxSize().background(Color.Black).windowInsetsPadding(WindowInsets.safeDrawing)) {
         Box(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 12.dp)) {
-            Box(Modifier.align(Alignment.CenterStart).size(40.dp).clip(RoundedCornerShape(20.dp)).background(Color.White.copy(alpha = 0.14f)).clickable(role = Role.Button, onClick = onClose), contentAlignment = Alignment.Center) {
+            Box(Modifier.align(Alignment.CenterStart).size(48.dp).clip(RoundedCornerShape(24.dp)).background(Color.White.copy(alpha = 0.14f)).clickable(role = Role.Button, onClick = onClose), contentAlignment = Alignment.Center) {
                 Icon(painterResource(R.drawable.ic_r_close), stringResource(R.string.close), Modifier.size(20.dp), tint = Color.White)
             }
             Text(stringResource(R.string.clean_margin), Modifier.align(Alignment.Center), style = style(16.sp, FontWeight.SemiBold, Color.White))
             Box(
-                Modifier.align(Alignment.CenterEnd).clip(RoundedCornerShape(10.dp)).background(Color.White.copy(alpha = 0.14f))
+                Modifier.align(Alignment.CenterEnd).defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp)).background(Color.White.copy(alpha = 0.14f))
                     .clickable(role = Role.Button) {
                         strokes = emptyList()
                         guardedShare = null

@@ -2853,7 +2853,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         // the current one; Space or Return picks.
         let swatches = row().gap(6.0).focus_group().children((0..COLORS.len()).map(|i| {
             let ring = if i == at { k.c.border_focus } else { Color { a: 0.0, ..k.c.border_focus } };
-            let e = el().key(format!("color-{i}")).role("button").label(COLORS[i].0.text()).help(COLORS[i].0.text()).focusable(true).press_on_return().focus_selected(i == at);
+            let e = el().key(format!("color-{i}")).role("button").label(COLORS[i].0.text()).help(COLORS[i].0.text()).checked(i == at).focusable(true).press_on_return().focus_selected(i == at);
             if i == at { e.autofocus() } else { e }.padding(2.0).radius(12.0).border(2.0, ring).child(swatch(color(i, light), 18.0, k)).on_press(move |s: &mut App| {
                 if ink {
                     set_ink(s, i);
@@ -2871,7 +2871,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         let swatches = row().gap(6.0).focus_group().children(std::iter::once(None).chain((0..FILLS).map(Some)).map(|f| {
             let (name, on) = (f.map_or(t::markup_fill_none(), fill_name), f == at);
             let ring = if on { k.c.border_focus } else { Color { a: 0.0, ..k.c.border_focus } };
-            let e = el().key(f.map_or("fill-none".to_string(), |i| format!("fill-{i}"))).role("button").label(name).help(name).focusable(true).press_on_return().focus_selected(on);
+            let e = el().key(f.map_or("fill-none".to_string(), |i| format!("fill-{i}"))).role("button").label(name).help(name).checked(on).focusable(true).press_on_return().focus_selected(on);
             if on { e.autofocus() } else { e }.padding(2.0).radius(12.0).border(2.0, ring).child(fill_swatch(f, 18.0, k)).on_press(move |s: &mut App| pick_fill(s, f))
         }));
         let _ = fills(s, k).padding(8.0).child(swatches).build(k, layer);
@@ -2946,7 +2946,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         let swatches = (!texty_box).then(|| {
             row().key("note-colours").gap(4.0).focus_group().children((0..COLORS.len()).map(|i| {
                 let ring = if i == current { c.border_focus } else { Color { a: 0.0, ..c.border_focus } };
-                el().key(format!("note-colour-{i}")).role("button").label(COLORS[i].0.text()).help(COLORS[i].0.text()).focusable(true).press_on_return().focus_selected(i == current).padding(2.0).radius(10.0).border(2.0, ring).child(swatch(color(i, true), 14.0, k)).on_press(move |s: &mut App| pick_color(s, i))
+                el().key(format!("note-colour-{i}")).role("button").label(COLORS[i].0.text()).help(COLORS[i].0.text()).checked(i == current).focusable(true).press_on_return().focus_selected(i == current).padding(2.0).radius(10.0).border(2.0, ring).child(swatch(color(i, true), 14.0, k)).on_press(move |s: &mut App| pick_color(s, i))
             }))
         });
         let remove = picked.as_ref().map_or_else(t::markup_delete_annotation, |(_, a)| picked_removal_label(s, a));

@@ -30,6 +30,7 @@
 //! }
 //! ```
 
+pub mod a11y;
 pub mod background;
 pub mod gpu;
 pub use reader_view_core::layout;

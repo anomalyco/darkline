@@ -33,6 +33,7 @@ import android.graphics.drawable.Drawable
 import android.util.SparseArray
 import android.util.TypedValue
 import android.os.Bundle
+import android.provider.Settings
 import android.view.ActionMode
 import android.view.HapticFeedbackConstants
 import android.view.InputDevice
@@ -194,6 +195,12 @@ class PageView(context: Context) : View(context) {
 
     /** "Page 3 of 15" in the app's language: TalkBack's name for a page, and the view's state. */
     var pageLabel: (page: Int, count: Int) -> String = { p, n -> "${p + 1} / $n" }
+
+    /** What TalkBack calls a link (its address or destination). */
+    var linkName: (Link) -> String = { l -> l.uri ?: l.named?.name ?: l.remote?.file ?: l.submit?.url ?: "" }
+
+    /** What TalkBack calls a form field (its label and value). */
+    var fieldName: (Field) -> String = { f -> listOf(f.title, if (f.password) "" else f.value).filter { it.isNotEmpty() }.joinToString(", ") }
     private var pages: Pages? = null
     private var sizes = emptyList<reader.engine.PageSize>()
 
@@ -526,7 +533,7 @@ class PageView(context: Context) : View(context) {
                 a11y.invalidateRoot()
             }
             // Links load as pages come into view, for the tap that follows.
-            pages?.let { ps -> for (i in visible()) ps.linksNow(i) }
+            pages?.let { ps -> for (i in visible()) ps.linksNow(i, onLinks) }
         }
         mode?.invalidateContentRect()
         // A screen reader hears the page once the view comes to rest, not every page a fling passes.
@@ -597,13 +604,16 @@ class PageView(context: Context) : View(context) {
 
     private fun a11yOn() = accessibility.isEnabled
 
+    private val onLinks: () -> Unit = { if (a11yOn()) a11y.invalidateRoot() }
+
     /**
      * Each page on screen is a TalkBack node: its number, then its text as the core reads it (loaded
      * off the main thread, the node updated when it lands). The view itself scrolls a page at a time.
      */
     private val a11y = object : ExploreByTouchHelper(this) {
         // A page's id is its index; its notes' markers', NOTE_ID plus page and place (after the page);
-        // its clips' badges, MEDIA_ID plus page and place in the page's media list.
+        // its clips' badges, MEDIA_ID plus page and place in the page's media list; its links and form
+        // fields, LINK_ID / FIELD_ID plus page and place in the page's list.
         override fun getVirtualViewAt(x: Float, y: Float): Int {
             // The selected stamp, where a finger exploring the page touches it.
             val s = selectedAnnot
@@ -614,7 +624,22 @@ class PageView(context: Context) : View(context) {
             }
             mediaAt(x, y)?.let { (page, m) -> pages?.mediaNow(page, onMedia)?.indexOf(m)?.takeIf { it in 0 until MEDIA_A_PAGE }?.let { return MEDIA_ID + page * MEDIA_A_PAGE + it } }
             noteAt(x, y)?.let { d -> drawnNotes[d.note.page]?.indexOf(d)?.let { return NOTE_ID + d.note.page * NOTES_A_PAGE + it } }
-            return pageAt(x, y)?.first ?: INVALID_ID
+            pageAt(x, y)?.let { (page, px, py) ->
+                pages?.linksNow(page, onLinks)
+                linkAt(page, px, py, near = true)?.let { l ->
+                    val i = pages?.linksNow(page, onLinks)?.indexOf(l) ?: -1
+                    if (i in 0 until LINKS_A_PAGE) return LINK_ID + page * LINKS_A_PAGE + i
+                }
+                if (forms && tool == TOOL_NONE) fieldsByPage.get(page)?.let { list ->
+                    val f = touchTarget(list.asReversed(), px, py, 48 * density / scale) { fd, rr ->
+                        if (fd.shown) { fd.rect.copyInto(rr); true } else false
+                    }
+                    val i = if (f == null) -1 else list.indexOf(f)
+                    if (i in 0 until FIELDS_A_PAGE) return FIELD_ID + page * FIELDS_A_PAGE + i
+                }
+                return page
+            }
+            return INVALID_ID
         }
 
         override fun getVisibleVirtualViews(ids: MutableList<Int>) {
@@ -623,6 +648,8 @@ class PageView(context: Context) : View(context) {
                 ids += i
                 drawnNotes[i]?.indices?.forEach { if (it < NOTES_A_PAGE) ids += NOTE_ID + i * NOTES_A_PAGE + it }
                 pages?.mediaNow(i, onMedia)?.forEachIndexed { n, m -> if (n < MEDIA_A_PAGE && badged(m)) ids += MEDIA_ID + i * MEDIA_A_PAGE + n }
+                pages?.linksNow(i, onLinks)?.forEachIndexed { n, _ -> if (n < LINKS_A_PAGE) ids += LINK_ID + i * LINKS_A_PAGE + n }
+                if (forms && tool == TOOL_NONE) fieldsByPage.get(i)?.forEachIndexed { n, f -> if (n < FIELDS_A_PAGE && f.shown) ids += FIELD_ID + i * FIELDS_A_PAGE + n }
             }
         }
 
@@ -632,10 +659,83 @@ class PageView(context: Context) : View(context) {
             return pages?.mediaNow(page, onMedia)?.getOrNull((id - MEDIA_ID) % MEDIA_A_PAGE)?.let { page to it }
         }
 
+        private fun linkFor(id: Int): Pair<Int, Link>? {
+            if (id < LINK_ID || id >= FIELD_ID) return null
+            val page = (id - LINK_ID) / LINKS_A_PAGE
+            if (page !in sizes.indices) return null
+            return pages?.linksNow(page, onLinks)?.getOrNull((id - LINK_ID) % LINKS_A_PAGE)?.let { page to it }
+        }
+
+        private fun fieldFor(id: Int): Pair<Int, Field>? {
+            if (id < FIELD_ID) return null
+            val page = (id - FIELD_ID) / FIELDS_A_PAGE
+            if (page !in sizes.indices) return null
+            val f = fieldsByPage.get(page)?.getOrNull((id - FIELD_ID) % FIELDS_A_PAGE) ?: return null
+            return if (f.shown) page to f else null
+        }
+
         private fun drawnFor(id: Int): Drawn? = if (id < NOTE_ID) null else drawnNotes[(id - NOTE_ID) / NOTES_A_PAGE]?.getOrNull((id - NOTE_ID) % NOTES_A_PAGE)
+
+        /** [r] clamped to the view and never empty (ExploreByTouchHelper requires a valid rect). */
+        private fun clampedBounds(r: Rect, x0: Float, y0: Float, x1: Float, y1: Float) {
+            if (width <= 0 || height <= 0) {
+                r.set(0, 0, 1, 1)
+                return
+            }
+            val l = floor(min(x0, x1)).toInt().coerceIn(0, width - 1)
+            val t = floor(min(y0, y1)).toInt().coerceIn(0, height - 1)
+            val rr = ceil(max(x0, x1)).toInt().coerceIn(l + 1, width)
+            val bb = ceil(max(y0, y1)).toInt().coerceIn(t + 1, height)
+            r.set(l, t, rr, bb)
+        }
 
         @Suppress("DEPRECATION") // ExploreByTouchHelper still requires bounds in the parent.
         override fun onPopulateNodeForVirtualView(id: Int, node: AccessibilityNodeInfoCompat) {
+            if (id >= FIELD_ID) {
+                // A form field: its label and value, a check box or radio button's state, and a tap fills it.
+                val ff = fieldFor(id)
+                val f = ff?.second
+                node.contentDescription = ff?.let { fieldName(it.second) } ?: ""
+                node.className = when (f?.kind) {
+                    Edit.FIELD_CHECKBOX -> "android.widget.CheckBox"
+                    Edit.FIELD_RADIO -> "android.widget.RadioButton"
+                    Edit.FIELD_TEXT -> "android.widget.EditText"
+                    else -> "android.widget.Button"
+                }
+                if (f != null && (f.kind == Edit.FIELD_CHECKBOX || f.kind == Edit.FIELD_RADIO)) {
+                    node.isCheckable = true
+                    node.isChecked = f.checked
+                }
+                node.isPassword = f?.password == true
+                val interactive = f != null && (f.fillable || (f.pushButton && !f.readOnly))
+                node.isClickable = interactive
+                node.isEnabled = f != null && !f.readOnly
+                if (interactive) node.addAction(AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK)
+                if (ff != null && f != null) {
+                    val left = pageLeft(ff.first)
+                    val top = pageTop(ff.first)
+                    clampedBounds(r, left + f.rect[0] * scale, top + f.rect[1] * scale, left + f.rect[2] * scale, top + f.rect[3] * scale)
+                } else r.set(0, 0, 1, 1)
+                node.setBoundsInParent(r)
+                return
+            }
+            if (id >= LINK_ID) {
+                // A link: a button named for its destination, a click follows it as a tap would.
+                val lf = linkFor(id)
+                node.contentDescription = lf?.let { linkName(it.second) } ?: ""
+                node.className = "android.widget.Button"
+                node.isClickable = lf != null
+                node.isEnabled = lf != null
+                if (lf != null) {
+                    node.addAction(AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_CLICK)
+                    val left = pageLeft(lf.first)
+                    val top = pageTop(lf.first)
+                    val l = lf.second
+                    clampedBounds(r, left + l.left * scale, top + l.top * scale, left + l.right * scale, top + l.bottom * scale)
+                } else r.set(0, 0, 1, 1)
+                node.setBoundsInParent(r)
+                return
+            }
             if (id >= MEDIA_ID) {
                 // A clip's badge: a button named for its kind and title, a click plays it.
                 val pm = mediaFor(id)
@@ -684,6 +784,19 @@ class PageView(context: Context) : View(context) {
         }
 
         override fun onPerformActionForVirtualView(id: Int, action: Int, args: Bundle?): Boolean {
+            if (id >= FIELD_ID) {
+                val (_, f) = fieldFor(id) ?: return false
+                if (action != AccessibilityNodeInfoCompat.ACTION_CLICK) return false
+                if (f.readOnly || !(f.fillable || f.pushButton)) return false
+                listener?.onFieldTap(f)
+                return true
+            }
+            if (id >= LINK_ID) {
+                val (_, l) = linkFor(id) ?: return false
+                if (action != AccessibilityNodeInfoCompat.ACTION_CLICK) return false
+                follow(l)
+                return true
+            }
             if (id >= MEDIA_ID) {
                 val (page, m) = mediaFor(id) ?: return false
                 if (action != AccessibilityNodeInfoCompat.ACTION_CLICK) return false
@@ -2121,6 +2234,7 @@ class PageView(context: Context) : View(context) {
             if (field == v) return
             field = v
             cancelMark()
+            if (a11yOn()) a11y.invalidateRoot()
         }
 
     /** The tool's colour (ARGB, its alpha the mark's opacity) and line width in points. */
@@ -2561,6 +2675,7 @@ class PageView(context: Context) : View(context) {
             if (field == v) return
             field = v
             invalidate()
+            if (a11yOn()) a11y.invalidateRoot()
         }
 
     /** The field being filled (ringed), or null. */
@@ -2583,12 +2698,14 @@ class PageView(context: Context) : View(context) {
         val f = focusedField
         if (f != null && f.page == page) focusedField = fields.firstOrNull { it.widget == f.widget } ?: f
         invalidate()
+        if (a11yOn()) a11y.invalidateRoot()
     }
 
     /** After a change: every page's fields are asked for again (the ones shown stay until then). */
     fun refreshFields() {
         fieldsAsked.clear()
         invalidate()
+        if (a11yOn()) a11y.invalidateRoot()
     }
 
     /**
@@ -2645,10 +2762,40 @@ class PageView(context: Context) : View(context) {
 
     /** The link under a page point, the first; with [near], one within touchTarget's 48 dp takes it too. */
     private fun linkAt(page: Int, x: Float, y: Float, near: Boolean): Link? {
-        val list = pages?.linksNow(page) ?: return null
+        val list = pages?.linksNow(page, onLinks) ?: return null
         return touchTarget(list, x, y, if (near) 48 * density / scale else 0f) { l, r ->
             r[0] = l.left; r[1] = l.top; r[2] = l.right; r[3] = l.bottom
             true
+        }
+    }
+
+    /** [link] followed as a tap would: a layers or 3D link, a viewer command, another file, a submit or launch, or a page. */
+    private fun follow(link: Link) {
+        val uri = link.uri
+        if (link.kind == Link.SET_OCG_STATE) {
+            // A layers link: its layers switch where they're shown (the pages drawn again in place);
+            // one whose action goes on to a page (its /Next) turns to it, else the view stays put.
+            link.ocgActionJson?.let { listener?.onSetOcgState(it) }
+            if (link.page >= 0) goTo(link.page, max(0f, link.y - 24 / fit))
+        } else if (link.kind == Link.GOTO_3D && link.page >= 0 && link.annot >= 0) {
+            // A model link: its annotation's page shown (turned to only when it's out of sight), then the
+            // app's viewer opens the model at the view the link names.
+            if (link.page !in visFirst..visLast) goTo(link.page, max(0f, link.y - 24 / fit))
+            listener?.onGoTo3D(link)
+        } else if (link.kind == Link.NAMED) {
+            link.named?.let { listener?.onNamed(it) }
+        } else if (link.kind == Link.GOTOR) {
+            link.remote?.let { listener?.onRemote(it) }
+        } else if (link.kind == Link.SUBMIT_FORM) {
+            link.submit?.let { listener?.onLinkSubmit(it) }
+        } else if (link.kind == Link.LAUNCH) {
+            link.uri?.let { listener?.onLinkLaunch(it) }
+        } else if (uri != null) {
+            listener?.onUri(uri)
+        } else if (link.kind == Link.GOTO && link.page >= 0) {
+            val (from, down) = position()
+            listener?.onLinkJump(from, down)
+            goTo(link.page, max(0f, link.y - 24 / fit))
         }
     }
 
@@ -3102,6 +3249,17 @@ class PageView(context: Context) : View(context) {
         val y1 = padTop + (height - padTop - padBottom) / 5f
         scroller.forceFinished(true)
         zoomAnim?.cancel()
+        if (Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f) {
+            zoom = z1
+            sx = contentWidth() / 2 + (lefts[page] + rect[0]) * scale - x1
+            sy = padTop + (tops[page] + rect[1]) * scale - y1
+            clamp()
+            targetQ = levelQ()
+            changed()
+            landed()
+            invalidate()
+            return
+        }
         zoomAnim = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = FIELD_ZOOM_MS
             interpolator = DecelerateInterpolator(1.5f)
@@ -3510,35 +3668,6 @@ class PageView(context: Context) : View(context) {
             }
             performClick()
             return true
-        }
-
-        private fun follow(link: Link) {
-            val uri = link.uri
-            if (link.kind == Link.SET_OCG_STATE) {
-                // A layers link: its layers switch where they're shown (the pages drawn again in place);
-                // one whose action goes on to a page (its /Next) turns to it, else the view stays put.
-                link.ocgActionJson?.let { listener?.onSetOcgState(it) }
-                if (link.page >= 0) goTo(link.page, max(0f, link.y - 24 / fit))
-            } else if (link.kind == Link.GOTO_3D && link.page >= 0 && link.annot >= 0) {
-                // A model link: its annotation's page shown (turned to only when it's out of sight), then the
-                // app's viewer opens the model at the view the link names.
-                if (link.page !in visFirst..visLast) goTo(link.page, max(0f, link.y - 24 / fit))
-                listener?.onGoTo3D(link)
-            } else if (link.kind == Link.NAMED) {
-                link.named?.let { listener?.onNamed(it) }
-            } else if (link.kind == Link.GOTOR) {
-                link.remote?.let { listener?.onRemote(it) }
-            } else if (link.kind == Link.SUBMIT_FORM) {
-                link.submit?.let { listener?.onLinkSubmit(it) }
-            } else if (link.kind == Link.LAUNCH) {
-                link.uri?.let { listener?.onLinkLaunch(it) }
-            } else if (uri != null) {
-                listener?.onUri(uri)
-            } else if (link.kind == Link.GOTO && link.page >= 0) {
-                val (from, down) = position()
-                listener?.onLinkJump(from, down)
-                goTo(link.page, max(0f, link.y - 24 / fit))
-            }
         }
 
         override fun onDoubleTap(e: MotionEvent): Boolean {
@@ -4145,6 +4274,11 @@ class PageView(context: Context) : View(context) {
         /** TalkBack's ids for clips' badges: above the notes' (a 250,000-page document's included), this many a page. */
         private const val MEDIA_ID = 1 shl 30
         private const val MEDIA_A_PAGE = 16
+        /** TalkBack's ids for links and form fields: above the media's, room for this many a page each. */
+        private const val LINK_ID = 1_300_000_000
+        private const val LINKS_A_PAGE = 1024
+        private const val FIELD_ID = 1_700_000_000
+        private const val FIELDS_A_PAGE = 1024
         /** The selected stamp, for a screen reader. */
         private const val STAMP_ID = (1 shl 24) - 1
         /** How far below a stamp its round handle sits, in dp. */

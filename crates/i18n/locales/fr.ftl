@@ -3201,6 +3201,19 @@ a11y-sec-person = Vérification humaine
 # Section summary: how many checks failed in this section.
 a11y-sec-fails = { $fail } sur { $total } échouent
 a11y-sec-all-pass = Tous les { $total } passent
+a11y-status-pass = Réussi
+a11y-status-fail = Échec
+a11y-status-warn = Avertissement
+a11y-status-info = Info
+a11y-status-not-applicable = Non applicable
+a11y-pane-label = Vues de l’inspecteur
+a11y-sec-warns = { $count ->
+    [one] 1 avertissement
+    [many] { $count } d’avertissements
+   *[other] { $count } avertissements
+}
+a11y-figure-alt-saved = Texte de remplacement enregistré pour la page { $page }, figure { $index }
+a11y-figure-decorative-saved = Page { $page }, figure { $index } marquée comme décorative
 # Head strip states.
 a11y-checking-pages = Vérification de { $pages } pages…
 a11y-head-fails = { $fail ->

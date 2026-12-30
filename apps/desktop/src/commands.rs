@@ -712,6 +712,28 @@ pub fn close_search(s: &mut App) {
     }
 }
 
+fn active_revision(s: &App) -> Option<u64> {
+    s.tab().and_then(|t| t.edit.editor.as_ref()).map(|e| e.doc.revision())
+}
+
+/// Edit ▸ Undo, announced politely when the document's history actually moved.
+pub fn undo(s: &mut App, tx: &mut Tx) {
+    let before = active_revision(s);
+    crate::edit::undo(s);
+    if before.is_some() && active_revision(s) != before {
+        tx.announce(t::undo(), rune::LiveRegion::Polite);
+    }
+}
+
+/// Edit ▸ Redo, announced politely when the document's history actually moved.
+pub fn redo(s: &mut App, tx: &mut Tx) {
+    let before = active_revision(s);
+    crate::edit::redo(s);
+    if before.is_some() && active_revision(s) != before {
+        tx.announce(t::redo(), rune::LiveRegion::Polite);
+    }
+}
+
 pub fn open_goto(s: &mut App, tx: &mut Tx) {
     if s.tab().is_none_or(|t| t.doc.is_none()) {
         return;
@@ -979,10 +1001,10 @@ fn table() -> Vec<Command> {
         separator("File").app_menu_(),
         // macOS: the app menu's own ⌘Q; Windows: Alt+F4, the window's.
         item("File", if cfg!(target_os = "windows") { msg::EXIT } else { msg::QUIT }, per("", "", "ctrl+q"), |_, tx| tx.request_quit()).popup_only_().always_().system_(per("cmd+q", "alt+f4", "")).needs(Needs::Quit),
-        item("Edit", msg::UNDO, same("mod+z"), |s, _| crate::edit::undo(s)).popup_only_().when(|s| crate::edit::can_undo(s) && has_editable_document(s)),
+        item("Edit", msg::UNDO, same("mod+z"), undo).popup_only_().when(|s| crate::edit::can_undo(s) && has_editable_document(s)),
         // Off macOS both redo chords word-processors give it work (Ctrl+Y as Word's and
         // Notepad's, Ctrl+Shift+Z as most editors'); macOS keeps ⇧⌘Z alone.
-        item("Edit", msg::REDO, per("mod+shift+z", "ctrl+y, ctrl+shift+z", "ctrl+y, ctrl+shift+z"), |s, _| crate::edit::redo(s)).popup_only_().when(|s| crate::edit::can_redo(s) && has_editable_document(s)),
+        item("Edit", msg::REDO, per("mod+shift+z", "ctrl+y, ctrl+shift+z", "ctrl+y, ctrl+shift+z"), redo).popup_only_().when(|s| crate::edit::can_redo(s) && has_editable_document(s)),
         separator("Edit").popup_only_(),
         item("Edit", msg::COPY, same("mod+c"), |s, _| s.copy()).popup_only_().when(copies_pages),
         item("Edit", msg::COPY_AS_MARKDOWN, per("mod+alt+c", "ctrl+shift+c", "ctrl+shift+c"), copy_markdown).after_("copy:").when(|s| copies_pages(s) || crate::reading::copy::selected(s).is_some()).doc(),
