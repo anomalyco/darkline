@@ -1677,7 +1677,7 @@ fn open_page_menu(s: &mut App, at: crate::own_menu::At, edit_at: Option<(usize, 
                 });
                 // Highlight's colour, picked and applied at once, as the toolbar's ▾ does.
                 if *id == "highlight" {
-                    let swatches = crate::edit::markup::COLORS.iter().enumerate().map(|(i, (name, _))| crate::own_menu::Row::Item(Item::new(format!("colour-{i}"), name.text()).swatch(crate::edit::markup::color(i, true)).checked(i == color))).collect();
+                    let swatches = crate::edit::markup::shown_colors().into_iter().map(|i| crate::own_menu::Row::Item(Item::new(format!("colour-{i}"), crate::edit::markup::color_name(i)).swatch(crate::edit::markup::color(i, true)).checked(i == color))).collect();
                     rows = rows.item(Item::new("colours", t::colour()).swatch(crate::edit::markup::color(color, true)).submenu(swatches));
                 }
             }

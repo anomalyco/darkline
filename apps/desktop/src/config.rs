@@ -46,6 +46,8 @@ const KNOWN: &[(&str, Kind)] = &[
     // `original`.
     ("page-theme", Kind::Text),
     // Legacy fallback only: `page-theme` replaces it, and saving that clears this switch.
+    ("custom-colors", Kind::List),
+    ("hidden-colors", Kind::List),
     ("dark-pages", Kind::Switch),
     // Custom page colours (`#RRGGBB`), omitted when equal to the defaults.
     ("page-paper", Kind::Text),

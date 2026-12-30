@@ -70,6 +70,8 @@ pub struct Settings {
     pub(crate) ink_error: bool,
     /// Whether the colour drafts were filled from the preferences at least once.
     pub(crate) page_colours_synced: bool,
+    /// The custom colour being changed.
+    pub(crate) color: crate::custom_colors::Editing,
 }
 
 struct Notice {
@@ -199,6 +201,7 @@ pub fn close(s: &mut App) {
     #[cfg(feature = "fs")]
     { s.settings.provider = None; }
     s.settings.custom_colours_open = false;
+    crate::custom_colors::done(s);
     s.settings.recording = None;
     s.settings.notice = None;
     s.settings.sync_page_colours(s.page_prefs.custom_paper, s.page_prefs.custom_ink, true);
@@ -247,6 +250,7 @@ fn go(s: &mut App, id: &'static str, tx: &mut Tx) -> bool {
     if id == crate::agents::SETTINGS.id {
         crate::agents::opencode::refresh();
     }
+    crate::custom_colors::done(s);
     s.settings.recording = None;
     s.settings.notice = None;
     if changed {

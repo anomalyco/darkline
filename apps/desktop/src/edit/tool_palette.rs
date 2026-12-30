@@ -269,26 +269,23 @@ fn tile_tint(rgb: [f64; 3], dark: bool) -> Color {
     color_from_rgb(adjusted)
 }
 
-fn color_distance(c: Color, rgb: [f64; 3]) -> f64 {
-    let dr = f64::from(c.r) - rgb[0];
-    let dg = f64::from(c.g) - rgb[1];
-    let db = f64::from(c.b) - rgb[2];
-    dr * dr + dg * dg + db * db
+fn color_distance(c: [f64; 3], rgb: [f64; 3]) -> f64 {
+    (0..3).map(|j| (c[j] - rgb[j]).powi(2)).sum()
 }
 
 fn nearest_color_index(rgb: [f64; 3]) -> usize {
-    (0..markup::COLORS.len())
-        .min_by(|&a, &b| color_distance(markup::color(a, false), rgb).total_cmp(&color_distance(markup::color(b, false), rgb)))
+    (0..markup::colors_len())
+        .min_by(|&a, &b| color_distance(markup::written(a, false), rgb).total_cmp(&color_distance(markup::written(b, false), rgb)))
         .unwrap_or(0)
 }
 
 fn tool_color_index(tool: &PaletteTool) -> usize {
-    tool.color_index.unwrap_or_else(|| nearest_color_index(tool.color)) % markup::COLORS.len()
+    tool.color_index.unwrap_or_else(|| nearest_color_index(tool.color))
 }
 
 fn nearest_fill_index(rgb: [f64; 3]) -> usize {
-    (0..markup::FILLS)
-        .min_by(|&a, &b| color_distance(markup::fill(a), rgb).total_cmp(&color_distance(markup::fill(b), rgb)))
+    (0..markup::fills_len())
+        .min_by(|&a, &b| color_distance(markup::fill_written(a), rgb).total_cmp(&color_distance(markup::fill_written(b), rgb)))
         .unwrap_or(0)
 }
 
@@ -687,7 +684,7 @@ fn save_picked_inner(s: &mut App) -> bool {
     let Some(m) = a.markup else { return false };
     ensure(s);
     let ci = nearest_color_index(m.color);
-    let mut tool = tool_from_markup(&m, None, Some(ci));
+    let mut tool = tool_from_markup(&m, None, Some(ci).filter(|i| *i < markup::COLORS.len()));
     tool.name = default_tool_name(&tool.kind);
     let active_set = s.edit.tp.active_tool.as_ref().map(|(sid, _)| sid.clone());
     let target = active_set

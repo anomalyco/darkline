@@ -3203,6 +3203,20 @@ theme-colour-rose = Rose
 theme-colour-clay = Clay
 theme-colour-slate = Slate
 theme-colour-heather = Heather
+# Settings ▸ Appearance: which of the six default markup colours the menus show. The row's title.
+default-colours = Default colours
+# That row's description; its controls are the colours.
+default-colours-about = Press one to hide it from the colour menus, or to show it again. At least one colour always stays.
+# Settings ▸ Appearance: the person's own markup colours. The row's title.
+custom-colours = Custom colours
+# That row's description.
+custom-colours-about = Your own, after the default ones wherever you pick a colour for markup.
+# Its buttons.
+custom-colours-add = Add colour
+custom-colours-remove = Remove colour
+# The colour picker's square and strip, as a screen reader names them.
+custom-colours-square = Saturation and brightness
+custom-colours-hue = Hue
 # Reading mode: a figure drawn from its page, as a screen reader names it (its alt text follows); $page is the page's number. The mobile apps' mobile-figure-page.
 reading-figure-page = Figure, page { $page }
 # Reading mode: a table drawn from its page, as a screen reader names it; $page is the page's number. The mobile apps' mobile-table-page.

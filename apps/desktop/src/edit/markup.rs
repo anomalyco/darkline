@@ -144,8 +144,61 @@ pub const COLORS: [(Msg, &str); 6] = [(msg::COLOUR_YELLOW, "solaris"), (msg::COL
 const YELLOW: usize = 0;
 const BLACK: usize = 5;
 /// A rectangle's fills after None (its outline alone): White, to cover what's under it, then the
-/// six as its lines take them; `fill` and `fill_name` index them.
-pub const FILLS: usize = COLORS.len() + 1;
+/// colours as its lines take them; `fill` and `fill_name` index them.
+pub fn fills_len() -> usize {
+    colors_len() + 1
+}
+
+/// The colours the pickers show: the six less those hidden, then the person's own.
+pub fn shown_colors() -> Vec<usize> {
+    (0..colors_len()).filter(|i| *i >= COLORS.len() || !crate::custom_colors::hidden(*i)).collect()
+}
+
+/// The fills the pickers show: White, then the colours shown.
+pub fn shown_fills() -> Vec<usize> {
+    std::iter::once(0).chain(shown_colors().into_iter().map(|i| i + 1)).collect()
+}
+
+/// Every tool's own colour.
+fn picked_colors(e: &mut super::Edit) -> [&mut usize; 6] {
+    [&mut e.mk.color, &mut e.mk.underline, &mut e.mk.strike, &mut e.mk.ink, &mut e.ms.color, &mut e.st.color]
+}
+
+/// A tool set to a colour the pickers no longer show takes the first they do (a fill, none).
+pub fn colors_changed(s: &mut App) {
+    let shown = shown_colors();
+    let e = &mut s.edit;
+    for at in picked_colors(e) {
+        if !shown.contains(at) {
+            *at = shown[0];
+        }
+    }
+    e.mk.fill = e.mk.fill.filter(|f| shown_fills().contains(f));
+}
+
+/// How many colours there are: the six, then the person's own (`custom_colors`).
+pub fn colors_len() -> usize {
+    COLORS.len() + crate::custom_colors::len()
+}
+
+fn custom(i: usize) -> Option<[u8; 3]> {
+    crate::custom_colors::get(i.checked_sub(COLORS.len())?)
+}
+
+pub fn color_name(i: usize) -> String {
+    custom(i).map_or_else(|| COLORS[i % COLORS.len()].0.text().to_string(), crate::custom_colors::name)
+}
+
+/// The person's colour `i` is gone: what was set to it takes the first or none, and those after
+/// it keep their own.
+pub fn color_removed(s: &mut App, i: usize) {
+    let e = &mut s.edit;
+    for at in picked_colors(e) {
+        *at = if *at == i { 0 } else { *at - usize::from(*at > i) };
+    }
+    e.mk.fill = e.mk.fill.filter(|f| *f != i + 1).map(|f| f - usize::from(f > i + 1));
+    colors_changed(s);
+}
 /// Ink, rectangles, arrows and lines, in points: a new drawing's until another is picked.
 const WIDTH: f64 = 2.0;
 /// The drawings' widths, in points.
@@ -323,6 +376,9 @@ struct Linger {
 /// so a colour is one colour whatever draws with it; and Black, whose 11 is a mid grey: its ink
 /// is the scale's darkest, 12, as a signature's (`sign::ink_color`).
 pub fn color(i: usize, highlight: bool) -> Color {
+    if let Some([r, g, b]) = custom(i) {
+        return Color::srgb_u8(r, g, b);
+    }
     let i = i % COLORS.len();
     let step = if highlight || i == YELLOW { 9 } else if i == BLACK { 12 } else { 11 };
     rune_theme_opencode::scale(COLORS[i].1, false, step)
@@ -332,7 +388,18 @@ fn rgb(c: Color) -> [f64; 3] {
     [c.r as f64, c.g as f64, c.b as f64]
 }
 
-/// Fill `i`: White, then the six in their lines' step, so a colour is one colour inside and out.
+/// Colour `i` as a file holds it: the six's linear components, but the person's own as its sRGB,
+/// so the page shows the very code they picked.
+pub fn written(i: usize, highlight: bool) -> [f64; 3] {
+    custom(i).map_or_else(|| rgb(color(i, highlight)), |c| c.map(|v| f64::from(v) / 255.0))
+}
+
+/// Fill `i` as a file holds it.
+pub fn fill_written(i: usize) -> [f64; 3] {
+    if i == 0 { [1.0; 3] } else { written(i - 1, false) }
+}
+
+/// Fill `i`: White, then the colours in their lines' step, so a colour is one colour inside and out.
 pub fn fill(i: usize) -> Color {
     if i == 0 { Color::WHITE } else { color(i - 1, false) }
 }
@@ -349,8 +416,8 @@ fn as_written(c: Color, theme: reader_core::PageTheme) -> Color {
     Color { r, g, b, a: c.a }
 }
 
-pub fn fill_name(i: usize) -> &'static str {
-    if i == 0 { t::colour_white() } else { COLORS[(i - 1) % COLORS.len()].0.text() }
+pub fn fill_name(i: usize) -> String {
+    if i == 0 { t::colour_white().to_string() } else { color_name(i - 1) }
 }
 
 pub use reader_view_core::icons::HIGHLIGHT;
@@ -588,7 +655,7 @@ fn markup(s: &App, shape: Shape) -> Markup {
         m.width = s.edit.mk.width;
     }
     if filled(&m.shape) {
-        m.fill_color = s.edit.mk.fill.map(|f| rgb(fill(f)));
+        m.fill_color = s.edit.mk.fill.map(fill_written);
     }
     m
 }
@@ -596,7 +663,7 @@ fn markup(s: &App, shape: Shape) -> Markup {
 /// A new text box's colour: the sampled colour when captured via the style eyedropper, else the
 /// drawing colour (`markup`).
 pub(super) fn text_box_color(s: &App) -> [f64; 3] {
-    s.edit.mk.sampled_color.unwrap_or_else(|| rgb(color(s.edit.mk.ink, false)))
+    s.edit.mk.sampled_color.unwrap_or_else(|| written(s.edit.mk.ink, false))
 }
 
 fn srgb_color(c: [f64; 3]) -> Color {
@@ -610,10 +677,10 @@ fn srgb_color(c: [f64; 3]) -> Color {
 
 fn nearest_color(now: [f64; 3], light: bool) -> usize {
     let near = |i: usize| {
-        let c = rgb(color(i, light));
+        let c = written(i, light);
         (0..3).map(|j| (c[j] - now[j]).abs()).sum::<f64>()
     };
-    (0..COLORS.len()).min_by(|a, b| near(*a).total_cmp(&near(*b))).unwrap_or(BLACK)
+    (0..colors_len()).min_by(|a, b| near(*a).total_cmp(&near(*b))).unwrap_or(BLACK)
 }
 
 fn style_from_parts(font: Option<FontSpec>, size: f64, color: [f64; 3]) -> TextStyle {
@@ -629,15 +696,14 @@ fn style_summary(style: &TextStyle) -> String {
     t::markup_style_summary(annots::text_box_font_label(style.font.as_ref()), format_size(style.size))
 }
 
-/// The colours' English names, as agents give them (`agents::live`), in [`COLORS`]' order.
-#[cfg(all(feature = "agents", not(feature = "mas")))]
+/// The colours' English names, as agents (`agents::live`) and settings.toml (`custom_colors`) give them, in [`COLORS`]' order.
 pub(crate) const COLOR_NAMES: [&str; 6] = ["yellow", "green", "blue", "purple", "red", "black"];
 
 /// A mark in colour `i`, as the markup tools make it (an agent's look the same as the person's).
 pub(crate) fn mark(shape: Shape, i: usize) -> Markup {
     let highlight = matches!(shape, Shape::Highlight(_));
     // A note is a filled icon: the lighter step, like a highlight but opaque.
-    let c = rgb(color(i, highlight || matches!(shape, Shape::Note(_))));
+    let c = written(i, highlight || matches!(shape, Shape::Note(_)));
     let opacity = if highlight { HIGHLIGHT_OPACITY } else { 1.0 };
     Markup { shape, color: c, opacity, width: WIDTH, contents: None, ..Markup::default() }
 }
@@ -914,7 +980,7 @@ fn matching_text_mark(s: &App, page: usize, tool: Tool, rects: &[[f64; 4]]) -> O
 }
 
 fn recolor_markup(s: &mut App, page: usize, annot: Ref, mut m: Markup, i: usize) {
-    let next = rgb(color(i, matches!(m.shape, Shape::Highlight(_) | Shape::Note(_))));
+    let next = written(i, matches!(m.shape, Shape::Highlight(_) | Shape::Note(_)));
     if !same_color(m.color, next) {
         m.color = next;
         super::apply(s, Op::EditMarkup { page, annot, markup: m, date: annots::stamp().1 });
@@ -925,7 +991,7 @@ fn recolor_markup(s: &mut App, page: usize, annot: Ref, mut m: Markup, i: usize)
 /// highlighted in it.
 fn pick_color(s: &mut App, i: usize) {
     s.edit.mk.color_open = false;
-    if super::text_box::restyle(s, None, Some(rgb(color(i, false))), None) {
+    if super::text_box::restyle(s, None, Some(written(i, false)), None) {
         set_ink(s, i);
         return;
     }
@@ -951,7 +1017,6 @@ fn pick_color(s: &mut App, i: usize) {
 /// in place (keeping it picked and the active tool unchanged), else arms that tool in
 /// the new colour.
 pub fn pick_mark_color(s: &mut App, mark: Tool, i: usize) {
-    let i = i % COLORS.len();
     s.edit.mk.set_color(mark, i);
     if s.tab().and_then(|t| t.view.selection).is_some_and(|sel| !sel.is_empty()) {
         command(s, mark);
@@ -999,7 +1064,7 @@ fn pick_fill(s: &mut App, f: Option<usize>) {
         && let Some(m) = a.markup
         && filled(&m.shape)
     {
-        let fill_color = f.map(|i| rgb(fill(i)));
+        let fill_color = f.map(fill_written);
         if fill_color != m.fill_color {
             super::apply(s, Op::EditMarkup { page, annot: a.annot, markup: Markup { fill_color, ..m }, date: annots::stamp().1 });
         }
@@ -1079,10 +1144,10 @@ fn current_fill(s: &App) -> Option<usize> {
     let Some(m) = picked_annot(s).and_then(|(_, a)| a.markup).filter(|m| filled(&m.shape)) else { return s.edit.mk.fill };
     let now = m.fill_color?;
     let near = |i: usize| {
-        let c = rgb(fill(i));
+        let c = fill_written(i);
         (0..3).map(|j| (c[j] - now[j]).abs()).sum::<f64>()
     };
-    (0..FILLS).min_by(|a, b| near(*a).total_cmp(&near(*b)))
+    (0..fills_len()).min_by(|a, b| near(*a).total_cmp(&near(*b)))
 }
 
 pub(super) fn delete_picked(s: &mut App) {
@@ -2422,11 +2487,10 @@ fn font_submenu(s: &App, page: Option<usize>, current: &Option<FontSpec>) -> (Ve
 
 fn colour_item(now: usize, custom: Option<[f64; 3]>, light: bool) -> crate::own_menu::Item {
     use crate::own_menu::{Item, Row};
-    let custom_differs = custom.filter(|c| (0..3).any(|j| (rgb(color(now, light))[j] - c[j]).abs() > 0.03));
-    let swatches = COLORS
-        .iter()
-        .enumerate()
-        .map(|(i, (name, _))| Row::Item(Item::new(format!("colour-{i}"), name.text()).swatch(color(i, light)).checked(custom_differs.is_none() && i == now)))
+    let custom_differs = custom.filter(|c| (0..3).any(|j| (written(now, light)[j] - c[j]).abs() > 0.03));
+    let swatches = shown_colors()
+        .into_iter()
+        .map(|i| Row::Item(Item::new(format!("colour-{i}"), color_name(i)).swatch(color(i, light)).checked(custom_differs.is_none() && i == now)))
         .collect();
     let lead = custom_differs.map_or_else(|| color(now, light), srgb_color);
     Item::new("colours", t::colour()).swatch(lead).submenu(swatches)
@@ -2601,7 +2665,7 @@ pub fn open_menu(s: &mut App, at: crate::own_menu::At) {
         let now = current_fill(s);
         // None's swatch is an empty ring (White's is filled), so the words line up.
         let none = Row::Item(Item::new("fill-none", t::markup_fill_none()).swatch(Color::TRANSPARENT).checked(now.is_none()));
-        let fills = std::iter::once(none).chain((0..FILLS).map(|i| Row::Item(Item::new(format!("fill-{i}"), fill_name(i)).swatch(fill(i)).checked(now == Some(i))))).collect();
+        let fills = std::iter::once(none).chain(shown_fills().into_iter().map(|i| Row::Item(Item::new(format!("fill-{i}"), fill_name(i)).swatch(fill(i)).checked(now == Some(i))))).collect();
         rows = rows.item(Item::new("fills", t::markup_fill()).swatch(now.map_or(Color::TRANSPARENT, fill)).submenu(fills));
     }
     if draws_lines(&m.shape) {
@@ -2851,9 +2915,9 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         let (at, light) = strip_color(s, ink);
         // A roving group: Left and Right between the swatches, Tab and the popover's first focus on
         // the current one; Space or Return picks.
-        let swatches = row().gap(6.0).focus_group().children((0..COLORS.len()).map(|i| {
+        let swatches = row().gap(6.0).focus_group().children(shown_colors().into_iter().map(|i| {
             let ring = if i == at { k.c.border_focus } else { Color { a: 0.0, ..k.c.border_focus } };
-            let e = el().key(format!("color-{i}")).role("button").label(COLORS[i].0.text()).help(COLORS[i].0.text()).checked(i == at).focusable(true).press_on_return().focus_selected(i == at);
+            let e = el().key(format!("color-{i}")).role("button").label(color_name(i)).help(color_name(i)).checked(i == at).focusable(true).press_on_return().focus_selected(i == at);
             if i == at { e.autofocus() } else { e }.padding(2.0).radius(12.0).border(2.0, ring).child(swatch(color(i, light), 18.0, k)).on_press(move |s: &mut App| {
                 if ink {
                     set_ink(s, i);
@@ -2868,10 +2932,10 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     if mk.fill_open {
         let at = mk.fill;
         // As the colours: a roving group, the current one focused first.
-        let swatches = row().gap(6.0).focus_group().children(std::iter::once(None).chain((0..FILLS).map(Some)).map(|f| {
-            let (name, on) = (f.map_or(t::markup_fill_none(), fill_name), f == at);
+        let swatches = row().gap(6.0).focus_group().children(std::iter::once(None).chain(shown_fills().into_iter().map(Some)).map(|f| {
+            let (name, on) = (f.map_or_else(|| t::markup_fill_none().to_string(), fill_name), f == at);
             let ring = if on { k.c.border_focus } else { Color { a: 0.0, ..k.c.border_focus } };
-            let e = el().key(f.map_or("fill-none".to_string(), |i| format!("fill-{i}"))).role("button").label(name).help(name).checked(on).focusable(true).press_on_return().focus_selected(on);
+            let e = el().key(f.map_or("fill-none".to_string(), |i| format!("fill-{i}"))).role("button").label(name.clone()).help(name).checked(on).focusable(true).press_on_return().focus_selected(on);
             if on { e.autofocus() } else { e }.padding(2.0).radius(12.0).border(2.0, ring).child(fill_swatch(f, 18.0, k)).on_press(move |s: &mut App| pick_fill(s, f))
         }));
         let _ = fills(s, k).padding(8.0).child(swatches).build(k, layer);
@@ -2944,9 +3008,9 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         });
         let current = current_color(s);
         let swatches = (!texty_box).then(|| {
-            row().key("note-colours").gap(4.0).focus_group().children((0..COLORS.len()).map(|i| {
+            row().key("note-colours").gap(4.0).shrink().min_w(0.0).flex_wrap().focus_group().children(shown_colors().into_iter().map(|i| {
                 let ring = if i == current { c.border_focus } else { Color { a: 0.0, ..c.border_focus } };
-                el().key(format!("note-colour-{i}")).role("button").label(COLORS[i].0.text()).help(COLORS[i].0.text()).checked(i == current).focusable(true).press_on_return().focus_selected(i == current).padding(2.0).radius(10.0).border(2.0, ring).child(swatch(color(i, true), 14.0, k)).on_press(move |s: &mut App| pick_color(s, i))
+                el().key(format!("note-colour-{i}")).role("button").label(color_name(i)).help(color_name(i)).checked(i == current).focusable(true).press_on_return().focus_selected(i == current).padding(2.0).radius(10.0).border(2.0, ring).child(swatch(color(i, true), 14.0, k)).on_press(move |s: &mut App| pick_color(s, i))
             }))
         });
         let remove = picked.as_ref().map_or_else(t::markup_delete_annotation, |(_, a)| picked_removal_label(s, a));
@@ -3004,7 +3068,8 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
     if let Some((p, pts)) = &mk.drawing
         && *p == i
     {
-        let c = as_written(color(mk.ink, false), tab.view.page_theme);
+        let [r, g, b] = written(mk.ink, false).map(|v| v as f32);
+        let c = as_written(Color { r, g, b, a: 1.0 }, tab.view.page_theme);
         let zp = |q: &[f64; 2]| [q[0] as f32 * z, q[1] as f32 * z];
         let lw = mk.width as f32 * z;
         let (a, b) = (zp(&pts[0]), zp(pts.last().unwrap_or(&pts[0])));

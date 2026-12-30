@@ -335,7 +335,9 @@ fn tab_position(s: &App, k: &Kit) -> El {
 }
 
 fn appearance(s: &App, k: &Kit) -> El {
-    let app_card = vec![crate::appearance::setting(k), crate::theme_color::setting(k), tab_position(s, k)];
+    let mut app_card = vec![crate::appearance::setting(k), crate::theme_color::setting(k)];
+    app_card.extend(crate::custom_colors::settings(s, k));
+    app_card.push(tab_position(s, k));
     let mut page_rows = vec![page_appearance_row(s, k)];
     if show_page_colours(s) {
         page_rows.push(page_colours_row(s, k));

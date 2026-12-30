@@ -185,10 +185,6 @@ fn kind_icon(kind: MeasureKind) -> &'static Icon {
     }
 }
 
-fn rgb(c: Color) -> [f64; 3] {
-    [c.r as f64, c.g as f64, c.b as f64]
-}
-
 /// Whether the measure tool is on.
 pub fn active(s: &App) -> bool {
     s.edit.ms.on
@@ -264,7 +260,7 @@ pub fn apply_tool_preset(
         let ms = &mut s.edit.ms;
         ms.kind = kind;
         if let Some(i) = color_idx {
-            ms.color = i % super::markup::COLORS.len();
+            ms.color = i;
         }
         ms.subject = subject;
         ms.label = label;
@@ -683,7 +679,7 @@ fn make_markup(s: &App, page: usize, shape: Shape, kind: MeasureKind, depth: Opt
     let subject = s.edit.ms.subject.clone().filter(|v| !v.trim().is_empty());
     Markup {
         shape,
-        color: rgb(super::markup::color(s.edit.ms.color, false)),
+        color: super::markup::written(s.edit.ms.color, false),
         opacity: 1.0,
         width: 2.0,
         contents,
@@ -887,8 +883,9 @@ fn open_tool_menu(s: &mut App) {
 fn open_more_menu(s: &mut App) {
     use crate::own_menu::{At, Item, Row, Rows};
     let now = s.edit.ms.color;
-    let swatches: Vec<Row> = (0..super::markup::COLORS.len())
-        .map(|i| Row::Item(Item::new(format!("measure-color-{i}"), super::markup::COLORS[i].0.text()).swatch(super::markup::color(i, false)).checked(i == now)))
+    let swatches: Vec<Row> = super::markup::shown_colors()
+        .into_iter()
+        .map(|i| Row::Item(Item::new(format!("measure-color-{i}"), super::markup::color_name(i)).swatch(super::markup::color(i, false)).checked(i == now)))
         .collect();
     let rows = Rows::new()
         .item(Item::new("measure-colour", t::colour()).swatch(super::markup::color(now, false)).submenu(swatches))
@@ -899,7 +896,7 @@ fn open_more_menu(s: &mut App) {
         if picked == "measure-undo" {
             super::undo(s);
         } else if let Some(i) = picked.strip_prefix("measure-color-").and_then(|v| v.parse::<usize>().ok()) {
-            s.edit.ms.color = i % super::markup::COLORS.len();
+            s.edit.ms.color = i;
         }
     });
 }
@@ -1276,13 +1273,13 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     }
     if s.edit.ms.color_open {
         let at = s.edit.ms.color;
-        let swatches = row().gap(6.0).focus_group().children((0..super::markup::COLORS.len()).map(|i| {
+        let swatches = row().gap(6.0).focus_group().children(super::markup::shown_colors().into_iter().map(|i| {
             let ring = if i == at { k.c.border_focus } else { Color { a: 0.0, ..k.c.border_focus } };
-            let name = super::markup::COLORS[i].0.text();
+            let name = super::markup::color_name(i);
             let e = el()
                 .key(format!("measure-color-{i}"))
                 .role("button")
-                .label(name)
+                .label(name.clone())
                 .help(name)
                 .focusable(true)
                 .press_on_return()
@@ -1293,7 +1290,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 .border(2.0, ring)
                 .child(super::markup::swatch(super::markup::color(i, false), 18.0, k))
                 .on_press(move |s: &mut App| {
-                    s.edit.ms.color = i % super::markup::COLORS.len();
+                    s.edit.ms.color = i;
                     s.edit.ms.color_open = false;
                 })
         }));

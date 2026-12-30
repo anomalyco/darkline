@@ -537,6 +537,7 @@ pub fn apply_config(s: &mut App, agents: [bool; 2]) {
     if crate::appearance::reread() {
         s.sync_color_scheme = true;
     }
+    crate::custom_colors::reread(s);
     s.apply_page_theme_default();
     crate::reading::reread(s);
     crate::js::reread(s);
@@ -728,6 +729,7 @@ fn restored(headless: bool) -> App {
     };
     mark(&app, "init");
     crate::launch::mark("app.state");
+    crate::custom_colors::reread(&mut app);
     crate::tools::load(&mut app);
     crate::edit::tool_palette::load(&mut app);
     // A normal launch: `boot` read the session and arguments in `main` and is already opening

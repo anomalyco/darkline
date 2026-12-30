@@ -414,9 +414,9 @@ fn options(s: &App, k: &Kit, id: &'static str, pair: Split) -> Menu {
         mk.ink
     };
     m = m.group_label(t::colour());
-    for (i, (name, _)) in markup::COLORS.iter().enumerate() {
+    for i in markup::shown_colors() {
         let swatch = markup::swatch(markup::color(i, matches!(pair, Split::Mark(Tool::Highlight))), 14.0, crate::chrome::kit(false));
-        m = m.item(MenuItem::new(name.text()).lead(swatch).checked(i == at).on_select(move |s: &mut App| {
+        m = m.item(MenuItem::new(markup::color_name(i)).lead(swatch).checked(i == at).on_select(move |s: &mut App| {
             s.custom.menu = None;
             if let Split::Mark(tool) = pair {
                 markup::pick_mark_color(s, tool, i);
@@ -432,8 +432,8 @@ fn options(s: &App, k: &Kit, id: &'static str, pair: Split) -> Menu {
     if matches!(pair, Split::Draw) && matches!(mk.pen, Tool::Rect | Tool::Ellipse) {
         let pen = mk.pen;
         m = m.separator().group_label(t::markup_fill());
-        for f in std::iter::once(None).chain((0..markup::FILLS).map(Some)) {
-            let name = f.map_or(t::markup_fill_none(), markup::fill_name);
+        for f in std::iter::once(None).chain(markup::shown_fills().into_iter().map(Some)) {
+            let name = f.map_or_else(|| t::markup_fill_none().to_string(), markup::fill_name);
             let swatch = markup::fill_swatch(f, 14.0, crate::chrome::kit(false));
             m = m.item(MenuItem::new(name).lead(swatch).checked(f == mk.fill).on_select(move |s: &mut App| {
                 s.custom.menu = None;

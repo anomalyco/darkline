@@ -127,6 +127,7 @@ pub mod updater;
 pub mod updater;
 pub mod tab;
 pub mod task;
+pub mod custom_colors;
 pub mod theme_color;
 pub mod tiles;
 pub mod toolbox;

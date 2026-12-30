@@ -90,6 +90,7 @@ brew install darkline-cli
 - Open PDFs reload when another app rewrites or replaces them. With unsaved changes, Darkline asks first (Save a copy, Save anyway, Discard changes).
 - Text markup on desktop and web: Highlight, Underline and Strike-through are separate default toolbar buttons. Each remembers its own colour for the session. Use its arrow to recolour a selected mark of the same kind. Customize toolbar lets you remove or reorder the buttons.
 - Drawing tools: freehand, line, arrow, rectangle and ellipse, line width 1 to 8 pt, Shift snapping (an ellipse becomes a circle), a rotate handle, and end handles for lines and arrows (`darkline annotate move --rotate DEG` or `--start X,Y --end X,Y`).
+- Custom markup colours (desktop and web): up to six of your own beside the six default ones, added in Settings > Appearance by picker or hex code; defaults you don't use can be hidden from the colour menus.
 - Local plugins (`plugin.toml`) run on isolated workers with explicit capability grants and no network access; they add commands, sidebar panels, tools, selection actions, exports, page lenses, overlays and vector stamps (`darkline plugin`).
 
 ### Certificate Signatures & PAdES (1.4)

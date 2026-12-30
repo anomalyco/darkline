@@ -328,10 +328,6 @@ fn targets(s: &App) -> Vec<usize> {
     (0..tab.view.layout.len()).collect()
 }
 
-fn rgb(c: Color) -> [f64; 3] {
-    [c.r as f64, c.g as f64, c.b as f64]
-}
-
 fn hf_number(t: &TextEdit) -> Option<f64> {
     t.text.trim().parse::<f64>().ok().filter(|v| v.is_finite())
 }
@@ -359,7 +355,7 @@ fn stamp_spec(font: StampFont, size: f64, color: [f64; 3], opacity: f64, rotate:
 
 fn spec(s: &App) -> StampSpec {
     let st = &s.edit.st;
-    let color = rgb(super::markup::color(st.color, false));
+    let color = super::markup::written(st.color, false);
     match st.open {
         Some(Kind::Number) => stamp_spec(StampFont::Helvetica, st.size as f64, [0.0; 3], 1.0, 0.0, ANCHORS[st.anchor].0, 28.0, None),
         Some(Kind::HeaderFooter) => stamp_spec(
@@ -457,7 +453,7 @@ fn hf_spec(s: &App) -> HeaderFooterSpec {
     let stamp = StampSpec {
         font,
         size: hf_number(&st.hf_size).unwrap_or(9.0).clamp(1.0, 2000.0),
-        color: rgb(super::markup::color(st.color, false)),
+        color: super::markup::written(st.color, false),
         opacity: st.opacity.clamp(0.01, 1.0) as f64,
         rotate: 0.0,
         anchor: Anchor::TopLeft,
@@ -1050,13 +1046,13 @@ fn use_image(s: &mut App, name: String, bytes: Vec<u8>) {
 }
 
 fn swatches(s: &App, k: &Kit) -> El {
-    row().gap(6.0).role("radiogroup").label(t::colour()).children((0..super::markup::COLORS.len()).map(|i| {
+    row().gap(6.0).role("radiogroup").label(t::colour()).children(super::markup::shown_colors().into_iter().map(|i| {
         let on = i == s.edit.st.color;
         let ring = if on { k.c.border_focus } else { Color { a: 0.0, ..k.c.border_focus } };
-        let name = super::markup::COLORS[i].0.text();
+        let name = super::markup::color_name(i);
         el().key(format!("stamp-color-{i}"))
             .role("radio")
-            .label(name)
+            .label(name.clone())
             .help(name)
             .checked(on)
             .padding(2.0)
