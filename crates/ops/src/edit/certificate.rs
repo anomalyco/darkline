@@ -9,7 +9,7 @@ use crate::util::{encode_text, invalid};
 use reader_core::{Error, ErrorKind, Result};
 pub use reader_sign::{
     Algorithm, Candidate, CertificateInfo, CertPurpose, Identity, IneligibleCertificate, IneligibleReason, NoIdentities, Source,
-    TimestampServer, Token, Trust, UsagePolicy, Verification, create_local, csc, eid_module, eutl, tokens,
+    TimestampServer, Token, Trust, UsagePolicy, Verification, check_evidence, create_local, csc, eid_module, eutl, tokens,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -48,6 +48,14 @@ pub struct Signed {
     pub bytes: u64,
     /// What fetching revocation material reported, to show as warnings beside the signature.
     pub notes: Vec<String>,
+}
+
+/// The outcome of appending a standalone document timestamp.
+pub struct Timestamped {
+    pub bytes: u64,
+    pub notes: Vec<String>,
+    pub crls: usize,
+    pub ocsps: usize,
 }
 
 pub struct Options<'a> {
@@ -637,6 +645,33 @@ pub fn sign_copy_report(mut doc: EditDoc, path: &Path, options: Options<'_>) -> 
         drop(file);
         durable::publish_new(&tmp, path).map_err(io)?;
         Ok(Signed { field: name, bytes: end, notes })
+    })();
+    if result.is_err() {
+        durable::remove_temp(&tmp);
+    }
+    result
+}
+
+/// Append a standalone document timestamp to a new copy. Like signing, it never replaces an
+/// existing file and keeps an encrypted document encrypted.
+pub fn document_timestamp_copy(
+    doc: EditDoc,
+    path: &Path,
+    server: &TimestampServer,
+    crls: Vec<Vec<u8>>,
+    ocsps: Vec<Vec<u8>>,
+    fetch: bool,
+) -> Result<Timestamped> {
+    if path.try_exists().map_err(io)? {
+        return Err(invalid("choose a new file name for the stamped copy"));
+    }
+    let (tmp, mut file) = durable::create_beside(path, "stamp").map_err(io)?;
+    let result = (|| {
+        let (bytes, notes, crls, ocsps) = validation::document_timestamp(doc, server, crls, ocsps, fetch)?;
+        file.write_all(&bytes).and_then(|_| durable::sync_file(&file)).map_err(io)?;
+        drop(file);
+        durable::publish_new(&tmp, path).map_err(io)?;
+        Ok(Timestamped { bytes: bytes.len() as u64, notes, crls, ocsps })
     })();
     if result.is_err() {
         durable::remove_temp(&tmp);

@@ -13,6 +13,19 @@ pub fn fetch_revocation(_certs_der: &[Vec<u8>], _crls_der: &[Vec<u8>], _ocsps_de
     Fetched { notes: vec!["revocation can't be fetched in the browser build".into()], ..Fetched::default() }
 }
 
+/// What `crls_der` and `ocsps_der` say about the first certificate's revocation status, when that
+/// material is this certificate's own and current. Used to warn a signer that the material they
+/// asked to fetch revokes the certificate the signature is being made with.
+#[cfg(target_arch = "wasm32")]
+pub fn signer_revocation(_certs_der: &[Vec<u8>], _crls_der: &[Vec<u8>], _ocsps_der: &[Vec<u8>]) -> Option<String> {
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn signer_revocation(certs_der: &[Vec<u8>], crls_der: &[Vec<u8>], ocsps_der: &[Vec<u8>]) -> Option<String> {
+    native::signer_revocation(certs_der, crls_der, ocsps_der)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use super::Fetched;
@@ -111,6 +124,50 @@ pub fn fetch_revocation(certs_der: &[Vec<u8>], crls_der: &[Vec<u8>], ocsps_der: 
     }
     out
 }
+
+    /// What the given revocation material says about the first certificate's own status.
+    pub(super) fn signer_revocation(certs_der: &[Vec<u8>], crls_der: &[Vec<u8>], ocsps_der: &[Vec<u8>]) -> Option<String> {
+        let certs: Vec<Certificate> = certs_der.iter().filter_map(|d| Certificate::from_der(d).ok()).collect();
+        let signer = certs.first()?;
+        let tbs = signer.tbs_certificate();
+        let mut anchors = system_anchors();
+        if let Ok(root) = Certificate::from_der(crate::timestamp::DIGICERT_G4.as_ref()) {
+            anchors.push(root);
+        }
+        let issuer = certs.iter().skip(1).chain(anchors.iter()).find(|c| {
+            let other = c.tbs_certificate();
+            other.subject() == tbs.issuer() && other.subject() != tbs.subject()
+        })?;
+        let now = SystemTime::now();
+        let subject = tbs.subject();
+        let serial = tbs.serial_number();
+        for der in crls_der {
+            let Ok(crl) = CertificateList::from_der(der) else { continue };
+            if crl_usable(&crl, issuer, now).is_err() {
+                continue;
+            }
+            if let Some(entry) = crl.tbs_cert_list.revoked_certificates.as_ref().and_then(|entries| {
+                entries.iter().find(|entry| &entry.serial_number == serial)
+            }) {
+                return Some(format!(
+                    "the certificate this signature is made with is revoked: the certificate for {subject} was revoked on {}",
+                    entry.revocation_date.to_date_time()
+                ));
+            }
+        }
+        for der in ocsps_der {
+            let Ok(ocsp) = parse_ocsp(der) else { continue };
+            if ocsp_usable(&ocsp, signer, issuer, now).is_err() {
+                continue;
+            }
+            if matching(&ocsp, signer, issuer).is_some_and(|single| matches!(single.status, CertStatus::Revoked)) {
+                return Some(format!(
+                    "the certificate this signature is made with is revoked: the OCSP responder says the certificate for {subject} was revoked"
+                ));
+            }
+        }
+        None
+    }
 
 enum Material {
     Crl(Vec<u8>, CertificateList),

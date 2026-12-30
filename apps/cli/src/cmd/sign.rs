@@ -161,7 +161,7 @@ enum Pades {
 }
 
 #[derive(Args)]
-#[command(mut_group("source", |g| g.required(true)))]
+#[command(mut_group("source", |g| g.required(false)))]
 #[command(group(ArgGroup::new("listing").args(["list", "list_tokens"])))]
 #[command(group(ArgGroup::new("placement").args(["field", "rect"])))]
 #[command(group(ArgGroup::new("artwork").args(["typed", "image", "strokes"])))]
@@ -203,10 +203,10 @@ pub struct SignArgs {
     #[arg(long, value_enum, conflicts_with_all = ["listing", "pkcs7"])]
     pades: Option<Pades>,
     /// Embed a DER certificate revocation list. Repeat for multiple issuers.
-    #[arg(long, value_name = "FILE", requires = "pades")]
+    #[arg(long, value_name = "FILE")]
     crl: Vec<String>,
     /// Embed an issuer-signed DER OCSP response for b-lt or b-lta. Repeat for each certificate.
-    #[arg(long, value_name = "FILE", requires = "pades")]
+    #[arg(long, value_name = "FILE")]
     ocsp: Vec<String>,
     /// Ask each certificate's issuer over the network for missing revocation material (the CRL its
     /// distribution point names, else its OCSP responder) and embed it for b-lt or b-lta. Off
@@ -228,6 +228,10 @@ pub struct SignArgs {
     /// Trust this PEM root for timestamp verification instead of the bundled roots.
     #[arg(long, requires = "timestamp", value_name = "PEM")]
     timestamp_root: Option<PathBuf>,
+    /// Append a document timestamp to an already-signed PDF without signing it again. Needs
+    /// --tsa; --crl, --ocsp and --fetch-revocation add the authority's revocation to /DSS.
+    #[arg(long, requires = "timestamp", conflicts_with_all = ["listing", "pkcs7", "certify", "reason", "location", "contact", "field", "rect", "typed", "image", "strokes", "show_details", "rsa_pss", "certificate"])]
+    doc_timestamp: bool,
     /// Fill a named empty signature field. Otherwise create a new field.
     #[arg(long, conflicts_with = "listing")]
     field: Option<String>,
@@ -599,6 +603,10 @@ impl IdentityArgs {
             Err(Fail::usage("--list-tokens requires --pkcs11 MODULE or --beid"))
         }
     }
+    fn has_source(&self) -> bool {
+        self.cert.is_some() || self.p12.is_some() || self.pem.is_some() || self.pkcs11.is_some() || self.system || self.csc_url.is_some() || self.beid
+    }
+
     fn source(&self) -> Result<Source, Fail> {
         if (self.login || self.token.is_some()) && self.pkcs11.is_none() {
             return Err(Fail::usage("--login and --token require --pkcs11"));
@@ -857,6 +865,61 @@ impl SignArgs {
     }
 }
 
+fn document_timestamp(a: &SignArgs, g: &Global) -> Result<(), Fail> {
+    let input = a.input.as_deref().ok_or_else(|| Fail::usage("give a PDF to stamp"))?;
+    let output = a.output.as_deref().filter(|p| *p != "-").ok_or_else(|| Fail::usage("give a new file path with --output"))?;
+    let url = a.timestamp.as_deref().ok_or_else(|| Fail::usage("--doc-timestamp needs --tsa URL"))?;
+    if a.input_password_stdin && a.identity.password.password_stdin {
+        return Err(Fail::usage("the PDF password and the signing key password can't both come from standard input").hint("give one of them with a *-file option"));
+    }
+    let input_password: Option<zeroize::Zeroizing<String>> = if let Some(path) = &a.input_password_file {
+        Some(crate::secret::from_file(path)?)
+    } else if a.input_password_stdin {
+        Some(crate::secret::from_stdin()?)
+    } else {
+        None
+    };
+    let pdf_password = input_password.as_deref().map(String::as_str);
+    let pdf = Input::open(input, pdf_password)?;
+    let doc = edit::open(&pdf, pdf_password)?;
+    let pages = doc.page_count();
+    let server = TimestampServer::new(url, a.timestamp_root.as_deref()).map_err(|e| Fail::usage(format!("timestamp: {e}")))?;
+    if a.crl.len() + a.ocsp.len() > 64 {
+        return Err(Fail::usage("provide at most 64 DER revocation files"));
+    }
+    let mut remaining = 32 << 20;
+    let mut read = |path: &String| {
+        use std::io::Read;
+        let mut bytes = Vec::new();
+        crate::input::open_regular(path)?.take(remaining + 1).read_to_end(&mut bytes).map_err(|e| Fail::io(format!("{path}: {e}")))?;
+        remaining = remaining.checked_sub(bytes.len() as u64).ok_or_else(|| Fail::usage("revocation files exceed 32 MiB in total"))?;
+        Ok(bytes)
+    };
+    let crls = a.crl.iter().map(&mut read).collect::<Result<Vec<Vec<u8>>, Fail>>()?;
+    let ocsps = a.ocsp.iter().map(read).collect::<Result<Vec<Vec<u8>>, Fail>>()?;
+    if !crls.is_empty() || !ocsps.is_empty() {
+        certificate::check_evidence(&crls, &ocsps).map_err(|e| Fail::usage(e.to_string()))?;
+    }
+    let stamped = certificate::document_timestamp_copy(doc, Path::new(output), &server, crls, ocsps, a.fetch_revocation).map_err(Fail::from)?;
+    let mut report = WriteReport::new("sign", vec![input.into()], false);
+    report.warnings = stamped.notes;
+    let mut details = serde_json::json!({"doc_timestamp": true});
+    if stamped.crls > 0 || stamped.ocsps > 0 {
+        details["revocation"] = serde_json::json!({"crls": stamped.crls, "ocsps": stamped.ocsps});
+    }
+    report.details = details;
+    report.outputs.push(Written {
+        path: output.into(),
+        bytes: stamped.bytes,
+        pages,
+        signatures: None,
+        mode: Some("incremental".into()),
+        reason: Some("document timestamp".into()),
+        source_pages: None,
+    });
+    write::report(report, g.json)
+}
+
 pub fn run(a: &SignArgs, g: &Global) -> Result<(), Fail> {
     if a.list_tokens {
         let module = a.identity.module()?;
@@ -875,6 +938,12 @@ pub fn run(a: &SignArgs, g: &Global) -> Result<(), Fail> {
     }
     if a.list {
         return a.identity.list(g);
+    }
+    if a.doc_timestamp {
+        return document_timestamp(a, g);
+    }
+    if !a.identity.has_source() {
+        return Err(Fail::usage("choose one of --cert, --p12, --pem, --pkcs11, --system, --csc-url or --beid"));
     }
     if a.input_password_stdin && a.identity.password.password_stdin {
         return Err(Fail::usage("the PDF password and the signing key password can't both come from standard input").hint("give one of them with a *-file option"));

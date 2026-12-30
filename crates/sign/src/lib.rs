@@ -988,9 +988,9 @@ mod validation;
 #[cfg(feature = "timestamp")]
 pub use timestamp::TimestampServer;
 #[cfg(feature = "timestamp")]
-pub use timestamp::{document_timestamp, verify_document_timestamp};
+pub use timestamp::{document_timestamp, document_timestamp_certs, verify_document_timestamp};
 #[cfg(feature = "timestamp")]
-pub use fetch::{Fetched, fetch_revocation};
+pub use fetch::{Fetched, fetch_revocation, signer_revocation};
 #[cfg(feature = "timestamp")]
 pub use validation::{
     ValidationEvidence, check_evidence, validation_certs, validation_certs_with_policy, validation_certs_with_policy_and_fetch, vri_key,

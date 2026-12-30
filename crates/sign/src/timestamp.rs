@@ -590,6 +590,20 @@ pub fn document_timestamp(server: &TimestampServer, parts: &[&[u8]]) -> Result<V
     Ok(server.token(&hash_parts(SHA256, parts)?)?.to_der()?)
 }
 
+/// The certificates a document timestamp token carries, in DER, for its `/DSS` entry.
+pub fn document_timestamp_certs(token: &[u8]) -> Vec<Vec<u8>> {
+    let Ok(ci) = ContentInfo::from_der(token) else { return Vec::new() };
+    let Ok(content) = ci.content.decode_as::<SignedData>() else { return Vec::new() };
+    let Some(set) = &content.certificates else { return Vec::new() };
+    set.0
+        .iter()
+        .filter_map(|choice| match choice {
+            CertificateChoices::Certificate(cert) => cert.to_der().ok(),
+            _ => None,
+        })
+        .collect()
+}
+
 pub fn verify_document_timestamp(cms: &[u8], parts: &[&[u8]], trust: &crate::Trust) -> crate::Verification {
     let mut notes = Vec::new();
     let checked = (|| -> Result<_> {

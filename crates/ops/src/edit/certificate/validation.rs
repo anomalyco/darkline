@@ -34,6 +34,81 @@ fn append(bytes: Vec<u8>, password: Option<&str>, edit: impl FnOnce(&mut EditDoc
     Ok(bytes)
 }
 
+fn dss_update(doc: &mut EditDoc, certs: &[Vec<u8>], crls: &[Vec<u8>], ocsps: &[Vec<u8>], key: &str) -> Result<Vec<u8>> {
+    let (root, mut catalog) = catalog_of(doc)?;
+    let (_, mut dss) = sub_dict(doc, &catalog, b"DSS");
+    let (_, mut index) = sub_dict(doc, &dss, b"VRI");
+    let mut entry = Dict::new();
+    entry.set("Cert", streams(doc, &mut dss, b"Certs", certs)?);
+    if !crls.is_empty() {
+        entry.set("CRL", streams(doc, &mut dss, b"CRLs", crls)?);
+    }
+    if !ocsps.is_empty() {
+        entry.set("OCSP", streams(doc, &mut dss, b"OCSPs", ocsps)?);
+    }
+    index.set(key.as_bytes(), doc.add(Obj::Dict(entry)));
+    dss.set("VRI", doc.add(Obj::Dict(index)));
+    catalog.set("DSS", doc.add(Obj::Dict(dss)));
+    doc.set(root, Obj::Dict(catalog));
+    let mut update = vec![];
+    doc.write_update(&mut update, doc.sources[0].data().len() as u64, &mut SaveReport::default(), None, doc.sources[0].trailer.encrypted)?;
+    Ok(update)
+}
+
+fn append_stamp_dss(
+    bytes: Vec<u8>,
+    password: Option<&str>,
+    token: &[u8],
+    capacity: usize,
+    certs: &[Vec<u8>],
+    crls: &[Vec<u8>],
+    ocsps: &[Vec<u8>],
+) -> Result<Vec<u8>> {
+    if crls.is_empty() && ocsps.is_empty() {
+        return Ok(bytes);
+    }
+    let mut stored = token.to_vec();
+    stored.resize(capacity, 0);
+    let key = reader_sign::vri_key(&stored);
+    append(bytes, password, |doc| dss_update(doc, certs, crls, ocsps, &key))
+}
+
+/// Append an archive document timestamp as its own incremental revision. Returns the update, the
+/// timestamp token and the `/Contents` capacity its field reserved.
+fn add_document_timestamp(doc: &mut EditDoc, server: &reader_sign::TimestampServer) -> Result<(Vec<u8>, Vec<u8>, usize)> {
+    let (root, mut catalog) = catalog_of(doc)?;
+    let (af, mut form) = sub_dict(doc, &catalog, b"AcroForm");
+    let Some(Obj::Array(mut fields)) = doc.dget(&form, b"Fields") else {
+        return Err(invalid("missing signature fields"));
+    };
+    let names = forms::fields(doc);
+    let mut n = 1;
+    while names.iter().any(|f| f.name == format!("DocTimeStamp{n}")) {
+        n += 1;
+    }
+    let value = doc.add(Obj::Null);
+    // A signature field without a widget makes standard viewers synthesize
+    // a malformed annotation. Use the same invisible widget as an approval.
+    let widget = super::widget(doc, 0, [0.0; 4])?;
+    let mut field = doc.get_dict(widget).ok_or_else(|| invalid("missing timestamp widget"))?;
+    field.set("FT", Obj::name(b"Sig"));
+    field.set("T", Obj::Str(encode_text(&format!("DocTimeStamp{n}"))));
+    field.set("V", value);
+    doc.set(widget, Obj::Dict(field));
+    fields.push(Obj::Ref(widget));
+    form.set("Fields", Obj::Array(fields));
+    super::put_sub(doc, &mut catalog, b"AcroForm", af, form);
+    if af.is_none() {
+        doc.set(root, Obj::Dict(catalog));
+    }
+    let body = b"<</Type/DocTimeStamp/Filter/Adobe.PPKLite/SubFilter/ETSI.RFC3161".to_vec();
+    let mut stamp = Revision::reserve(doc, value, body, 128 << 10)?;
+    let token = reader_sign::document_timestamp(server, &stamp.parts(doc.sources[0].data())).map_err(|e| invalid(e.to_string()))?;
+    stamp.fill(&token)?;
+    let capacity = stamp.contents.len() / 2 - 1;
+    Ok((stamp.update, token, capacity))
+}
+
 pub(super) fn extend(bytes: Vec<u8>, options: &Options<'_>, evidence: &LongTerm, revision: &Revision, cms: &[u8], password: Option<&str>) -> Result<(Vec<u8>, Vec<String>)> {
     let server = options.timestamp.ok_or_else(|| invalid("long-term signing requires a timestamp"))?;
     let policy = options.identity.usage_policy();
@@ -42,63 +117,55 @@ pub(super) fn extend(bytes: Vec<u8>, options: &Options<'_>, evidence: &LongTerm,
     let certs = collected.certs;
     let crls = collected.crls;
     let ocsps = collected.ocsps;
+    let mut notes = collected.notes;
+    if evidence.fetch
+        && let Some(warning) = reader_sign::signer_revocation(&certs, &crls, &ocsps)
+    {
+        notes.push(warning);
+    }
     // A VRI key covers the decoded /Contents, including its zero padding.
     let mut contents = cms.to_vec();
     contents.resize(revision.contents.len() / 2 - 1, 0);
     let key = reader_sign::vri_key(&contents);
-    let bytes = append(bytes, password, |doc| {
-        let (root, mut catalog) = catalog_of(doc)?;
-        let (_, mut dss) = sub_dict(doc, &catalog, b"DSS");
-        let (_, mut index) = sub_dict(doc, &dss, b"VRI");
-        let mut entry = Dict::new();
-        entry.set("Cert", streams(doc, &mut dss, b"Certs", &certs)?);
-        if !crls.is_empty() {
-            entry.set("CRL", streams(doc, &mut dss, b"CRLs", &crls)?);
-        }
-        if !ocsps.is_empty() {
-            entry.set("OCSP", streams(doc, &mut dss, b"OCSPs", &ocsps)?);
-        }
-        index.set(key.as_bytes(), doc.add(Obj::Dict(entry)));
-        dss.set("VRI", doc.add(Obj::Dict(index)));
-        catalog.set("DSS", doc.add(Obj::Dict(dss)));
-        doc.set(root, Obj::Dict(catalog));
-        let mut update = vec![];
-        doc.write_update(&mut update, doc.sources[0].data().len() as u64, &mut SaveReport::default(), None, doc.sources[0].trailer.encrypted)?;
-        Ok(update)
-    })?;
+    let bytes = append(bytes, password, |doc| dss_update(doc, &certs, &crls, &ocsps, &key))?;
+    let mut stamp = None;
     let bytes = if evidence.archive {
         append(bytes, password, |doc| {
-            let (root, mut catalog) = catalog_of(doc)?;
-            let (af, mut form) = sub_dict(doc, &catalog, b"AcroForm");
-            let Some(Obj::Array(mut fields)) = doc.dget(&form, b"Fields") else {
-                return Err(invalid("missing signature fields"));
-            };
-            let names = forms::fields(doc);
-            let mut n = 1;
-            while names.iter().any(|f| f.name == format!("DocTimeStamp{n}")) {
-                n += 1;
-            }
-            let value = doc.add(Obj::Null);
-            // A signature field without a widget makes standard viewers synthesize
-            // a malformed annotation. Use the same invisible widget as an approval.
-            let widget = super::widget(doc, 0, [0.0; 4])?;
-            let mut field = doc.get_dict(widget).ok_or_else(|| invalid("missing timestamp widget"))?;
-            field.set("FT", Obj::name(b"Sig"));
-            field.set("T", Obj::Str(encode_text(&format!("DocTimeStamp{n}"))));
-            field.set("V", value);
-            doc.set(widget, Obj::Dict(field));
-            fields.push(Obj::Ref(widget));
-            form.set("Fields", Obj::Array(fields));
-            super::put_sub(doc, &mut catalog, b"AcroForm", af, form);
-            if af.is_none() {
-                doc.set(root, Obj::Dict(catalog));
-            }
-            let body = b"<</Type/DocTimeStamp/Filter/Adobe.PPKLite/SubFilter/ETSI.RFC3161".to_vec();
-            let mut stamp = Revision::reserve(doc, value, body, 128 << 10)?;
-            let token = reader_sign::document_timestamp(server, &stamp.parts(doc.sources[0].data())).map_err(|e| invalid(e.to_string()))?;
-            stamp.fill(&token)?;
-            Ok(stamp.update)
+            let (update, token, capacity) = add_document_timestamp(doc, server)?;
+            stamp = Some((token, capacity));
+            Ok(update)
         })?
+    } else {
+        bytes
+    };
+    if evidence.archive {
+        // Check the stamp before its own /DSS revision is appended: the stamp covers the document
+        // as it stood when made, and a /DSS update after it is the archive material it carries.
+        let buffer = Arc::new(Bytes::Owned(bytes.clone()));
+        let doc = crate::edit::open(buffer, password, None)?;
+        let reports = super::verify(&doc, &Trust::for_signing(Some(server)))?;
+        if !reports.iter().any(|r| r.valid() && r.later_revision == Some(false) && r.verification.timestamp == "valid") {
+            return Err(invalid("could not verify the final document timestamp"));
+        }
+    }
+    let bytes = if let Some((token, capacity)) = stamp {
+        let token_certs = reader_sign::document_timestamp_certs(&token);
+        let mut stamp_crls = crls.clone();
+        let mut stamp_ocsps = ocsps.clone();
+        if evidence.fetch {
+            let got = reader_sign::fetch_revocation(&token_certs, &stamp_crls, &stamp_ocsps);
+            notes.extend(got.notes);
+            stamp_crls.extend(got.crls);
+            stamp_ocsps.extend(got.ocsps);
+        }
+        if !stamp_crls.is_empty() || !stamp_ocsps.is_empty() {
+            if let Some(warning) = reader_sign::signer_revocation(&token_certs, &stamp_crls, &stamp_ocsps) {
+                notes.push(warning);
+            }
+            append_stamp_dss(bytes, password, &token, capacity, &token_certs, &stamp_crls, &stamp_ocsps)?
+        } else {
+            bytes
+        }
     } else {
         bytes
     };
@@ -107,17 +174,45 @@ pub(super) fn extend(bytes: Vec<u8>, options: &Options<'_>, evidence: &LongTerm,
     if !doc.catalog().is_some_and(|c| c.has(b"DSS")) {
         return Err(invalid("could not reopen the document security store"));
     }
-    if evidence.archive {
-        let reports = super::verify(&doc, &Trust::for_signing(Some(server)))?;
-        if !reports.iter().any(|r| r.valid() && r.later_revision == Some(false) && r.verification.timestamp == "valid") {
-            return Err(invalid("could not verify the final document timestamp"));
-        }
-    }
     drop(doc);
     let Some(Bytes::Owned(bytes)) = Arc::into_inner(buffer) else {
         return Err(invalid("could not finish the signed copy"));
     };
-    Ok((bytes, collected.notes))
+    Ok((bytes, notes))
+}
+
+/// Append a standalone document timestamp, carrying its authority's revocation material in a
+/// `/DSS` entry keyed to the stamp when given or fetched.
+pub(super) fn document_timestamp(
+    mut doc: EditDoc,
+    server: &reader_sign::TimestampServer,
+    mut crls: Vec<Vec<u8>>,
+    mut ocsps: Vec<Vec<u8>>,
+    fetch: bool,
+) -> Result<(Vec<u8>, Vec<String>, usize, usize)> {
+    let base = doc.sources[0].data().to_vec();
+    let password = doc.sources[0].password().map(str::to_owned);
+    let (update, token, capacity) = add_document_timestamp(&mut doc, server)?;
+    drop(doc);
+    let mut bytes = base;
+    bytes.extend_from_slice(&update);
+    let certs = reader_sign::document_timestamp_certs(&token);
+    let mut notes = Vec::new();
+    if fetch {
+        let got = reader_sign::fetch_revocation(&certs, &crls, &ocsps);
+        notes.extend(got.notes);
+        crls.extend(got.crls);
+        ocsps.extend(got.ocsps);
+    }
+    if (!crls.is_empty() || !ocsps.is_empty())
+        && let Some(warning) = reader_sign::signer_revocation(&certs, &crls, &ocsps)
+    {
+        notes.push(warning);
+    }
+    let crls_count = crls.len();
+    let ocsps_count = ocsps.len();
+    let bytes = append_stamp_dss(bytes, password.as_deref(), &token, capacity, &certs, &crls, &ocsps)?;
+    Ok((bytes, notes, crls_count, ocsps_count))
 }
 
 /// Read shared validation material once per document. Keep verification
