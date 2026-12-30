@@ -1229,7 +1229,7 @@ fn table_inside_a_form_is_refused_and_reports_why() {
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Fm1 6 0 R >> >> >>".to_vec(),
         stream("", c.as_bytes()),
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
-        stream("/Type /XObject /Subtype /Form /BBox [60 600 400 700] /Resources << >>", b""),
+        stream("/Type /XObject /Subtype /Form /BBox [60 600 400 700] /Resources << >>", b"80 650 m 160 650 l S\n"),
     ]);
     let mut d = open(bytes);
     let geom = table::TableGeomIn { rect: [72.0, 100.0, 366.0, 190.0], xs: xs.clone(), ys: ys.clone(), spans, kind: table::TableKind::Lattice };
@@ -1240,6 +1240,123 @@ fn table_inside_a_form_is_refused_and_reports_why() {
     assert!(err.contains("form"), "{err}");
     let err = table::edit_table(&mut d, 0, &geom, table::TableChange::AddRow { at: 1 }).unwrap_err().to_string();
     assert!(err.contains("form"), "{err}");
+}
+
+#[test]
+fn paint_free_and_non_overlapping_form_xobjects_allow_table_crud() {
+    let (xs, ys, spans) = lattice_layout();
+    let geom = table::TableGeomIn { rect: [72.0, 100.0, 366.0, 190.0], xs: xs.clone(), ys: ys.clone(), spans: spans.clone(), kind: table::TableKind::Lattice };
+    let make_doc = |form_extra: &[Vec<u8>]| {
+        let mut c = String::new();
+        c.push_str("q /Fm0 Do Q\n");
+        c.push_str(&simple_table_content(&xs, &ys, true));
+        for (rect, text, align) in lattice_texts() {
+            fx_text(&mut c, rect, align, text, 10.0);
+        }
+        let mut objs = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Fm0 6 0 R >> >> >>".to_vec(),
+            stream("", c.as_bytes()),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_vec(),
+        ];
+        objs.extend_from_slice(form_extra);
+        pdf(&objs)
+    };
+
+    // 1. Paint-free full-page Form XObject (state ops, empty BT..ET, no-paint clip path): full CRUD works.
+    let noop_form = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >>",
+        b"0 TL q Q\nBT /F1 10 Tf ET\n0 0 612 792 re W n\n",
+    );
+    let bytes = make_doc(&[noop_form]);
+    let mut d = open(bytes.clone());
+    let ts = table::page_tables(&d, 0, vec![geom.clone()], &[]).unwrap();
+    assert!(ts[0].why.is_none(), "paint-free form blocked table: {:?}", ts[0].why);
+    assert!(cell(&ts[0], 1, 0).why.is_none());
+    let (pt, _) = table::edit_cell(&mut d, 0, &geom, 1, 0, "Signed").unwrap();
+    assert_eq!(cell(&pt, 1, 0).text, "Signed");
+    let (pt, _) = table::edit_table(&mut d, 0, &pt.geom, table::TableChange::AddRow { at: 3 }).unwrap();
+    let pt = pt.unwrap();
+    assert_eq!(pt.rows, 4);
+    let (pt, _) = table::edit_table(&mut d, 0, &pt.geom, table::TableChange::DeleteRow { row: 3 }).unwrap();
+    let pt = pt.unwrap();
+    assert_eq!(pt.rows, 3);
+    let (pt, _) = table::edit_table(&mut d, 0, &pt.geom, table::TableChange::AddColumn { at: 3 }).unwrap();
+    let pt = pt.unwrap();
+    assert_eq!(pt.cols, 4);
+    let (pt, _) = table::edit_table(&mut d, 0, &pt.geom, table::TableChange::DeleteColumn { col: 3 }).unwrap();
+    let pt = pt.unwrap();
+    assert_eq!(pt.cols, 3);
+    let (deleted, _) = table::edit_table(&mut d, 0, &pt.geom, table::TableChange::DeleteTable).unwrap();
+    assert!(deleted.is_none());
+
+    // 2. Full-page /BBox Form XObject that paints only a top-margin header rule and text outside the table.
+    let header_form = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >>",
+        b"1 0.5 0 RG 2 w 24 750 m 588 750 l S\nBT /F1 10 Tf 24 760 Td (Header) Tj ET\n",
+    );
+    let mut d = open(make_doc(&[header_form]));
+    let ts = table::page_tables(&d, 0, vec![geom.clone()], &[]).unwrap();
+    assert!(ts[0].why.is_none(), "header-only form blocked table: {:?}", ts[0].why);
+    let (pt, _) = table::edit_cell(&mut d, 0, &geom, 1, 0, "Updated").unwrap();
+    assert_eq!(cell(&pt, 1, 0).text, "Updated");
+
+    // 3. Nested empty Form XObject allows edits; nested painted Form XObject overlapping table blocks.
+    let outer_empty = stream("/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /XObject << /Sub 7 0 R >> >>", b"/Sub Do\n");
+    let inner_empty = stream("/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << >>", b"0 TL q Q\n");
+    let d = open(make_doc(&[outer_empty.clone(), inner_empty]));
+    let ts = table::page_tables(&d, 0, vec![geom.clone()], &[]).unwrap();
+    assert!(ts[0].why.is_none(), "nested empty form blocked table: {:?}", ts[0].why);
+
+    let inner_painted_text = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >>",
+        b"BT /F1 12 Tf 100 650 Td (Overlap) Tj ET\n",
+    );
+    let d = open(make_doc(&[outer_empty.clone(), inner_painted_text]));
+    let ts = table::page_tables(&d, 0, vec![geom.clone()], &[]).unwrap();
+    assert!(ts[0].why.as_deref().is_some_and(|w| w.contains("form")), "nested text form did not block: {:?}", ts[0].why);
+
+    let inner_painted_image = stream(
+        "/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /XObject << /Im1 8 0 R >> >>",
+        b"q 40 0 0 40 100 640 cm /Im1 Do Q\n",
+    );
+    let img_obj = stream("/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8", &[200, 30, 40]);
+    let d = open(make_doc(&[outer_empty, inner_painted_image, img_obj]));
+    let ts = table::page_tables(&d, 0, vec![geom.clone()], &[]).unwrap();
+    assert!(ts[0].why.as_deref().is_some_and(|w| w.contains("form")), "nested image form did not block: {:?}", ts[0].why);
+
+    // 4. Cyclic Form XObject (/Fm0 -> /Fm0) fails safe conservatively to IN_FORM.
+    let cyclic = stream("/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << /XObject << /Self 6 0 R >> >>", b"/Self Do\n");
+    let d = open(make_doc(&[cyclic]));
+    let ts = table::page_tables(&d, 0, vec![geom.clone()], &[]).unwrap();
+    assert!(ts[0].why.as_deref().is_some_and(|w| w.contains("form")), "cyclic form did not fail safe: {:?}", ts[0].why);
+
+    // 5. Unreadable/corrupt Form stream, malformed /Matrix, degenerate filled path, and deep q nesting fail safe.
+    let corrupt_filter = stream("/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Filter /Crypt /F (external.bin) /Resources << >>", b"ignored");
+    let d = open(make_doc(&[corrupt_filter]));
+    let ts = table::page_tables(&d, 0, vec![geom.clone()], &[]).unwrap();
+    assert!(ts[0].why.as_deref().is_some_and(|w| w.contains("form")), "undecodable form did not fail safe: {:?}", ts[0].why);
+
+    let corrupt_syntax = stream("/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << >>", b"BT /F1 12 Tf (unterminated");
+    let d = open(make_doc(&[corrupt_syntax]));
+    let ts = table::page_tables(&d, 0, vec![geom.clone()], &[]).unwrap();
+    assert!(ts[0].why.as_deref().is_some_and(|w| w.contains("form")), "unparseable form did not fail safe: {:?}", ts[0].why);
+
+    let bad_matrix = stream("/Type /XObject /Subtype /Form /BBox [72 602 366 692] /Matrix [1 0 (x) 0 1 0 -500] /Resources << >>", b"");
+    let d = open(make_doc(&[bad_matrix]));
+    let ts = table::page_tables(&d, 0, vec![geom.clone()], &[]).unwrap();
+    assert!(ts[0].why.as_deref().is_some_and(|w| w.contains("form")), "malformed /Matrix did not fail safe: {:?}", ts[0].why);
+
+    let zero_height_fill = stream("/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << >>", b"100 650 200 0 re f\n");
+    let d = open(make_doc(&[zero_height_fill]));
+    let ts = table::page_tables(&d, 0, vec![geom.clone()], &[]).unwrap();
+    assert!(ts[0].why.as_deref().is_some_and(|w| w.contains("form")), "degenerate filled path did not block: {:?}", ts[0].why);
+
+    let deep_q = stream("/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << >>", "q\n".repeat(200).as_bytes());
+    let d = open(make_doc(&[deep_q]));
+    let ts = table::page_tables(&d, 0, vec![geom], &[]).unwrap();
+    assert!(ts[0].why.as_deref().is_some_and(|w| w.contains("form")), "deep q nesting did not fail safe: {:?}", ts[0].why);
 }
 
 #[test]

@@ -18,6 +18,7 @@
 //!  direct-edit-reflow-ignored: re-flowing a paragraph does nothing;
 //!  direct-edit-table-wrong-row: deleting a row past the first deletes row 0 instead;
 //!  direct-edit-table-cell-stale: editing a cell leaves its text as it was;
+//!  direct-edit-table-noop-form-blocked: paint-free full-page form XObject blocks table edits;
 //!  direct-edit-double-undo: undo takes back two steps.
 
 use crate::common::{self, ok};
@@ -44,6 +45,7 @@ const BUG_TEXT_DELETE: &str = "direct-edit-text-delete-kept";
 const BUG_REFLOW: &str = "direct-edit-reflow-ignored";
 const BUG_TABLE_ROW: &str = "direct-edit-table-wrong-row";
 const BUG_TABLE_CELL: &str = "direct-edit-table-cell-stale";
+const BUG_TABLE_NOOP_FORM: &str = "direct-edit-table-noop-form-blocked";
 const BUG_UNDO: &str = "direct-edit-double-undo";
 
 const HOST: &str = "session";
@@ -154,6 +156,8 @@ pub struct TableObs {
     pub xs: Vec<f64>,
     pub ys: Vec<f64>,
     pub cells: Vec<Vec<String>>,
+    #[serde(default)]
+    pub why: Option<String>,
 }
 
 /// What the reopened PDF looks like to a reader and to the editor's own readers.
@@ -242,6 +246,7 @@ pub struct Session {
     reflow_bug: bool,
     table_row_bug: bool,
     table_cell_bug: bool,
+    table_noop_form_bug: bool,
     undo_bug: bool,
     geom: Option<TableGeomIn>,
     undo_geoms: Vec<Option<TableGeomIn>>,
@@ -769,6 +774,8 @@ fn fixture() -> Vec<u8> {
     let xs = [TABLE_X0, 180.0, 300.0, TABLE_X1];
     let ys = [TABLE_Y0, TABLE_Y0 + TABLE_ROW_H, TABLE_Y0 + 2.0 * TABLE_ROW_H, TABLE_Y0 + 3.0 * TABLE_ROW_H];
     let mut p1 = String::new();
+    // Paint-free full-page Form XObject before the table (reproduces issue #1052).
+    p1.push_str("q /FmNoop Do Q\n");
     p1.push_str("q 100 0 0 80 420 652 cm /ImShared Do Q\n");
     p1.push_str("0.85 0.85 0.85 rg 60 452 360 30 re f\n");
     p1.push_str("0 0 0 RG 0.75 w\n");
@@ -809,7 +816,7 @@ fn fixture() -> Vec<u8> {
 
     let objs = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
-        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 612 792] /Resources << /Font << /F1 6 0 R /F2 13 0 R >> /XObject << /ImShared 7 0 R /ImSolo 8 0 R /ImRot 9 0 R >> >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 612 792] /Resources << /Font << /F1 6 0 R /F2 13 0 R >> /XObject << /ImShared 7 0 R /ImSolo 8 0 R /ImRot 9 0 R /FmNoop 14 0 R >> >> >>".to_string(),
         "<< /Type /Page /Parent 2 0 R /Contents 10 0 R >>".to_string(),
         "<< /Type /Page /Parent 2 0 R /Contents 11 0 R >>".to_string(),
         "<< /Type /Page /Parent 2 0 R /Rotate 90 /Contents 12 0 R >>".to_string(),
@@ -821,6 +828,7 @@ fn fixture() -> Vec<u8> {
         stream("", &p1),
         stream("", &p2),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>".to_string(),
+        stream("/Type /XObject /Subtype /Form /BBox [0 0 612 792] /Resources << >>", "0 TL q Q\n"),
     ];
     common::pdf(&objs)
 }
@@ -934,7 +942,7 @@ fn observe_bytes(bytes: &[u8], check_markdown: bool) -> Result<DocObs, Failure> 
                     cells[c.row][c.col] = c.text.clone();
                 }
             }
-            tables.push(TableObs { rows: t.rows, cols: t.cols, xs: t.geom.xs, ys: t.geom.ys, cells });
+            tables.push(TableObs { rows: t.rows, cols: t.cols, xs: t.geom.xs, ys: t.geom.ys, cells, why: t.why });
         }
         let qualifies = tables.len() == 1
             && tables[0].rows >= 2
@@ -1220,6 +1228,7 @@ impl Host for SessionHost {
             reflow_bug: bug(BUG_REFLOW),
             table_row_bug: bug(BUG_TABLE_ROW),
             table_cell_bug: bug(BUG_TABLE_CELL),
+            table_noop_form_bug: bug(BUG_TABLE_NOOP_FORM),
             undo_bug: bug(BUG_UNDO),
             geom,
             undo_geoms: Vec::new(),
@@ -1382,6 +1391,9 @@ impl Host for SessionHost {
                 let Some(geom) = app.table_geom() else {
                     return Ok(Reply::Refused("page 1 shows no table".into()));
                 };
+                if app.table_noop_form_bug {
+                    return Ok(Reply::Refused("This table is drawn inside a reusable form, so it can't be edited yet.".into()));
+                }
                 if app.table_cell_bug {
                     return Ok(Reply::Table { shifted_below: 0.0 });
                 }
@@ -1617,6 +1629,9 @@ fn compare_table(m: &Model, obs: &DocObs, require_markdown: bool) -> Result<(), 
                     return Err(format!("page 1 detects {} tables, expected 1", obs.tables.len()));
                 }
                 let t = &obs.tables[0];
+                if let Some(why) = &t.why {
+                    return Err(format!("page 1 table falsely refused editability: {why}"));
+                }
                 if t.rows != rows || t.cols != cols {
                     return Err(format!("table is {}x{}, expected {rows}x{cols}", t.rows, t.cols));
                 }

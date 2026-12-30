@@ -21,6 +21,7 @@ use kurbo::{Affine, Point};
 use reader_core::Result;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
+use std::rc::Rc;
 
 const INCOMPLETE: &str = "This page's content can't be read to its end.";
 const UNKNOWN_FONT: &str = "This text's font uses an encoding the editor can't read.";
@@ -255,6 +256,7 @@ struct PageContent {
     ops: Vec<Operation>,
     complete: bool,
     resources: Dict,
+    resources_ref: Option<Ref>,
 }
 
 fn read_page_content(d: &EditDoc, page: usize) -> Result<PageContent> {
@@ -280,16 +282,48 @@ fn read_page_content(d: &EditDoc, page: usize) -> Result<PageContent> {
             }
         }
     }
-    let resources = d
-        .inherited(pid, b"Resources")
+    let res_obj = d.inherited(pid, b"Resources");
+    let resources_ref = res_obj.as_ref().and_then(Obj::as_ref);
+    let resources = res_obj
         .map(|o| d.resolve(&o))
         .and_then(|o| o.as_dict().cloned())
         .unwrap_or_default();
     let (ops, _spans, parsed_complete) = content::parse_spans(&content);
-    Ok(PageContent { pid, geom, page_w, page_h, ops, complete: decodable && parsed_complete, resources })
+    Ok(PageContent { pid, geom, page_w, page_h, ops, complete: decodable && parsed_complete, resources, resources_ref })
 }
 
 // ---- content walk: styles, rules, fills, paths, clips, text positions ----
+
+#[derive(Clone)]
+struct FormFontInfo {
+    two_byte: bool,
+    widths: HashMap<u32, f64>,
+    default: f64,
+    scale: f64,
+    ascent: f64,
+    descent: f64,
+    x_min: f64,
+    x_max: f64,
+}
+
+#[derive(Clone)]
+struct TextState {
+    /// Already-resolved font metrics from the stream that executed `Tf` (`Rc` so `q` is O(1)).
+    font: Option<Rc<FormFontInfo>>,
+    size: f64,
+    tc: f64,
+    tw: f64,
+    th: f64,
+    tl: f64,
+    tr: i64,
+    rise: f64,
+}
+
+impl Default for TextState {
+    fn default() -> Self {
+        TextState { font: None, size: 0.0, tc: 0.0, tw: 0.0, th: 1.0, tl: 0.0, tr: 0, rise: 0.0 }
+    }
+}
 
 #[derive(Clone)]
 struct GState {
@@ -303,6 +337,8 @@ struct GState {
     stroke_cs_op: Option<Operation>,
     stroke_ops: ColorOps,
     lw: f64,
+    miter_limit: f64,
+    text: TextState,
     clips: Vec<TableClip>,
 }
 
@@ -319,6 +355,8 @@ impl GState {
             stroke_cs_op: None,
             stroke_ops: ColorOps::Device(Operation::new("G", vec![Obj::Int(0)])),
             lw: 1.0,
+            miter_limit: 10.0,
+            text: TextState::default(),
             clips: Vec::new(),
         }
     }
@@ -536,6 +574,15 @@ struct ImagePaint {
 }
 
 #[derive(Clone)]
+struct FormPaint {
+    op: usize,
+    /// Union of all painted mark boxes in this Form invocation.
+    bbox: [f64; 4],
+    /// Individual painted mark boxes in page space (clipped to the Form's `/BBox` and clips).
+    marks: Vec<[f64; 4]>,
+}
+
+#[derive(Clone)]
 struct ShadingPaint {
     op: usize,
     bbox: [f64; 4],
@@ -546,9 +593,8 @@ struct WalkData {
     fills: Vec<FillRect>,
     paths: Vec<PathPaint>,
     images: Vec<ImagePaint>,
-    forms_painted: Vec<ImagePaint>,
+    forms_painted: Vec<FormPaint>,
     shadings: Vec<ShadingPaint>,
-    forms: Vec<[f64; 4]>,
     blocks: Vec<QBlock>,
     ctx: HashMap<usize, OpCtx>,
 }
@@ -675,13 +721,852 @@ fn collect_shape(sb: &ShapeBuild, paint: &str, lw: f64, gs: &GState, walk: &mut 
 }
 
 fn affine_of(ops: &[Obj]) -> Option<Affine> {
-    let v: Vec<f64> = ops.iter().filter_map(|o| o.as_f64()).collect();
-    (v.len() == 6).then(|| Affine::new([v[0], v[1], v[2], v[3], v[4], v[5]]))
+    if ops.len() != 6 {
+        return None;
+    }
+    let mut v = [0.0f64; 6];
+    for (i, o) in ops.iter().enumerate() {
+        let x = o.as_f64()?;
+        if !x.is_finite() {
+            return None;
+        }
+        v[i] = x;
+    }
+    Some(Affine::new(v))
+}
+
+fn form_matrix(d: &EditDoc, dict: &Dict) -> Option<Affine> {
+    let Some(raw) = d.dget(dict, b"Matrix") else {
+        return Some(Affine::IDENTITY);
+    };
+    if matches!(raw, Obj::Null) {
+        return Some(Affine::IDENTITY);
+    }
+    let a = raw.as_array()?;
+    if a.len() != 6 {
+        return None;
+    }
+    let mut v = [0.0f64; 6];
+    for (i, o) in a.iter().enumerate() {
+        let x = d.resolve(o).as_f64()?;
+        if !x.is_finite() {
+            return None;
+        }
+        v[i] = x;
+    }
+    Some(Affine::new(v))
+}
+
+fn strict_rect_of(d: &EditDoc, o: &Obj) -> Option<[f64; 4]> {
+    let a = d.resolve(o);
+    let arr = a.as_array()?;
+    if arr.len() < 4 {
+        return None;
+    }
+    let mut v = [0.0f64; 4];
+    for i in 0..4 {
+        let x = d.resolve(&arr[i]).as_f64()?;
+        if !x.is_finite() {
+            return None;
+        }
+        v[i] = x;
+    }
+    Some([v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])])
+}
+
+fn strict_point_bbox(pts: &[Point]) -> Option<[f64; 4]> {
+    if pts.is_empty() {
+        return None;
+    }
+    let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+    for p in pts {
+        if !p.x.is_finite() || !p.y.is_finite() {
+            return None;
+        }
+        b = [b[0].min(p.x), b[1].min(p.y), b[2].max(p.x), b[3].max(p.y)];
+    }
+    b.iter().all(|v| v.is_finite()).then_some(b)
+}
+
+fn intersect_rects(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
+    if !a.iter().all(|v| v.is_finite()) || !b.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let r = [a[0].max(b[0]), a[1].max(b[1]), a[2].min(b[2]), a[3].min(b[3])];
+    (r[2] > r[0] && r[3] > r[1]).then_some(r)
+}
+
+fn rect_union(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+
+fn stroke_pad(m: Affine, lw: f64, miter_limit: f64) -> Option<f64> {
+    if !lw.is_finite() || !miter_limit.is_finite() {
+        return None;
+    }
+    let c = m.as_coeffs();
+    if !c.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    // Frobenius norm bounds the largest singular value even under arbitrary shear.
+    let scale = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2] + c[3] * c[3]).sqrt().max(0.01);
+    let factor = miter_limit.abs().max(std::f64::consts::SQRT_2);
+    let pad = (lw.abs() * scale * 0.5 * factor).max(1.0) + 0.25;
+    pad.is_finite().then_some(pad)
+}
+
+fn expand_rect(r: [f64; 4], pad: f64) -> Option<[f64; 4]> {
+    if !pad.is_finite() {
+        return None;
+    }
+    let out = [r[0] - pad, r[1] - pad, r[2] + pad, r[3] + pad];
+    out.iter().all(|v| v.is_finite()).then_some(out)
 }
 
 fn unit_bbox(m: Affine) -> [f64; 4] {
     let pts = [Point::new(0.0, 0.0), Point::new(1.0, 0.0), Point::new(1.0, 1.0), Point::new(0.0, 1.0)].map(|p| m * p);
     point_bbox(&pts)
+}
+
+// ISO 32000-1 §8.10 Form XObject painted-bounds walker.
+// Shared page-wide budgets and decoded/parsed caches bound total CPU and memory across all Form
+// invocations so malicious recursive/diamond/bomb forms fail safe conservatively to `/BBox`.
+const MAX_FORM_DEPTH: usize = 8;
+const MAX_FORM_VISITS: usize = 256;
+const MAX_FORM_OPS: usize = 50_000;
+const MAX_FORM_STREAM_BYTES: usize = 1024 * 1024;
+const MAX_FORM_MARKS: usize = 512;
+const MAX_FORM_GSTATE_DEPTH: usize = 128;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FormOutcome {
+    Done,
+    BudgetExceeded,
+}
+
+struct FormCache {
+    ops_left: usize,
+    visits_left: usize,
+    streams: HashMap<Ref, Option<Rc<Vec<Operation>>>>,
+    fonts: HashMap<Ref, Option<Rc<FormFontInfo>>>,
+}
+
+impl FormCache {
+    fn new() -> Self {
+        FormCache {
+            ops_left: MAX_FORM_OPS,
+            visits_left: MAX_FORM_VISITS,
+            streams: HashMap::new(),
+            fonts: HashMap::new(),
+        }
+    }
+
+    fn form_ops(&mut self, d: &EditDoc, rf: Option<Ref>, st: &crate::pdf::StreamObj) -> Option<Rc<Vec<Operation>>> {
+        if let Some(r) = rf
+            && let Some(cached) = self.streams.get(&r)
+        {
+            return cached.clone();
+        }
+        let parsed = d.stream_decoded_bounded(st, MAX_FORM_STREAM_BYTES).and_then(|bytes| {
+            let (ops, complete) = content::parse_complete(&bytes);
+            complete.then(|| Rc::new(ops))
+        });
+        if let Some(r) = rf {
+            self.streams.insert(r, parsed.clone());
+        }
+        parsed
+    }
+
+    fn resolve_font(&mut self, d: &EditDoc, fonts: &Dict, name: &[u8]) -> Option<Rc<FormFontInfo>> {
+        let entry = fonts.get(name)?;
+        if let Some(r) = entry.as_ref() {
+            if let Some(cached) = self.fonts.get(&r) {
+                return cached.clone();
+            }
+            let loaded = load_form_font_info(d, entry).map(Rc::new);
+            self.fonts.insert(r, loaded.clone());
+            loaded
+        } else {
+            load_form_font_info(d, entry).map(Rc::new)
+        }
+    }
+}
+
+struct FormMarks {
+    active_refs: HashSet<Ref>,
+    active_direct: HashSet<(Option<Ref>, Vec<u8>)>,
+    active_direct_res: HashSet<Ref>,
+    marks: Vec<[f64; 4]>,
+    union: Option<[f64; 4]>,
+    collapsed: bool,
+}
+
+impl FormMarks {
+    fn new() -> Self {
+        FormMarks {
+            active_refs: HashSet::new(),
+            active_direct: HashSet::new(),
+            active_direct_res: HashSet::new(),
+            marks: Vec::new(),
+            union: None,
+            collapsed: false,
+        }
+    }
+
+    fn push_mark(&mut self, r: [f64; 4]) {
+        if !r.iter().all(|v| v.is_finite()) || r[2] <= r[0] || r[3] <= r[1] {
+            return;
+        }
+        let u = match self.union {
+            Some(cur) => rect_union(cur, r),
+            None => r,
+        };
+        self.union = Some(u);
+        if self.collapsed {
+            self.marks.clear();
+            self.marks.push(u);
+            return;
+        }
+        if self.marks.len() >= MAX_FORM_MARKS {
+            self.collapsed = true;
+            self.marks.clear();
+            self.marks.push(u);
+        } else {
+            self.marks.push(r);
+        }
+    }
+}
+
+#[derive(Clone)]
+struct FormGState {
+    ctm: Affine,
+    lw: f64,
+    miter_limit: f64,
+    text: TextState,
+    clip: [f64; 4],
+}
+
+fn load_form_font_info(d: &EditDoc, entry: &Obj) -> Option<FormFontInfo> {
+    let dict = d.resolve(entry).as_dict().cloned()?;
+    let subtype = d.dget(&dict, b"Subtype").and_then(|o| o.as_name().map(|n| n.to_vec())).unwrap_or_default();
+    if subtype == b"Type3" || subtype.is_empty() {
+        return None;
+    }
+    let vertical = match d.dget(&dict, b"Encoding") {
+        Some(Obj::Name(n)) => n.ends_with(b"-V"),
+        Some(Obj::Stream(s)) => d.dget(&s.dict, b"WMode").and_then(|w| w.as_f64()) == Some(1.0),
+        _ => false,
+    };
+    if vertical {
+        return None;
+    }
+    let mut ascent = 1.0f64;
+    let mut descent = -0.3f64;
+    let mut x_min = -0.25f64;
+    let mut x_max = 0.25f64;
+    let apply_fd = |fd: &Dict, ascent: &mut f64, descent: &mut f64, x_min: &mut f64, x_max: &mut f64| {
+        if let Some(a) = d.dget(fd, b"Ascent").and_then(|o| o.as_f64()).filter(|a| a.is_finite() && *a > 0.0) {
+            *ascent = (*ascent).max(a / 1000.0);
+        }
+        if let Some(ds) = d.dget(fd, b"Descent").and_then(|o| o.as_f64()).filter(|ds| ds.is_finite() && *ds < 0.0) {
+            *descent = (*descent).min(ds / 1000.0);
+        }
+        if let Some(bb) = d.dget(fd, b"FontBBox").and_then(|o| strict_rect_of(d, &o)) {
+            *x_min = (*x_min).min(bb[0] / 1000.0);
+            *x_max = (*x_max).max(bb[2] / 1000.0);
+            *descent = (*descent).min(bb[1] / 1000.0);
+            *ascent = (*ascent).max(bb[3] / 1000.0);
+        }
+    };
+    if subtype == b"Type0" {
+        let enc = d.dget(&dict, b"Encoding").and_then(|o| o.as_name().map(|n| n.to_vec())).unwrap_or_default();
+        if enc != b"Identity-H" {
+            return None;
+        }
+        let df = d
+            .dget(&dict, b"DescendantFonts")
+            .and_then(|a| a.as_array().and_then(|a| a.first().cloned()))
+            .map(|x| d.resolve(&x))
+            .and_then(|x| x.as_dict().cloned())?;
+        // CIDFonts use `/DW` (ISO 32000-1 §9.7.4.3), never `/MissingWidth`.
+        let default = d.dget(&df, b"DW").and_then(|o| o.as_f64()).filter(|v| v.is_finite()).unwrap_or(1000.0);
+        if let Some(fd) = d.dget(&df, b"FontDescriptor").and_then(|o| o.as_dict().cloned()) {
+            apply_fd(&fd, &mut ascent, &mut descent, &mut x_min, &mut x_max);
+        }
+        let mut widths = HashMap::new();
+        if let Some(Obj::Array(w)) = d.dget(&df, b"W") {
+            let w: Vec<Obj> = w.iter().map(|x| d.resolve(x)).collect();
+            let mut i = 0;
+            while i < w.len() {
+                let c = w[i].as_f64().filter(|v| v.is_finite() && *v >= 0.0)?;
+                match w.get(i + 1) {
+                    Some(Obj::Array(ws)) => {
+                        for (k, x) in ws.iter().enumerate() {
+                            let val = d.resolve(x).as_f64().filter(|v| v.is_finite())?;
+                            if let Some(code) = (c as u32).checked_add(k as u32) {
+                                widths.insert(code, val);
+                            }
+                        }
+                        i += 2;
+                    }
+                    Some(e) => {
+                        let e = e.as_f64().filter(|v| v.is_finite() && *v >= c)?;
+                        let val = w.get(i + 2).and_then(|x| x.as_f64()).filter(|v| v.is_finite())?;
+                        for code in c as u32..=(e as u32).min((c as u32).saturating_add(65535)) {
+                            widths.insert(code, val);
+                        }
+                        i += 3;
+                    }
+                    None => return None,
+                }
+            }
+        }
+        return Some(FormFontInfo { two_byte: true, widths, default, scale: 0.001, ascent, descent, x_min, x_max });
+    }
+    let fd = d.dget(&dict, b"FontDescriptor").and_then(|o| o.as_dict().cloned());
+    let mut default = 500.0f64;
+    let mut embedded = false;
+    if let Some(ref fd) = fd {
+        apply_fd(fd, &mut ascent, &mut descent, &mut x_min, &mut x_max);
+        if let Some(m) = d.dget(fd, b"MissingWidth").and_then(|o| o.as_f64()).filter(|v| v.is_finite()) {
+            default = m;
+        }
+        embedded = [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"].iter().any(|k| d.dget(fd, k).is_some_and(|o| !matches!(o, Obj::Null)));
+    }
+    let mut widths = HashMap::new();
+    match d.dget(&dict, b"Widths") {
+        Some(Obj::Array(ws)) => {
+            let first = d.dget(&dict, b"FirstChar").and_then(|o| o.as_f64()).filter(|v| v.is_finite() && *v >= 0.0).unwrap_or(0.0) as u32;
+            for (k, x) in ws.iter().enumerate() {
+                let val = d.resolve(x).as_f64().filter(|v| v.is_finite())?;
+                if let Some(code) = first.checked_add(k as u32) {
+                    widths.insert(code, val);
+                }
+            }
+        }
+        None | Some(Obj::Null) => {
+            // Only fall back to built-in standard-14 WinAnsi widths when unembedded and using a
+            // standard WinAnsi/default encoding without `/Differences`.
+            if embedded {
+                return None;
+            }
+            let enc_ok = match d.dget(&dict, b"Encoding") {
+                None | Some(Obj::Null) => true,
+                Some(Obj::Name(n)) => n == b"WinAnsiEncoding",
+                _ => false,
+            };
+            if !enc_ok {
+                return None;
+            }
+            let base = d.dget(&dict, b"BaseFont").and_then(|o| o.as_name().map(|n| n.to_vec())).unwrap_or_default();
+            if base.contains(&b'+') || super::stamp::standard_width(&base, b'a').is_none() {
+                return None;
+            }
+            for c in 0..=255u8 {
+                widths.insert(c as u32, super::stamp::standard_width(&base, c).unwrap_or(556.0));
+            }
+        }
+        _ => return None,
+    }
+    Some(FormFontInfo { two_byte: false, widths, default, scale: 0.001, ascent, descent, x_min, x_max })
+}
+
+#[derive(Default)]
+struct FormPath {
+    pts: Vec<Point>,
+    has_current: bool,
+    clip: bool,
+}
+
+impl FormPath {
+    fn is_empty(&self) -> bool {
+        self.pts.is_empty() && !self.clip
+    }
+
+    fn push(&mut self, op: &Operation, m: Affine) {
+        let n = |i: usize| op.operands.get(i).and_then(|x| x.as_f64()).unwrap_or(0.0);
+        match op.operator.as_str() {
+            "W" | "W*" => self.clip = true,
+            "m" => {
+                self.pts.push(m * Point::new(n(0), n(1)));
+                self.has_current = true;
+            }
+            "l" if self.has_current => {
+                self.pts.push(m * Point::new(n(0), n(1)));
+            }
+            "c" if self.has_current => {
+                self.pts.push(m * Point::new(n(0), n(1)));
+                self.pts.push(m * Point::new(n(2), n(3)));
+                self.pts.push(m * Point::new(n(4), n(5)));
+            }
+            "v" | "y" if self.has_current => {
+                self.pts.push(m * Point::new(n(0), n(1)));
+                self.pts.push(m * Point::new(n(2), n(3)));
+            }
+            "re" => {
+                let (x, y, w, h) = (n(0), n(1), n(2), n(3));
+                for (px, py) in [(x, y), (x + w, y), (x + w, y + h), (x, y + h)] {
+                    self.pts.push(m * Point::new(px, py));
+                }
+                self.has_current = true;
+            }
+            _ => {}
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_form_xobject(
+    d: &EditDoc,
+    entry: &Obj,
+    st: &crate::pdf::StreamObj,
+    form_name: &[u8],
+    parent_res: &Dict,
+    parent_res_ref: Option<Ref>,
+    to_page: Affine,
+    page_rect: [f64; 4],
+    parent_ctm: Affine,
+    parent_lw: f64,
+    parent_miter: f64,
+    parent_text: &TextState,
+    parent_clip: Option<[f64; 4]>,
+    depth: usize,
+    cache: &mut FormCache,
+    ctx: &mut FormMarks,
+) -> FormOutcome {
+    let Some(bb) = d.dget(&st.dict, b"BBox").and_then(|x| strict_rect_of(d, &x)) else {
+        if depth > 0
+            && let Some(pc) = parent_clip
+        {
+            ctx.push_mark(pc);
+        }
+        return FormOutcome::Done;
+    };
+    let fm_opt = form_matrix(d, &st.dict);
+    let fm = fm_opt.unwrap_or(Affine::IDENTITY);
+    let form_ctm = parent_ctm * fm;
+    let m = to_page * form_ctm;
+    let pts = [(bb[0], bb[1]), (bb[2], bb[1]), (bb[0], bb[3]), (bb[2], bb[3])].map(|(x, y)| m * Point::new(x, y));
+    let Some(form_box) = strict_point_bbox(&pts) else {
+        ctx.push_mark(parent_clip.unwrap_or(page_rect));
+        return FormOutcome::Done;
+    };
+    let clipped_box = match parent_clip {
+        Some(pc) => match intersect_rects(form_box, pc) {
+            Some(r) => r,
+            None => return FormOutcome::Done,
+        },
+        None if form_box[2] > form_box[0] && form_box[3] > form_box[1] => form_box,
+        None => return FormOutcome::Done,
+    };
+    if fm_opt.is_none() || depth >= MAX_FORM_DEPTH {
+        ctx.push_mark(clipped_box);
+        return FormOutcome::Done;
+    }
+    if cache.visits_left == 0 {
+        ctx.push_mark(clipped_box);
+        return FormOutcome::BudgetExceeded;
+    }
+    let rf = entry.as_ref();
+    let dk = rf.is_none().then(|| (parent_res_ref, form_name.to_vec()));
+    let owned_res;
+    let (res, res_ref): (&Dict, Option<Ref>) = match d.dget(&st.dict, b"Resources").and_then(|o| o.as_dict().cloned()) {
+        Some(r) => {
+            owned_res = r;
+            (&owned_res, st.dict.get(b"Resources").and_then(Obj::as_ref))
+        }
+        None => (parent_res, parent_res_ref),
+    };
+    let cycle = rf.is_some_and(|r| ctx.active_refs.contains(&r))
+        || dk.as_ref().is_some_and(|k| ctx.active_direct.contains(k))
+        || (rf.is_none() && res_ref.is_some_and(|rr| ctx.active_direct_res.contains(&rr)));
+    if cycle {
+        ctx.push_mark(clipped_box);
+        return FormOutcome::Done;
+    }
+    let Some(ops) = cache.form_ops(d, rf, st) else {
+        ctx.push_mark(clipped_box);
+        return FormOutcome::Done;
+    };
+    if ops.len() > cache.ops_left {
+        cache.ops_left = 0;
+        ctx.push_mark(clipped_box);
+        return FormOutcome::BudgetExceeded;
+    }
+    cache.ops_left -= ops.len();
+    cache.visits_left -= 1;
+
+    if let Some(r) = rf {
+        ctx.active_refs.insert(r);
+    }
+    if let Some(ref k) = dk {
+        ctx.active_direct.insert(k.clone());
+    }
+    let direct_res = if rf.is_none() { res_ref.filter(|rr| ctx.active_direct_res.insert(*rr)) } else { None };
+
+    let xobjects = d.dget(res, b"XObject").and_then(|x| x.as_dict().cloned()).unwrap_or_default();
+    let fonts = d.dget(res, b"Font").and_then(|x| x.as_dict().cloned()).unwrap_or_default();
+    let ext_gstates = d.dget(res, b"ExtGState").and_then(|x| x.as_dict().cloned()).unwrap_or_default();
+    let mut gs = FormGState {
+        ctm: form_ctm,
+        lw: if parent_lw.is_finite() { parent_lw.abs() } else { 1.0 },
+        miter_limit: if parent_miter.is_finite() && parent_miter > 0.0 { parent_miter } else { 10.0 },
+        text: parent_text.clone(),
+        clip: clipped_box,
+    };
+    let mut stack: Vec<FormGState> = Vec::new();
+    let mut tm = Affine::IDENTITY;
+    let mut tlm = Affine::IDENTITY;
+    let mut tm_uncertain = false;
+    let mut path = FormPath::default();
+    let mut outcome = FormOutcome::Done;
+
+    for op in ops.iter() {
+        let name = op.operator.as_str();
+        let o = op.operands.as_slice();
+        let n = |k: usize| o.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0);
+        if matches!(name, "m" | "l" | "c" | "v" | "y" | "h" | "re" | "W" | "W*") {
+            path.push(op, to_page * gs.ctm);
+            continue;
+        }
+        if matches!(name, "S" | "s" | "f" | "F" | "f*" | "B" | "B*" | "b" | "b*" | "n") {
+            if !path.is_empty() {
+                let sb = std::mem::take(&mut path);
+                if name != "n" && !sb.pts.is_empty() {
+                    match strict_point_bbox(&sb.pts) {
+                        None => ctx.push_mark(gs.clip),
+                        Some(mut bbox) => {
+                            let strokes = matches!(name, "S" | "s" | "B" | "B*" | "b" | "b*");
+                            let expanded = if strokes {
+                                stroke_pad(to_page * gs.ctm, gs.lw, gs.miter_limit).and_then(|pad| expand_rect(bbox, pad))
+                            } else if bbox[2] <= bbox[0] || bbox[3] <= bbox[1] {
+                                // Degenerate zero-area filled paths render as hairline strokes.
+                                expand_rect(bbox, 1.0)
+                            } else {
+                                Some(bbox)
+                            };
+                            match expanded {
+                                None => ctx.push_mark(gs.clip),
+                                Some(b) => {
+                                    bbox = b;
+                                    if let Some(clipped) = intersect_rects(bbox, gs.clip) {
+                                        ctx.push_mark(clipped);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if sb.clip
+                    && !sb.pts.is_empty()
+                    && let Some(cb) = strict_point_bbox(&sb.pts)
+                {
+                    gs.clip = intersect_rects(gs.clip, cb).unwrap_or([0.0, 0.0, 0.0, 0.0]);
+                }
+            }
+            continue;
+        }
+        match name {
+            "q" => {
+                if stack.len() >= MAX_FORM_GSTATE_DEPTH {
+                    ctx.push_mark(clipped_box);
+                    outcome = FormOutcome::BudgetExceeded;
+                    break;
+                }
+                stack.push(gs.clone());
+            }
+            "Q" => {
+                if let Some(s) = stack.pop() {
+                    gs = s;
+                }
+            }
+            "cm" => {
+                if let Some(m) = affine_of(o) {
+                    gs.ctm *= m;
+                }
+            }
+            "w" => {
+                if let Some(w) = o.first().and_then(|x| x.as_f64()).filter(|w| w.is_finite()) {
+                    gs.lw = w.abs();
+                }
+            }
+            "M" => {
+                if let Some(ml) = o.first().and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v > 0.0) {
+                    gs.miter_limit = ml;
+                }
+            }
+            "gs" => {
+                if let Some(gname) = o.first().and_then(|x| x.as_name())
+                    && let Some(eg) = ext_gstates.get(gname).map(|e| d.resolve(e)).and_then(|e| e.as_dict().cloned())
+                {
+                    if let Some(w) = d.dget(&eg, b"LW").and_then(|x| x.as_f64()).filter(|w| w.is_finite()) {
+                        gs.lw = w.abs();
+                    }
+                    if let Some(ml) = d.dget(&eg, b"ML").and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v > 0.0) {
+                        gs.miter_limit = ml;
+                    }
+                    if d.dget(&eg, b"Font").is_some_and(|o| !matches!(o, Obj::Null)) {
+                        gs.text.font = None;
+                    }
+                }
+            }
+            "BT" => {
+                tm = Affine::IDENTITY;
+                tlm = Affine::IDENTITY;
+                tm_uncertain = false;
+            }
+            "ET" => {}
+            "Tf" => {
+                gs.text.font = o.first().and_then(|x| x.as_name()).and_then(|fname| cache.resolve_font(d, &fonts, fname));
+                gs.text.size = n(1);
+            }
+            "Tc" => gs.text.tc = n(0),
+            "Tw" => gs.text.tw = n(0),
+            "Tz" => gs.text.th = n(0) / 100.0,
+            "TL" => gs.text.tl = n(0),
+            "Tr" => gs.text.tr = n(0) as i64,
+            "Ts" => gs.text.rise = n(0),
+            "Td" | "TD" => {
+                if name == "TD" {
+                    gs.text.tl = -n(1);
+                }
+                tlm *= Affine::translate((n(0), n(1)));
+                tm = tlm;
+                tm_uncertain = false;
+            }
+            "Tm" => {
+                if let Some(m) = affine_of(o) {
+                    tm = m;
+                    tlm = m;
+                    tm_uncertain = false;
+                }
+            }
+            "T*" => {
+                tlm *= Affine::translate((0.0, -gs.text.tl));
+                tm = tlm;
+                tm_uncertain = false;
+            }
+            "Tj" | "TJ" | "'" | "\"" => {
+                let items: Vec<Obj> = match name {
+                    "TJ" => o.first().and_then(|a| a.as_array().cloned()).unwrap_or_default(),
+                    "Tj" => o.first().cloned().into_iter().collect(),
+                    "'" => {
+                        tlm *= Affine::translate((0.0, -gs.text.tl));
+                        tm = tlm;
+                        tm_uncertain = false;
+                        o.first().cloned().into_iter().collect()
+                    }
+                    _ => {
+                        gs.text.tw = n(0);
+                        gs.text.tc = n(1);
+                        tlm *= Affine::translate((0.0, -gs.text.tl));
+                        tm = tlm;
+                        tm_uncertain = false;
+                        o.get(2).cloned().into_iter().collect()
+                    }
+                };
+                let has_bytes = items.iter().any(|it| matches!(it, Obj::Str(b) if !b.is_empty()));
+                let paints = has_bytes && !matches!(gs.text.tr, 3 | 7);
+                let finite_state = gs.text.size.is_finite()
+                    && gs.text.th.is_finite()
+                    && gs.text.tc.is_finite()
+                    && gs.text.tw.is_finite()
+                    && gs.text.rise.is_finite();
+                if !finite_state || (paints && tm_uncertain) {
+                    if paints {
+                        ctx.push_mark(gs.clip);
+                    }
+                    tm_uncertain = true;
+                    continue;
+                }
+                let Some(f) = gs.text.font.as_ref() else {
+                    if paints {
+                        ctx.push_mark(gs.clip);
+                    }
+                    tm_uncertain = true;
+                    continue;
+                };
+                let mut bb = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+                let asc = f.ascent;
+                let desc = f.descent;
+                let step = if f.two_byte { 2 } else { 1 };
+                let mut non_finite = false;
+                for it in &items {
+                    match it {
+                        Obj::Str(bytes) => {
+                            if step == 2 && bytes.len() % 2 != 0 {
+                                non_finite = true;
+                                tm_uncertain = true;
+                                break;
+                            }
+                            for cb in bytes.chunks(step) {
+                                let code = cb.iter().fold(0u32, |a, &b| a << 8 | b as u32);
+                                let w0 = f.widths.get(&code).copied().unwrap_or(f.default) * f.scale;
+                                if paints {
+                                    let t = to_page
+                                        * gs.ctm
+                                        * tm
+                                        * Affine::new([gs.text.size * gs.text.th, 0.0, 0.0, gs.text.size, 0.0, gs.text.rise]);
+                                    let x0 = w0.min(0.0).min(f.x_min);
+                                    let x1 = w0.max(0.0).max(f.x_max);
+                                    for (x, y) in [(x0, desc), (x1, desc), (x0, asc), (x1, asc)] {
+                                        let p = t * Point::new(x, y);
+                                        if !p.x.is_finite() || !p.y.is_finite() {
+                                            non_finite = true;
+                                        }
+                                        bb = [bb[0].min(p.x), bb[1].min(p.y), bb[2].max(p.x), bb[3].max(p.y)];
+                                    }
+                                }
+                                let space = if step == 1 && code == 32 { gs.text.tw } else { 0.0 };
+                                tm *= Affine::translate(((w0 * gs.text.size + gs.text.tc + space) * gs.text.th, 0.0));
+                            }
+                        }
+                        other => {
+                            if let Some(v) = other.as_f64() {
+                                tm *= Affine::translate((-v / 1000.0 * gs.text.size * gs.text.th, 0.0));
+                            }
+                        }
+                    }
+                }
+                if paints {
+                    if non_finite || !bb.iter().all(|v| v.is_finite()) {
+                        ctx.push_mark(gs.clip);
+                    } else {
+                        let expanded = if matches!(gs.text.tr, 1 | 2 | 5 | 6) {
+                            stroke_pad(to_page * gs.ctm, gs.lw, gs.miter_limit).and_then(|pad| expand_rect(bb, pad))
+                        } else if bb[2] <= bb[0] || bb[3] <= bb[1] {
+                            expand_rect(bb, 1.0)
+                        } else {
+                            Some(bb)
+                        };
+                        match expanded {
+                            None => ctx.push_mark(gs.clip),
+                            Some(b) => {
+                                if let Some(clipped) = intersect_rects(b, gs.clip) {
+                                    ctx.push_mark(clipped);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            "BI" => {
+                // Inline image parsing in `content::parse_spans` can desync from the renderer on
+                // binary `EI` patterns, so fail safe to the form's active clip.
+                ctx.push_mark(gs.clip);
+            }
+            "sh" => {
+                ctx.push_mark(gs.clip);
+            }
+            "Do" => {
+                let Some(xname) = o.first().and_then(|x| x.as_name()) else {
+                    ctx.push_mark(gs.clip);
+                    continue;
+                };
+                let Some(child_entry) = xobjects.get(xname) else {
+                    ctx.push_mark(gs.clip);
+                    continue;
+                };
+                match d.resolve(child_entry) {
+                    Obj::Stream(child_st) => match d.dget(&child_st.dict, b"Subtype").and_then(|o| o.as_name().map(|n| n.to_vec())).as_deref() {
+                        Some(b"Image") => {
+                            let pts = [Point::new(0.0, 0.0), Point::new(1.0, 0.0), Point::new(1.0, 1.0), Point::new(0.0, 1.0)]
+                                .map(|p| to_page * gs.ctm * p);
+                            match strict_point_bbox(&pts) {
+                                None => ctx.push_mark(gs.clip),
+                                Some(b) => {
+                                    if let Some(clipped) = intersect_rects(b, gs.clip) {
+                                        ctx.push_mark(clipped);
+                                    }
+                                }
+                            }
+                        }
+                        Some(b"Form") => {
+                            if walk_form_xobject(
+                                d,
+                                child_entry,
+                                &child_st,
+                                xname,
+                                res,
+                                res_ref,
+                                to_page,
+                                page_rect,
+                                gs.ctm,
+                                gs.lw,
+                                gs.miter_limit,
+                                &gs.text,
+                                Some(gs.clip),
+                                depth + 1,
+                                cache,
+                                ctx,
+                            ) == FormOutcome::BudgetExceeded
+                            {
+                                ctx.push_mark(clipped_box);
+                                outcome = FormOutcome::BudgetExceeded;
+                                break;
+                            }
+                        }
+                        _ => ctx.push_mark(gs.clip),
+                    },
+                    _ => {
+                        ctx.push_mark(gs.clip);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(r) = rf {
+        ctx.active_refs.remove(&r);
+    }
+    if let Some(k) = dk {
+        ctx.active_direct.remove(&k);
+    }
+    if let Some(rr) = direct_res {
+        ctx.active_direct_res.remove(&rr);
+    }
+    outcome
+}
+
+#[allow(clippy::too_many_arguments)]
+fn form_painted_bounds(
+    d: &EditDoc,
+    op: usize,
+    entry: &Obj,
+    st: &crate::pdf::StreamObj,
+    form_name: &[u8],
+    pc: &PageContent,
+    to_page: Affine,
+    gs: &GState,
+    cache: &mut FormCache,
+) -> Option<FormPaint> {
+    // Do NOT intersect with the outer page clip here: `plan_rewrite` checks whether shifting
+    // `FormPaint.bbox` stays inside each page clip, so `bbox` must reflect the unclipped painted
+    // extent inside the form's `/BBox` (otherwise shifting `Do` alone under a stationary page clip
+    // could slide previously clipped-out marks into view).
+    let page_rect = [0.0, 0.0, pc.page_w, pc.page_h];
+    let mut ctx = FormMarks::new();
+    let _ = walk_form_xobject(
+        d,
+        entry,
+        st,
+        form_name,
+        &pc.resources,
+        pc.resources_ref,
+        to_page,
+        page_rect,
+        gs.ctm,
+        gs.lw,
+        gs.miter_limit,
+        &gs.text,
+        None,
+        0,
+        cache,
+        &mut ctx,
+    );
+    let bbox = ctx.union?;
+    (!ctx.marks.is_empty()).then_some(FormPaint { op, bbox, marks: ctx.marks })
 }
 
 fn analyze_walk(d: &EditDoc, pc: &PageContent) -> Result<WalkData> {
@@ -694,11 +1579,13 @@ fn analyze_walk(d: &EditDoc, pc: &PageContent) -> Result<WalkData> {
         images: Vec::new(),
         forms_painted: Vec::new(),
         shadings: Vec::new(),
-        forms: Vec::new(),
         blocks: Vec::new(),
         ctx: HashMap::new(),
     };
     let xobjects = d.dget(&pc.resources, b"XObject").and_then(|x| x.as_dict().cloned()).unwrap_or_default();
+    let page_fonts = d.dget(&pc.resources, b"Font").and_then(|x| x.as_dict().cloned()).unwrap_or_default();
+    let ext_gstates = d.dget(&pc.resources, b"ExtGState").and_then(|x| x.as_dict().cloned()).unwrap_or_default();
+    let mut form_cache = FormCache::new();
     let covers = |r: Option<[f64; 4]>| r.is_some_and(|r| r[0] <= 1.0 && r[1] <= 1.0 && r[2] >= page_w - 1.0 && r[3] >= page_h - 1.0);
     let mut gs = GState::initial();
     let mut stack: Vec<GState> = Vec::new();
@@ -782,35 +1669,61 @@ fn analyze_walk(d: &EditDoc, pc: &PageContent) -> Result<WalkData> {
                 text::apply_stroke_color(op, &mut gs.stroke, &mut gs.stroke_ops, &mut gs.stroke_cs, &mut gs.stroke_cs_op);
             }
             "w" => gs.lw = n(0),
+            "M" => {
+                if let Some(ml) = o.first().and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v > 0.0) {
+                    gs.miter_limit = ml;
+                }
+            }
+            "gs" => {
+                if let Some(gname) = o.first().and_then(|x| x.as_name())
+                    && let Some(eg) = ext_gstates.get(gname).map(|e| d.resolve(e)).and_then(|e| e.as_dict().cloned())
+                {
+                    if let Some(w) = d.dget(&eg, b"LW").and_then(|x| x.as_f64()).filter(|w| w.is_finite() && *w >= 0.0) {
+                        gs.lw = w;
+                    }
+                    if let Some(ml) = d.dget(&eg, b"ML").and_then(|x| x.as_f64()).filter(|v| v.is_finite() && *v > 0.0) {
+                        gs.miter_limit = ml;
+                    }
+                    if d.dget(&eg, b"Font").is_some_and(|o| !matches!(o, Obj::Null)) {
+                        gs.text.font = None;
+                    }
+                }
+            }
+            "Tf" => {
+                gs.text.font = o.first().and_then(|x| x.as_name()).and_then(|fname| form_cache.resolve_font(d, &page_fonts, fname));
+                gs.text.size = n(1);
+            }
+            "Tc" => gs.text.tc = n(0),
+            "Tw" => gs.text.tw = n(0),
+            "Tz" => gs.text.th = n(0) / 100.0,
+            "TL" => gs.text.tl = n(0),
+            "TD" => gs.text.tl = -n(1),
+            "Tr" => gs.text.tr = n(0) as i64,
+            "Ts" => gs.text.rise = n(0),
             "BT" => in_bt = true,
             "ET" => in_bt = false,
             "Tj" | "TJ" | "'" | "\"" => {
+                if name == "\"" {
+                    gs.text.tw = n(0);
+                    gs.text.tc = n(1);
+                }
                 walk.ctx.insert(idx, snapshot(&open, &gs, in_bt));
             }
             "Do" => {
                 let xname = o.first().and_then(|x| x.as_name()).unwrap_or_default();
-                if let Some(Obj::Stream(st)) = xobjects.get(xname).map(|r| d.resolve(r)) {
-                    match st.dict.name(b"Subtype") {
+                if let Some(entry) = xobjects.get(xname)
+                    && let Obj::Stream(st) = d.resolve(entry)
+                {
+                    match d.dget(&st.dict, b"Subtype").and_then(|o| o.as_name().map(|n| n.to_vec())).as_deref() {
                         Some(b"Image") => {
                             let b = unit_bbox(to_page * gs.ctm);
                             walk.images.push(ImagePaint { op: idx, bbox: b });
                             walk.ctx.insert(idx, snapshot(&open, &gs, in_bt));
                         }
                         Some(b"Form") => {
-                            let fm = d
-                                .dget(&st.dict, b"Matrix")
-                                .and_then(|x| x.as_array().and_then(|a| affine_of(a)))
-                                .unwrap_or(Affine::IDENTITY);
-                            let m = to_page * gs.ctm * fm;
-                            if let Some(bb) = d.dget(&st.dict, b"BBox").and_then(|x| super::rect_of(d, &x)) {
-                                let pts = [(bb[0], bb[1]), (bb[2], bb[1]), (bb[0], bb[3]), (bb[2], bb[3])]
-                                    .map(|(x, y)| m * Point::new(x, y));
-                                let b = point_bbox(&pts);
-                                if b.iter().all(|v| v.is_finite()) {
-                                    walk.forms.push(b);
-                                    walk.forms_painted.push(ImagePaint { op: idx, bbox: b });
-                                    walk.ctx.insert(idx, snapshot(&open, &gs, in_bt));
-                                }
+                            if let Some(fp) = form_painted_bounds(d, idx, entry, &st, xname, pc, to_page, &gs, &mut form_cache) {
+                                walk.forms_painted.push(fp);
+                                walk.ctx.insert(idx, snapshot(&open, &gs, in_bt));
                             }
                         }
                         _ => {}
@@ -1661,11 +2574,11 @@ fn analyze_scan<'a>(d: &EditDoc, _page: usize, geom: &TableGeomIn, scan: &'a Pag
     }
     let ComputedEdges { h: edges_h, v: edges_v, max_width: border_width, pattern: edge_pattern, layered: edge_layered } =
         compute_edges(&g, rows, cols, &walk.rules);
-    // Forms: any form whose box intersects the table makes it uneditable.
+    // Forms: any form with painted marks intersecting the table makes it uneditable.
     let form_rect = [tr[0] + 0.5, tr[1] + 0.5, tr[2] - 0.5, tr[3] - 0.5];
     let mut in_form = false;
-    for fb in &walk.forms {
-        if rects_overlap(*fb, form_rect) {
+    for fp in &walk.forms_painted {
+        if fp.marks.iter().any(|&fb| rects_overlap(fb, form_rect)) {
             in_form = true;
             break;
         }
@@ -2135,8 +3048,13 @@ fn content_bboxes(old: &Analysis) -> Vec<[f64; 4]> {
     for p in &old.scan.walk.images {
         bboxes.push(p.bbox);
     }
+    let threshold = old.geom_in.rect[3] - 0.5;
     for p in &old.scan.walk.forms_painted {
-        bboxes.push(p.bbox);
+        if p.bbox[1] >= threshold {
+            bboxes.push(p.bbox);
+        } else {
+            bboxes.extend(p.marks.iter().copied());
+        }
     }
     for p in &old.scan.walk.shadings {
         bboxes.push(p.bbox);
@@ -2658,6 +3576,11 @@ fn check_shift(old: &Analysis, old_bottom: f64, dy: f64, below_err: &str) -> Res
     if !collision || !any_below {
         return Ok(None);
     }
+    for fp in &old.scan.walk.forms_painted {
+        if fp.bbox[1] < threshold && fp.marks.iter().any(|&m| is_moved(m)) {
+            return Err(invalid(MOVE_CONTENT));
+        }
+    }
     if max_bottom + dy > old.page_h - 1.0 {
         return Err(invalid(below_err));
     }
@@ -2804,7 +3727,11 @@ fn apply_rebuild(d: &mut EditDoc, page: usize, old: &Analysis, mut spec: Rebuild
             mark(p.op, p.bbox);
         }
         for p in &old.scan.walk.forms_painted {
-            mark(p.op, p.bbox);
+            if p.bbox[1] >= threshold {
+                mark(p.op, p.bbox);
+            } else if p.marks.iter().any(|&m| m[1] >= threshold && !rect_contains_eps(tr, m, 1.0) && band_overlaps(m, tr)) {
+                return Err(invalid(MOVE_CONTENT));
+            }
         }
         for p in &old.scan.walk.shadings {
             mark(p.op, p.bbox);
