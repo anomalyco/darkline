@@ -1324,22 +1324,80 @@ pub(crate) fn run(
     Some(Ran { rc, value })
 }
 
+/// Refresh `HostState::link_globals` from `doc`'s own enumerable properties that are valid
+/// document globals (all `/Names /JavaScript` functions and vars bound by `__docGlobal`, plus
+/// any dynamic `this.x = ...` or `eval("var x = ...")` properties on `doc`). Clears `link_cache`
+/// whenever the set changes so cached modules always reflect the live document scope.
+fn sync_link_globals<'a>(ctx: &mut HostCtx<'a>, state: &Rc<RefCell<HostState>>, doc: Val<'a>) {
+    let keys = ctx.keys(doc);
+    let mut current = std::collections::BTreeSet::new();
+    {
+        let st = state.borrow();
+        for key in keys {
+            if let Some(name) = ctx.text(key)
+                && crate::bundle::is_document_global(&name, &st.doc_members)
+            {
+                current.insert(name.into_owned());
+            }
+        }
+    }
+    let evicted: Vec<psychoscript::Root> = {
+        let mut st = state.borrow_mut();
+        if current == st.link_globals {
+            return;
+        }
+        st.link_globals = current;
+        st.link_cache.drain().map(|(_, root)| root).collect()
+    };
+    for root in evicted {
+        ctx.unroot(root);
+    }
+}
+
 /// Run a link's or widget's JavaScript source with the document as `this` and a Mouse Up event of
-/// type Link, as a viewer reports it. The source is prepared like a document's own script.
+/// type Link, as a viewer reports it. The source is prepared like a document's own script, with
+/// live two-way access to the document's `/Names /JavaScript` functions and globals.
 pub(crate) fn run_source(ctx: &mut HostCtx<'_>, state: &Rc<RefCell<HostState>>, source: &str) -> Result<(), String> {
-    let tag = crate::compat::tag_for([source]);
-    let prepared = crate::compat::prepare(source, crate::compat::Place::Handler(&Default::default()), &tag).source;
     let event = make_event(ctx, state, &Spec::new("Mouse Up", Target::Doc))?;
     let kind = ctx.string("Link");
     ctx.set(event, "type", kind).map_err(|_| "the event's type could not be set".to_string())?;
     let Some(doc) = doc_value(ctx, state) else {
         return Err("the document object is not available".into());
     };
-    // The module returns its handler (this engine's modules return a value rather than export
-    // one); the handler is called with the event just made, as a document's own handler is, so
-    // `event.type` and `event.name` reach it whatever global `event` holds.
-    let code = format!("const {tag}d = doc, {tag}v = __evalAt;\nfunction __link(event) {{\n{prepared}\n}}\nreturn __link;");
-    let function = ctx.eval_module(&code, "link-script").map_err(|thrown| ctx.format_val(thrown))?;
+    sync_link_globals(ctx, state, doc);
+    let cached = state.borrow().link_cache.get(source).copied();
+    let function = match cached.and_then(|root| ctx.get_root(root)) {
+        Some(function) => function,
+        None => {
+            if source.len() > crate::limits::MAX_SOURCE_BYTES {
+                return Err(format!("RangeError: Program is larger than {} bytes.", crate::limits::MAX_SOURCE_BYTES));
+            }
+            let tag = crate::compat::tag_for([source]);
+            let prepared = {
+                let st = state.borrow();
+                crate::compat::prepare_external(source, &st.link_globals, &tag)
+                    .map_err(|message| format!("SyntaxError: {message}"))?
+            };
+            // The module returns its handler (this engine's modules return a value rather than
+            // export one); the handler is called with the event just made, as a document's own
+            // handler is, so `event.type` and `event.name` reach it whatever global `event` holds.
+            let code = format!("const {tag}d = doc, {tag}v = __evalAt;\nfunction __link(event) {{\n{prepared}\n}}\nreturn __link;");
+            let cost = code.len() + source.len();
+            {
+                let mut st = state.borrow_mut();
+                if st.eval_bytes.saturating_add(cost) > crate::limits::MAX_HEAP_BYTES as usize {
+                    return Err("RangeError: Out of memory: the document's scripts evaluated more code than its memory limit.".into());
+                }
+                // Charge before loading so every module attempt counts against the session budget.
+                st.eval_bytes += cost;
+            }
+            let function = ctx.eval_module(&code, "link-script").map_err(|thrown| ctx.format_val(thrown))?;
+            if let Some(root) = ctx.root(function) {
+                state.borrow_mut().link_cache.insert(source.to_string(), root);
+            }
+            function
+        }
+    };
     ctx.call(function, doc, &[event]).map_err(|thrown| ctx.format_val(thrown))?;
     Ok(())
 }

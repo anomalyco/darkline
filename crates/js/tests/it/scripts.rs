@@ -2061,3 +2061,116 @@ fn a_deeply_nested_script_is_refused_without_overflowing_the_stack() {
     let code = r#"try { eval("[".repeat(400000)); this.getField("out").value = "parsed"; } catch (e) { this.getField("out").value = e.name; }"#;
     assert_eq!(run_out(&mut session, &mut doc, code), "SyntaxError");
 }
+
+/// Regression (#1121): a Link `/S /JavaScript` action runs outside `__bundle`'s lexical scope and
+/// previously threw `ReferenceError: Unknown identifier '...'` on bare calls to `/Names /JavaScript`
+/// functions or references to document-level `var`s.
+#[test]
+fn link_script_resolves_document_level_names_javascript_and_shares_globals() {
+    // Unsorted `/Names /JavaScript` name tree (`z_comp` before `a_state`), matching schematic PDFs
+    // where document-level functions are invoked from Link annotation `/S /JavaScript` actions.
+    let objects = vec![
+        r#"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R] /DA (/Helv 10 Tf 0 g) >> /Names << /JavaScript << /Names [(z_comp) 7 0 R (a_state) 8 0 R] >> >> >>"#.to_string(),
+        r#"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>"#.to_string(),
+        r#"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R 6 0 R] >>"#.to_string(),
+        "<< /Length 0 >>\nstream\n\nendstream".to_string(),
+        r#"<< /FT /Tx /T (out) /V () /Type /Annot /Subtype /Widget /Rect [20 200 120 220] /P 3 0 R >>"#.to_string(),
+        format!(
+            r#"<< /FT /Btn /Ff 65536 /T (btn) /Type /Annot /Subtype /Widget /Rect [20 150 120 170] /P 3 0 R /A {} >>"#,
+            action(r#"count++; this.getField("out").value = String(readCount());"#)
+        ),
+        action(r#"function ShowCompProps_R1(val) { label = "R1:" + val + ":" + count; app.alert(label); this.getField("out").value = label; } function bumpCount() { count++; return count; } function strictThis() { "use strict"; return typeof this; }"#),
+        action(r#"var count = 0; var label = "init"; function readCount() { return count; }"#),
+    ];
+    let bytes = pdf(&objects);
+
+    // 1. Direct `run_script` WITHOUT calling `open()` first: `/Names /JavaScript` runs once before
+    //    the link script, bare `ShowCompProps_R1("10k")` resolves cleanly, triggers `app.alert`,
+    //    and updates the field; calling `open()` afterwards does not re-run `/Names /JavaScript`.
+    let mut doc = open(bytes.clone());
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host { automatic: Some(PromptAnswer::Ok), ..Host::default() };
+    let o = session.run_script(&doc, r#"bumpCount(); ShowCompProps_R1("10k");"#, &mut host, &answers());
+    assert!(o.complete && o.diagnostics.is_empty(), "{o:?}");
+    assert_eq!(host.seen.len(), 1, "{:?}", host.seen);
+    assert!(matches!(&host.seen[0].1, HostPrompt::Alert { message, .. } if message == "R1:10k:1"), "{:?}", host.seen);
+    apply(&mut doc, o);
+    assert_eq!(text_value(&doc, "out"), "R1:10k:1");
+    let opened = session.open(&doc, &mut host, &answers());
+    assert!(opened.diagnostics.is_empty(), "{opened:?}");
+    assert_eq!(run_out(&mut session, &mut doc, r#"this.getField("out").value = String(readCount());"#), "1");
+
+    // 2. After `open()`: live two-way `var` sharing between link scripts and `__bundle` form handlers.
+    let mut doc = open(bytes);
+    let mut session = JsSession::new(&doc).unwrap();
+    let mut host = Host { automatic: Some(PromptAnswer::Ok), ..Host::default() };
+    let o = session.open(&doc, &mut host, &answers());
+    assert!(o.diagnostics.is_empty(), "{o:?}");
+    apply(&mut doc, o);
+
+    let o = session.run_script(&doc, "count = 10; count++;", &mut host, &answers());
+    assert!(o.diagnostics.is_empty(), "{o:?}");
+    let o = session.click_pushbutton(&doc, "btn", &mut host, &answers());
+    assert!(o.diagnostics.is_empty(), "{o:?}");
+    apply(&mut doc, o);
+    assert_eq!(text_value(&doc, "out"), "12");
+
+    let o = session.run_script(&doc, "bumpCount();", &mut host, &answers());
+    assert!(o.diagnostics.is_empty(), "{o:?}");
+    let o = session.run_script(&doc, r#"ShowCompProps_R1("4k7");"#, &mut host, &answers());
+    assert!(o.diagnostics.is_empty(), "{o:?}");
+    apply(&mut doc, o);
+    assert_eq!(text_value(&doc, "out"), "R1:4k7:13");
+
+    // 3. Local shadowing, `this.count`, `event.type`, strict bare calls, `delete`, dynamic globals,
+    //    and unicode-escaped tag collision hygiene.
+    assert_eq!(
+        run_out(&mut session, &mut doc, r#"var count = 99; this.getField("out").value = [count, readCount(), this.count, event.type, strictThis()].join(":");"#),
+        "99:13:13:Link:undefined"
+    );
+    assert_eq!(
+        run_out(&mut session, &mut doc, r#"delete count; this.getField("out").value = String(count);"#),
+        "13"
+    );
+    let o = session.run_script(&doc, "this.dynProp = 7;", &mut host, &answers());
+    assert!(o.diagnostics.is_empty(), "{o:?}");
+    assert_eq!(
+        run_out(&mut session, &mut doc, r#"dynProp += 5; this.getField("out").value = String(dynProp);"#),
+        "12"
+    );
+    assert_eq!(
+        run_out(&mut session, &mut doc, r#"var _\u005fdl0d = { count: 0 }; this.getField("out").value = String(count);"#),
+        "13"
+    );
+
+    // 4. Block-scoped functions and switch discriminants keep outer document globals visible,
+    //    and malformed syntax is rejected before wrapping (no breakout from `function __link`).
+    assert_eq!(
+        run_out(&mut session, &mut doc, r#""use strict"; if (false) { function readCount() { return -1; } } this.getField("out").value = String(readCount());"#),
+        "13"
+    );
+    assert_eq!(
+        run_out(&mut session, &mut doc, r#"if (false) { async function readCount() { return -1; } } this.getField("out").value = String(readCount());"#),
+        "13"
+    );
+    assert_eq!(
+        run_out(&mut session, &mut doc, r#"switch (count) { case 13: let count = 77; this.getField("out").value = String(count); break; }"#),
+        "77"
+    );
+    let o = session.run_script(&doc, r#"} this.getField("out").value = "escaped"; {"#, &mut host, &answers());
+    assert!(o.diagnostics.iter().any(|d| d.starts_with("SyntaxError:")), "{:?}", o.diagnostics);
+    assert_eq!(text_value(&doc, "out"), "77");
+
+    // 5. Genuinely undefined identifiers still throw `ReferenceError` cleanly without poisoning.
+    let o = session.run_script(&doc, "NoSuchFunction_X9();", &mut host, &answers());
+    assert!(o.diagnostics.iter().any(|d| d.contains("ReferenceError")), "{:?}", o.diagnostics);
+    let o = session.run_script(&doc, "var x = noSuchGlobalVar;", &mut host, &answers());
+    assert!(o.diagnostics.iter().any(|d| d.contains("ReferenceError")), "{:?}", o.diagnostics);
+    assert!(!session.is_poisoned());
+    let o = session.run_script(&doc, "bumpCount();", &mut host, &answers());
+    assert!(o.diagnostics.is_empty(), "{o:?}");
+    let o = session.run_script(&doc, r#"ShowCompProps_R1("1k");"#, &mut host, &answers());
+    assert!(o.diagnostics.is_empty(), "{o:?}");
+    apply(&mut doc, o);
+    assert_eq!(text_value(&doc, "out"), "R1:1k:14");
+}
