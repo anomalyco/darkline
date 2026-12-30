@@ -560,11 +560,26 @@ impl<'a> Face<'a> {
             .collect()
     }
 
+    /// Whether `code` maps to U+00AD with a drawn hyphen glyph (advance > 0.15 em and ink).
+    fn is_drawn_soft_hyphen(&self, code: u32) -> bool {
+        let Some(f) = &self.font else { return false };
+        match f.glyph(f.map_code(code), code) {
+            FontGlyph::Outline(g) => {
+                matches!(g.as_unicode(), Some(hayro_font::hayro_cmap::BfString::Char('\u{AD}')))
+                    && g.advance_width().unwrap_or(500.0) > 150.0
+                    && !g.outline().elements().is_empty()
+            }
+            FontGlyph::Type3(_) => false,
+        }
+    }
+
     /// The text code `code` stands for.
     fn decode(&self, code: u32) -> Option<String> {
         match &self.font {
             Some(f) => match f.glyph(f.map_code(code), code) {
                 FontGlyph::Outline(g) => g.as_unicode().map(|b| match b {
+                    // A soft hyphen with width and ink is drawn: a hyphen, as the page's text reads it.
+                    hayro_font::hayro_cmap::BfString::Char('\u{AD}') if g.advance_width().unwrap_or(500.0) > 150.0 && !g.outline().elements().is_empty() => "-".into(),
                     hayro_font::hayro_cmap::BfString::Char(c) => c.to_string(),
                     hayro_font::hayro_cmap::BfString::String(s) => s,
                 }),
@@ -626,13 +641,21 @@ impl<'a> Face<'a> {
                 (0..=255).collect()
             };
             let mut m = HashMap::new();
+            let mut soft_hyphen = None;
             for code in codes {
                 let Some(s) = self.decode(code) else { continue };
                 let mut chars = s.chars();
                 let (Some(ch), None) = (chars.next(), chars.next()) else { continue };
                 if !m.contains_key(&ch) && self.draws(code, ch) {
-                    m.insert(ch, self.bytes(code));
+                    if ch == '-' && self.is_drawn_soft_hyphen(code) {
+                        soft_hyphen.get_or_insert_with(|| self.bytes(code));
+                    } else {
+                        m.insert(ch, self.bytes(code));
+                    }
                 }
+            }
+            if let Some(bytes) = soft_hyphen {
+                m.entry('-').or_insert(bytes);
             }
             m
         })

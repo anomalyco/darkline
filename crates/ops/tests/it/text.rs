@@ -702,3 +702,96 @@ endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n";
     assert!((boxes[0][1] - boxes[1][1]).abs() <= 1e-6);
     assert!((boxes[0][3] - boxes[1][3]).abs() <= 1e-6);
 }
+
+#[test]
+fn drawn_soft_hyphen_in_embedded_type0_round_trips_and_prefers_native_hyphen() {
+    let _g = FONTS.lock().unwrap();
+    // Build an embedded Type0 font whose hyphen glyph maps ONLY to U+00AD in /ToUnicode (TeX).
+    let chars: Vec<char> = ('a'..='z').chain([' ', '-']).collect();
+    let mut widths = String::new();
+    let mut bfchar = String::new();
+    for &c in &chars {
+        let (gid, w) = glyph(c);
+        widths.push_str(&format!("{gid} [{w}] "));
+        let target = if c == '-' { 0x00ADu32 } else { c as u32 };
+        bfchar.push_str(&format!("<{gid:04X}> <{target:04X}>\n"));
+    }
+    let encode = |s: &str| s.chars().map(|c| format!("{:04X}", glyph(c).0)).collect::<String>();
+    let cmap = format!(
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def /CMapType 2 def\n1 begincodespacerange <0000> <FFFF> endcodespacerange\n{} beginbfchar\n{bfchar}endbfchar\nendcmap CMapName currentdict /CMap defineresource pop end end",
+        chars.len()
+    );
+    let content = format!(
+        "BT /F1 12 Tf 20 150 Td <{}> Tj 0 -15 Td <{}> Tj ET",
+        encode("building front-end tooling and cloud-"),
+        encode("native services across modern systems"),
+    );
+    let bytes = pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+        stream("", content.as_bytes()),
+        b"<< /Type /Font /Subtype /Type0 /BaseFont /AAAAAA+TeXSerif /Encoding /Identity-H /DescendantFonts [6 0 R] /ToUnicode 9 0 R >>".to_vec(),
+        format!("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /AAAAAA+TeXSerif /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /FontDescriptor 7 0 R /W [{widths}] >>").into_bytes(),
+        b"<< /Type /FontDescriptor /FontName /AAAAAA+TeXSerif /Flags 32 /FontBBox [-200 -300 1200 1000] /ItalicAngle 0 /Ascent 900 /Descent -300 /CapHeight 700 /StemV 80 /FontFile2 8 0 R >>".to_vec(),
+        stream(&format!("/Length1 {}", FONT.len()), FONT),
+        stream("", cmap.as_bytes()),
+    ]);
+
+    let source = Source::open(Arc::new(Bytes::Owned(bytes.clone())), None, 0).unwrap();
+    let mut d = EditDoc::open(Arc::new(source));
+    let runs = text::runs(&d, 0).unwrap();
+    assert_eq!(runs[0].text, "building front-end tooling and cloud-");
+
+    // Single-run edit keeps '-' encoded in the embedded font's own glyph without fallback.
+    let setting = text::edit(&mut d, 0, 0, "building back-end tooling and cloud-").unwrap();
+    assert!(setting.fallbacks.is_empty(), "unexpected fallbacks: {:?}", setting.fallbacks);
+    let saved = d.to_bytes(&reader_ops::edit::SaveOptions::default()).unwrap();
+    let reopened = reader_core::Document::from_bytes(saved, None).unwrap();
+    assert!(reopened.text_page(0).unwrap().text().contains("back-end"), "{:?}", reopened.text_page(0).unwrap().text());
+
+    // Paragraph block edit keeps mid-line '-' and joins line-end cloud-/native cleanly.
+    let source2 = Source::open(Arc::new(Bytes::Owned(bytes)), None, 0).unwrap();
+    let mut d2 = EditDoc::open(Arc::new(source2));
+    let r2 = text::runs(&d2, 0).unwrap();
+    let lines: Vec<[f64; 4]> = r2.iter().map(|r| r.rect).collect();
+    let bt = text::block_text(&d2, 0, &lines).unwrap();
+    assert_eq!(bt, "building front-end tooling and cloud\u{AD}native services across modern systems");
+    let new_bt = bt.replace("systems", "apps");
+    let setting2 = text::edit_block(&mut d2, 0, &lines, &new_bt, text::Grow::Push).unwrap();
+    assert!(setting2.fallbacks.is_empty(), "unexpected block fallbacks: {:?}", setting2.fallbacks);
+    let after_runs = text::runs(&d2, 0).unwrap();
+    let joined_after: String = after_runs.iter().map(|r| r.text.as_str()).collect::<Vec<_>>().join(" ");
+    assert!(joined_after.contains("front-end") && joined_after.contains("apps"), "{joined_after:?}");
+
+    // When a font has BOTH a lower code mapped to U+00AD (drawn) and a higher code mapped to '-',
+    // editing '-' must choose the native '-' code (0x2D), not the soft-hyphen code (0x10).
+    let (_, h_w) = glyph('-');
+    let (_, a_w) = glyph('a');
+    let (_, b_w) = glyph('b');
+    let dual_cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def /CMapType 2 def\n1 begincodespacerange <00> <FF> endcodespacerange\n4 beginbfchar\n<10> <00AD>\n<2D> <002D>\n<61> <0061>\n<62> <0062>\nendbfchar\nendcmap CMapName currentdict /CMap defineresource pop end end";
+    let mut simple_widths = vec![0.0; 99 - 16];
+    simple_widths[0] = h_w;
+    simple_widths[0x2D - 0x10] = h_w;
+    simple_widths[0x61 - 0x10] = a_w;
+    simple_widths[0x62 - 0x10] = b_w;
+    let w_str: String = simple_widths.iter().map(|w| format!("{w}")).collect::<Vec<_>>().join(" ");
+    let dual_bytes = pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+        stream("", b"BT /F1 18 Tf 20 100 Td (ab) Tj ET"),
+        format!("<< /Type /Font /Subtype /TrueType /BaseFont /AAAAAA+DualHy /Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [16 /hyphen] >> /FirstChar 16 /LastChar 98 /Widths [{w_str}] /FontDescriptor 6 0 R /ToUnicode 8 0 R >>").into_bytes(),
+        b"<< /Type /FontDescriptor /FontName /AAAAAA+DualHy /Flags 32 /FontBBox [-200 -300 1200 1000] /ItalicAngle 0 /Ascent 900 /Descent -300 /CapHeight 700 /StemV 80 /FontFile2 7 0 R >>".to_vec(),
+        stream(&format!("/Length1 {}", FONT.len()), FONT),
+        stream("", dual_cmap.as_bytes()),
+    ]);
+    let src_dual = Source::open(Arc::new(Bytes::Owned(dual_bytes)), None, 0).unwrap();
+    let mut d_dual = EditDoc::open(Arc::new(src_dual));
+    // Putting '-' at the end of the line distinguishes native 0x2D ('-') from 0x10 (U+00AD),
+    // because TextPage keeps a line-end U+00AD as U+00AD.
+    text::edit(&mut d_dual, 0, 0, "a-").unwrap();
+    let saved_dual = d_dual.to_bytes(&reader_ops::edit::SaveOptions::default()).unwrap();
+    let doc_dual = reader_core::Document::from_bytes(saved_dual, None).unwrap();
+    assert_eq!(doc_dual.text_page(0).unwrap().text().trim(), "a-");
+}

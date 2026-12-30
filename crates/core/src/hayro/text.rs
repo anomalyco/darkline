@@ -1153,10 +1153,23 @@ impl<'a> Device<'a> for Collect {
                 Glyph::Outline(o) => o.advance_width(),
                 Glyph::Type3(t3) => t3.advance_width(),
             };
+            let (text, is_accent) = match g.as_unicode() {
+                Some(BfString::Char(c)) => (c.to_string(), combining(c).is_some()),
+                Some(BfString::String(s)) => (s, false),
+                None => (String::new(), false),
+            };
             let zero_adv = raw_advance.is_some_and(|a| a.is_finite() && a <= 0.0);
-            let advance = raw_advance
-                .filter(|a| a.is_finite() && *a > 0.0)
-                .unwrap_or(if vertical { 1000.0 } else { 500.0 }) as f64;
+            // A zero-advance or empty-outline soft hyphen is undrawn: keep a tiny positive advance
+            // (0.001 em) so its quad keeps line direction and clip intersection without crossing
+            // the 0.15 em drawn-hyphen threshold.
+            let undrawn_shy = text == "\u{00AD}" && (zero_adv || matches!(&**g, Glyph::Outline(o) if o.outline().elements().is_empty()));
+            let advance = if undrawn_shy {
+                1.0
+            } else {
+                raw_advance
+                    .filter(|a| a.is_finite() && *a > 0.0)
+                    .unwrap_or(if vertical { 1000.0 } else { 500.0 }) as f64
+            };
             let em = if matches!(&**g, Glyph::Type3(_)) { em } else { 1.0 };
             let q = if vertical { column_quad(t, column.map_or(kurbo::Vec2::new(500.0, 880.0), |c| c.0), advance) } else { quad(t, 0.0, DESCENT * em, advance, ASCENT * em) };
             // Form appearances can place text outside their /BBox. Such text is clipped
@@ -1170,11 +1183,6 @@ impl<'a> Device<'a> for Collect {
             }
             let [a, b, c, d, ..] = t.as_coeffs();
             let size = ((a * d - b * c).abs().sqrt() * 1000.0 * em) as f32;
-            let (text, is_accent) = match g.as_unicode() {
-                Some(BfString::Char(c)) => (c.to_string(), combining(c).is_some()),
-                Some(BfString::String(s)) => (s, false),
-                None => (String::new(), false),
-            };
             if clipped && let Some(out) = &mut self.clipped {
                 self.clipped_accents |= is_accent;
                 self.clipped_zero_advance.push(zero_adv);
