@@ -124,7 +124,15 @@ pub(super) fn view(s: &App, k: &Kit) -> El {
         .key("set-shortcuts")
         .w_full()
         .gap(16.0)
-        .child(row().w_full().gap(8.0).center_y().child(search.grow(1.0)).children(keymap::any_changed().then_some(reset_all)))
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .flex_wrap()
+                .child(search.grow(1.0).flex_basis(180.0).min_w(0.0))
+                .children(keymap::any_changed().then_some(reset_all)),
+        )
         .child(super::card(k, "shortcuts-list-card", vec![list.pb(8.0)]))
 }
 
@@ -142,7 +150,7 @@ fn shortcut_row(s: &App, k: &Kit, e: &'static Command) -> El {
     } else {
         // Every chord it has (All commands: ⇧⌘P or ⌘K), each left to right in every language, as
         // Windows writes them in Arabic, with "or" between them.
-        let mut chips = row().gap(6.0).center_y().a11y_hidden();
+        let mut chips = row().gap(6.0).center_y().flex_wrap().justify_center().shrink().min_w(0.0).a11y_hidden();
         for (i, sc) in current.iter().enumerate() {
             if i > 0 {
                 chips = chips.child(text(t::shortcuts_or()).font(k.ty.small).color(c.text_faint));
@@ -153,10 +161,16 @@ fn shortcut_row(s: &App, k: &Kit, e: &'static Command) -> El {
     };
     let said = if current.is_empty() { t::shortcuts_none().to_string() } else { current.iter().map(keymap::spoken).collect::<Vec<_>>().join(&format!(" {} ", t::shortcuts_or())) };
     let name = e.name_for(s);
+    let content = super::content_width(s);
+    let name_w = rune::text::measure(&name, &[], k.ty.ui, None).0;
+    let name_min = name_w.min((content * 0.45).max(72.0)).min((content - 136.0).max(0.0));
+    let max_chord = (content - 24.0 - 16.0 - name_min).max(96.0);
     let mut chord = row()
         .key(format!("sc-{id}"))
         .min_w(96.0)
-        .h(28.0)
+        .max_w(max_chord)
+        .min_h(28.0)
+        .py(4.0)
         .px(8.0)
         .radius(k.radius.md)
         .center()
@@ -198,7 +212,15 @@ fn shortcut_row(s: &App, k: &Kit, e: &'static Command) -> El {
     } else {
         el().size(24.0, 24.0)
     };
-    let line = row().key(format!("scrow-{id}")).w_full().h(36.0).gap(8.0).center_y().child(text(name).font(k.ty.ui).color(c.text_base).grow(1.0).shrink().min_w(0.0).truncate()).child(chord).child(reset);
+    let line = row()
+        .key(format!("scrow-{id}"))
+        .w_full()
+        .min_h(36.0)
+        .gap(8.0)
+        .center_y()
+        .child(text(name).font(k.ty.ui).color(c.text_base).grow(1.0).shrink().min_w(name_min).truncate())
+        .child(chord)
+        .child(reset);
     // Always a column, so the chord keeps its place in the tree (and its focus) as a notice comes.
     match s.settings.notice.as_ref().filter(|n| n.id == id) {
         // While typing a chord, how to get out, under the row (a tooltip would cover the next).
@@ -208,7 +230,7 @@ fn shortcut_row(s: &App, k: &Kit, e: &'static Command) -> El {
             .child(text(t::shortcuts_hint(crate::i18n::keycap("Esc"), if rune::KeyPlatform::current() == rune::KeyPlatform::Mac { "⌫" } else { crate::i18n::keycap("Backspace") })).font(k.ty.small).color(c.text_faint).pb(6.0).key(format!("sc-hint-{id}"))),
         None => col().w_full().child(line),
         Some(n) => {
-            let mut note = row().key(format!("sc-note-{id}")).w_full().gap(8.0).pb(6.0).center_y().child(text(n.text.clone()).font(k.ty.small).color(c.text_muted).grow(1.0).wrap());
+            let mut note = row().key(format!("sc-note-{id}")).w_full().gap(8.0).pb(6.0).center_y().child(text(n.text.clone()).font(k.ty.small).color(c.text_muted).grow(1.0).wrap_anywhere());
             if let Some((other, sc)) = n.swap {
                 note = note
                     // Swap is the notice's default: Return (`swap_now`), Esc is Cancel.

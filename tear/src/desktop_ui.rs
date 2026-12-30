@@ -3096,6 +3096,7 @@ impl Host for DesktopHost {
 pub struct TabSwitch;
 
 const HOST_SWITCH: &str = "desktop-ui-tab-switch";
+const BUG_UNNAMED_TAB: &str = "desktop-ui-tab-switch-unnamed";
 
 impl Test for TabSwitch {
     type State = u8;
@@ -3104,6 +3105,7 @@ impl Test for TabSwitch {
     fn info(&self) -> TestInfo {
         TestInfo {
             id: HOST_SWITCH.into(),
+            bug: Some(BUG_UNNAMED_TAB.into()),
             description: Some("A tab opened while another tab's pages still move to a new layout: the new tab's page is drawn, and its field clicked, where the layout puts it".into()),
             max_steps: Some(4),
             ..Default::default()
@@ -3152,7 +3154,28 @@ impl Host for TabSwitchHost {
     }
 
     fn act(&self, app: &mut Desktop, action: Action, ctx: &HostCtx) -> Result<Snap, Failure> {
-        DesktopHost.act(app, action, ctx)
+        let check_tabs = matches!(action, Action::Open { fixture: FORMS });
+        let snap = DesktopHost.act(app, action, ctx)?;
+        if !check_tabs {
+            return Ok(snap);
+        }
+        let planted = ctx.bug.as_deref() == Some(BUG_UNNAMED_TAB);
+        app.run(move |rt| {
+            // The painted title is a sibling of the focusable tab. Check the latter's name.
+            let mut labels: Vec<_> = rt.elements().into_iter()
+                .filter(|e| !e.exiting && e.role == "tab" && e.key.as_deref() == Some("pill"))
+                .filter_map(|e| e.label)
+                .collect();
+            if planted {
+                labels.clear();
+            }
+            for fixture in [DECK, FORMS] {
+                if !labels.iter().any(|label| label == name(fixture)) {
+                    return Err(format!("tab {} missing from accessible tab names {labels:?}", name(fixture)));
+                }
+            }
+            Ok(snap)
+        }).map_err(|e| Failure::assert(HOST_SWITCH, e))
     }
 
     fn observe(&self, app: &Desktop, ctx: &HostCtx) -> Option<Snap> {

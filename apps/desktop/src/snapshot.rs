@@ -319,21 +319,57 @@ pub fn bar(s: &App, k: &Kit) -> Option<El> {
         })
         .build(&ck)
         .key("snapshot-scale");
+    // The bar sits inside the page's 16 pt side insets; on a narrow or 150%-text window the
+    // prompt and button words drop to their compact form instead of running off the frame.
+    let avail = if s.canvas[0] > 0.0 { (s.canvas[0] - 16.0).max(120.0) } else { 10000.0 };
+    let compact = avail < 500.0;
+    let prompt = t::snapshot_prompt();
+    let prompt_w = (rune::text::measure(prompt, &[], ck.ty.small_medium, None).0.ceil() + 16.0).max(156.0);
     let mut items = Vec::new();
-    let status = if let Some(r) = s.snapshot.rect {
-        let scale = SCALES.get(s.snapshot.scale_idx).map_or(SCALES[DEFAULT_SCALE].0, |(scale, _)| *scale);
-        let pw = ((r[2] - r[0]) * scale as f64).round().max(0.0) as u32;
-        let ph = ((r[3] - r[1]) * scale as f64).round().max(0.0) as u32;
-        let size = format!("{pw} × {ph} {PIXELS}");
-        text(size).font(ck.ty.small.features(chrome::TNUM)).color(ck.c.text_muted)
-    } else {
-        text(t::snapshot_prompt()).font(ck.ty.small_medium).color(ck.c.text_muted)
-    };
-    items.push(row().key("snapshot-prompt").w(156.0).min_h(28.0).px(8.0).center_y().child(status));
+    // Compact at small widths uses icon-only Save and Copy; the prompt stays while it has room.
+    if !compact || avail >= 360.0 {
+        let status = if let Some(r) = s.snapshot.rect {
+            let scale = SCALES.get(s.snapshot.scale_idx).map_or(SCALES[DEFAULT_SCALE].0, |(scale, _)| *scale);
+            let pw = ((r[2] - r[0]) * scale as f64).round().max(0.0) as u32;
+            let ph = ((r[3] - r[1]) * scale as f64).round().max(0.0) as u32;
+            let size = format!("{pw} × {ph} {PIXELS}");
+            text(size).font(ck.ty.small.features(chrome::TNUM)).color(ck.c.text_muted)
+        } else {
+            text(prompt).font(ck.ty.small_medium).color(ck.c.text_muted)
+        };
+        let status = status.single_line().truncate().shrink().min_w(0.0);
+        items.push(row().key("snapshot-prompt").w(prompt_w).min_h(28.0).px(8.0).center_y().shrink().min_w(0.0).child(status));
+    }
     items.push(scale);
     items.push(el().w(1.0).h(16.0).mx(2.0).fill(ck.c.border_muted));
-    items.push(Button::new(t::snapshot_save()).variant(ButtonVariant::Ghost).control_size(ControlSize::Large).on_press(save).build(&ck).key("snapshot-save").preserve_focus_on_press(true));
-    items.push(Button::new(t::snapshot_copy()).variant(ButtonVariant::Submit).control_size(ControlSize::Large).shortcut("↩").on_press(copy).build(&ck).key("snapshot-copy").preserve_focus_on_press(true));
+    if compact {
+        items.push(
+            IconButton::new(&ic::DOWNLOAD)
+                .variant(IconButtonVariant::Ghost)
+                .control_size(ControlSize::Large)
+                .help(t::snapshot_save())
+                .label(t::snapshot_save())
+                .on_press(save)
+                .build(&ck)
+                .key("snapshot-save")
+                .preserve_focus_on_press(true),
+        );
+        items.push(
+            IconButton::new(&ic::COPY)
+                .variant(IconButtonVariant::Submit)
+                .control_size(ControlSize::Large)
+                .help(t::snapshot_copy())
+                .label(t::snapshot_copy())
+                .shortcut("↩")
+                .on_press(copy)
+                .build(&ck)
+                .key("snapshot-copy")
+                .preserve_focus_on_press(true),
+        );
+    } else {
+        items.push(Button::new(t::snapshot_save()).variant(ButtonVariant::Ghost).control_size(ControlSize::Large).on_press(save).build(&ck).key("snapshot-save").preserve_focus_on_press(true));
+        items.push(Button::new(t::snapshot_copy()).variant(ButtonVariant::Submit).control_size(ControlSize::Large).shortcut("↩").on_press(copy).build(&ck).key("snapshot-copy").preserve_focus_on_press(true));
+    }
     items.push(
         IconButton::new(&ic::CLOSE)
             .variant(IconButtonVariant::GhostMuted)
@@ -355,6 +391,7 @@ pub fn bar(s: &App, k: &Kit) -> Option<El> {
         .center_y()
         .shrink()
         .min_w(0.0)
+        .max_w(avail)
         .radius(18.0)
         .fill(ck.c.bg_base)
         .border(1.0, ck.c.border_base)

@@ -11,6 +11,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -65,7 +66,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.text.SimpleDateFormat
@@ -308,7 +311,14 @@ private fun TextStampDialog(onDismiss: () -> Unit, onSave: (words: String, colou
                 val borders = listOf(Native.STAMP_BORDER_NONE to R.string.stamps_border_none, Native.STAMP_BORDER_BOX to R.string.stamps_border_box, Native.STAMP_BORDER_DOUBLE to R.string.stamps_border_double)
                 SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                     borders.forEachIndexed { i, (b, name) ->
-                        SegmentedButton(selected = border == b, onClick = { border = b }, shape = SegmentedButtonDefaults.itemShape(i, borders.size)) { Text(stringResource(name)) }
+                        SegmentedButton(selected = border == b, onClick = { border = b }, shape = SegmentedButtonDefaults.itemShape(i, borders.size)) {
+                            Text(
+                                stringResource(name),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 14.sp),
+                            )
+                        }
                     }
                 }
                 OutlinedTextField(label, { label = it }, label = { Text(stringResource(R.string.stamps_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth())

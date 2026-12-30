@@ -11,9 +11,9 @@ use crate::brand;
 use crate::task::Task;
 use reader_i18n::t;
 use crate::chrome::TITLE;
-use rune::{Color, Cursor, El, Icon, PointerPress, SurfaceFit, Tx, col, el, icon, row, text};
+use rune::{Color, Cursor, El, Icon, PointerPress, ScrollSpec, SurfaceFit, Tx, col, el, icon, row, text};
 use rune_kit::shell::SidebarRow;
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar};
 use rune_theme_opencode::icons as ic;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -75,13 +75,13 @@ pub fn view(s: &App, k: &Kit, top: Option<El>) -> El {
     let foot = if maker { MAKER_FOOT + MAKER_W * MAKER_ASPECT + MAKER_FOOT } else { 0.0 };
     // The stroke only where it has its room over the rest, which never moves for it.
     let shown = !split && stroke_w >= 160.0 && h - foot >= content_h(s, k, w) + stroke_h + STROKE_GAP + 2.0 * SIDE;
-    col()
-        .key("empty")
-        // The interface's direction (it sits in the pages' viewport, which keeps left to right).
-        .dir(crate::i18n::direction())
+    // Scrolls when the window is too short for the actions or a 150% text size; the inner column
+    // keeps the height so a taller window still centres the content as before.
+    let inner = col()
         .w_full()
-        .h_full()
+        .min_h(h)
         .px(SIDE)
+        .py(8.0)
         .items_center()
         .child(el().grow(1.0))
         .children(top)
@@ -90,7 +90,18 @@ pub fn view(s: &App, k: &Kit, top: Option<El>) -> El {
         .children(shown.then(|| el().h(STROKE_GAP)))
         .child(content)
         .child(el().grow(1.0))
-        .children(maker.then(|| col().items_center().pb(MAKER_FOOT).pt(MAKER_FOOT).child(wordmark(s, k, dark))))
+        .children(maker.then(|| col().items_center().pb(MAKER_FOOT).pt(MAKER_FOOT).child(wordmark(s, k, dark))));
+    col()
+        .key("empty")
+        // The interface's direction (it sits in the pages' viewport, which keeps left to right).
+        .dir(crate::i18n::direction())
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .scroll_edge_fade(16.0)
+        .child(inner)
+        .scroll_bar(k)
 }
 
 /// The heights `view` lays out under the stroke, to tell whether it fits: what `fresh`,
@@ -239,10 +250,10 @@ fn shelf(s: &App, k: &Kit, w: f32, dark: bool) -> Option<El> {
             .children(headline(s, k))
             .child(
                 col()
-                    .child(text(t::recent()).font(k.ty.small_medium).color(c.text_faint).pb(8.0))
+                    .child(text(t::recent()).font(k.ty.small_medium).color(c.text_muted).pb(8.0))
                     .child(shelf),
             )
-            .children((more > 0).then(|| text(t::start_more_recent(more as u64)).font(k.ty.small).color(c.text_faint).pt(14.0)))
+            .children((more > 0).then(|| text(t::start_more_recent(more as u64)).font(k.ty.small).color(c.text_muted).pt(14.0)))
             .child(el().h(if one { 32.0 } else { 28.0 }))
             .child(actions(s, k, w)),
     )
@@ -312,7 +323,7 @@ fn card(s: &App, k: &Kit, i: usize, path: &Path, size: [f32; 2], dark: bool) -> 
         .on_secondary_press(move |s: &mut App, p: PointerPress, _: &mut Tx| recent_menu(s, menu.clone(), p))
         .child(k.elevate(paper, &k.elevation.raised))
         .child(text(name).font(k.ty.small_medium).color(c.text_base).truncate_middle().max_w(size[0]).pt(10.0).a11y_hidden())
-        .child(text(detail).font(k.ty.small).color(c.text_faint).truncate_middle().max_w(size[0]).pt(2.0).a11y_hidden());
+        .child(text(detail).font(k.ty.small).color(c.text_muted).truncate_middle().max_w(size[0]).pt(2.0).a11y_hidden());
     // A sibling of the card button (not nested inside it), hidden at rest so the start screen stays
     // calm, revealed on hover or keyboard focus by the wrapper's hover group, and outside `paper`'s
     // clip so its focus ring stays whole. Inset inside the card so arrow-key focus keeps stepping
@@ -368,8 +379,8 @@ fn tile(s: &App, k: &Kit, size: [f32; 2]) -> El {
         .focusable(false)
         .on_press(|_: &mut App, tx: &mut Tx| crate::commands::open_dialog(tx))
         .child(inner)
-        .child(text(t::start_open_another()).font(k.ty.small_medium).color(c.text_muted).truncate().max_w(size[0]).pt(10.0))
-        .child(text(t::start_or_press(crate::keymap::label("open"))).font(k.ty.small).color(c.text_faint).truncate().max_w(size[0]).pt(2.0))
+        .child(text(t::start_open_another()).font(k.ty.small_medium).color(c.text_muted).wrap().align(rune::Align::Center).max_w(size[0]).pt(10.0))
+        .child(text(t::start_or_press(crate::keymap::label("open"))).font(k.ty.small).color(c.text_muted).wrap().align(rune::Align::Center).max_w(size[0]).pt(2.0))
 }
 
 /// Where no card fits (a narrow pane): the recent files as rows, under Open…, as before the cards.
@@ -393,7 +404,7 @@ fn rows(s: &App, k: &Kit, w: f32) -> El {
         // SidebarRow's `detail` never shrinks or truncates, so a long folder name in a narrow pane
         // would push the dismiss button off-screen; cap and middle-truncate it in `trailing` while
         // keeping `description` for screen readers.
-        let folder = (!dir.is_empty()).then(|| text(dir.clone()).font(k.ty.small).color(c.text_faint).truncate_middle().max_w((list_w * 0.35).max(0.0)).a11y_hidden());
+        let folder = (!dir.is_empty()).then(|| text(dir.clone()).font(k.ty.small).color(c.text_muted).truncate_middle().max_w((list_w * 0.35).max(0.0)).a11y_hidden());
         let trailing = row().gap(6.0).center_y().min_w(0.0).children(folder).child(dismiss);
         SidebarRow::new(name)
             .icon(&ic::FILE_DOCUMENT)
@@ -410,7 +421,7 @@ fn rows(s: &App, k: &Kit, w: f32) -> El {
         .children(headline(s, k))
         .child(actions(s, k, w))
         .child(el().h(28.0))
-        .child(col().key("recent").role("list").label(t::recent()).w_full().max_w(360.0).child(text(t::recent()).font(k.ty.small_medium).color(c.text_faint).px(8.0).pb(4.0)).children(rows))
+        .child(col().key("recent").role("list").label(t::recent()).w_full().max_w(360.0).child(text(t::recent()).font(k.ty.small_medium).color(c.text_muted).px(8.0).pb(4.0)).children(rows))
 }
 
 // ---- The actions ----

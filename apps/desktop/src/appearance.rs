@@ -121,8 +121,16 @@ extern "C" {
 }
 
 /// Settings ▸ Appearance's first row.
-pub fn setting(k: &Kit) -> El {
+pub fn setting(s: &App, k: &Kit) -> El {
     let labels = [t::mobile_appearance_system(), t::mobile_appearance_light(), t::mobile_appearance_dark()];
-    let control = SegmentedControl::new(&labels, Some(index())).fit().label(t::mobile_appearance()).on_pick(set).build(k).key("appearance-choice");
+    let content = crate::settings::content_width(s);
+    let seg = SegmentedControl::new(&labels, Some(index()));
+    let seg = if content < 420.0 {
+        let seg = seg.width(Some(content));
+        if seg.labels_fit(k) { seg } else { seg.fit().scrolls(true) }
+    } else {
+        seg.fit()
+    };
+    let control = seg.label(t::mobile_appearance()).on_pick(set).build(k).key("appearance-choice");
     crate::settings::setting(k, "appearance-choice", t::mobile_appearance(), None, Some(control))
 }

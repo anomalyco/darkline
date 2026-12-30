@@ -141,6 +141,12 @@ for (const bug of Object.keys(BUGS)) {
   files[bug + ".boot.js"] = bootFor(bug);
 }
 
+// Recreate the first-visit card using its tall layout even in a short desktop window.
+files["notice-action-clipped.html"] = files["index.html"].toString().replace("@media (max-height: 460px)", "@media (pointer: coarse) and (max-height: 460px)");
+
+// Put the diagnostic back in the initial view, below the recovery instructions.
+files["failure-details-clipped.html"] = files["index.html"].toString().replace("<details>", "<details open>");
+
 /** What the screen looks like, read from the page and from the app standing in behind it. */
 interface Snap {
   /** The page's own clock, in milliseconds since it was asked for. */
@@ -148,6 +154,7 @@ interface Snap {
   /** The stand-in app has been started, and has put a frame on screen. */
   started: boolean;
   presented: boolean;
+  noticeFits: boolean;
   screen: null | {
     showing: boolean;
     definite: boolean;
@@ -158,13 +165,14 @@ interface Snap {
     width: number;
     icon: string;
     why: string;
+    recoveryFits: boolean;
   };
 }
 
 const page = browser<void, never, Snap>({
   files,
   url: (ctx) => (ctx.bug === null ? "/" : "/" + ctx.bug + ".html"),
-  viewport: { width: 1280, height: 800 },
+  viewport: { width: 480, height: 360 },
   // Where app_bg.wasm comes from: the stand-in service, so the switch times its chunks. In a
   // build it is the file beside the page, which is what boot.js looks for when nothing says
   // otherwise.
@@ -173,7 +181,13 @@ const page = browser<void, never, Snap>({
     p.evaluate(() => {
       const app = (globalThis as { __standIn?: { started: boolean; presented: boolean } }).__standIn;
       const el = document.getElementById("boot");
-      const seen = { now: Math.round(performance.now()), started: app?.started ?? false, presented: app?.presented ?? false };
+      const card = document.getElementById("notice-card")?.getBoundingClientRect();
+      const go = document.getElementById("notice-go")?.getBoundingClientRect();
+      // Failed downloads dismiss the notice so the recovery instructions can be read.
+      const noticeFits = el?.classList.contains("failed") === true || (!!card && !!go &&
+        card.top >= 0 && card.bottom <= innerHeight && card.left >= 0 && card.right <= innerWidth &&
+        go.height > 0 && go.width > 0 && go.top >= card.top && go.bottom <= card.bottom && go.left >= card.left && go.right <= card.right);
+      const seen = { noticeFits, now: Math.round(performance.now()), started: app?.started ?? false, presented: app?.presented ?? false };
       if (el === null) return { ...seen, screen: null };
       const said = document.getElementById("bar")!.getAttribute("aria-valuenow");
       const box = el.querySelector("img")!.getBoundingClientRect();
@@ -193,6 +207,7 @@ const page = browser<void, never, Snap>({
           width: Number.isFinite(filled) ? Math.round(filled * 10) / 10 : 0,
           icon: [Math.round(box.x), Math.round(box.y), Math.round(box.width)].join(","),
           why: document.getElementById("fail-what")!.textContent ?? "",
+          recoveryFits: document.getElementById("fail")!.getBoundingClientRect().bottom <= innerHeight,
         },
       };
     }),
@@ -297,6 +312,7 @@ export default test<Act, State, { page: typeof page }, ["cdn"]>({
   check(w) {
     const snap = w.snapshots.page;
     if (snap === undefined) return;
+    assert(snap.noticeFits, "first-visit-action-in-view");
     const screen = snap.screen;
     // The app is up: the screen has gone, or is going.
     if (snap.presented) {
@@ -323,6 +339,7 @@ export default test<Act, State, { page: typeof page }, ["cdn"]>({
     if (w.state.broken && w.calls.length === 0) {
       assert(screen.failed, "says-when-the-download-fails");
       assert(screen.why.length > 0, "says-what-failed");
+      assert(screen.recoveryFits, "recovery-in-view");
     }
     assert(!screen.failed || w.state.broken, "fails-only-when-the-download-failed");
   },

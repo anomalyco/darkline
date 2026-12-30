@@ -612,28 +612,31 @@ private struct HexColourRow: View {
     let onCommit: () -> Void
     let onRevert: () -> Void
     @FocusState private var focused: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 10) {
-                Text(title)
-                Spacer(minLength: 8)
-                ColorPicker("", selection: $color, supportsOpacity: false)
-                    .labelsHidden()
-                    .accessibilityLabel(title)
-                TextField("#F6EEDB", text: $draft)
-                    .keyboardType(.asciiCapable)
-                    .textInputAutocapitalization(.characters)
-                    .autocorrectionDisabled()
-                    .environment(\.layoutDirection, .leftToRight)
-                    .font(.body.monospaced())
-                    .frame(width: 112)
-                    .focused($focused)
-                    .submitLabel(.done)
-                    .onSubmit { onCommit() }
-                    .onChange(of: focused) { _, now in if !now { onCommit() } }
-                    .onKeyPress(.escape) { onRevert(); return .handled }
-                    .accessibilityLabel(title)
+            if typeSize.isAccessibilitySize {
+                // Large text: the hex field gets the row under its name, whole, rather than 112
+                // points wide where "#FAF4E8" cut to "#FA…".
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(title)
+                    HStack(spacing: 10) {
+                        ColorPicker("", selection: $color, supportsOpacity: false)
+                            .labelsHidden()
+                            .accessibilityLabel(title)
+                        hexField.frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                }
+            } else {
+                HStack(spacing: 10) {
+                    Text(title)
+                    Spacer(minLength: 8)
+                    ColorPicker("", selection: $color, supportsOpacity: false)
+                        .labelsHidden()
+                        .accessibilityLabel(title)
+                    hexField.frame(width: 112)
+                }
             }
             if error {
                 Label(Strings.pageColoursInvalid, systemImage: "exclamationmark.circle")
@@ -642,6 +645,21 @@ private struct HexColourRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+    }
+
+    private var hexField: some View {
+        TextField("#F6EEDB", text: $draft)
+            .keyboardType(.asciiCapable)
+            .textInputAutocapitalization(.characters)
+            .autocorrectionDisabled()
+            .environment(\.layoutDirection, .leftToRight)
+            .font(.body.monospaced())
+            .focused($focused)
+            .submitLabel(.done)
+            .onSubmit { onCommit() }
+            .onChange(of: focused) { _, now in if !now { onCommit() } }
+            .onKeyPress(.escape) { onRevert(); return .handled }
+            .accessibilityLabel(title)
     }
 }
 
@@ -740,6 +758,9 @@ private struct SavedSignatures: View {
                 SignatureThumb(signature: s, library: library)
                     .frame(height: 56)
                     .frame(maxWidth: 240, alignment: .leading)
+                    .padding(8)
+                    // Signatures sit on paper (as in SignSheet): their ink is dark in both appearances.
+                    .background(.white, in: .rect(cornerRadius: 10))
                     .accessibilityElement()
                     .accessibilityLabel(Strings.signatureN((i + 1).formatted(.number.locale(Strings.locale))))
                     .swipeActions {

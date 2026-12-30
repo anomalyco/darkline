@@ -134,7 +134,7 @@ pub fn layer(s: &App, k: &Kit, under: &str, layer: &mut Vec<El>) {
                 .role("group")
                 .label((g.title)())
                 .w_full()
-                .child(text((g.title)()).font(k.ty.small_medium).color(k.c.text_faint).px(8.0).pt(4.0).pb(4.0).truncate())
+                .child(text((g.title)()).font(k.ty.small_medium).color(k.c.text_muted).px(8.0).pt(4.0).pb(4.0).truncate())
                 .children(tools.iter().map(|c| entry(k, c, need(c) > w)))
         }))
     });
@@ -190,6 +190,6 @@ fn entry(k: &Kit, c: &'static Command, cut: bool) -> El {
         })
         .child(glyph)
         .child(text(name.clone()).font(k.ty.ui).color(k.c.text_base).truncate().grow(1.0).shrink().min_w(0.0).a11y_hidden())
-        .children((!keys.is_empty()).then(|| text(keys).font(k.ty.small).color(k.c.text_faint).dir(rune::Direction::Ltr).a11y_hidden()));
+        .children((!keys.is_empty()).then(|| text(keys).font(k.ty.small).color(k.c.text_muted).dir(rune::Direction::Ltr).a11y_hidden()));
     k.interactive(if cut { r.help(name) } else { r })
 }

@@ -203,6 +203,8 @@ pub struct App {
     pub text_scale: f32,
     /// The system text scale the last view saw.
     pub observed_text_scale: std::cell::Cell<f32>,
+    /// Width in view points, including any sidebars and both panes.
+    pub window_width: std::cell::Cell<f32>,
     /// The appearance changed: the window is told on the next `poll` (appearance.rs).
     pub sync_color_scheme: bool,
     /// The OS light/dark appearance last applied to page themes following the app.
@@ -576,6 +578,7 @@ fn restored(headless: bool) -> App {
         scale: 2.0,
         text_scale: 1.0,
         observed_text_scale: std::cell::Cell::new(1.0),
+        window_width: std::cell::Cell::new(0.0),
         sync_color_scheme: false,
         system_dark,
         observed_system_dark: std::cell::Cell::new(system_dark),
@@ -1757,7 +1760,7 @@ impl App {
             return self.viewport;
         }
         let (w, h) = crate::boot::window_size();
-        let bw = w - crate::rail::reserved(self.tab_layout, w);
+        let bw = w - crate::rail::reserved(self.tab_layout, w, self.large_icons);
         let side = self.sidebar.then(|| crate::chrome::sidebar_w_in(self.sidebar_w, bw, 0.0));
         crate::chrome::viewport_in_with((bw, h), side, self.edit.cr.on, self.large_icons, 1.0)
     }

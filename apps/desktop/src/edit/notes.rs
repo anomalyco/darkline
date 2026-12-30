@@ -13,7 +13,7 @@ use reader_core::{Document, notes};
 use reader_i18n::t;
 use reader_ops::edit::annots;
 use reader_ops::edit::Op;
-use rune::{Color, Cursor, El, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input};
+use rune::{Color, Cursor, Direction, El, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle, Tx, col, el, icon, row, text, text_input};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar, ScrollBarStyle};
 use rune_theme_opencode::icons as ic;
 use std::sync::{Arc, Mutex};
@@ -716,7 +716,7 @@ fn row_el(s: &App, n: &Note, selected: bool, k: &Kit) -> El {
     let mut meta = row().w_full().gap(6.0).center_y().children(dot(n.annot.color, k)).child(text(kind(&n.annot)).font(k.ty.small).color(c.text_faint)).child(el().grow(1.0));
     let by = byline(&n.annot);
     if !by.is_empty() {
-        meta = meta.child(text(by).font(k.ty.small).color(c.text_faint).truncate().shrink());
+        meta = meta.child(text(by).dir(Direction::Auto).font(k.ty.small).color(c.text_faint).truncate().shrink());
     }
     if selected && !editing {
         let remove = markup::picked_annot(s).map_or_else(t::markup_delete_annotation, |(_, a)| markup::picked_removal_label(s, &a));
@@ -737,12 +737,13 @@ fn row_el(s: &App, n: &Note, selected: bool, k: &Kit) -> El {
         .focus_selected(selected)
         .child(meta);
     if let Some(q) = &n.quote {
-        r = r.child(text(q.clone()).font(k.ty.small).color(c.text_muted).w_full().min_w(0.0).wrap_anywhere().max_lines(2));
+        r = r.child(text(q.clone()).dir(Direction::Auto).font(k.ty.small).color(c.text_muted).w_full().min_w(0.0).wrap_anywhere().max_lines(2));
     }
     r = if editing {
         let end_pad = ScrollBarStyle::from_kit(k).strip();
         let input = text_input(&s.edit.nt.text, k.ty.ui)
             .key("note-row-text")
+            .dir(Direction::Auto)
             .autofocus()
             .placeholder(t::markup_note().to_string(), c.text_faint)
             .w_full()
@@ -786,7 +787,7 @@ fn row_el(s: &App, n: &Note, selected: bool, k: &Kit) -> El {
     } else if words.is_empty() {
         r
     } else {
-        r.child(text(words).font(k.ty.ui).color(c.text_base).w_full().min_w(0.0).wrap_anywhere().max_lines(4))
+        r.child(text(words).dir(Direction::Auto).font(k.ty.ui).color(c.text_base).w_full().min_w(0.0).wrap_anywhere().max_lines(4))
     };
     if !n.replies.is_empty() {
         r = r.child(text(t::note_replies(n.replies.len() as u64)).font(k.ty.small).color(c.text_faint));
@@ -848,8 +849,18 @@ pub fn take_focus(s: &mut App) -> Option<String> {
     }
 }
 
+/// The notes panel's width in a window `window_w` points wide: its usual 260, narrowed in a
+/// very narrow window so the pages keep room to read beside it instead of becoming a strip.
+pub fn width_for(window_w: f32) -> f32 {
+    if window_w < 480.0 {
+        (window_w - 2.0 * 8.0 - 160.0).clamp(160.0, crate::chrome::SIDEBAR_W)
+    } else {
+        crate::chrome::SIDEBAR_W
+    }
+}
+
 /// The sidebar on the right: Notes, its count, the search field and the list by page.
-pub fn sidebar(s: &App, k: &Kit) -> Option<El> {
+pub fn sidebar(s: &App, k: &Kit, width: f32) -> Option<El> {
     if !shown(s) {
         return None;
     }
@@ -872,7 +883,7 @@ pub fn sidebar(s: &App, k: &Kit) -> Option<El> {
         .children((!notes.is_empty()).then(|| text(notes.len().to_string()).font(k.ty.ui.features(crate::chrome::TNUM)).color(c.text_faint)))
         .child(el().grow(1.0))
         .child(close);
-    let mut side = col().key("notes").role("complementary").label(t::notes()).w(crate::chrome::SIDEBAR_W).h_full().min_h(0.0).child(head);
+    let mut side = col().key("notes").role("complementary").label(t::notes()).w(width).h_full().min_h(0.0).child(head);
     if !notes.is_empty() {
         side = side.child(
             // One inset (8) from the sidebar's sides for the field and the rows, as rune-kit's
@@ -880,6 +891,7 @@ pub fn sidebar(s: &App, k: &Kit) -> Option<El> {
             row().key("notes-search-row").w_full().px(8.0).pb(6.0).child(
                 text_input(&s.edit.nt.query, k.ty.ui)
                     .key("notes-search")
+                    .dir(Direction::Auto)
                     .single_line()
                     .label(t::search_notes())
                     .placeholder(t::search_notes().to_string(), c.text_faint)

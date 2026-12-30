@@ -216,6 +216,7 @@ enum ResultEvent {
     SignImage(String, Vec<u8>),
 }
 struct Browser {
+    text_scale: std::cell::Cell<f32>,
     reader: MobileView,
     events: Rc<RefCell<Vec<ResultEvent>>>,
     launch: Option<drive::Launch>,
@@ -289,6 +290,7 @@ fn init() -> Browser {
     let custom_ink = reader.custom_ink();
     let keep_images = reader.keep_images();
     Browser {
+        text_scale: std::cell::Cell::new(1.),
         reader,
         events: Default::default(),
         launch,
@@ -319,12 +321,16 @@ fn view(b: &Browser, cx: &mut Cx<Browser>) -> El {
     // Sheets lay out against the bottom inset from `visualViewport`; latching the keyboard makes
     // Rune leave the canvas in place and reset iOS Safari's scroll drift.
     let _ = cx.keyboard_inset();
+    let scale = crate::app::sanitize_text_scale(cx.system_text_scale());
+    b.text_scale.set(scale);
+    cx.zoom(scale);
     b.reader.embedded::<Browser>(chrome::kit(b.reader.dark))
 }
 fn poll(b: &mut Browser, now: f64, tx: &mut Tx) -> bool {
     let s = &mut b.reader;
     let mut changed = false;
-    if let Ok(values) = <[f32; 4]>::try_from(insets(s.any_dirty()))
+    // visualViewport and safe-area insets are in CSS pixels; layout uses zoomed points.
+    if let Ok(values) = <[f32; 4]>::try_from(insets(s.any_dirty())).map(|css| css.map(|edge| edge / b.text_scale.get()))
         && s.insets != values
     {
         s.insets = values;

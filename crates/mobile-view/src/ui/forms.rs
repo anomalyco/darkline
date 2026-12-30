@@ -15,14 +15,16 @@ impl<H: Host> Ui<'_, H> {
             let blocker = el().absolute(0., 0.).size(w, h).on_background_press(|host: &mut H| host.mobile().back());
             root = root.child(blocker).child(self.choice_card(choice, r));
             if !choice.editable {
-                return root.child(el().absolute(r.x0, r.y0).size(r.width(), r.height()).border(1., self.k.c.bg_accent));
+                return root.child(el().absolute(r.x0, r.y0).unmirrored().size(r.width(), r.height()).border(1., self.k.c.bg_accent));
             }
         }
         let paper = kit(s.dark_pages());
-        let mut input = rune::text_input(&s.input, self.field_style(options))
+        let input = rune::text_input(&s.input, self.field_style(options))
             .key("mobile-input")
             .label(options.label.clone())
             .absolute(r.x0, r.y0)
+            .unmirrored()
+            .dir(rune::Direction::Auto)
             .size(r.width(), r.height())
             .px(2. * s.zoom())
             .py(2. * s.zoom())
@@ -31,6 +33,12 @@ impl<H: Host> Ui<'_, H> {
             .color(kit(self.s.dark_pages()).c.text_base)
             .caret(paper.c.text_base, paper.selection())
             .on_edit(|host: &mut H| &mut host.mobile().input);
+        root.child(self.form_limits(input))
+    }
+
+    /// Apply the same constraints to the inline editor and its compact keyboard layout.
+    pub(super) fn form_limits(&self, mut input: El) -> El {
+        let options = &self.s.field_options;
         if options.password {
             input = input.secure();
         }
@@ -42,7 +50,7 @@ impl<H: Host> Ui<'_, H> {
         } else {
             input = input.single_line().align_y(rune::Align::Center).on_submit(|host: &mut H, _: &mut Tx| host.mobile().finish_form_input());
         }
-        root.child(input)
+        input
     }
 
     /// Keep the typed value over the old appearance until the edited page swaps.
@@ -50,7 +58,7 @@ impl<H: Host> Ui<'_, H> {
         if let Some(((p, r), options, value)) = &self.s.committed_field
             && *p == i
         {
-            let words = text(value.clone()).font(self.field_style(options)).color(kit(self.s.dark_pages()).c.text_base);
+            let words = text(value.clone()).font(self.field_style(options)).color(kit(self.s.dark_pages()).c.text_base).dir(rune::Direction::Auto);
             let mut field =
                 el().absolute(r.x0 * z, r.y0 * z).size(r.width() * z, r.height() * z).fill(self.paper()).clip_soft(0.).px(2. * z).py(2. * z);
             if options.multiline {
@@ -101,6 +109,7 @@ impl<H: Host> Ui<'_, H> {
         let mut card = col()
             .key("mobile-sheet")
             .absolute(x, y)
+            .unmirrored()
             .w(width)
             .gap(4.)
             .px(8.)

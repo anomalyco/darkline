@@ -29,12 +29,14 @@ fn plugins(s: &App, k: &Kit) -> El {
         .w_full()
         .gap(16.0)
         .center_y()
+        .flex_wrap()
         .child(
             text(t::plugins_about())
                 .font(k.ty.small)
                 .color(k.c.text_muted)
-                .wrap()
+                .wrap_anywhere()
                 .grow(1.0)
+                .flex_basis(140.0)
                 .shrink()
                 .min_w(0.0),
         );

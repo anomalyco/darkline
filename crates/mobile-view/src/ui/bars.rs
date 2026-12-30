@@ -25,12 +25,13 @@ impl<H: Host> Ui<'_, H> {
         let k = self.k;
         let [w, h] = s.viewport;
         let [top, right, _, left] = s.view_insets();
+        let (start, end) = if s.rtl() { (right, left) } else { (left, right) };
         let mut bar = row()
             .absolute(0., 0.)
             .size(w, top + if h < 440. { 48. } else { 56. })
             .pt(top)
-            .pl(left)
-            .pr(right)
+            .pl(start)
+            .pr(end)
             .fill(k.c.bg_base)
             .center_y()
             .child(self.glyph(t::back(), &ic::ARROW_LEFT, MobileView::back).key("mobile-back"))
@@ -74,7 +75,7 @@ impl<H: Host> Ui<'_, H> {
         let label = t::mobile_page_of_count(page + 1, n);
         let font = k.ty.small_medium.features("'tnum' 1");
         let number =
-            self.button(&label, |s| s.show(Some(Sheet::Pages))).px(12.).child(text(t::mobile_page_of(page + 1, n)).font(font).color(k.c.text_base));
+            self.button(&label, |s| s.show(Some(Sheet::Pages))).px(12.).child(text(t::mobile_page_of(page + 1, n)).font(font).color(k.c.text_base).dir(Direction::Ltr));
         let mut pill = row().key("page-scrubber").center_y().h(48.).radius(24.).fill(k.c.bg_base).border(1., k.c.border_base).child(number);
         let mut size = rune::text::measure(&t::mobile_page_of(n, n), &[], font, None).0.ceil().max(30.) + 26.;
         if n > 1 {
@@ -83,6 +84,7 @@ impl<H: Host> Ui<'_, H> {
             size += track + 32.;
             let slider = el()
                 .size(track + 32., 48.)
+                .dir(Direction::Ltr)
                 .role("slider")
                 .label(t::mobile_go_to_page())
                 .touch_drags_at_once()
@@ -116,6 +118,7 @@ impl<H: Host> Ui<'_, H> {
         let pill = |y: f32, width: f32| {
             row()
                 .absolute(left + (w - left - right - width) / 2., y)
+                .unmirrored()
                 .size(width, 56.)
                 .padding(4.)
                 .radius(28.)
@@ -141,10 +144,10 @@ impl<H: Host> Ui<'_, H> {
                     (t::mobile_strike_through(), &icons::STRIKE, Tool::Strikeout),
                     (t::mobile_edit_text(), &ic::PENCIL_LINE, Tool::EditText),
                 ] {
-                    actions = actions.child(self.glyph(name, glyph, move |s| s.select_tool(tool)).grow(1.));
+                    actions = actions.child(self.glyph(name, glyph, move |s| s.select_tool(tool)).min_w(0.).shrink().grow(1.));
                 }
             }
-            actions = actions.child(self.glyph(t::copy(), &ic::COPY, MobileView::copy).grow(1.));
+            actions = actions.child(self.glyph(t::copy(), &ic::COPY, MobileView::copy).min_w(0.).shrink().grow(1.));
             if editable && width >= 344. {
                 actions = actions.child(
                     self.button(t::mobile_colour(), |s| s.show(Some(Sheet::Colour)))
@@ -163,19 +166,24 @@ impl<H: Host> Ui<'_, H> {
                     .child(
                         self.button(&t::mobile_page_of_count(s.page() + 1, n), |s| s.show(Some(Sheet::Pages)))
                             .grow(1.)
-                            .child(text(t::mobile_page_of(s.page() + 1, n)).font(k.ty.ui_medium.features("'tnum' 1")).color(k.c.text_base)),
+                            .child(
+                                text(t::mobile_page_of(s.page() + 1, n))
+                                    .font(k.ty.ui_medium.features("'tnum' 1"))
+                                    .color(k.c.text_base)
+                                    .dir(Direction::Ltr),
+                            ),
                     )
                     .child(self.glyph(t::next_page(), &ic::CHEVRON_RIGHT, |s| s.goto(s.page() + 1)))
                     .child(self.primary(t::done(), MobileView::back)),
             );
         }
         if let Some(t) = s.tool.filter(|_| s.is_editable()) {
-            let mut controls = pill(y, (width - 32.).min(400.)).key("active-tool");
+            let mut controls = pill(y, (width - if width < 300. { 8. } else { 32. }).min(400.)).key("active-tool");
             if matches!(t, Tool::Highlight | Tool::Underline | Tool::Strikeout) {
                 for (mark, glyph) in [(Tool::Highlight, &icons::HIGHLIGHT), (Tool::Underline, &icons::UNDERLINE), (Tool::Strikeout, &icons::STRIKE)] {
                     let active = mark == t;
                     let ink = if active { k.c.icon_accent } else { k.c.icon_base };
-                    let mut button = self.button(tool_name(mark), move |s| s.select_tool(mark)).w(48.).grow(1.).child(icon(glyph, 22.).color(ink));
+                    let mut button = self.button(tool_name(mark), move |s| s.select_tool(mark)).w(48.).min_w(0.).shrink().grow(1.).child(icon(glyph, 22.).color(ink));
                     if active {
                         button = button.radius(24.).fill(k.c.bg_accent.alpha(0.14));
                     }
@@ -192,7 +200,7 @@ impl<H: Host> Ui<'_, H> {
         }
         if !inline_pages {
             let (scrubber, size) = self.scrubber(n, width);
-            root = root.child(scrubber.absolute(left + (width - size) / 2., if wide { y + 4. } else { y - 56. }));
+            root = root.child(scrubber.absolute(left + (width - size) / 2., if wide { y + 4. } else { y - 56. }).unmirrored());
         }
         if wide {
             return root;
@@ -208,7 +216,7 @@ impl<H: Host> Ui<'_, H> {
             if labels {
                 cell = cell.child(text(name).font(k.ty.small).color(k.c.text_base));
             }
-            dock = dock.child(self.button(name, action).key(format!("mobile-dock-{index}")).size(48., 52.).grow(1.).child(cell));
+            dock = dock.child(self.button(name, action).key(format!("mobile-dock-{index}")).size(48., 52.).min_w(0.).shrink().grow(1.).child(cell));
         }
         root.child(dock)
     }

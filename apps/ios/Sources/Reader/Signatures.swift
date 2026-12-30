@@ -406,9 +406,11 @@ struct SignPaper<Content: View>: View {
                     if empty {
                         Text(Strings.signHere)
                             .font(.footnote)
-                            .foregroundStyle(Color.black.opacity(0.4))
-                            .fixedSize()
-                            .offset(x: 24, y: y + 6)
+                            .foregroundStyle(Color.black.opacity(0.56))
+                            // Large Dynamic Type can exceed the 30 points below the line.
+                            .padding(.horizontal, 24)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(height: y - 6, alignment: .bottom)
                     }
                 }
                 .accessibilityHidden(true)

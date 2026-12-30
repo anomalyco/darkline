@@ -1,7 +1,7 @@
 use super::*;
 use reader_i18n::t;
 use reader_view_core::icons;
-use rune::{Icon, ScrollSpec, TextStyle, TouchPhase};
+use rune::{Direction, Icon, ScrollSpec, TextStyle, TouchPhase};
 use std::marker::PhantomData;
 
 mod bars;
@@ -30,6 +30,15 @@ impl MobileView {
     }
 }
 
+fn directional_icon(glyph: &'static Icon, size: f32, color: Color) -> El {
+    let icon = icon(glyph, size).color(color);
+    if matches!(glyph.name, "arrow-left" | "arrow-right" | "chevron-left" | "chevron-right") {
+        icon.mirror_in_rtl()
+    } else {
+        icon
+    }
+}
+
 impl<H: Host> Ui<'_, H> {
     fn paper(&self) -> Color {
         reader_view_core::tiles::solid_color(Some(self.s.page_theme().paper()))
@@ -39,7 +48,7 @@ impl<H: Host> Ui<'_, H> {
         el().h(48.).min_w(48.).center().role("button").label(label.to_owned()).on_press(move |host: &mut H| action(host.mobile()))
     }
     fn glyph(&self, label: &str, glyph: &'static Icon, action: impl Fn(&mut MobileView) + 'static) -> El {
-        self.button(label, action).w(48.).child(icon(glyph, 22.).color(self.k.c.icon_base))
+        self.button(label, action).w(48.).child(directional_icon(glyph, 22., self.k.c.icon_base))
     }
     fn word(&self, label: &str, action: impl Fn(&mut MobileView) + 'static) -> El {
         self.button(label, action).px(12.).child(text(label.to_owned()).font(self.k.ty.ui_medium).color(self.k.c.text_base).truncate())
@@ -104,6 +113,7 @@ impl<H: Host> Ui<'_, H> {
             let mut pills = col()
                 .key("mobile-pills")
                 .pin(Some(left + (w - left - right - width) / 2.), None, None, Some(bottom + above_dock))
+                .unmirrored()
                 .w(width)
                 .gap(8.)
                 .children(toast.then(|| self.whats_new_card(width)))
@@ -162,10 +172,12 @@ impl<H: Host> Ui<'_, H> {
         let content = el()
             .key("mobile-content")
             .absolute(s.content_x(), 0.)
+            .unmirrored()
             .size((window[0] - total).max(1.), window[1])
             .child(root);
         let mut outer = el()
             .key("mobile-view")
+            .dir(if s.rtl() { Direction::Rtl } else { Direction::Ltr })
             .w_full()
             .h_full()
             .fill(self.k.c.bg_base)
@@ -199,6 +211,7 @@ impl<H: Host> Ui<'_, H> {
         let mut notice = row()
             .key("mobile-readonly-notice")
             .absolute(left + (w - left - right - width) / 2., y)
+            .unmirrored()
             .w(width)
             .min_h(56.)
             .center_y()
@@ -248,11 +261,21 @@ impl<H: Host> Ui<'_, H> {
         let x = left + (w - left - right - width) / 2.;
         let header = row()
             .absolute(x, top + 4.)
+            .unmirrored()
             .size(width, 56.)
             .center_y()
             .child(text(s.brand.clone()).font(TextStyle::new(22., 600.)).color(k.c.text_base).grow(1.).truncate())
             .child(self.glyph(t::settings(), &ic::SETTINGS_GEAR, |s| s.show(Some(Sheet::Settings))).key("mobile-settings"));
-        let mut body = col().key("mobile-home").absolute(x, top + 64.).size(column, height).scroll(ScrollSpec::default()).center_y().gap(8.);
+        let rtl = s.rtl();
+        let body_x = if split && rtl { x + width - column } else { x };
+        let mut body = col()
+            .key("mobile-home")
+            .absolute(body_x, top + 64.)
+            .unmirrored()
+            .size(column, height)
+            .scroll(ScrollSpec::default())
+            .center_y()
+            .gap(8.);
         if s.home_recents().is_empty() {
             body = body
                 .child(el().h(if split { ((height - 160.) * 0.5).max(0.) } else { ((h - top - bottom - 360.) * 0.41).max(0.) }))
@@ -263,8 +286,22 @@ impl<H: Host> Ui<'_, H> {
                         .fill(k.c.bg_accent.alpha(0.1))
                         .child(icon(&ic::FILE_DOCUMENT, 32.).color(k.c.icon_accent)),
                 )
-                .child(text(t::mobile_nothing_to_read()).font(TextStyle::new(24., 600.)).color(k.c.text_base))
-                .child(text(t::web_files_stay_local()).font(k.ty.ui).color(k.c.text_muted))
+                .child(
+                    text(t::mobile_nothing_to_read())
+                        .font(TextStyle::new(24., 600.))
+                        .color(k.c.text_base)
+                        .wrap()
+                        .align(rune::Align::Center)
+                        .w_full(),
+                )
+                .child(
+                    text(t::web_files_stay_local())
+                        .font(k.ty.ui)
+                        .color(k.c.text_muted)
+                        .wrap()
+                        .align(rune::Align::Center)
+                        .w_full(),
+                )
                 .child(el().h(12.));
         } else {
             body = body.child(text(t::web_recent_files()).font(k.ty.ui_medium).color(k.c.text_muted).w_full().pt(8.));
@@ -292,6 +329,7 @@ impl<H: Host> Ui<'_, H> {
             body = body.child(el().h(8.));
         }
         let action = column.min(320.);
+        let actions_x = if split && rtl { x } else { x + width - action };
         let actions = col()
             .w(action)
             .gap(8.)
@@ -317,7 +355,7 @@ impl<H: Host> Ui<'_, H> {
         let home = el().size(w, h).child(header);
         if split {
             let y = top + 64. + ((height - 160.) * 0.5).max(0.);
-            home.child(body).child(actions.absolute(x + width - action, y).h(height.min(160.)).scroll(ScrollSpec::default()))
+            home.child(body).child(actions.absolute(actions_x, y).unmirrored().h(height.min(160.)).scroll(ScrollSpec::default()))
         } else {
             home.child(body.child(actions))
         }
@@ -327,6 +365,7 @@ impl<H: Host> Ui<'_, H> {
         let [w, h] = s.viewport;
         let mut canvas = el()
             .key("mobile-canvas")
+            .dir(Direction::Ltr)
             .size(w, h)
             .fill(self.k.c.layer_02)
             .clip_soft(0.)

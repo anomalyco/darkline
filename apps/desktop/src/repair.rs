@@ -3,7 +3,7 @@
 //! (closing never asks), and any save of it is a full rewrite.
 
 use crate::app::App;
-use rune::{El, Tx, row, text};
+use rune::{El, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit};
 use reader_i18n::t;
 use rune_theme_opencode::icons as ic;
@@ -44,33 +44,53 @@ pub fn notice(s: &App, k: &Kit) -> Option<El> {
     let ck = crate::chrome::capsule_kit(k.dark);
     let words = t::repaired_notice(crate::brand::NAME);
     // The words wrap and the pill shrinks to the window (a long language in a narrow one ran off
-    // both sides, its close button with it); its buttons keep their size.
-    let p = row()
-        .key("repair-notice")
-        .min_h(28.0)
-        .py(2.0)
-        .pl(12.0)
-        .pr(4.0)
-        .gap(6.0)
-        .radius(14.0)
-        .center()
-        .shrink()
-        .min_w(0.0)
-        .fill(c.bg_base)
-        .child(text(words).font(k.ty.small_medium).color(c.text_muted).wrap().shrink().min_w(0.0))
-        .child(Button::new(t::save_repaired_copy()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(save_copy_dialog).build(ck).key("repair-save"))
-        .child(
-            IconButton::new(&ic::XMARK_SMALL)
-                .variant(IconButtonVariant::GhostMuted)
-                .help(t::close())
-                .on_press(|s: &mut App| {
-                    if let Some(d) = s.tab_mut().and_then(|t| t.damaged.as_mut()) {
-                        d.dismissed = true;
-                    }
-                })
-                .build(ck)
-                .key("repair-close"),
-        );
+    // both sides, its close button with it); its buttons keep their size. In a narrow window the
+    // buttons move under the words, so the words keep a readable measure instead of one word a
+    // line beside them.
+    let save = Button::new(t::save_repaired_copy()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(save_copy_dialog).build(ck).key("repair-save");
+    let close = IconButton::new(&ic::XMARK_SMALL)
+        .variant(IconButtonVariant::GhostMuted)
+        .help(t::close())
+        .on_press(|s: &mut App| {
+            if let Some(d) = s.tab_mut().and_then(|t| t.damaged.as_mut()) {
+                d.dismissed = true;
+            }
+        })
+        .build(ck)
+        .key("repair-close");
+    let words = text(words).font(k.ty.small_medium).color(c.text_muted).wrap();
+    let p = if s.viewport[0] > 0.0 && s.viewport[0] < 520.0 {
+        col()
+            .key("repair-notice")
+            .min_h(28.0)
+            .w_full()
+            .max_w(360.0)
+            .py(6.0)
+            .px(12.0)
+            .gap(6.0)
+            .radius(14.0)
+            .shrink()
+            .min_w(0.0)
+            .fill(c.bg_base)
+            .child(words.w_full().shrink().min_w(0.0))
+            .child(row().w_full().gap(6.0).center_y().justify_end().child(save).child(close))
+    } else {
+        row()
+            .key("repair-notice")
+            .min_h(28.0)
+            .py(2.0)
+            .pl(12.0)
+            .pr(4.0)
+            .gap(6.0)
+            .radius(14.0)
+            .center()
+            .shrink()
+            .min_w(0.0)
+            .fill(c.bg_base)
+            .child(words.shrink().min_w(0.0))
+            .child(save)
+            .child(close)
+    };
     Some(crate::chrome::top_notice(s, p, k))
 }
 

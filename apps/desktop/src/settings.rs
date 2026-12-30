@@ -49,6 +49,7 @@ static GROUPS: &[&[Page]] = &[
 #[derive(Default)]
 pub struct Settings {
     pub open: bool,
+    card_width: std::cell::Cell<f32>,
     #[cfg(feature = "fs")]
     provider: Option<providers::Draft>,
     /// The page open (and opened next time); none: the first.
@@ -117,6 +118,25 @@ fn all() -> impl Iterator<Item = &'static Page> {
 /// The pages that show, in order.
 fn shown(s: &App) -> Vec<&'static Page> {
     all().filter(|p| (p.shown)(s)).collect()
+}
+
+/// Width inside a Settings card on this viewport (the page column less its 16 pt gutters).
+pub(crate) fn content_width(s: &App) -> f32 {
+    s.settings.card_width.get()
+}
+
+fn settings_content_width(width: f32) -> f32 {
+    if width <= 0.0 {
+        return 692.0;
+    }
+    let page = if width < 800.0 {
+        (width - 32.0).max(0.0)
+    } else {
+        let row = (width - 48.0).min(1008.0);
+        let (rail, margin) = if width >= 1008.0 { (256.0, 28.0) } else { (240.0, 0.0) };
+        (row - rail - margin).clamp(0.0, 728.0)
+    };
+    (page - 32.0).max(0.0)
 }
 
 /// The page open: the one remembered, if it shows, else the first.
@@ -397,6 +417,7 @@ pub fn screen(s: &App, k: &Kit, (width, height): (f32, f32), layer: &mut Vec<El>
     if !s.settings.open {
         return;
     }
+    s.settings.card_width.set(settings_content_width(width));
     let top = crate::chrome::titlebar_h(s.observed_text_scale.get());
     let scroll = |inner: El| col().key("settings-scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(inner).scroll_bar(k);
     let narrow = width > 0.0 && width < 800.0;
@@ -461,7 +482,12 @@ pub fn setting(k: &Kit, key: &str, label: &str, about: Option<&str>, control: Op
 
 /// [`setting`] with what it does already drawn (a colour of its own, a path cut in the middle).
 pub fn setting_with(k: &Kit, key: &str, label: &str, about: Option<El>, control: Option<El>) -> El {
-    setting_titled(key, text(label.to_owned()).font(k.ty.ui_medium).color(k.c.text_strong), about, control)
+    setting_titled(
+        key,
+        text(label.to_owned()).font(k.ty.ui_medium).color(k.c.text_strong).wrap_anywhere().w_full().min_w(0.0),
+        about,
+        control,
+    )
 }
 
 /// [`setting_with`], its title an element (a name with a tag beside it).
@@ -478,8 +504,9 @@ pub fn setting_marked(key: &str, mark: Option<El>, title: El, about: Option<El>,
         .py(12.0)
         .gap(16.0)
         .center_y()
+        .flex_wrap()
         .children(mark)
-        .child(col().key("words").gap(2.0).grow(1.0).shrink().min_w(0.0).child(title).children(about))
+        .child(col().key("words").gap(2.0).grow(1.0).flex_basis(140.0).shrink().min_w(140.0).child(title).children(about))
         .children(control)
 }
 
@@ -508,6 +535,20 @@ mod tests {
             el[1] >= vp[1] && el[1] + el[3] <= vp[1] + vp[3],
             "{key} ({el:?}) should sit inside settings-scroll viewport ({vp:?})"
         );
+    }
+
+    #[test]
+    fn narrow_settings_keep_the_appearance_label_clear_of_its_picker() {
+        let mut rt = headless((480.0, 360.0));
+        rt.set_system_text_scale(1.5);
+        pump(&mut rt);
+        rt.update(|s, tx| open_at(s, pages::APPEARANCE.id, tx));
+        pump(&mut rt);
+        let picker = rt.presented("appearance-choice").unwrap().0;
+        let label = rt.elements().into_iter().find(|e| e.path.contains("/set-appearance-choice/words/") && e.text.is_some()).unwrap();
+        let [x, y, w, h] = label.rect;
+        assert!(!label.text_cut && (x + w <= picker[0] || y + h <= picker[1]), "{:?} overlaps {picker:?}", label.rect);
+        assert_in_viewport(&rt, "appearance-choice");
     }
 
     #[test]

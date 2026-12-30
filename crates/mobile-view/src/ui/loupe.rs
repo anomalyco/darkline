@@ -45,7 +45,9 @@ impl<H: Host> Ui<'_, H> {
         let ring = if s.dark_pages() { Color::WHITE.alpha(0.45) } else { Color::BLACK.alpha(0.28) };
         Some(
             el().key("selection-loupe")
+                .dir(rune::Direction::Ltr)
                 .absolute(x, y)
+                .unmirrored()
                 .size(w, h)
                 .radius(radius)
                 .fill(self.paper())

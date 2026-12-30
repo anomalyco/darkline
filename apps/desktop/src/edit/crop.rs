@@ -395,6 +395,7 @@ fn scope_picker(s: &App, k: &Kit, key: &'static str, fixed_w: Option<f32>) -> El
                 .width(Some(96.0))
                 .invalid(bad)
                 .on_edit(|s: &mut App| &mut s.edit.cr.range)
+                .on_change(|s: &mut App, _tx: &mut Tx| s.edit.cr.error = None)
                 .on_submit(|s: &mut App, _tx: &mut Tx| if s.edit.cr.size_open { if s.edit.cr.size_mode == 1 { apply_margins(s) } else { resize(s) } } else { apply(s) })
                 .build(k)
                 .key("crop-range"),
@@ -1043,8 +1044,11 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let foot_note = if !margin_mode {
         // An error said under what failed, until it's fixed (DESIGN.md: errors).
         let note = match (&cr.error, pages(s)) {
-            (Some(e), _) => crate::chrome::inline_error("size-note", e.clone(), k),
-            (None, Err(e)) => text(e).font(k.ty.small).color(k.c.text_muted).wrap().key("size-note"),
+            (_, Err(e)) => {
+                body = body.child(crate::chrome::inline_error("size-note", e, k).w_full());
+                el()
+            }
+            (Some(e), Ok(_)) => crate::chrome::inline_error("size-note", e.clone(), k),
             (None, Ok(p)) => text(t::page_size_note(p.len() as u64)).font(k.ty.small).color(k.c.text_muted).wrap().key("size-note"),
         };
         note.grow(1.0).min_w(0.0)

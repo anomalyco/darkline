@@ -981,6 +981,12 @@ fn live_scroll(s: &mut App, tx: &mut rune::Tx) {
 
 /// The wheel over a pane: ⌘ zooms, else it scrolls.
 fn wheel(s: &mut App, e: WheelEvent, tx: &mut rune::Tx) -> bool {
+    // No page to scroll (the start screen, or a document that failed to open): decline the
+    // wheel so a scroll viewport inside the pane (the empty view, the failed card) receives it
+    // as native scroll instead of losing it here.
+    if s.tab().is_none_or(|t| t.start || t.doc.is_none()) {
+        return false;
+    }
     s.alt_tap = None;
     let dismissed = crate::link_preview::dismiss(s);
     if e.mods.cmd {
@@ -1196,7 +1202,8 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
         if crate::edit::document::needs_password(err) && !format_failure {
             return body;
         }
-        return body.child(crate::chrome::failed(tab, err, k));
+        let viewport = crate::split::pane_viewport(app, focused).unwrap_or(app.viewport);
+        return body.child(crate::chrome::failed(tab, err, k, viewport));
     }
     if tab.doc.is_none() {
         return body;

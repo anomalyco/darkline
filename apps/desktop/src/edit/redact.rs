@@ -8,8 +8,9 @@ use reader_i18n::t;
 use crate::app::App;
 use reader_core::{Query, SearchOptions};
 use reader_ops::edit::{Op, OpResult, redact};
-use rune::{El, Tx, el, row, text};
-use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Dialog, Kit};
+use rune::{El, Icon, Tx, el, row, text};
+use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Dialog, IconButton, IconButtonVariant, Kit};
+use rune_theme_opencode::icons as ic;
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -113,8 +114,23 @@ pub fn overlay(s: &App, i: usize, z: f32, paper: &Kit, mut e: El) -> El {
     e
 }
 
-/// The row's redaction controls, with the Redact tool or while anything is marked.
-pub fn controls(s: &App, k: &Kit, tool: bool) -> Option<El> {
+/// Compact redaction tool icons (no glyph in the theme): a target bar for the current hit and
+/// a checked list of bars for every hit.
+static MARK_HIT: Icon = Icon {
+    name: "redact-mark-hit",
+    view: 16.0,
+    body: r#"<rect x="3.5" y="5.5" width="9" height="5" rx="0.6" fill="currentColor"/><path d="M8 1.5V4M8 12V14.5M1.5 8H4M12 8H14.5" fill="none" stroke="currentColor" stroke-linecap="round"/>"#,
+};
+static MARK_ALL: Icon = Icon {
+    name: "redact-mark-all",
+    view: 16.0,
+    body: r#"<rect x="2.5" y="4" width="6" height="2" rx="0.4" fill="currentColor"/><rect x="2.5" y="7" width="7" height="2" rx="0.4" fill="currentColor"/><rect x="2.5" y="10" width="5" height="2" rx="0.4" fill="currentColor"/><path d="M10.5 5L11.7 6.2L14 3.5M10.5 8L11.7 9.2L14 6.5M10.5 11L11.7 12.2L14 9.5" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+/// The row's redaction controls, with the Redact tool or while anything is marked. All items
+/// stay on one row: on a narrow frame the long label drops first, then the words (with their
+/// tooltips and accessible labels kept) so the pill stays one capsule and never covers Find.
+pub fn controls(s: &App, k: &Kit, tool: bool, done: Option<El>) -> Option<El> {
     let n = marks(s).len();
     if !tool && n == 0 {
         return None;
@@ -122,23 +138,62 @@ pub fn controls(s: &App, k: &Kit, tool: bool) -> Option<El> {
     let search = s.tab().map(|t| &t.search);
     let hits = search.map_or(0, |f| f.total());
     // Every hit, once the search has looked everywhere.
-    let done = search.is_some_and(|f| f.done);
+    let search_done = search.is_some_and(|f| f.done);
     let current = search.is_some_and(|f| f.current.is_some());
     let label = if n == 0 { t::redact_drag().to_string() } else { t::redact_marked(n as u64) };
-    let mut r = row().key("redact-controls").gaps(4.0, 2.0).center_y().flex_wrap().shrink().min_w(0.0).child(text(label).font(k.ty.small).color(k.c.text_muted).px(6.0));
-    if hits > 0 {
-        if current {
-            r = r.child(Button::new(t::redact_mark_hit()).variant(ButtonVariant::GhostMuted).control_size(ControlSize::Large).help(t::redact_mark_hit_help()).on_press(mark_hit).build(k).key("redact-hit").preserve_focus_on_press(true));
-        }
-        // Busy while the search still counts its hits.
-        r = r.child(crate::chrome::busy_button(&t::redact_mark_all(hits), !done, ButtonVariant::GhostMuted, k).control_size(ControlSize::Large).help(t::redact_mark_all_help()).on_press(mark_all).build(k).key("redact-all").preserve_focus_on_press(true));
+    let hit_w = if hits > 0 && current { btn_w(t::redact_mark_hit(), 0.0) } else { 0.0 };
+    let all_w = if hits > 0 { btn_w(&t::redact_mark_all(hits), 18.0) } else { 0.0 };
+    let clear_w = if n > 0 { btn_w(t::clear(), 0.0) } else { 0.0 };
+    let apply_w = if n > 0 { btn_w(t::redact_apply_ellipsis(), 0.0) } else { 0.0 };
+    let done_w = if done.is_some() { btn_w(t::done(), 0.0) } else { 0.0 };
+    let count = [hit_w, all_w, clear_w, apply_w, done_w].into_iter().filter(|w| *w > 0.0).count();
+    // Pill side padding (16) and one 2 pt gap between items, plus a little slack for measure.
+    let text_w = hit_w + all_w + clear_w + apply_w + done_w + count as f32 * 2.0 + 16.0 + 12.0;
+    let label_w = rune::text::measure(&label, &[], k.ty.small, None).0.ceil() + 12.0 + 2.0;
+    let avail = if s.canvas[0] > 0.0 { (s.canvas[0] - 16.0).max(120.0) } else { 10000.0 };
+    let show_label = avail >= text_w + label_w;
+    let use_text = avail >= text_w;
+    let mut r = row().key("redact-controls").gaps(4.0, 2.0).center_y().shrink().min_w(0.0);
+    if show_label {
+        r = r.child(text(label).font(k.ty.small).color(k.c.text_muted).px(6.0));
     }
-    if n > 0 {
-        r = r
-            .child(Button::new(t::clear()).variant(ButtonVariant::GhostMuted).control_size(ControlSize::Large).on_press(|s: &mut App| s.edit.rd.marks.clear()).build(k).key("redact-clear").preserve_focus_on_press(true))
-            .child(Button::new(t::redact_apply_ellipsis()).variant(ButtonVariant::Danger).control_size(ControlSize::Large).on_press(ask).build(k).key("redact-apply").preserve_focus_on_press(true));
+    if use_text {
+        if hits > 0 {
+            if current {
+                r = r.child(Button::new(t::redact_mark_hit()).variant(ButtonVariant::GhostMuted).control_size(ControlSize::Large).help(t::redact_mark_hit_help()).on_press(mark_hit).build(k).key("redact-hit").preserve_focus_on_press(true));
+            }
+            r = r.child(crate::chrome::busy_button(&t::redact_mark_all(hits), !search_done, ButtonVariant::GhostMuted, k).control_size(ControlSize::Large).help(t::redact_mark_all_help()).on_press(mark_all).build(k).key("redact-all").preserve_focus_on_press(true));
+        }
+        if n > 0 {
+            r = r
+                .child(Button::new(t::clear()).variant(ButtonVariant::GhostMuted).control_size(ControlSize::Large).on_press(|s: &mut App| s.edit.rd.marks.clear()).build(k).key("redact-clear").preserve_focus_on_press(true))
+                .child(Button::new(t::redact_apply_ellipsis()).variant(ButtonVariant::Danger).control_size(ControlSize::Large).on_press(ask).build(k).key("redact-apply").preserve_focus_on_press(true));
+        }
+    } else {
+        if hits > 0 {
+            if current {
+                r = r.child(IconButton::new(&MARK_HIT).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Large).help(t::redact_mark_hit_help()).label(t::redact_mark_hit()).on_press(mark_hit).build(k).key("redact-hit").preserve_focus_on_press(true));
+            }
+            if search_done {
+                r = r.child(IconButton::new(&MARK_ALL).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Large).help(t::redact_mark_all_help()).label(t::redact_mark_all(hits)).on_press(mark_all).build(k).key("redact-all").preserve_focus_on_press(true));
+            } else {
+                r = r.child(crate::chrome::busy_icon(k, ControlSize::Large, t::redact_mark_all_help()).key("redact-all"));
+            }
+        }
+        if n > 0 {
+            r = r
+                .child(IconButton::new(&ic::TRASH).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Large).help(t::clear()).label(t::clear()).on_press(|s: &mut App| s.edit.rd.marks.clear()).build(k).key("redact-clear").preserve_focus_on_press(true))
+                .child(IconButton::new(&super::markup::REDACT).variant(IconButtonVariant::Danger).control_size(ControlSize::Large).help(t::redact_apply_ellipsis()).label(t::redact_apply_ellipsis()).on_press(ask).build(k).key("redact-apply").preserve_focus_on_press(true));
+        }
+    }
+    if let Some(done) = done {
+        r = r.child(done);
     }
     Some(r)
+}
+
+fn btn_w(label: &str, extra: f32) -> f32 {
+    rune::text::measure(label, &[], rune::TextStyle::new(13.0, 530.0).lh(20.0), None).0.ceil() + 28.0 + extra + 4.0
 }
 
 /// Open the question: the text under the marks, and where outside the pages it is too.

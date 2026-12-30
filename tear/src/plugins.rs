@@ -3836,7 +3836,25 @@ fn annotations(rt: &Rt) -> Result<Vec<(String, Option<String>)>, String> {
         .collect())
 }
 
-fn apply_flow_action(rt: &mut Rt, action: FlowAction) -> Result<(), String> {
+/// Built-in formats and other plugins may put this card below the fold. Reveal it
+/// through the settings scroll view, then use the same hit test as a pointer click.
+fn apply_plugin_changes(rt: &mut Rt, key: &'static str, skip_reveal: bool) -> Result<(), String> {
+    rt.update(|s, tx| reader_desktop::settings::open_at(s, "plugins", tx));
+    rt.invalidate();
+    rt.frame(FRAME);
+    if !skip_reveal {
+        rt.update(|_, tx| {
+            tx.instant();
+            tx.scroll_into_view_in("settings-scroll", key);
+        });
+        rt.frame(FRAME);
+    }
+    rt.try_click(key).map_err(|e| e.to_string())?;
+    rt.frame(FRAME);
+    Ok(())
+}
+
+fn apply_flow_action(rt: &mut Rt, action: FlowAction, skip_reveal: bool) -> Result<(), String> {
     match action {
         FlowAction::EnableProposal => {
             hp::enable(&mut rt.state, FLOW_PROPOSAL);
@@ -3861,15 +3879,7 @@ fn apply_flow_action(rt: &mut Rt, action: FlowAction) -> Result<(), String> {
         }
         FlowAction::ApplyProposal => {
             settle_flow(rt, FLOW_PROPOSAL)?;
-            rt.update(|s, tx| reader_desktop::settings::open_at(s, "plugins", tx));
-            rt.invalidate();
-            rt.frame(FRAME);
-            let key = "plugin-effects-tear-proposal-apply";
-            if rt.find(key).is_none() {
-                return Err("proposal Apply changes control was not rendered".into());
-            }
-            rt.try_click(key).map_err(|e| e.to_string())?;
-            rt.frame(FRAME);
+            apply_plugin_changes(rt, "plugin-effects-tear-proposal-apply", skip_reveal)?;
             let list = annotations(rt)?;
             let highlights = list
                 .iter()
@@ -3987,11 +3997,7 @@ fn apply_flow_action(rt: &mut Rt, action: FlowAction) -> Result<(), String> {
             if rt.state.tab().and_then(|tab| tab.edit.editor.as_ref()).is_some_and(|editor| editor.doc.can_undo()) {
                 return Err("a page-overlay click created an undo step".into());
             }
-            rt.update(|s, tx| reader_desktop::settings::open_at(s, "plugins", tx));
-            rt.invalidate();
-            rt.frame(FRAME);
-            rt.try_click("plugin-effects-tear-overlay-apply").map_err(|e| e.to_string())?;
-            rt.frame(FRAME);
+            apply_plugin_changes(rt, "plugin-effects-tear-overlay-apply", skip_reveal)?;
             let list = annotations(rt)?;
             let notes = list
                 .iter()
@@ -4072,9 +4078,10 @@ impl Host for FlowHost {
         AppRunner::start(dir, false, install_flow_fixtures)
     }
 
-    fn act(&self, app: &mut AppRunner, action: FlowAction, _ctx: &HostCtx) -> Result<Reply, Failure> {
+    fn act(&self, app: &mut AppRunner, action: FlowAction, ctx: &HostCtx) -> Result<Reply, Failure> {
+        let skip_reveal = ctx.bug.as_deref() == Some("plugins-flow-offscreen-apply");
         app.run(move |rt| {
-            apply_flow_action(rt, action)?;
+            apply_flow_action(rt, action, skip_reveal)?;
             Ok(Reply::Ack)
         })
         .map_err(|e| Failure::assert("plugins-flow", e))
@@ -4094,6 +4101,7 @@ impl Test for PluginsFlow {
     fn info(&self) -> TestInfo {
         TestInfo {
             id: "plugins-flow".into(),
+            bug: Some("plugins-flow-offscreen-apply".into()),
             description: Some(
                 "Desktop plugin proposals and overlays end to end: context-gated proposal, explicit Apply changes button with undo, painted overlay never grants consent"
                     .into(),

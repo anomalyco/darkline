@@ -61,7 +61,8 @@ pub fn leading(s: &App, k: &Kit, menu: El) -> El {
         .on_press(groups::toggle_vertical)
         .build(k).key("tabs-orientation").preserve_focus_on_press(true);
     let mut buttons = row().center_y().gap(2.0).child(menu).child(toggle);
-    if s.tab_layout.vertical {
+    // No pin action while a pinned rail would squeeze the toolbar out of the frame.
+    if s.tab_layout.vertical && pinned_width(TabLayout { pinned: true, ..s.tab_layout }, s.window_width.get(), s.large_icons).is_some() {
         let pin = IconButton::new(&PIN).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Large)
             .help(if s.tab_layout.pinned { t::collapse_tab_rail() } else { t::expand_tab_rail() })
             .on_press(|s: &mut App, _: &mut Tx| groups::toggle_pin(s))
@@ -93,10 +94,33 @@ pub fn open_in(_: &mut App, group: u64, tx: &mut Tx) {
     });
 }
 
+/// Narrowest frame kept beside a pinned rail so the toolbar's controls still fit: the leading
+/// page and the trailing layout, zoom, Find and ⋯, sized for a four-digit page count (normal
+/// icons need about 270 pt; Large icons about 335 pt), plus the frame's insets. A narrower window
+/// uses the compact rail instead of crushing the frame (and pushing controls off-screen or over
+/// one another).
+fn min_frame_w(large_icons: bool) -> f32 {
+    if large_icons { 340.0 } else { 275.0 }
+}
+
+/// The pinned rail's width when the window leaves room for the frame beside it.
+fn pinned_width(layout: TabLayout, window: f32, large_icons: bool) -> Option<f32> {
+    if !layout.vertical || !layout.pinned {
+        return None;
+    }
+    let limit = (window - 360.0).clamp(180.0, 420.0);
+    let width = layout.width.clamp(180.0, limit);
+    (window - width - 2.0 * chrome::INSET >= min_frame_w(large_icons)).then_some(width)
+}
+
 /// The first render must use the same width as the live pane; otherwise launch queues
 /// a full window's worth of tiles, then throws them away as soon as the rail mounts.
-pub fn reserved(layout: TabLayout, window: f32) -> f32 {
-    if !layout.vertical { 0.0 } else if layout.pinned { layout.width.clamp(180.0, (window - 360.0).clamp(180.0, 420.0)) } else { COMPACT }
+pub fn reserved(layout: TabLayout, window: f32, large_icons: bool) -> f32 {
+    if !layout.vertical {
+        0.0
+    } else {
+        pinned_width(layout, window, large_icons).unwrap_or(COMPACT)
+    }
 }
 
 pub fn body(s: &App, k: &Kit, window: (f32, f32), y: f32, viewer: El) -> El {
@@ -106,23 +130,24 @@ pub fn body(s: &App, k: &Kit, window: (f32, f32), y: f32, viewer: El) -> El {
     let layout = s.tab_layout;
     let limit = (window.0 - 360.0).clamp(180.0, 420.0);
     let width = layout.width.clamp(180.0, limit);
-    let reserved = reserved(layout, window.0);
-    let compact = !layout.pinned && !s.rail.peek;
-    let peeking = !layout.pinned && s.rail.peek;
-    let painted = if compact { COMPACT } else { width };
+    let pinned = pinned_width(layout, window.0, s.large_icons);
+    let reserved = reserved(layout, window.0, s.large_icons);
+    let peeking = pinned.is_none() && s.rail.peek;
+    let compact = pinned.is_none() && !peeking;
+    let painted = if compact { COMPACT } else { pinned.unwrap_or(width) };
     let content = chrome::body(s, k, k.dark, (window.0 - reserved, window.1), y, viewer);
     // Rune mirrors the start/end pins along with the spacer under RTL.
     let mut rail = col().key("tab-rail").role("navigation").label(t::tabs())
         .pin(Some(0.0), Some(0.0), None, Some(0.0))
         .w(painted).px(6.0).py(8.0).gap(6.0).fill(k.c.bg_deep)
-        .on_hover_change(|s: &mut App, over, tx: &mut Tx| {
+        .on_hover_change(move |s: &mut App, over, tx: &mut Tx| {
             // A menu opened from the rail blocks it, which reads as the pointer leaving: the rail
             // stays open under its menu and folds when the menu closes (`own_menu::closed`).
             if !over && s.own_menu.is_some() {
                 tx.live_only();
                 return;
             }
-            if !s.tab_layout.pinned && s.rail.peek != over {
+            if pinned.is_none() && s.rail.peek != over {
                 s.rail.peek = over;
                 tx.instant();
             } else {
@@ -139,12 +164,20 @@ pub fn body(s: &App, k: &Kit, window: (f32, f32), y: f32, viewer: El) -> El {
     // The frame is a rounded card of its own, so beside it the rail needs no line: the gap is
     // the edge. Only an open sidebar, which shares the rail's background, gets a quiet divider;
     // the resize edge hovered or dragged shows a 2 pt accent handle in its place.
-    if layout.pinned && (s.rail.edge || s.rail.resizing) {
+    let pinned_edge = layout.pinned && pinned.is_some();
+    if pinned_edge && (s.rail.edge || s.rail.resizing) {
         rail = rail.child(edge(2.0, LINE_INSET).key("tab-rail-handle").radius(1.0).fill(k.c.bg_accent));
     } else if chrome::sidebar_open(s) && !peeking {
         rail = rail.child(edge(1.0, LINE_INSET).key("tab-rail-line").radius(0.5).fill(k.c.border_muted));
     }
-    if layout.pinned {
+    if !pinned_edge && (s.rail.edge || s.rail.resizing) {
+        rail = rail.on_layout_tx(|s: &mut App, _, tx: &mut Tx| {
+            s.rail.edge = false;
+            s.rail.resizing = false;
+            tx.live_only();
+        });
+    }
+    if pinned_edge {
         rail = rail.child(edge(9.0, 0.0).key("tab-rail-resize").cursor(Cursor::ResizeColumn)
             .label(t::resize_tab_rail()).help(t::resize_tab_rail()).role("separator")
             .touch_drags_at_once().touch_drag_axis(true)

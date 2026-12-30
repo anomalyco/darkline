@@ -266,7 +266,16 @@ fn tile_tint(rgb: [f64; 3], dark: bool) -> Color {
     } else {
         rgb
     };
-    color_from_rgb(adjusted)
+    let mut ink = color_from_rgb(adjusted);
+    // On the light card, cap linear luminance to keep the icon above 3:1.
+    let luminance = 0.2126 * ink.r + 0.7152 * ink.g + 0.0722 * ink.b;
+    if !dark && luminance > 0.26 {
+        let factor = 0.26 / luminance;
+        ink.r *= factor;
+        ink.g *= factor;
+        ink.b *= factor;
+    }
+    ink
 }
 
 fn color_distance(c: Color, rgb: [f64; 3]) -> f64 {

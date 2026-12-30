@@ -19,8 +19,8 @@ use reader_ops::edit::markup_summary::{
 use reader_ops::pdf::Ref;
 use rune::time::Instant;
 use rune::{
-    Color, Cursor, Drag, El, FileDialogOptions, Icon, Key, KeyEvent, Phase, ScrollSpec, TextEdit,
-    Tx, col, el, icon, row, text, text_input,
+    Color, Cursor, Direction, Drag, El, FileDialogOptions, Icon, Key, KeyEvent, Phase, ScrollSpec, TextEdit,
+    TextStyle, Tx, col, el, icon, row, text, text_input,
 };
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar};
 use rune_theme_opencode::icons as ic;
@@ -617,6 +617,13 @@ const NARROW_COLS: [(Field, f32); 4] = [
     (Field::Value, 25.0),
     (Field::Status, 11.0),
 ];
+/// Beside a docked panel a drawer can be narrower than 360 pt, where four columns leave the
+/// subject only a few characters: keep the page, what it is and its status, readable.
+const TINY_COLS: [(Field, f32); 3] = [
+    (Field::Page, 9.0),
+    (Field::Subject, 64.0),
+    (Field::Status, 27.0),
+];
 
 fn layout_cols(drawer_w: f32) -> Vec<(Field, f32)> {
     let spec: &[(Field, f32)] = if drawer_w >= 1020.0 {
@@ -625,8 +632,10 @@ fn layout_cols(drawer_w: f32) -> Vec<(Field, f32)> {
         &MEDIUM_COLS
     } else if drawer_w >= 520.0 {
         &COMPACT_COLS
-    } else {
+    } else if drawer_w >= 360.0 {
         &NARROW_COLS
+    } else {
+        &TINY_COLS
     };
     let inner = (drawer_w - 20.0).max(0.0);
     let total: f32 = spec.iter().map(|(_, w)| *w).sum();
@@ -820,6 +829,7 @@ fn open_status_filter_menu(s: &mut App) {
 
 fn open_all_filters_menu(s: &mut App) {
     use crate::own_menu::{At, Item, Rows};
+    let active_filters = filters_active(s);
     let ml = &s.edit.ml;
     let mut rows = Rows::new()
         .item(Item::new("page:all", t::markups_filter_page_all()).checked(ml.page == PageFilter::All))
@@ -835,7 +845,14 @@ fn open_all_filters_menu(s: &mut App) {
     for status in AnnotStatus::ALL {
         rows = rows.item(Item::new(format!("status:{}", status_id(status)), status_label(status)).checked(ml.status == Some(status)));
     }
+    if active_filters {
+        rows = rows.group().item(Item::new("clear", t::markups_filter_clear()));
+    }
     crate::own_menu::open(s, t::filter(), rows.done(), At::Under("markups-filter".into()), |s, picked, _| {
+        if picked == "clear" {
+            clear_filters(s);
+            return;
+        }
         if let Some(rest) = picked.strip_prefix("page:") {
             s.edit.ml.page = if rest == "current" { PageFilter::Current } else { PageFilter::All };
         } else if let Some(rest) = picked.strip_prefix("type:") {
@@ -850,6 +867,19 @@ fn open_all_filters_menu(s: &mut App) {
             s.edit.ml.status = if rest == "all" { None } else { status_from_id(rest) };
         }
         s.mark_dirty();
+    });
+}
+
+fn open_export_menu(s: &mut App) {
+    use crate::own_menu::{At, Item, Rows};
+    let rows = Rows::new()
+        .item(Item::new("markups-export-csv", t::markups_export_csv()))
+        .item(Item::new("markups-export-summary", t::markups_export_summary()))
+        .done();
+    crate::own_menu::open(s, t::export_button(), rows, At::Under("markups-export-menu".into()), |s, picked, tx| match picked {
+        "markups-export-csv" => export_csv_dialog(s, tx),
+        "markups-export-summary" => export_summary_dialog(s, tx),
+        _ => {}
     });
 }
 
@@ -1013,43 +1043,113 @@ fn nudge_height(s: &mut App, delta: f32, available_col_h: f32, tx: &mut Tx) {
     }
 }
 
+fn label_w(s: &str, font: TextStyle) -> f32 {
+    rune::text::measure(s, &[], font, None).0.ceil()
+}
+
+fn button_w(s: &str, font: TextStyle) -> f32 {
+    label_w(s, font) + 20.0
+}
+
+fn filter_button_w(s: &str, font: TextStyle) -> f32 {
+    label_w(s, font) + 32.0
+}
+
 fn header(s: &App, k: &Kit, drawer_w: f32, total: usize, visible: usize) -> El {
     let c = &k.c;
     let ml = &s.edit.ml;
-    let mut head = row().key("markups-head").w_full().h(40.0).px(10.0).gap(6.0).center_y();
-    head = head
-        .child(text(t::markups_title()).font(k.ty.ui_medium).color(c.text_base).shrink())
-        .child(
-            text(if filters_active(s) {
-                t::markups_count_filtered(visible as u64, total as u64)
-            } else {
-                format!("{total}")
-            })
-            .font(k.ty.small.features(chrome::TNUM))
-            .color(c.text_muted)
-            .shrink(),
-        );
-    if crate::split::shown(s)
-        && let Some(tab) = s.tab()
-    {
-        head = head.child(
-            text(tab.title.clone())
-                .key("markups-split-file")
-                .font(k.ty.small)
-                .color(c.text_faint)
-                .truncate()
-                .max_w(160.0)
-                .min_w(0.0)
-                .shrink(),
-        );
+    let active = filters_active(s);
+    let count_text = if active { t::markups_count_filtered(visible as u64, total as u64) } else { format!("{total}") };
+    let split_file = crate::split::shown(s).then(|| s.tab().map(|t| t.title.clone())).flatten();
+    let gap = 6.0_f32;
+    let inner = (drawer_w - 20.0).max(0.0);
+    let close_w = 24.0_f32;
+    let small = k.ty.small;
+    let title_w = label_w(t::markups_title(), k.ty.ui_medium) + gap + label_w(&count_text, small);
+    let split_w = split_file.as_ref().map_or(0.0, |t| gap + label_w(t, small).min(160.0));
+    let title_block_w = title_w + split_w;
+    let search_desired = (drawer_w * 0.18).clamp(110.0, 220.0);
+    let filters_w = filter_button_w(page_button_label(ml.page), small)
+        + filter_button_w(type_button_label(ml.kind), small)
+        + filter_button_w(status_button_label(ml.status), small);
+    let clear_w = button_w(t::markups_filter_clear(), small);
+    let csv_w = button_w(t::markups_export_csv(), small);
+    let summary_w = button_w(t::markups_export_summary(), small);
+    let export_menu_w = button_w(t::export_button(), small);
+    let filter_single_w = label_w(t::filter(), small) + 38.0;
+    let clear = if active { clear_w } else { 0.0 };
+    let a_children = 9.0 + if active { 1.0 } else { 0.0 };
+    let a_total = title_block_w + search_desired + filters_w + clear + csv_w + summary_w + close_w + gap * (a_children - 1.0);
+    // Three layouts: all filters and both exports by name; a single filter and an export menu; and
+    // a compact row with icon buttons and a shorter search field. Pick the first that fits the
+    // drawer's real width in the current language, so nothing overlaps or leaves the panel.
+    let (layout, show_title, show_clear, search_w) = if a_total + 8.0 <= inner {
+        (0u8, true, active, search_desired)
+    } else {
+        let b_children = 6.0 + if active { 1.0 } else { 0.0 };
+        let b_rest = title_block_w + filter_single_w + clear + export_menu_w + close_w + gap * (b_children - 1.0);
+        let b_room = inner - b_rest;
+        if b_room >= 86.0 {
+            (1u8, true, active, search_desired.min(b_room - 6.0))
+        } else {
+            let icons = close_w * 3.0;
+            let mut picked = (false, false, 0.0_f32);
+            for (t, cflag) in [(true, active), (true, false), (false, active), (false, false)] {
+                let children = 5.0 + if t { 1.0 } else { 0.0 } + if cflag { 1.0 } else { 0.0 };
+                let base = if t { title_block_w } else { 0.0 }
+                    + if cflag { clear_w } else { 0.0 }
+                    + icons
+                    + gap * (children - 1.0);
+                let room = inner - base;
+                if room >= 56.0 {
+                    picked = (t, cflag, search_desired.min(room - 6.0));
+                    break;
+                }
+            }
+            if picked.2 <= 0.0 {
+                let base = icons + gap * 4.0;
+                picked = (false, false, (inner - base - 4.0).max(24.0));
+            }
+            (2u8, picked.0, picked.1, picked.2)
+        }
+    };
+    let mut head = row().key("markups-head").w_full().h(40.0).px(10.0).gap(gap).center_y();
+    if show_title {
+        let mut titles = row()
+            .key("markups-title")
+            .gap(gap)
+            .center_y()
+            .shrink()
+            .min_w(0.0)
+            .child(text(t::markups_title()).font(k.ty.ui_medium).color(c.text_base).truncate().min_w(0.0).shrink())
+            .child(text(count_text).font(k.ty.small.features(chrome::TNUM)).color(c.text_muted));
+        if let Some(file) = &split_file {
+            titles = titles.child(
+                text(file.clone())
+                    .key("markups-split-file")
+                    .font(k.ty.small)
+                    .color(c.text_faint)
+                    .truncate()
+                    .max_w(160.0)
+                    .min_w(0.0)
+                    .shrink(),
+            );
+        }
+        head = head.child(titles);
     }
-    let search_w = (drawer_w * 0.18).clamp(110.0, 220.0);
+    // The input clips a long placeholder without an ellipsis. Keep the complete meaning in
+    // its accessible name, and show the shortest localized prompt that fits.
+    let hint = [t::markups_search_placeholder(), t::filter(), t::find()]
+        .into_iter()
+        .find(|s| label_w(s, k.ty.ui) + 18.0 <= search_w)
+        .unwrap_or_default();
     head = head.child(
         text_input(&ml.query, k.ty.ui)
             .key("markups-search")
+            .dir(Direction::Auto)
             .single_line()
-            .label(t::filter())
-            .placeholder(t::markups_search_placeholder().to_string(), c.text_faint)
+            .label(t::markups_search_placeholder())
+            .placeholder(hint.to_string(), c.text_muted)
             .w(search_w)
             .h(28.0)
             .px(8.0)
@@ -1061,79 +1161,120 @@ fn header(s: &App, k: &Kit, drawer_w: f32, total: usize, visible: usize) -> El {
             .caret(c.text_base, k.selection())
             .on_edit(|s: &mut App| &mut s.edit.ml.query),
     );
-    if drawer_w >= 760.0 {
-        head = head
-            .child(filter_button(
-                k,
-                page_button_label(ml.page),
-                crate::own_menu::open_under(s, "markups-filter-page"),
-                "markups-filter-page",
-                open_page_menu,
-            ))
-            .child(filter_button(
-                k,
-                type_button_label(ml.kind),
-                crate::own_menu::open_under(s, "markups-filter-type"),
-                "markups-filter-type",
-                open_type_menu,
-            ))
-            .child(filter_button(
-                k,
-                status_button_label(ml.status),
-                crate::own_menu::open_under(s, "markups-filter-status"),
-                "markups-filter-status",
-                open_status_filter_menu,
-            ));
-    } else {
-        head = head.child(
-            Button::new(t::filter())
-                .variant(ButtonVariant::GhostMuted)
-                .control_size(ControlSize::Small)
-                .icon(&ic::SLIDERS)
-                .expanded(crate::own_menu::open_under(s, "markups-filter"))
-                .on_press(open_all_filters_menu)
-                .build(k)
-                .key("markups-filter"),
-        );
+    match layout {
+        0 => {
+            head = head
+                .child(filter_button(
+                    k,
+                    page_button_label(ml.page),
+                    crate::own_menu::open_under(s, "markups-filter-page"),
+                    "markups-filter-page",
+                    open_page_menu,
+                ))
+                .child(filter_button(
+                    k,
+                    type_button_label(ml.kind),
+                    crate::own_menu::open_under(s, "markups-filter-type"),
+                    "markups-filter-type",
+                    open_type_menu,
+                ))
+                .child(filter_button(
+                    k,
+                    status_button_label(ml.status),
+                    crate::own_menu::open_under(s, "markups-filter-status"),
+                    "markups-filter-status",
+                    open_status_filter_menu,
+                ));
+            if show_clear {
+                head = head.child(clear_button(k));
+            }
+            head = head
+                .child(el().grow(1.0))
+                .child(
+                    Button::new(t::markups_export_csv())
+                        .variant(ButtonVariant::GhostMuted)
+                        .control_size(ControlSize::Small)
+                        .on_press(export_csv_dialog)
+                        .build(k)
+                        .key("markups-export-csv"),
+                )
+                .child(
+                    Button::new(t::markups_export_summary())
+                        .variant(ButtonVariant::GhostMuted)
+                        .control_size(ControlSize::Small)
+                        .on_press(export_summary_dialog)
+                        .build(k)
+                        .key("markups-export-summary"),
+                );
+        }
+        1 => {
+            head = head.child(
+                Button::new(t::filter())
+                    .variant(ButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Small)
+                    .icon(&ic::SLIDERS)
+                    .expanded(crate::own_menu::open_under(s, "markups-filter"))
+                    .on_press(open_all_filters_menu)
+                    .build(k)
+                    .key("markups-filter"),
+            );
+            if show_clear {
+                head = head.child(clear_button(k));
+            }
+            head = head.child(el().grow(1.0)).child(
+                Button::new(t::export_button())
+                    .variant(ButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Small)
+                    .expanded(crate::own_menu::open_under(s, "markups-export-menu"))
+                    .on_press(open_export_menu)
+                    .build(k)
+                    .key("markups-export-menu"),
+            );
+        }
+        _ => {
+            head = head.child(
+                IconButton::new(&ic::SLIDERS)
+                    .variant(IconButtonVariant::GhostMuted)
+                    .label(t::filter())
+                    .help(t::filter())
+                    .expanded(crate::own_menu::open_under(s, "markups-filter"))
+                    .on_press(open_all_filters_menu)
+                    .build(k)
+                    .key("markups-filter"),
+            );
+            if show_clear {
+                head = head.child(clear_button(k));
+            }
+            head = head.child(el().grow(1.0)).child(
+                IconButton::new(&ic::DOWNLOAD)
+                    .variant(IconButtonVariant::GhostMuted)
+                    .label(t::export_button())
+                    .help(t::export_button())
+                    .expanded(crate::own_menu::open_under(s, "markups-export-menu"))
+                    .on_press(open_export_menu)
+                    .build(k)
+                    .key("markups-export-menu"),
+            );
+        }
     }
-    if filters_active(s) {
-        head = head.child(
-            Button::new(t::markups_filter_clear())
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Small)
-                .on_press(clear_filters)
-                .build(k)
-                .key("markups-filter-clear"),
-        );
-    }
-    head = head
-        .child(el().grow(1.0))
-        .child(
-            Button::new(t::markups_export_csv())
-                .variant(ButtonVariant::GhostMuted)
-                .control_size(ControlSize::Small)
-                .on_press(export_csv_dialog)
-                .build(k)
-                .key("markups-export-csv"),
-        )
-        .child(
-            Button::new(t::markups_export_summary())
-                .variant(ButtonVariant::GhostMuted)
-                .control_size(ControlSize::Small)
-                .on_press(export_summary_dialog)
-                .build(k)
-                .key("markups-export-summary"),
-        )
-        .child(
-            IconButton::new(&ic::XMARK_SMALL)
-                .variant(IconButtonVariant::GhostMuted)
-                .label(t::close())
-                .help(t::close())
-                .on_press(close)
-                .build(k)
-                .key("markups-close"),
-        );
-    head
+    head.child(
+        IconButton::new(&ic::XMARK_SMALL)
+            .variant(IconButtonVariant::GhostMuted)
+            .label(t::close())
+            .help(t::close())
+            .on_press(close)
+            .build(k)
+            .key("markups-close"),
+    )
+}
+
+fn clear_button(k: &Kit) -> El {
+    Button::new(t::markups_filter_clear())
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .on_press(clear_filters)
+        .build(k)
+        .key("markups-filter-clear")
 }
 
 fn table_header(s: &App, k: &Kit, cols: &[(Field, f32)]) -> El {
@@ -1204,6 +1345,7 @@ fn editing_input(s: &App, field: EditField, w: f32, k: &Kit) -> El {
     };
     text_input(&s.edit.ml.text, k.ty.small)
         .key("markups-edit")
+        .dir(Direction::Auto)
         .autofocus()
         .single_line()
         .label(label)
@@ -1275,6 +1417,7 @@ fn editable_cell(
         let empty = value.is_empty();
         cell = cell.child(
             text(value)
+                .dir(Direction::Auto)
                 .font(k.ty.small)
                 .color(if empty { c.text_faint } else { c.text_base })
                 .truncate()
@@ -1380,6 +1523,7 @@ fn row_cell(
         }
         Field::Author => rune::row().w(w).h(32.0).px(4.0).min_w(0.0).center_y().child(
             text(row.author.clone())
+                .dir(Direction::Auto)
                 .font(k.ty.small)
                 .color(c.text_muted)
                 .truncate()
@@ -1397,6 +1541,7 @@ fn row_cell(
             .child(crate::edit::markup::swatch(swatch_color(row.color), 12.0, k).a11y_hidden()),
         Field::Modified => rune::row().w(w).h(32.0).px(4.0).min_w(0.0).center_y().child(
             text(row.modified.clone())
+                .dir(Direction::Ltr)
                 .font(k.ty.small.features(chrome::TNUM))
                 .color(c.text_muted)
                 .truncate()
@@ -1458,23 +1603,32 @@ fn row_el(
     }
 }
 
-fn empty_state(k: &Kit, words: String, action: El) -> El {
+fn empty_state(k: &Kit, words: String, action: El, min_h: f32) -> El {
     col()
-        .key("markups-empty")
+        .key("markups-empty-scroll")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .center()
-        .gap(10.0)
-        .px(16.0)
+        .scroll(ScrollSpec::default())
+        .scroll_edge_fade(10.0)
         .child(
-            text(words)
-                .font(k.ty.ui)
-                .color(k.c.text_muted)
-                .wrap()
-                .align(rune::Align::Center),
+            col()
+                .key("markups-empty")
+                .w_full()
+                .min_h(min_h)
+                .center()
+                .gap(6.0)
+                .px(16.0)
+                .py(4.0)
+                .child(
+                    text(words)
+                        .font(k.ty.ui)
+                        .color(k.c.text_muted)
+                        .wrap()
+                        .align(rune::Align::Center),
+                )
+                .child(action),
         )
-        .child(action)
 }
 
 fn footer(k: &Kit, list: &[MarkupRow]) -> Option<El> {
@@ -1536,13 +1690,19 @@ pub fn drawer(s: &App, k: &Kit, available_col_h: f32) -> Option<El> {
     }
     let c = &k.c;
     let h = effective_height(s, available_col_h);
-    let drawer_w = s.canvas[0].max(320.0);
+    let drawer_w = s.canvas[0].max(0.0);
     let all = rows(s);
     let indices = filtered_sorted(s, &all);
     let total = all.len();
     let visible = indices.len();
     let filtered: Vec<MarkupRow> = indices.iter().map(|&i| all[i].clone()).collect();
     let cols = layout_cols(drawer_w);
+    let footer_el = if h >= FOOTER_MIN_H && filtered.iter().any(|r| r.is_measurement) { footer(k, &filtered) } else { None };
+    let foot_h = footer_el.as_ref().map_or(0.0, |_| 28.0);
+    let empty = total == 0 || visible == 0;
+    let show_cols = !empty || h >= 190.0;
+    let cols_h = if show_cols { 28.0 } else { 0.0 };
+    let content_h = (h - 8.0 - 40.0 - cols_h - foot_h).max(0.0);
 
     let mut root = col()
         .key("markups-drawer")
@@ -1551,24 +1711,24 @@ pub fn drawer(s: &App, k: &Kit, available_col_h: f32) -> Option<El> {
         .w_full()
         .h(h)
         .fill(c.bg_base);
-    root = root
-        .child(resize_handle(k, available_col_h))
-        .child(header(s, k, drawer_w, total, visible))
-        .child(table_header(s, k, &cols));
+    root = root.child(resize_handle(k, available_col_h)).child(header(s, k, drawer_w, total, visible));
+    if show_cols {
+        root = root.child(table_header(s, k, &cols));
+    }
 
     if total == 0 {
         let action = Button::new(t::markups_empty_action())
             .on_press(super::measure::open)
             .build(k)
             .key("markups-empty-action");
-        root = root.child(empty_state(k, t::markups_empty().to_string(), action));
+        root = root.child(empty_state(k, t::markups_empty().to_string(), action, content_h));
     } else if visible == 0 {
         let action = Button::new(t::markups_filter_clear())
             .variant(ButtonVariant::Ghost)
             .on_press(clear_filters)
             .build(k)
             .key("markups-empty-clear");
-        root = root.child(empty_state(k, t::markups_empty_filtered().to_string(), action));
+        root = root.child(empty_state(k, t::markups_empty_filtered().to_string(), action, content_h));
     } else {
         let mut list = col()
             .key("markups-list")
@@ -1586,10 +1746,7 @@ pub fn drawer(s: &App, k: &Kit, available_col_h: f32) -> Option<El> {
         root = root.child(list.scroll_bar(k));
     }
 
-    if h >= FOOTER_MIN_H
-        && filtered.iter().any(|r| r.is_measurement)
-        && let Some(bar) = footer(k, &filtered)
-    {
+    if let Some(bar) = footer_el {
         root = root.child(bar);
     }
     Some(root)

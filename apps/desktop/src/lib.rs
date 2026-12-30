@@ -154,6 +154,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let text_scale = app::sanitize_text_scale(cx.system_text_scale());
     s.observed_text_scale.set(text_scale);
     cx.zoom(text_scale);
+    s.window_width.set(cx.window_size().0);
     if (text_scale - 1.0).abs() > 1e-4 {
         cx.titlebar_height(chrome::TITLEBAR_H * text_scale.max(1.0));
     }
@@ -339,7 +340,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         Some(own_menu::At::Selection(key)) => cx.selection_rects().last().copied().or_else(|| cx.window_layout_with(key.as_str(), |r| [r[0], r[1], r[2], r[3]])),
         _ => None,
     };
-    own_menu::layer(s, k, under, cx.layout_with("root", |r| r[2]), &mut layer);
+    own_menu::layer(s, k, under, Some(cx.window_size().0), &mut layer);
     // Last, so a menu a dialog opens (Settings' Language) is over the dialog, not under its scrim.
     if let Some(req) = &s.popup {
         let _ = rune_kit::Menu::from_popup_menu("popup", req, |s: &mut App, picked, tx: &mut Tx| {

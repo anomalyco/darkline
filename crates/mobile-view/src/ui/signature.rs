@@ -152,6 +152,7 @@ impl<H: Host> Ui<'_, H> {
         let mut panel = col()
             .key("mobile-sheet")
             .absolute(x, y)
+            .unmirrored()
             .size(width, if centered { height } else { height + bottom + 16. })
             .radius(16.)
             .fill(k.c.bg_base)

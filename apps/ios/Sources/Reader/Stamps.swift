@@ -214,12 +214,21 @@ struct NewTextStamp: View {
                     .focused($focused)
                     .accessibilityLabel(Strings.stampsWords)
                     .accessibilityIdentifier("stamp-words")
-                HStack {
-                    Text(Strings.stampsAdd).foregroundStyle(.secondary)
-                    Spacer()
-                    field(Strings.stampsFieldDate, "date")
-                    field(Strings.stampsFieldName, "name")
-                    field(Strings.stampsFieldPage, "page")
+                // With large text the buttons go under the label (and, if three don't fit, one a
+                // line) rather than wrapping their words mid-word in a squeezed pill ("Da / te").
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        Text(Strings.stampsAdd).foregroundStyle(.secondary)
+                        Spacer()
+                        fieldsRow
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(Strings.stampsAdd).foregroundStyle(.secondary)
+                        ViewThatFits(in: .horizontal) {
+                            fieldsRow
+                            fieldsColumn
+                        }
+                    }
                 }
             } header: { Text(Strings.stampsWords) } footer: {
                 if let problem { InlineError(problem).accessibilityIdentifier("stamp-problem") }
@@ -260,13 +269,32 @@ struct NewTextStamp: View {
         .onAppear { focused = true }
     }
 
+    @ViewBuilder private var fieldsRow: some View {
+        HStack(spacing: 8) {
+            field(Strings.stampsFieldDate, "date")
+            field(Strings.stampsFieldName, "name")
+            field(Strings.stampsFieldPage, "page")
+        }
+    }
+
+    @ViewBuilder private var fieldsColumn: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            field(Strings.stampsFieldDate, "date")
+            field(Strings.stampsFieldName, "name")
+            field(Strings.stampsFieldPage, "page")
+        }
+    }
+
     private func field(_ title: String, _ key: String) -> some View {
-        Button(title) {
+        Button {
             let gap = words.isEmpty || words.hasSuffix(" ") || words.hasSuffix("\n") ? "" : " "
             words += gap + "{\(key)}"
+        } label: {
+            Text(title).lineLimit(1)
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
+        .fixedSize()
     }
 
     /// As it'll look, near enough: its words filled in, in its colour and frame.

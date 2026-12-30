@@ -452,7 +452,7 @@ impl<H: Host> Ui<'_, H> {
                 .center_y()
                 .px(8.)
                 .child(text(label.to_owned()).font(self.k.ty.ui).color(self.k.c.text_base).truncate().min_w(0.).grow(1.))
-                .child(icon(&ic::CHEVRON_RIGHT, 16.).color(self.k.c.icon_muted)),
+                .child(directional_icon(&ic::CHEVRON_RIGHT, 16., self.k.c.icon_muted)),
         )
     }
     fn menu_row(&self, label: &str, glyph: &'static Icon, action: impl Fn(&mut MobileView) + 'static) -> El {
@@ -469,26 +469,30 @@ impl<H: Host> Ui<'_, H> {
                 .center_y()
                 .px(8.)
                 .gap(12.)
-                .child(icon(glyph, 22.).color(icon_ink))
+                .child(directional_icon(glyph, 22., icon_ink))
                 .child(text(label.to_owned()).font(self.k.ty.ui).color(text_ink).truncate().min_w(0.).grow(1.)),
         )
     }
     fn switch(&self, label: &str, on: bool, action: fn(&mut MobileView, bool)) -> El {
         let mut k = self.k.clone();
         k.c.knob_on = k.c.submit_fg;
-        k.c.text_faint = k.c.text_base;
-        k.ty.small = k.ty.ui;
-        rune_kit::Switch::new(on)
+        // Keep the kit's toggle, hit area and semantics. Its default single-line label can
+        // push the entire track out of a phone screen, so supply wrapping text instead.
+        let mut switch = rune_kit::Switch::new(on)
             .label(label)
+            .hide_label()
             .flat()
             .control_size(rune_kit::ControlSize::Regular)
             .track_on_color(k.c.bg_icon_button_contrast)
             .on_toggle(move |host: &mut H| action(host.mobile(), !on))
             .build(&k)
             .w_full()
-            .h(48.)
+            .min_h(48.)
             .px(8.)
-            .justify_between()
+            .py(4.)
+            .justify_between();
+        switch.children.insert(0, text(label.to_owned()).font(k.ty.ui).color(k.c.text_base).wrap_anywhere().grow(1.).shrink().min_w(0.).a11y_hidden());
+        switch
     }
     fn menu_rule(&self) -> El {
         el().w_full().py(8.).child(el().h(1.).w_full().fill(self.k.c.border_base))
@@ -496,6 +500,7 @@ impl<H: Host> Ui<'_, H> {
     fn find_field(&self, label: &str) -> El {
         rune::text_input(&self.s.input, self.k.ty.ui)
             .key("mobile-input")
+            .dir(rune::Direction::Auto)
             .label(label.to_string())
             .single_line()
             .placeholder(label.to_string(), self.k.c.text_faint)
@@ -536,14 +541,18 @@ impl<H: Host> Ui<'_, H> {
             .on_edit(|h: &mut H| &mut h.mobile().group_input)
             .on_submit(|h: &mut H, _: &mut Tx| h.mobile().commit_group_rename())
     }
-    pub(super) fn field(&self, label: &str) -> El {
+    fn field(&self, label: &str) -> El {
+        self.input_box(label).single_line()
+    }
+
+    fn input_box(&self, label: &str) -> El {
         let s = self.s;
         let k = self.k;
         rune::text_input(&s.input, k.ty.ui)
             .key("mobile-input")
             .label(label.to_string())
             .placeholder(label.to_string(), k.c.text_faint)
-            .single_line().h(48.).py(13.).px(14.)
+            .h(48.).py(13.).px(14.)
             .grow(1.).min_w(0.)
             .fill(k.c.layer_02).radius(16.)
             .color(k.c.text_base).caret(k.c.text_base, k.selection())
@@ -558,7 +567,7 @@ impl<H: Host> Ui<'_, H> {
         let width = sheet_width(w, h, s.view_insets());
         let x = left + (w - left - right - width) / 2.;
         let available = h - top - bottom;
-        if sheet == Input && let Some(at) = s.field_at {
+        if sheet == Input && let Some(at) = s.field_at && (available >= 186. || s.choice.is_some()) {
             return self.inline_form(root, s.field_rect(at));
         }
         // A landscape IME can leave a single line of usable screen. Keep the same
@@ -566,6 +575,10 @@ impl<H: Host> Ui<'_, H> {
         if available < 186. && (sheet == Input || (sheet == Sign && s.sign.mode == 1 && s.sign.creating)) {
             let input = if sheet == Sign {
                 self.sign_text_field().w(48.).grow(1.)
+            } else if s.field_at.is_some() {
+                let options = &s.field_options;
+                let input = self.input_box(&options.label).min_h(0.);
+                self.form_limits(input)
             } else {
                 let title = s.field.as_deref().unwrap_or_else(|| s.tool.map_or(t::menu_edit(), tool_name));
                 self.field(title).min_h(0.).h(48.)
@@ -585,12 +598,13 @@ impl<H: Host> Ui<'_, H> {
                 row()
                     .key("mobile-sheet")
                     .absolute(0., top)
+                    .unmirrored()
                     .size(w, available.clamp(1., 56.))
                     .center_y()
                     .fill(k.c.bg_base)
                     .gap(4.)
-                    .pl(left + 4.)
-                    .pr(right + 4.)
+                    .pl(if s.rtl() { right + 4. } else { left + 4. })
+                    .pr(if s.rtl() { left + 4. } else { right + 4. })
                     .role("dialog")
                     .child(self.glyph(t::close(), &ic::CLOSE, MobileView::back))
                     .child(input)
@@ -610,6 +624,7 @@ impl<H: Host> Ui<'_, H> {
             let field_y = if available < 240. { top } else { top + if h < 440. { 48. } else { 56. } };
             let field = row()
                 .absolute(find_x, field_y + if compact { 0. } else { 4. })
+                .unmirrored()
                 .size(find_w, if compact { available.clamp(1., 56.) } else { 56. })
                 .padding(4.)
                 .radius(28.)
@@ -633,7 +648,9 @@ impl<H: Host> Ui<'_, H> {
                 return root.child(field.child(steps).child(close));
             }
             let steps = steps.h(56.).padding(4.).radius(28.).fill(k.c.bg_base).border(1., k.c.border_base);
-            return root.child(field.child(close)).child(row().absolute(find_x, h - bottom - 64.).size(find_w, 56.).justify_center().child(steps));
+            return root
+                .child(field.child(close))
+                .child(row().absolute(find_x, h - bottom - 64.).unmirrored().size(find_w, 56.).justify_center().child(steps));
         }
         let close_title = t::save_changes(&s.name);
         let redaction = t::redact_confirm(1);
@@ -744,6 +761,7 @@ impl<H: Host> Ui<'_, H> {
                                 .font(k.ty.ui.features("'tnum' 1"))
                                 .color(k.c.text_base)
                                 .align(rune::Align::Center)
+                                .dir(Direction::Ltr)
                                 .grow(1.),
                         )
                         .child(self.glyph(t::reading_bigger(), &ic::PLUS, |s| s.font_size = (s.font_size + 2.).min(39.))),
@@ -822,35 +840,37 @@ impl<H: Host> Ui<'_, H> {
                         None => t::page_appearance_use_default(),
                         Some(preset) => preset_name(preset),
                     };
-                    let appearance_row = self
-                        .button(t::page_appearance(), |s| s.show(Some(PageAppearance)))
+                    // Keep the choice with its action, below it when the two labels
+                    // would compete for space in a landscape column.
+                    let row_width = if two_columns { (width - 40.) * 0.5 } else { width - 32. };
+                    let label = t::page_appearance();
+                    let need = rune::text::measure(label, &[], k.ty.ui, None).0.ceil()
+                        + rune::text::measure(current, &[], k.ty.small, None).0.ceil();
+                    // Side padding, the two icons and three 12-point gaps.
+                    let stacked = need + 16. + 22. + 16. + 36. > row_width;
+                    let name = text(label).font(k.ty.ui).color(k.c.text_base);
+                    let value = text(current.to_owned()).font(k.ty.small).color(k.c.text_muted);
+                    let labels = if stacked {
+                        col().gap(2.).child(name.w_full().wrap_anywhere()).child(value.w_full().wrap_anywhere())
+                    } else {
+                        row().gap(12.).center_y().child(name.grow(1.)).child(value)
+                    };
+                    let appearance_row = el()
+                        .role("button")
+                        .label(label.to_owned())
+                        .on_press(|host: &mut H| host.mobile().show(Some(PageAppearance)))
                         .key("mobile-page-appearance-row")
                         .w_full()
                         .child(
                             row()
                                 .w_full()
-                                .h(48.)
+                                .min_h(48.)
                                 .center_y()
                                 .px(8.)
                                 .gap(12.)
                                 .child(icon(&ic::APPEARANCE, 22.).color(k.c.icon_base))
-                                .child(
-                                    text(t::page_appearance())
-                                        .font(k.ty.ui)
-                                        .color(k.c.text_base)
-                                        .truncate()
-                                        .min_w(0.)
-                                        .grow(1.),
-                                )
-                                .child(
-                                    text(current.to_owned())
-                                        .font(k.ty.small)
-                                        .color(k.c.text_muted)
-                                        .truncate()
-                                        .shrink()
-                                        .min_w(0.),
-                                )
-                                .child(icon(&ic::CHEVRON_RIGHT, 16.).color(k.c.icon_muted)),
+                                .child(labels.grow(1.).shrink().min_w(0.))
+                                .child(directional_icon(&ic::CHEVRON_RIGHT, 16., k.c.icon_muted)),
                         );
                     items.push(appearance_row);
                 }
@@ -886,20 +906,32 @@ impl<H: Host> Ui<'_, H> {
             Settings => {
                 items.push(text(t::mobile_appearance()).font(k.ty.ui_medium).color(k.c.text_muted).w_full().px(8.).py(8.));
                 let choice = |label: &str, selected: bool, pick: Appearance| {
-                    let mut b = self.button(label, move |s| s.set_appearance(pick)).grow(1.).px(12.);
+                    let mut b = self.button(label, move |s| s.set_appearance(pick)).px(4.);
                     if selected {
                         b = b.radius(24.).fill(k.c.bg_icon_button_contrast);
                     }
-                    b.child(text(label.to_owned()).font(k.ty.ui_medium).color(if selected { k.c.submit_fg } else { k.c.text_base }).truncate())
+                    b.child(
+                        text(label.to_owned())
+                            .font(k.ty.ui_medium)
+                            .color(if selected { k.c.submit_fg } else { k.c.text_base })
+                            .truncate(),
+                    )
                 };
-                items.push(
-                    row()
-                        .w_full()
-                        .gap(8.)
-                        .child(choice(t::mobile_appearance_system(), s.appearance == Appearance::System, Appearance::System))
-                        .child(choice(t::mobile_appearance_light(), s.appearance == Appearance::Light, Appearance::Light))
-                        .child(choice(t::mobile_appearance_dark(), s.appearance == Appearance::Dark, Appearance::Dark)),
-                );
+                let choices = [
+                    (t::mobile_appearance_system(), s.appearance == Appearance::System, Appearance::System),
+                    (t::mobile_appearance_light(), s.appearance == Appearance::Light, Appearance::Light),
+                    (t::mobile_appearance_dark(), s.appearance == Appearance::Dark, Appearance::Dark),
+                ];
+                let cell = (width - 32. - 16.) / 3.;
+                let stacked = cell < 48. || choices
+                    .iter()
+                    .any(|(label, _, _)| rune::text::measure(label, &[], k.ty.ui_medium, None).0.ceil() + 8. > cell);
+                let mut group = if stacked { col().w_full().gap(8.) } else { row().w_full().gap(8.) };
+                for (label, selected, pick) in choices {
+                    let button = choice(label, selected, pick);
+                    group = group.child(if stacked { button.w_full() } else { button.grow(1.) });
+                }
+                items.push(group);
                 items.push(text(t::pages()).font(k.ty.ui_medium).color(k.c.text_muted).w_full().px(8.).py(8.));
                 let mut pages_section = col()
                     .key("settings-pages")
@@ -1020,7 +1052,7 @@ impl<H: Host> Ui<'_, H> {
                                         .min_w(0.)
                                         .truncate(),
                                 )
-                                .child(icon(&ic::CHEVRON_RIGHT, 16.).color(k.c.icon_muted)),
+                                .child(directional_icon(&ic::CHEVRON_RIGHT, 16., k.c.icon_muted)),
                         ),
                 );
             }
@@ -1351,7 +1383,7 @@ impl<H: Host> Ui<'_, H> {
             let cell = (width - 40.) * 0.5;
             let mut actions = items.into_iter();
             while let Some(first) = actions.next() {
-                let mut pair = row().w_full().h(48.).gap(8.).child(first.w(cell));
+                let mut pair = row().w_full().min_h(48.).gap(8.).child(first.w(cell));
                 if let Some(second) = actions.next() {
                     pair = pair.child(second.w(cell));
                 }
@@ -1365,6 +1397,7 @@ impl<H: Host> Ui<'_, H> {
         let mut panel = col()
             .key("mobile-sheet")
             .absolute(x, y)
+            .unmirrored()
             .size(width, if centered { height } else { height + bottom + 16. })
             .radius(16.)
             .fill(k.c.bg_base)

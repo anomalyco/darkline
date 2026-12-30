@@ -39,8 +39,6 @@ const COPIED_FOR: f64 = 2.0;
 
 pub fn open(s: &mut App, tx: &mut Tx) {
     tx.animated();
-    #[cfg(target_arch = "wasm32")]
-    load_icon();
     let a = &mut s.about;
     a.open = true;
     a.credits = false;
@@ -113,6 +111,10 @@ fn icon_pixels() -> &'static Pixels {
     ICON_PIXELS.get().unwrap_or_else(|| EMPTY.get_or_init(Pixels::new))
 }
 
+// Waking the event loop alone does not invalidate a view that is already on screen.
+#[cfg(target_arch = "wasm32")]
+static ICON_CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The browser: `scripts/web.sh` puts `icon-512.png` beside the page (the service worker caches
 /// it), so About fetches it once, the first time it opens, rather than carry 151 KB in
 /// app_bg.wasm. A failed fetch leaves the tile empty, and nothing else changes.
@@ -125,6 +127,7 @@ fn load_icon() {
     wasm_bindgen_futures::spawn_local(async {
         if let Some(bytes) = crate::web_assets::fetch_bytes("icon-512.png").await {
             let _ = ICON_PIXELS.set(decode_icon(&bytes));
+            ICON_CHANGED.store(true, std::sync::atomic::Ordering::Relaxed);
             crate::boot::wake();
         }
     });
@@ -132,6 +135,9 @@ fn load_icon() {
 
 /// The app icon, its tile `size` points square.
 pub(crate) fn mark(size: f32) -> El {
+    // Settings can show the mark before the About dialog has ever opened.
+    #[cfg(target_arch = "wasm32")]
+    load_icon();
     // The tile spans 100..924 of the icon's 1024: the drawing's own margin is the card's.
     let full = size * 1024.0 / 824.0;
     let inset = (full - size) / 2.0;
@@ -224,6 +230,10 @@ fn copy_button(s: &App, k: &Kit) -> El {
 
 /// "Copied" back to Copy version once its time is up (at once, no fade); true when it changed.
 pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    if ICON_CHANGED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        return true;
+    }
     let Some(until) = s.about.copied_until else { return false };
     if now < until {
         // An earlier wake (a press since restarted the time): wait for the rest.

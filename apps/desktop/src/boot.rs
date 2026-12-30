@@ -85,7 +85,7 @@ pub fn set_waker(w: rune::Waker) {
 /// The viewer's size before the first layout: the window as it opens, less the chrome.
 pub fn viewport_guess(sidebar: bool, sidebar_w: f32, tabs: reader_core::tabs::TabLayout) -> [f32; 2] {
     let (w, h) = window_size();
-    let bw = w - crate::rail::reserved(tabs, w);
+    let bw = w - crate::rail::reserved(tabs, w, crate::tools::large_icons_configured());
     let side = sidebar.then(|| crate::chrome::sidebar_w_in(sidebar_w, bw, 0.0));
     crate::chrome::viewport_in_with((bw, h), side, false, crate::tools::large_icons_configured(), 1.0)
 }

@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
@@ -61,6 +62,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -153,6 +155,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.zIndex
@@ -2397,7 +2400,8 @@ private fun SearchSteps(search: ReaderModel.Search, onStep: (Int) -> Unit, onLis
 private fun ReplacePill(text: TextFieldState, hits: Boolean, replacing: Boolean?, modifier: Modifier, onReplace: (Boolean) -> Unit) {
     val t = LocalTokens.current
     val hint = stringResource(R.string.replace_with)
-    Pill(modifier) {
+    @Composable
+    fun RowScope.input() {
         BasicTextField(
             state = text,
             modifier = Modifier.weight(1f).padding(horizontal = 12.dp).semantics { contentDescription = hint },
@@ -2406,16 +2410,31 @@ private fun ReplacePill(text: TextFieldState, hits: Boolean, replacing: Boolean?
             cursorBrush = SolidColor(t.accent),
             decorator = { field ->
                 Box(contentAlignment = Alignment.CenterStart) {
-                    if (text.text.isEmpty()) Text(hint, style = MaterialTheme.typography.bodyLarge, color = t.textMuted)
+                    if (text.text.isEmpty()) Text(hint, style = MaterialTheme.typography.bodyLarge, color = t.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     field()
                 }
             },
         )
-        // No greyed-out buttons: they show once there's a match. A second press waits for the first.
-        if (hits) {
-            PillNeutral(stringResource(R.string.replace_match), { if (replacing == null) onReplace(false) })
-            Spacer(Modifier.width(PILL_INSET))
-            PillNeutral(stringResource(R.string.replace_all), { if (replacing == null) onReplace(true) })
+    }
+    @Composable
+    fun actions() {
+        PillNeutral(stringResource(R.string.replace_match), { if (replacing == null) onReplace(false) })
+        Spacer(Modifier.width(PILL_INSET))
+        PillNeutral(stringResource(R.string.replace_all), { if (replacing == null) onReplace(true) })
+    }
+    // At accessibility sizes the actions can squeeze the field down to a few characters.
+    // Give the field its own row on a phone, preserving its text size above the keyboard.
+    BoxWithConstraints(modifier, contentAlignment = Alignment.Center) {
+        if (hits && maxWidth < 480.dp && titleUnder()) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Pill(Modifier.fillMaxWidth()) { input() }
+                Pill { actions() }
+            }
+        } else {
+            Pill(Modifier.fillMaxWidth()) {
+                input()
+                if (hits) actions()
+            }
         }
     }
 }
@@ -2440,7 +2459,14 @@ private fun Contents(model: ReaderModel, pages: Pages, count: Int, current: IntS
                     shape = SegmentedButtonDefaults.itemShape(i, tabs.size, MaterialTheme.shapes.small),
                     icon = {},
                     colors = SegmentedButtonDefaults.colors(activeContainerColor = t.layer03, activeContentColor = t.text, inactiveContainerColor = t.bgBase, inactiveContentColor = t.textMuted, activeBorderColor = t.border, inactiveBorderColor = t.border),
-                ) { Text(stringResource(label)) }
+                ) {
+                    Text(
+                        stringResource(label),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 14.sp),
+                    )
+                }
             }
         }
         if (tab == 2) {
