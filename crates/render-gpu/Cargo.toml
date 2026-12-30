@@ -13,7 +13,7 @@ doctest = false
 [dependencies]
 reader-core = { path = "../core" }
 # Same GPU API as the desktop app's UI framework, so the app can share its device.
-wgpu = { package = "rune-gpu", git = "https://github.com/anomalyco/rune", rev = "bbbf8f0dfab3c614bce4313426f2678d84707305", default-features = false, features = ["dx12-backend", "metal-backend"] }
+wgpu = { package = "rune-gpu", git = "https://github.com/anomalyco/rune", rev = "2327e7048dbd4ab3731ccd2186f69890840c88ca", default-features = false, features = ["dx12-backend", "metal-backend"] }
 # Classic vello: paths are flattened and rasterised on the GPU, so a page encoded once redraws
 # at any zoom without CPU work per frame.
 # Not vello_gpu: it cuts paths into strips on the CPU every frame at the target size, which on
@@ -22,7 +22,7 @@ vello = "0.11"
 
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-rune-core = { git = "https://github.com/anomalyco/rune", rev = "bbbf8f0dfab3c614bce4313426f2678d84707305", default-features = false }
-rune-render-core = { git = "https://github.com/anomalyco/rune", rev = "bbbf8f0dfab3c614bce4313426f2678d84707305", default-features = false, features = ["metal-wgsl-compiler"] }
-rune-wgsl = { git = "https://github.com/anomalyco/rune", rev = "bbbf8f0dfab3c614bce4313426f2678d84707305", default-features = false, features = ["hlsl"] }
+rune-core = { git = "https://github.com/anomalyco/rune", rev = "2327e7048dbd4ab3731ccd2186f69890840c88ca", default-features = false }
+rune-render-core = { git = "https://github.com/anomalyco/rune", rev = "2327e7048dbd4ab3731ccd2186f69890840c88ca", default-features = false, features = ["metal-wgsl-compiler"] }
+rune-wgsl = { git = "https://github.com/anomalyco/rune", rev = "2327e7048dbd4ab3731ccd2186f69890840c88ca", default-features = false, features = ["hlsl"] }
 vello_shaders = { version = "0.11", default-features = false, features = ["wgsl"] }

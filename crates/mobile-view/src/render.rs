@@ -493,8 +493,6 @@ pub(super) fn page_overlay<H: Host>(
                 }
             }
         }
-        // Known Rune web-mirror limitation: `.role("paragraph")` without `text_spec` and delegated
-        // `.role("link")` without `href`/`on_press` are not emitted by the web DOM mirror yet.
         root.on_a11y_action(|host: &mut H, key, action, _tx| {
             if action != rune::a11y::Action::Click {
                 return false;

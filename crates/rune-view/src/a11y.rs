@@ -5,10 +5,6 @@
 //! focusability, link href or hit box. Rune emits zero GPU draw calls for it and skips it in
 //! mouse/touch/wheel hover and hit testing. Links advertise delegated `Action::Click` through
 //! `El::a11y_actions` and are activated by the enclosing `El::on_a11y_action` handler.
-//!
-//! Known Rune `bbbf8f0` web-mirror limitation: `.role("paragraph")` without `text_spec` and
-//! delegated `.role("link")` without `href` or `on_press` are not emitted by Rune's web DOM
-//! mirror yet (they are present in the native accessibility tree).
 
 use reader_core::a11y::{SemanticNode, SemanticRole};
 use reader_core::{Document, Rect};

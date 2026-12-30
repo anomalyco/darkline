@@ -509,20 +509,6 @@ fn tab_status(tab: &Tab) -> Option<TabItemStatus> {
     }
 }
 
-/// Apply a custom-drawn tab's accessible name directly to rune-kit's inner `pill` (`role="tab"`)
-/// child: `TabStrip`'s `forward_decorated_props` forwards `description` and `controls` from the
-/// decorated slot to `pill`, not `label`, so a `TabItem` with an empty built-in title would
-/// otherwise stay unnamed.
-fn label_tab_pill(mut slot: El, label: String) -> El {
-    if let Some(pill) = slot.children.iter_mut().find(|c| c.key_ref() == Some("pill")) {
-        let owned = std::mem::replace(pill, el());
-        *pill = owned.label(label);
-    } else {
-        slot = slot.label(label);
-    }
-    slot
-}
-
 fn tab_status_description(status: Option<TabItemStatus>) -> &'static str {
     match status {
         Some(TabItemStatus::Busy) => t::tab_opening(),
@@ -889,7 +875,7 @@ fn horizontal_strip(s: &App, k: &Kit, strip_w: Option<f32>, bar_h: f32, row_pad:
             .drag_out(!s.tab_groups.is_empty())
             .help(title_full.clone())
             .decorate(move |e: El, density: TabDensity| {
-                let mut e = label_tab_pill(e, title_full)
+                let mut e = e.label(title_full)
                     .description_static(desc)
                     .on_middle_press(move |s: &mut App, tx: &mut Tx| {
                         if lock_w > 0.0 {
@@ -1021,7 +1007,7 @@ pub(crate) fn strip(s: &App, k: &Kit, strip_w: Option<f32>, vertical: bool, comp
                 let e = e.on_secondary_press(move |s: &mut App, p: PointerPress, tx: &mut Tx| tab_menu(s, tab_id, p, tx));
                 let e = crate::rail::decorate(s, e, tab_id, vertical, k);
                 let e = if vertical {
-                    let mut e = label_tab_pill(e, tab.title.clone());
+                    let mut e = e.label(tab.title.clone());
                     if !compact {
                         let (left, right) = (32.0, 26.0);
                         let label = text(label.to_owned()).font(k.ty.ui_compact).color(if s.tab().is_some_and(|t| t.id == tab_id) { c.text_strong } else { c.text_base }).truncate_middle().w_full().a11y_hidden();
