@@ -4037,12 +4037,18 @@ mod recolor_tests {
         inst.kind() == Some(rune::render::Kind::Glyph)
     }
 
-    fn note_visible(rt: &rune::Runtime<App>, inst: &rune::render::Instance) -> Option<[f32; 4]> {
-        let [x, y, w, h] = inst.rect;
+    // Nested fades can put the editor clip on the instance and the list clip on its node.
+    fn note_clip(rt: &rune::Runtime<App>, inst: &rune::render::Instance) -> [f32; 4] {
         let mut c = inst.clip;
         if let Some(node) = rt.spatial_nodes().get(inst.spatial_id() as usize) {
             c = [c[0].max(node.clip[0]), c[1].max(node.clip[1]), c[2].min(node.clip[2]), c[3].min(node.clip[3])];
         }
+        c
+    }
+
+    fn note_visible(rt: &rune::Runtime<App>, inst: &rune::render::Instance) -> Option<[f32; 4]> {
+        let [x, y, w, h] = inst.rect;
+        let c = note_clip(rt, inst);
         let (x0, y0) = (x.max(c[0]), y.max(c[1]));
         let (x1, y1) = ((x + w).min(c[2]), (y + h).min(c[3]));
         (x1 > x0 + 0.05 && y1 > y0 + 0.05).then_some([x0, y0, x1 - x0, y1 - y0])
@@ -4155,20 +4161,19 @@ mod recolor_tests {
         );
     }
 
-    fn note_assert_field_clips_below(rt: &rune::Runtime<App>, field: [f32; 4], label: &str) {
+    fn note_assert_field_clips_below(rt: &rune::Runtime<App>, field: [f32; 4], line_h: f32, label: &str) {
         let (left, top, right, bottom) = (field[0], field[1], field[0] + field[2], field[1] + field[3]);
-        let mut clipped_below = 0usize;
+        // The spatial renderer retains offscreen glyphs; nested fades can instead
+        // cull them before painting. Both paths must clip the last visible line.
+        let mut last_line = false;
         for g in rt.instances().iter().filter(|i| note_is_glyph(i)) {
-            let Some(node) = rt.spatial_nodes().get(g.spatial_id() as usize) else { continue };
-            let c = node.clip;
+            let c = note_clip(rt, g);
             let owned = c[0] >= left - 1.0 && c[1] >= top - 1.0 && c[0] < right && c[2] <= right + 1.0 && c[2] > left && c[3] <= bottom + 1.0;
             if !owned {
                 continue;
             }
             let rect_bottom = g.rect[1] + g.rect[3];
-            if g.rect[1] > bottom + 0.5 {
-                clipped_below += 1;
-            }
+            last_line |= rect_bottom >= bottom - line_h && g.rect[1] < bottom;
             let visible_bottom = rect_bottom.min(c[3]);
             assert!(
                 visible_bottom <= bottom + 0.5,
@@ -4184,8 +4189,8 @@ mod recolor_tests {
             }
         }
         assert!(
-            clipped_below > 0,
-            "{label}: expected tall note glyphs laid out below the field bottom to exercise clipping"
+            last_line,
+            "{label}: expected clipped glyphs on the last visible line"
         );
     }
 
@@ -4313,7 +4318,7 @@ mod recolor_tests {
         assert!(!visible_glyphs.is_empty(), "visible note text glyphs must render inside the bounded field");
         note_assert_glyphs_within(&tall_raw, field_box.rect[0], field_box.rect[0] + field_box.rect[2], "tall note glyphs");
         note_assert_scrollbar_clearance(&tall_raw, field_box.rect, strip, "tall note glyphs");
-        note_assert_field_clips_below(&rt, field_box.rect, "tall note field");
+        note_assert_field_clips_below(&rt, field_box.rect, line_h, "tall note field");
         note_assert_visible_within(&rt, &visible_glyphs, field_box.rect, "tall note visible glyphs");
         let sel = note_sel_rects(&rt);
         assert!(!sel.is_empty(), "tall note selection must paint selection rects");
@@ -4478,7 +4483,7 @@ mod recolor_tests {
         assert!(!visible.is_empty(), "inline note editor must render visible glyphs");
         note_assert_glyphs_within(&raw, row_box.rect[0], row_box.rect[0] + row_box.rect[2], "tall inline note glyphs");
         note_assert_scrollbar_clearance(&raw, row_box.rect, strip, "tall inline note glyphs");
-        note_assert_field_clips_below(&rt, row_box.rect, "tall inline note field");
+        note_assert_field_clips_below(&rt, row_box.rect, line_h, "tall inline note field");
         note_assert_visible_within(&rt, &visible, row_box.rect, "tall inline note visible glyphs");
         let sel = note_sel_rects(&rt);
         assert!(!sel.is_empty(), "tall inline note selection must paint selection rects");

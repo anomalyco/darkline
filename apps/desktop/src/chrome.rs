@@ -1884,6 +1884,16 @@ pub fn inline_error(key: &str, words: String, k: &Kit) -> El {
         .child(text(words).font(k.ty.small).color(c.danger.fg).wrap_anywhere().shrink().min_w(0.0).mt(1.0))
 }
 
+// A modal can assign focus before the first layout settles. Reveal through the
+// inner form and the outer dialog even if the focus did not move.
+pub(crate) fn reveal_dialog_control(tx: &mut Tx, key: &'static str) {
+    tx.cold_mut().scroll_to.push(rune::runtime::ScrollReveal::into_view_all(None, key.into()));
+}
+
+pub(crate) fn dialog_start(control: El, key: &'static str) -> El {
+    control.key(key).on_mount(move |_: &mut App, tx: &mut Tx| reveal_dialog_control(tx, key))
+}
+
 /// Reveal the failure when it first appears in a scrollable form. Leave the scroll
 /// position alone on subsequent frames so the person can return to the fields.
 pub(crate) fn dialog_error(key: &'static str, words: String, k: &Kit) -> El {
@@ -2167,32 +2177,66 @@ pub fn dialog_body_h(s: &App, reserved: f32, max: f32) -> f32 {
 
 /// Keep a fixed-coordinate drawing surface and its hit testing aligned on smaller screens.
 pub(crate) fn wide_form(form: El, width: f32) -> El {
-    col().w_full().scroll_x().child(form.w(width))
+    col().w_full().scroll_x().scroll_edge_fade(16.0).scroll_margin(16.0).child(form.w(width))
 }
 
-/// Fit a dialog to its contents until the window runs out of room. Keep the action row
-/// pinned and let the title, form and any errors scroll together above it. The kit supplies
-/// the footer inset, including when the localized actions wrap onto a second line.
-pub(crate) trait DialogActions {
-    fn actions(self, actions: El) -> Self;
+/// Keep the title, form and inline errors in one scroll viewport. The kit's built-in
+/// scrollable body doesn't fade at the cut edge. Only fixed-height cards grow the
+/// viewport; a fitting card must retain the natural height of its contents.
+pub struct Dialog {
+    card: rune_kit::Dialog,
+    body: El,
 }
 
-impl DialogActions for rune_kit::Dialog {
-    fn actions(self, actions: El) -> Self {
-        self.body_scrollable(true).footer(actions.padding(0.0).flex_wrap().justify_end())
+impl Dialog {
+    fn new(card: rune_kit::Dialog, header: El) -> Self {
+        let body = col()
+            .key("dialog-scroll")
+            .w_full()
+            .shrink()
+            .min_h(0.0)
+            .scroll(rune::ScrollSpec { stick_bottom: false })
+            .scroll_edge_fade(16.0)
+            .scroll_margin(16.0)
+            .child(header);
+        Self { card: card.fit().open(true).body_scrollable(false), body }
+    }
+
+    pub fn width(self, width: f32) -> Self {
+        Self { card: self.card.width(width), ..self }
+    }
+
+    pub fn height(self, height: f32) -> Self {
+        Self { card: self.card.height(height), body: self.body.grow(1.0) }
+    }
+
+    pub fn on_close<S: 'static>(self, close: impl Fn(&mut S) + 'static) -> Self {
+        Self { card: self.card.on_close(close), ..self }
+    }
+
+    pub fn child(self, child: El) -> Self {
+        Self { body: self.body.child(child), ..self }
+    }
+
+    pub fn finish(self) -> rune_kit::Dialog {
+        self.card.child(self.body)
+    }
+
+    pub fn actions(self, actions: El) -> rune_kit::Dialog {
+        self.finish().footer(actions.padding(0.0).flex_wrap().justify_end())
     }
 }
 
 /// A dialog without a header close button. Its title and description wrap unbroken tokens
-/// and scroll with the body when the caller pins a footer with `actions`.
-pub fn dialog(key: impl Into<String>, title: impl Into<String>, description: Option<String>, k: &Kit) -> rune_kit::Dialog {
+/// and scroll with the body above the pinned actions.
+pub fn dialog(key: impl Into<String>, title: impl Into<String>, description: Option<String>, k: &Kit) -> Dialog {
     let title = title.into();
     let header = dialog_header(&title, description.as_deref(), None, k);
     let mut d = rune_kit::Dialog::new(key, title).header(false).close_button(false);
     if let Some(desc) = description {
         d = d.description(desc);
     }
-    d.child(header)
+    Dialog::new(d, header)
 }
 
 /// A `rune_kit::Dialog` with a header close button whose title and description wrap long unbroken
@@ -2205,7 +2249,7 @@ pub fn dialog_closable<S: 'static>(
     close_label: impl Into<String>,
     on_close: impl Fn(&mut S) + Clone + 'static,
     k: &Kit,
-) -> rune_kit::Dialog {
+) -> Dialog {
     let title = title.into();
     let raw_label = close_label.into();
     let close_label = if raw_label.trim().is_empty() {
@@ -2237,7 +2281,7 @@ pub fn dialog_closable<S: 'static>(
     if let Some(desc) = description {
         d = d.description(desc);
     }
-    d.child(header)
+    Dialog::new(d, header)
 }
 
 /// A document link's next step, asked in a dialog: open a file outside this document's folder,
@@ -2275,8 +2319,6 @@ pub fn gotor_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(go);
     dialog(key, title, Some(body), k)
         .width(440.0)
-        .fit()
-        .open(true)
         .on_close(crate::nav::cancel_gotor)
         .child(row().w_full().px(16.0).child(detail))
         .actions(actions)

@@ -133,6 +133,7 @@ struct ScriptDialog: View {
                 ScrollView(.vertical) {
                     cardContent
                 }
+                .scrollEdgeFade()
                 .scrollBounceBehavior(.basedOnSize)
             }
             .frame(maxWidth: 420)
@@ -281,6 +282,7 @@ struct ScriptSubmitDialog: View {
                 ScrollView(.vertical) {
                     cardContent
                 }
+                .scrollEdgeFade()
                 .scrollBounceBehavior(.basedOnSize)
             }
             .frame(maxWidth: 480)

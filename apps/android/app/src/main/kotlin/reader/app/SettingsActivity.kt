@@ -39,7 +39,6 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
@@ -47,7 +46,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -117,6 +115,7 @@ import reader.app.ui.ThemeColor
 import reader.app.ui.tabularDigits
 import reader.engine.PageAppearance
 import reader.engine.PageTheme
+import reader.app.ui.fadedVerticalScroll
 
 /** Settings, from Home's Settings button: desktop's groups, in each platform's own controls and Rune's colours. */
 class SettingsActivity : ComponentActivity() {
@@ -240,7 +239,7 @@ private fun SettingsScreen(onBack: () -> Unit, revealCustomColours: Boolean = fa
         if (wide) {
             // Two panes, as Material's list-detail layout: the groups, and the group chosen.
             Row(Modifier.fillMaxSize()) {
-                Column(Modifier.width(300.dp).fillMaxHeight().verticalScroll(rememberScrollState()).windowInsetsPadding(WindowInsets.navigationBars)) {
+                Column(Modifier.width(300.dp).fillMaxHeight().fadedVerticalScroll().windowInsetsPadding(WindowInsets.navigationBars)) {
                     TopBar(stringResource(R.string.settings), onBack)
                     for (g in Group.entries) {
                         val on = g == group && sub == null || g == Group.SIGNATURES && sub == Sub.SIGNATURES
@@ -255,7 +254,7 @@ private fun SettingsScreen(onBack: () -> Unit, revealCustomColours: Boolean = fa
                     }
                 }
                 Box(Modifier.width(1.dp).fillMaxHeight().background(t.borderMuted))
-                Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()).windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 24.dp)) {
+                Column(Modifier.weight(1f).fillMaxHeight().fadedVerticalScroll().windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 24.dp)) {
                     Box(Modifier.widthIn(max = 640.dp)) {
                         when (val s = sub) {
                             null -> Column {
@@ -269,14 +268,14 @@ private fun SettingsScreen(onBack: () -> Unit, revealCustomColours: Boolean = fa
             }
         } else {
             when (val s = sub) {
-                null -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 24.dp)) {
+                null -> Column(Modifier.fillMaxSize().fadedVerticalScroll().windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 24.dp)) {
                     TopBar(stringResource(R.string.settings), onBack)
                     for (g in Group.entries) {
                         Header(stringResource(g.title))
                         body(g)
                     }
                 }
-                else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 24.dp)) {
+                else -> Column(Modifier.fillMaxSize().fadedVerticalScroll().windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 24.dp)) {
                     SubPage(s, v, onBack = { sub = null }, onChange = { values = it })
                 }
             }

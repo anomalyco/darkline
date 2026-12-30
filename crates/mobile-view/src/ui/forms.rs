@@ -139,7 +139,7 @@ impl<H: Host> Ui<'_, H> {
                     .child(self.glyph(t::close(), &ic::CLOSE, MobileView::back)),
             );
         if rows > 0 {
-            let mut list = col().key("form-options").w_full().h(list_h).scroll(ScrollSpec::default());
+            let mut list = col().key("form-options").w_full().h(list_h).scroll(ScrollSpec::default()).scroll_edge_fade(16.0).scroll_margin(16.0);
             for (i, (export, shown)) in choice.options.iter().enumerate() {
                 let label = if shown.trim().is_empty() { export.clone() } else { shown.clone() };
                 let on = choice.selected.iter().any(|x| x == export);

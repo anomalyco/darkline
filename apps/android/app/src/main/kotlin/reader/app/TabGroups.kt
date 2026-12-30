@@ -12,11 +12,9 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -44,6 +42,7 @@ import reader.app.ui.Menu
 import reader.app.ui.MenuDivider
 import reader.app.ui.MenuRow
 import reader.engine.Tabs
+import reader.app.ui.fadedVerticalScroll
 
 /** The eight group colours in order: teal, blue, purple, pink, red, orange, yellow, green. */
 internal val GROUP_COLORS_LIGHT = intArrayOf(
@@ -240,7 +239,7 @@ private fun RenameGroupDialog(group: Tabs.Group, tabs: ReaderTabs, onDismiss: ()
         shape = MaterialTheme.shapes.large,
         title = { Text(stringResource(R.string.rename_tab_group), color = t.text, style = MaterialTheme.typography.titleMedium) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.fadedVerticalScroll()) {
                 OutlinedTextField(
                     value = value,
                     onValueChange = { value = it.take(80) },
@@ -267,7 +266,7 @@ private fun GroupColorDialog(group: Tabs.Group, tabs: ReaderTabs, onDismiss: () 
         shape = MaterialTheme.shapes.large,
         title = { Text(stringResource(R.string.change_group_color), color = t.text, style = MaterialTheme.typography.titleMedium) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.fadedVerticalScroll()) {
                 for (i in 0 until 8) {
                     val checked = group.color.coerceIn(0, 7) == i
                     Row(
@@ -301,7 +300,7 @@ private fun AddToGroupDialog(row: Tabs.Row, groups: List<Tabs.Group>, tabs: Read
         shape = MaterialTheme.shapes.large,
         title = { Text(stringResource(R.string.add_to_group), color = t.text, style = MaterialTheme.typography.titleMedium) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.fadedVerticalScroll()) {
                 for (g in groups) {
                     val checked = row.group == g.id
                     Row(

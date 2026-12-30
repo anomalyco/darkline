@@ -2,7 +2,6 @@
 //! or page number, let each row be overridden, and replace the mapped pages while keeping their
 //! markups. Applying is one undoable edit (`Op::ReplacePages`), reported by a neutral hint pill.
 
-use crate::chrome::DialogActions;
 use crate::app::App;
 use crate::chrome;
 use reader_i18n::t;
@@ -464,8 +463,6 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         let c = &k.c;
         let dialog = chrome::dialog("replace-pages", t::replace_pages_title(), None, k)
             .width(560.0)
-            .fit()
-            .open(true)
             .on_close(close);
         let Some(plan) = st.plan.as_ref() else {
             let mut body = col().w_full().px(16.0).py(16.0).gap(12.0).items_center();

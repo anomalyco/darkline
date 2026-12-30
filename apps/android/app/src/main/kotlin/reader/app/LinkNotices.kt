@@ -8,8 +8,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -24,6 +22,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import reader.app.ui.LocalTokens
+import reader.app.ui.fadedVerticalScroll
 
 /**
  * A document that asks to open full screen (/PageMode /FullScreen): a neutral notice under the top bar offering Present
@@ -56,7 +55,7 @@ internal fun RemoteFileDialog(name: String, onPick: () -> Unit, onDismiss: () ->
         containerColor = t.bgBase,
         title = { Text(stringResource(R.string.gotor_sandboxed_title, name), color = t.text, maxLines = 3, overflow = TextOverflow.MiddleEllipsis) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.fadedVerticalScroll()) {
                 Text(stringResource(R.string.gotor_sandboxed_body), color = t.textMuted)
             }
         },

@@ -3,7 +3,6 @@
 //! the UI thread and written through `files` (memory in the browser), with a hint pill when it
 //! lands and an error pill with Try again when it doesn't.
 
-use crate::chrome::DialogActions;
 use crate::app::App;
 use crate::chrome::{self, Countdown};
 use reader_i18n::t;
@@ -299,8 +298,6 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
 
     crate::chrome::dialog("pdfa", t::pdfa_title(), Some(t::pdfa_about(name)), k)
         .width(520.0)
-        .fit()
-        .open(true)
         .on_close(close)
         .child(body)
         .actions(actions)

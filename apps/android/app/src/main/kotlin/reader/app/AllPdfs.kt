@@ -37,9 +37,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -90,6 +88,7 @@ import reader.app.ui.LocalTokens
 import reader.app.ui.Menu
 import reader.app.ui.NeutralButton
 import reader.app.ui.tabularDigits
+import reader.app.ui.fadedVerticalScroll
 
 /** A PDF on the device: where the reader opens it, its name, its folder, size and when it changed. */
 internal data class Pdf(val uri: Uri, val name: String, val folder: String, val size: Long, val modified: Long)
@@ -333,7 +332,7 @@ internal fun AllPdfsTab(bottom: Dp, query: String, hidden: Uri?, onOpen: (Uri) -
             containerColor = t.bgBase,
             title = { Text(stringResource(R.string.all_pdfs_folders_title), color = t.text) },
             text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
+                Column(Modifier.fadedVerticalScroll()) {
                     Text(stringResource(R.string.all_pdfs_folders_about), style = MaterialTheme.typography.bodyMedium, color = t.textMuted)
                     Spacer(Modifier.heightIn(min = 8.dp))
                     for (f in folders) {

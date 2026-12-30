@@ -1,6 +1,6 @@
 //! Browser certificate dialogs. Picked keys live only in this dialog; the signed
 //! bytes go straight to a new save handle, never through the document's provider.
-use crate::{app::App, chrome::{self, DialogActions}, edit, files};
+use crate::{app::App, chrome, edit, files};
 use reader_core::Document;
 use reader_i18n::t;
 use reader_ops::edit::certificate::{self, SignatureReport};
@@ -333,7 +333,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 form.secret.text.zeroize();
                 form.secret = TextEdit::default();
             }
-            tx.focus_when_shown("web-sign-password", false);
+            tx.focus_when_shown_and_reveal("web-sign-password", false);
         }
         Ok(Outcome::Loaded { choices, fields, can_certify }) => {
             *form = Form::default();
@@ -879,8 +879,6 @@ pub(crate) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>, size: (f32, f32), in
     }
     chrome::dialog("web-sign", t::cert_title(), Some(t::cert_about(&tab.title)), k)
         .width(480.0)
-        .fit()
-        .open(true)
         .on_close(close)
         .child(if busy { body.inert() } else { body }.px(16.0).pb(12.0))
         .actions(actions)

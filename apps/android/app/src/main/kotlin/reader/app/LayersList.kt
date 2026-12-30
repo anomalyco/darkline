@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -50,6 +51,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import reader.app.ui.LocalTokens
 import reader.engine.LayerRow
 import reader.engine.LayerSnapshot
+import reader.app.ui.scrollEdgeFade
 
 /**
  * Contents' Layers tab (a document with layers only): its optional content groups as the tree its
@@ -111,7 +113,8 @@ private fun Layers(model: ReaderModel, snap: LayerSnapshot, generation: Long, mo
                 }
             }
         }
-        LazyColumn(Modifier.fillMaxSize()) {
+        val scroll = rememberLazyListState()
+        LazyColumn(Modifier.fillMaxSize().scrollEdgeFade(scroll), state = scroll) {
             items(shown, key = { it }) { i ->
                 LayerItem(rows[i], tree, i, open = i !in folded, onFold = { fold(i) }) { model.setLayerVisible(rows[i].id, !rows[i].visible) }
             }

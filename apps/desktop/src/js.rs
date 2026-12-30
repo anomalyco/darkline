@@ -16,7 +16,6 @@
 //! is touched once, when the event finishes). An alert while a field's value is checked (typing,
 //! committing) is said under the field instead (DESIGN.md: errors), never in a dialog.
 
-use crate::chrome::DialogActions;
 use crate::app::App;
 use reader_core::url::host_of;
 use reader_i18n::t;
@@ -1119,8 +1118,6 @@ fn prompt(s: &App, tab: &crate::tab::Tab, p: &Pending, k: &Kit, layer: &mut Vec<
         .children(buttons);
     let mut d = crate::chrome::dialog("script-dialog", header, Some(t::script_from_document(crate::brand::NAME).to_string()), k)
         .width(440.0)
-        .fit()
-        .open(true)
         .on_close(on_close);
     if let Some(subtitle) = subtitle {
         d = d.child(text(subtitle).font(k.ty.small_medium).color(k.c.text_muted).wrap_anywhere().w_full().px(16.0).key("script-subtitle"));
@@ -1191,7 +1188,7 @@ fn confirm(a: &Ask, k: &Kit, layer: &mut Vec<El>) {
         .child(if guarded { cancel_btn.autofocus() } else { cancel_btn })
         .child(ok_btn);
     let desc = matches!(a, Ask::Reset { .. }).then(|| body.clone());
-    let mut d = crate::chrome::dialog("script-ask", title, desc, k).width(440.0).fit().open(true).on_close(cancel);
+    let mut d = crate::chrome::dialog("script-ask", title, desc, k).width(440.0).on_close(cancel);
     if matches!(a, Ask::Link { .. }) {
         // The address is body text (the dialog's description cannot scroll), in a box that takes
         // what a long one needs up to a few lines' room and scrolls beyond, so the verb stays in
@@ -1205,6 +1202,8 @@ fn confirm(a: &Ask, k: &Kit, layer: &mut Vec<El>) {
             .min_h(0.0)
             .max_h(360.0)
             .scroll(rune::ScrollSpec { stick_bottom: false })
+            .scroll_edge_fade(16.0)
+            .scroll_margin(16.0)
             .child(text(body).font(k.ty.ui).color(k.c.text_base).wrap_anywhere().selectable(true).w_full().key("script-link-about"));
         if let Some(warning) = warning {
             words = words.child(text(truncate(&warning, MAX_WORDS)).font(k.ty.ui).color(k.c.danger.fg).wrap_anywhere().selectable(true).w_full().pt(8.0).key("script-link-leak-warning"));
@@ -1233,7 +1232,7 @@ fn submit_confirm(p: &PreparedSubmit, k: &Kit, layer: &mut Vec<El>) {
             t.js.ask = None;
         }
     };
-    let mut d = crate::chrome::dialog("script-submit", t::submit_title(&p.host), None, k).width(480.0).fit().open(true).on_close(cancel);
+    let mut d = crate::chrome::dialog("script-submit", t::submit_title(&p.host), None, k).width(480.0).on_close(cancel);
     let address = col()
         .key("submit-address")
         .w_full()
@@ -1243,6 +1242,8 @@ fn submit_confirm(p: &PreparedSubmit, k: &Kit, layer: &mut Vec<El>) {
         .min_h(0.0)
         .max_h(120.0)
         .scroll(rune::ScrollSpec { stick_bottom: false })
+        .scroll_edge_fade(16.0)
+        .scroll_margin(16.0)
         .child(text(t::submit_about(&p.display_url)).font(k.ty.ui).color(k.c.text_base).wrap_anywhere().selectable(true).w_full().key("submit-about"));
     d = d.child(address.scroll_bar(k));
     if p.whole_document {
@@ -1253,7 +1254,7 @@ fn submit_confirm(p: &PreparedSubmit, k: &Kit, layer: &mut Vec<El>) {
         if p.fields.is_empty() {
             d = d.child(text(t::submit_fields_empty()).font(k.ty.ui).color(k.c.text_muted).w_full().px(16.0).pb(8.0).key("submit-fields-empty"));
         } else {
-            let mut list = col().key("submit-fields").w_full().px(16.0).pb(8.0).shrink().min_h(0.0).max_h(240.0).scroll(rune::ScrollSpec { stick_bottom: false });
+            let mut list = col().key("submit-fields").w_full().px(16.0).pb(8.0).shrink().min_h(0.0).max_h(240.0).scroll(rune::ScrollSpec { stick_bottom: false }).scroll_edge_fade(16.0).scroll_margin(16.0);
             for (i, (name, value)) in p.fields.iter().enumerate() {
                 list = list.child(text(format!("{name}: {value}")).font(k.ty.ui).color(k.c.text_base).wrap_anywhere().selectable(true).w_full().py(2.0).key(format!("submit-field-{i}")));
             }

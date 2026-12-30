@@ -255,7 +255,7 @@ impl<H: Host> Ui<'_, H> {
             .center_y()
             .child(text(s.brand.clone()).font(TextStyle::new(22., 600.)).color(k.c.text_base).grow(1.).truncate())
             .child(self.glyph(t::settings(), &ic::SETTINGS_GEAR, |s| s.show(Some(Sheet::Settings))).key("mobile-settings"));
-        let mut body = col().key("mobile-home").absolute(x, top + 64.).size(column, height).scroll(ScrollSpec::default()).center_y().gap(8.);
+        let mut body = col().key("mobile-home").absolute(x, top + 64.).size(column, height).scroll(ScrollSpec::default()).scroll_edge_fade(16.0).scroll_margin(16.0).center_y().gap(8.);
         if s.home_recents().is_empty() {
             body = body
                 .child(el().h(if split { ((height - 160.) * 0.5).max(0.) } else { ((h - top - bottom - 360.) * 0.41).max(0.) }))
@@ -320,7 +320,7 @@ impl<H: Host> Ui<'_, H> {
         let home = el().size(w, h).child(header);
         if split {
             let y = top + 64. + ((height - 160.) * 0.5).max(0.);
-            home.child(body).child(actions.absolute(x + width - action, y).h(height.min(160.)).scroll(ScrollSpec::default()))
+            home.child(body).child(actions.absolute(x + width - action, y).h(height.min(160.)).scroll(ScrollSpec::default()).scroll_edge_fade(16.0).scroll_margin(16.0))
         } else {
             home.child(body.child(actions))
         }

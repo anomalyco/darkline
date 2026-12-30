@@ -1,7 +1,7 @@
 # Agent rules
 
 - **Core stays portable.** `crates/core`, `crates/ocr` and `crates/export` must not depend on Rune, winit, wgpu or any UI crate. They must build for `aarch64-apple-darwin`, `aarch64-apple-ios` and `aarch64-linux-android` (check with `cargo check -p <crate> --target <triple>`). Platform code goes behind `cfg` and a backend trait.
-- **UI work follows `DESIGN.md`.**
+- **Read and follow `DESIGN.md` before any UI change.** Follow its rules for motion, controls, scroll-edge fades instead of hard cuts, and error placement. Keep every tool visible and maintain platform parity.
 - **The app is thin.** `apps/desktop` turns core output into Rune views and input into core calls. PDF logic does not live in the app.
 - **No spec files or technical documentation in the repo; the code is the spec.** Plans go in `docs/plans.md`. Explain non-obvious code with comments at the code. Document only what the code can't say (the why, a non-obvious constraint, a measured trade-off), as a comment where it's implemented, with the key number where it matters; never a separate decisions file.
 - **Headless first.** Everything the app can do must be callable without a UI, through `reader-core`, and reachable from the CLI (`apps/cli`, no Rune dependency). CLI conventions (JSON schemas `reader.<name>/<n>`, page ranges, exit codes) live in `apps/cli`.

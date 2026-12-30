@@ -3,7 +3,6 @@
 //! the first page of the selected item (with the checked ones taken out), and removes the
 //! checked ones as one undoable edit.
 
-use crate::chrome::DialogActions;
 use crate::app::App;
 use crate::chrome::{self, Countdown};
 use reader_i18n::t;
@@ -483,7 +482,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     }
     let pages = s.tab().and_then(|t| t.doc.as_ref()).map_or(0, |d| d.page_count());
     let body_h = chrome::dialog_body_h(s, 216.0, 360.0).max(180.0);
-    let dialog = chrome::dialog("watermarks", t::wm_title(), None, k).width(600.0).fit().open(true).on_close(close);
+    let dialog = chrome::dialog("watermarks", t::wm_title(), None, k).width(600.0).on_close(close);
 
     if st.scanning {
         let total = pages.max(1);
@@ -496,7 +495,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .gap(12.0)
             .child(text(t::wm_scanning("…", total)).font(k.ty.ui).color(k.c.text_muted).wrap_anywhere().align(rune::Align::Center))
             .child(row().w_full().max_w(240.0).child(Progress::new(None).build(k).key("wm-progress")));
-        dialog.body_scrollable(true).child(body).build(k, layer);
+        dialog.child(body).finish().build(k, layer);
         return;
     }
 
@@ -516,7 +515,8 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
                             super::stamps::open(s, super::stamps::Kind::Stamp, tx);
                         })
                         .build(k)
-                        .key("wm-add"),
+                        .key("wm-add")
+                        .on_mount(|_: &mut App, tx: &mut Tx| chrome::reveal_dialog_control(tx, "wm-add")),
                 );
         }
         let foot = row()

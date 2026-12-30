@@ -7,8 +7,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -33,6 +31,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import reader.app.ui.LocalTokens
 import reader.ffi.Native
+import reader.app.ui.fadedVerticalScroll
 
 /** How long a replace's notice with nothing left to fix stays (unless a finger is on it). */
 private const val NOTICE_MS = 5000
@@ -69,7 +68,7 @@ internal fun ReplaceNoticePill(notice: ReaderModel.ReplaceNotice, modifier: Modi
             onDismissRequest = { details = false },
             title = { Text(title) },
             text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
+                Column(Modifier.fadedVerticalScroll()) {
                     for (k in notice.kinds) Text(skipped(k), Modifier.padding(vertical = 6.dp), style = MaterialTheme.typography.bodyMedium, color = t.text)
                 }
             },

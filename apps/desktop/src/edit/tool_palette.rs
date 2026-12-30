@@ -2,7 +2,6 @@
 //! or a normalized shape to copy exactly. The sidebar panel (Panel::ToolPalette), its dialogs and
 //! its placing mode.
 
-use crate::chrome::DialogActions;
 use super::markup;
 use crate::app::App;
 use crate::own_menu::{At, Item, Rows};
@@ -366,7 +365,7 @@ pub fn panel(s: &App, k: &Kit, sidebar_w: f32) -> El {
         .px(8.0)
         .pb(8.0)
         .gap(10.0)
-        .scroll(ScrollSpec::default());
+        .scroll(ScrollSpec::default()).scroll_edge_fade(16.0).scroll_margin(16.0);
     let inner = (sidebar_w - 16.0).max(0.0);
     let cols = ((inner + TILE_GAP) / (TILE_MIN_W + TILE_GAP)).floor().max(1.0) as usize;
     let tile_w = ((inner - TILE_GAP * (cols - 1) as f32) / cols as f32).floor().max(0.0);
@@ -571,8 +570,6 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(Button::new(ok_label).variant(ButtonVariant::Submit).shortcut("↩").on_press(confirm_dialog).build(k).key("tool-palette-dialog-ok").default_button());
     crate::chrome::dialog("tool-palette-dialog", title, None, k)
         .width(360.0)
-        .fit()
-        .open(true)
         .on_close(close_dialog)
         .child(body)
         .actions(foot)

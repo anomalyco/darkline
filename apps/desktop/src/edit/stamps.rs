@@ -4,7 +4,6 @@
 //! and the page drawn small on a worker that always takes the newest request, so dragging a
 //! slider or typing never waits for a render. Applying is one `Op`, undone like any edit.
 
-use crate::chrome::DialogActions;
 use crate::app::App;
 use crate::chrome::{self, Countdown};
 use reader_core::{CancelToken, Document, RenderRequest};
@@ -245,13 +244,13 @@ pub fn open(s: &mut App, kind: Kind, tx: &mut Tx) {
     match kind {
         // Made from an image: on its size, where Return applies it (the style's segments take
         // Return themselves), or on Choose file… while there's none.
-        Kind::Stamp if st.from_image => tx.focus_when_shown(if st.image.is_some() { "stamp-image-size" } else { "stamp-choose" }, false),
+        Kind::Stamp if st.from_image => tx.focus_when_shown_and_reveal(if st.image.is_some() { "stamp-image-size" } else { "stamp-choose" }, false),
         Kind::Stamp => {
             let n = st.text.text.len();
             st.text.set_selection(0, n);
-            tx.focus_when_shown("stamp-text", false);
+            tx.focus_when_shown_and_reveal("stamp-text", false);
         }
-        Kind::HeaderFooter => tx.focus_when_shown("hf-text", false),
+        Kind::HeaderFooter => tx.focus_when_shown_and_reveal("hf-text", false),
         Kind::Number => {}
     }
     let (jobs, rx) = worker();
@@ -755,7 +754,7 @@ fn hf_paper(s: &App, k: &Kit) -> El {
                     .child(dot)
                     .on_press(move |s: &mut App, tx: &mut Tx| {
                         s.edit.st.hf_active = i;
-                        tx.focus_when_shown("hf-text", false);
+                        tx.focus_when_shown_and_reveal("hf-text", false);
                     }),
             );
         }
@@ -838,7 +837,8 @@ fn hf_controls(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                     .on_change(|s: &mut App, _tx: &mut Tx| refresh(s))
                     .on_submit(|s: &mut App, _tx: &mut Tx| apply(s))
                     .build(k)
-                    .key("hf-text"),
+                    .key("hf-text")
+                    .on_mount(|_: &mut App, tx: &mut Tx| chrome::reveal_dialog_control(tx, "hf-text")),
             )
             .build(k),
     );
@@ -1109,7 +1109,7 @@ fn controls(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                 s.edit.st.anchor = if i == 1 { 8 } else { 7 };
                 refresh(s);
             });
-            c = c.child(style.build(k).key("number-style"));
+            c = c.child(chrome::dialog_start(style.build(k), "number-style"));
             if st.bates {
                 c = c.child(Field::new().label(t::stamp_prefix()).control(input(&st.prefix, "number-prefix", t::stamp_prefix(), |s| &mut s.edit.st.prefix, false, k)).build(k));
                 c = c.child(
@@ -1165,7 +1165,7 @@ fn controls(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                 s.edit.st.from_image = i == 1;
                 s.edit.st.pressed = false;
                 if i == 0 {
-                    tx.focus_when_shown("stamp-text", false);
+                    tx.focus_when_shown_and_reveal("stamp-text", false);
                 }
                 refresh(s);
             });
@@ -1288,7 +1288,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .scroll_edge_fade(16.0)
         .child(controls(s, k, layer));
     let body = row().w_full().px(16.0).gap(20.0).items_start().h(h).child(controls_scroll).child(preview(s, k));
-    chrome::dialog("stamps", title, Some(desc.into()), k).width(600.0).fit().open(true).on_close(close).child(chrome::wide_form(body, 600.0)).child(note.w_full().px(16.0).py(8.0)).actions(foot).build(k, layer);
+    chrome::dialog("stamps", title, Some(desc.into()), k).width(600.0).on_close(close).child(chrome::wide_form(body, 600.0)).child(note.w_full().px(16.0).py(8.0)).actions(foot).build(k, layer);
 }
 
 /// The neutral hint pill after adding a header and footer, with its time left along the foot;

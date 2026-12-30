@@ -174,6 +174,8 @@ fn body(k: &Kit, release: &Release<'_>) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::default())
+        .scroll_edge_fade(16.0)
+        .scroll_margin(16.0)
         .child(col().w_full().gap(12.0).px(20.0).py(16.0).children(sections))
         .scroll_bar(k)
 }

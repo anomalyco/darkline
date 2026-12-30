@@ -1,7 +1,6 @@
 //! Engine tools in the UI: Reverse pages, Select odd/even pages, Create PDF from images, Split PDF
 //! and Merge PDFs. All state lives in one `State` (split, merge, and the last done/failed hint).
 
-use crate::chrome::DialogActions;
 use crate::app::App;
 use crate::chrome::{self, Countdown};
 use crate::tab::Tab;
@@ -506,7 +505,7 @@ pub fn open_split(s: &mut App, tx: &mut Tx) {
         st.done = None;
         st.failed = None;
     });
-    tx.focus_when_shown("split-every", false);
+    tx.focus_when_shown_and_reveal("split-every", false);
     s.mark_dirty();
 }
 
@@ -1310,8 +1309,6 @@ fn split_layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             );
         crate::chrome::dialog("split-replace", title, None, k)
             .width(DIALOG_W)
-            .fit()
-            .open(true)
             .on_close(cancel_split_replace)
             .actions(actions)
             .build(k, layer);
@@ -1353,7 +1350,7 @@ fn split_layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
                     sp.error = None;
                     sp.pressed = false;
                 });
-                tx.focus_when_shown(if i == 0 { "split-every" } else { "split-at" }, false);
+                tx.focus_when_shown_and_reveal(if i == 0 { "split-every" } else { "split-at" }, false);
                 s.mark_dirty();
             });
         let mut body = col().w_full().px(16.0).gap(12.0);
@@ -1513,8 +1510,6 @@ fn split_layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .child(primary);
         crate::chrome::dialog("split", t::split_title(title_name), None, k)
             .width(DIALOG_W)
-            .fit()
-            .open(true)
             .on_close(close_split)
             .child(body)
             .actions(actions)
@@ -1660,9 +1655,9 @@ fn merge_layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .child(primary);
         chrome::dialog("merge", t::merge_title(), None, k)
             .width(DIALOG_W)
-            .fit()
-            .open(true)
             .on_close(close_merge)
+            .child(body)
+            .actions(actions)
             .on_key(|s: &mut App, ev: &KeyEvent, _tx: &mut Tx| {
                 if !ev.mods.alt {
                     return false;
@@ -1674,8 +1669,6 @@ fn merge_layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
                     _ => false,
                 }
             })
-            .child(body)
-            .actions(actions)
             .build(k, layer);
     });
 }

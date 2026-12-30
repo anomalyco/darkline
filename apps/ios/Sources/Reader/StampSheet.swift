@@ -71,6 +71,7 @@ struct StampSheet: View {
                         .listRowInsets(EdgeInsets())
                 }
             }
+            .scrollEdgeEffectStyle(.soft, for: .vertical)
             .navigationTitle(Strings.watermark)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

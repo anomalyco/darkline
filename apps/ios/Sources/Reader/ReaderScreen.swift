@@ -1089,6 +1089,7 @@ private struct ReplaceNoticePill: View {
     private var details: some View {
         NavigationStack {
             List(notice.details, id: \.self) { Text($0) }
+            .scrollEdgeEffectStyle(.soft, for: .vertical)
                 .navigationTitle(notice.title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button(Strings.done) { detailsShown = false } } }

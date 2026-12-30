@@ -32,11 +32,10 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -83,6 +82,8 @@ import reader.app.ui.LocalTokens
 import reader.app.ui.NeutralButton
 import reader.engine.StampLibrary
 import reader.ffi.Native
+import reader.app.ui.fadedVerticalScroll
+import reader.app.ui.scrollEdgeFade
 
 /** The stamps one has made (one library for the app, the desktop's and iOS's format) and today's date as the app's language writes it. */
 object Stamping {
@@ -206,7 +207,8 @@ internal fun StampsSheet(model: ReaderModel, page: Int, onDismiss: () -> Unit) {
                 }
             }
             problem?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = t.textMuted, modifier = Modifier.padding(vertical = 4.dp)) }
-            LazyVerticalGrid(GridCells.Fixed(2), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.heightIn(max = 560.dp)) {
+            val grid = rememberLazyGridState()
+            LazyVerticalGrid(GridCells.Fixed(2), state = grid, horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.heightIn(max = 560.dp).scrollEdgeFade(grid)) {
                 if (mineCount > 0) item(span = { GridItemSpan(2) }) { Heading(stringResource(R.string.stamps_mine)) }
                 items(cells.take(mineCount), key = { "m" + it.key }) { c -> StampCell(model, c, version, onPick = { place(c.key) }, onLong = { deleting = c }) }
                 item(span = { GridItemSpan(2) }) { Heading(stringResource(R.string.stamps_standard)) }
@@ -216,7 +218,7 @@ internal fun StampsSheet(model: ReaderModel, page: Int, onDismiss: () -> Unit) {
     }
     if (newFrom) {
         ModalBottomSheet(onDismissRequest = { newFrom = false }, containerColor = t.bgBase) {
-            Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
+            Column(Modifier.fillMaxWidth().weight(1f, fill = false).fadedVerticalScroll().padding(bottom = 16.dp)) {
                 Text(stringResource(R.string.stamps_new_from), style = MaterialTheme.typography.titleMedium, color = t.text, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
                 val row: @Composable (Int, Int, () -> Unit) -> Unit = { icon, label, f ->
                     DropdownMenuItem(text = { Text(stringResource(label)) }, leadingIcon = { Icon(painterResource(icon), null, Modifier.size(22.dp)) }, onClick = {
@@ -292,7 +294,7 @@ private fun TextStampDialog(onDismiss: () -> Unit, onSave: (words: String, colou
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.stamps_new_title)) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.fadedVerticalScroll(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(words, { words = it; problem = null }, label = { Text(stringResource(R.string.stamps_words)) }, placeholder = { Text(stringResource(R.string.stamps_words_empty)) }, isError = problem != null, supportingText = problem?.let { { FieldError(it) } }, maxLines = 4, modifier = Modifier.fillMaxWidth())
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(stringResource(R.string.stamps_add), Modifier.padding(vertical = 12.dp), color = t.textMuted)

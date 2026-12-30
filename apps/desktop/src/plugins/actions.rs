@@ -134,7 +134,7 @@ pub(crate) fn panel(s: &App, k: &Kit) -> El {
         .min_h(0.)
         .padding(12.)
         .gap(12.)
-        .scroll(ScrollSpec::default());
+        .scroll(ScrollSpec::default()).scroll_edge_fade(16.0).scroll_margin(16.0);
     for a in &panels {
         if active.is_some_and(|active| active.target == a.target && (active.key == a.key || !active.key.starts_with("plugin:panel:"))) {
             continue;

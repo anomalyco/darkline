@@ -323,6 +323,8 @@ pub fn dialog(s: &App, k: &Kit, still: bool, layer: &mut Vec<El>) {
         .min_h(0.0)
         .items_center()
         .scroll(rune::ScrollSpec { stick_bottom: false })
+        .scroll_edge_fade(16.0)
+        .scroll_margin(16.0)
         .child(emblem(d, k, still))
         .child(heading.w_full().mt(14.0))
         .child(row().w_full().min_h(if ready { k.ty.ui.line_px() } else { 2.0 * k.ty.ui.line_px() }).justify_center().items_start().mt(6.0).child(about))

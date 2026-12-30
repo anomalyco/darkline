@@ -4,7 +4,6 @@
 //! file (always a rewrite, per the save policy); properties are an edit, undone with the others
 //! and saved with ⌘S.
 
-use crate::chrome::DialogActions;
 use reader_i18n::{Msg, msg, t};
 use crate::app::App;
 use reader_ops::edit::{self, EditDoc, EncryptOptions, Metadata, Op, SaveMode, SaveOptions};
@@ -326,7 +325,7 @@ pub fn open(s: &mut App, which: Which, tx: &mut Tx) {
         Which::Reduce => {}
         Which::Encrypt => {
             reset_encrypt(s, false);
-            tx.focus_when_shown("doc-pw", false);
+            tx.focus_when_shown_and_reveal("doc-pw", false);
         }
         Which::Properties => {
             super::accessibility::ensure_cached(s);
@@ -395,7 +394,7 @@ pub fn open_encrypt_restrict(s: &mut App, tx: &mut Tx) {
         return;
     }
     reset_encrypt(s, true);
-    tx.focus_when_shown("doc-owner-pw", false);
+    tx.focus_when_shown_and_reveal("doc-owner-pw", false);
 }
 
 fn set_enc_defaults(st: &mut State, restrict_mode: bool) {
@@ -1062,7 +1061,7 @@ fn size_breakdown_section(st: &State, k: &Kit) -> El {
     section
 }
 
-fn compress_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
+fn compress_dialog(s: &App, k: &Kit, d: crate::chrome::Dialog) -> Dialog {
     let st = &s.edit.dc;
     let what = [t::reduce_lossless_about(), t::reduce_balanced_about(), t::reduce_smallest_about(), t::reduce_target_about()][st.level];
     let pick = SegmentedControl::new(&levels(), Some(st.level)).width(None).label(t::reduce_compression()).on_pick(|s: &mut App, i, _tx: &mut Tx| {
@@ -1090,7 +1089,7 @@ fn compress_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
     let mut inner = col()
         .w_full()
         .gap(8.0)
-        .child(pick.build(k).key("compress-level"))
+        .child(crate::chrome::dialog_start(pick.build(k), "compress-level"))
         .child(text(what).font(k.ty.small).color(k.c.text_muted).wrap().w_full());
     // Fixed 50 pt slot: switching to and from Target size never moves the outcome or the bottom.
     let mut slot = row().w_full().h(50.0).items_center();
@@ -1321,7 +1320,11 @@ fn encrypt(s: &mut App, tx: &mut Tx) {
             s.edit.dc.error = None;
             write_protected(s, Some(opts), tx);
         }
-        Err(e) => s.edit.dc.error = Some(e),
+        Err(e) => {
+            s.edit.dc.error = Some(e);
+            // Retrying unchanged input leaves the same alert mounted.
+            tx.scroll_into_view("doc-error");
+        }
     }
 }
 
@@ -1370,6 +1373,7 @@ fn set_perm(st: &mut State, p: Perm, on: bool) {
 fn perm_box(st: &State, k: &Kit, key: &'static str, label: &str, p: Perm) -> El {
     Checkbox::new(perm_on(st, p))
         .label(label)
+        .wrap_anywhere()
         .on_toggle(move |s: &mut App| {
             let next = !perm_on(&s.edit.dc, p);
             set_perm(&mut s.edit.dc, p, next);
@@ -1385,7 +1389,7 @@ fn perm_box(st: &State, k: &Kit, key: &'static str, label: &str, p: Perm) -> El 
         .key(key)
 }
 
-fn encrypt_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
+fn encrypt_dialog(s: &App, k: &Kit, d: crate::chrome::Dialog) -> Dialog {
     let st = &s.edit.dc;
     let restrict_mode = st.enc_mode == 1;
     let labels = [t::enc_mode_open(), t::enc_mode_restrict()];
@@ -1414,7 +1418,9 @@ fn encrypt_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
         .w_full()
         .min_h(40.0)
         .child(text(about).font(k.ty.ui.lh(k.text_size(20.0))).color(k.c.text_muted).wrap_anywhere().w_full().min_w(0.0));
-    let mut inner = col().w_full().gap(12.0).child(description).child(mode);
+    // Leave a peek at the first permissions checkbox on short windows.
+    let gap = if s.dialog_window.get().1 < 400.0 { 8.0 } else { 12.0 };
+    let mut inner = col().w_full().gap(gap).child(description).child(mode);
     if restrict_mode {
         inner = inner
             .child(Field::new().label(t::enc_owner_password()).control(secure(&st.owner_pw, "doc-owner-pw", t::enc_owner_password(), |s| &mut s.edit.dc.owner_pw, k)).build(k))
@@ -1426,6 +1432,7 @@ fn encrypt_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
             .child(
                 Checkbox::new(st.enc_restrict)
                     .label(t::enc_restrict_toggle())
+                    .wrap_anywhere()
                     .on_toggle(|s: &mut App| {
                         s.edit.dc.enc_restrict = !s.edit.dc.enc_restrict;
                         s.edit.dc.error = None;
@@ -1468,6 +1475,7 @@ fn encrypt_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
         inner = inner.child(
             Checkbox::new(st.enc_metadata)
                 .label(t::enc_encrypt_metadata())
+                .wrap_anywhere()
                 .on_toggle(|s: &mut App| {
                     s.edit.dc.enc_metadata = !s.edit.dc.enc_metadata;
                     s.edit.dc.error = None;
@@ -1476,18 +1484,9 @@ fn encrypt_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
                 .key("enc-encrypt-metadata"),
         );
     }
-    let win_h = if s.viewport[1] > 0.0 { s.viewport[1] } else { crate::WINDOW.1 };
-    let fixed_h = (win_h - 320.0).clamp(240.0, 380.0);
-    let scroll = col()
-        .key("enc-scroll")
-        .w_full()
-        .h(fixed_h)
-        .scroll(ScrollSpec::default())
-        .scroll_edge_fade(16.0)
-        .child(inner);
-    let mut body = col().w_full().px(16.0).gap(10.0).child(scroll);
+    let mut body = col().w_full().px(16.0).gap(10.0).child(inner);
     if let Some(e) = &st.error {
-        body = body.child(crate::chrome::inline_error("doc-error", e.clone(), k).w_full());
+        body = body.child(crate::chrome::dialog_error("doc-error", e.clone(), k).w_full());
     }
     let mut actions = actions(k);
     // An encrypted file's dialog is Password: a new one, or none.
@@ -1537,7 +1536,7 @@ fn setup_properties(s: &mut App, tab: PropsTab, strip_checked: bool, section: Pr
     refresh_properties(s);
     start_text_stats(s);
     start_props_analysis(s);
-    tx.focus_when_shown(if tab == PropsTab::Info { "doc-title" } else { "props-tabs" }, false);
+    tx.focus_when_shown_and_reveal(if tab == PropsTab::Info { "doc-title" } else { "props-tabs" }, false);
     s.edit.dc.props_scroll = None;
     s.edit.dc.props_scroll_frames = 0;
     if tab == PropsTab::Pages {
@@ -2824,7 +2823,7 @@ fn properties_actions(s: &App, k: &Kit) -> El {
     }
 }
 
-fn properties_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
+fn properties_dialog(s: &App, k: &Kit, d: crate::chrome::Dialog) -> Dialog {
     let st = &s.edit.dc;
     let labels = [
         t::props_tab_info(),
@@ -2935,7 +2934,7 @@ pub fn focus_password(s: &mut App, tx: &mut Tx) {
     let select = |s: &mut App, tx: &mut Tx| {
         let n = s.edit.dc.ask.text.len();
         s.edit.dc.ask.set_selection(0, n);
-        tx.focus_when_shown("open-pw", false);
+        tx.focus_when_shown_and_reveal("open-pw", false);
     };
     if let Some(ask) = &mut s.agents.password {
         if !ask.focused {
@@ -3034,6 +3033,7 @@ fn prompt(s: &App, k: &Kit, layer: &mut Vec<El>, a: Asking) {
         .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
+        .scroll_edge_fade(16.0)
         .items_center()
         .gap(6.0)
         .child(text(title.clone()).font(TextStyle { size: 17.0, weight: 650.0, ..k.ty.ui_medium }.lh(22.0)).color(c.text_strong).wrap_anywhere().align(rune::Align::Center).w_full().min_w(0.0))
@@ -3075,8 +3075,8 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     password_dialog(s, k, layer);
     let Some(which) = s.edit.dc.open else { return };
     let name = s.tab().map(|t| t.title.clone()).unwrap_or_default();
-    let base = |title: String| crate::chrome::dialog("document", title, None, k).width(440.0).fit().open(true).on_close(close);
-    let d = |title: String, desc: &str| crate::chrome::dialog("document", title, Some(desc.to_string()), k).width(440.0).fit().open(true).on_close(close);
+    let base = |title: String| crate::chrome::dialog("document", title, None, k).width(440.0).on_close(close);
+    let d = |title: String, desc: &str| crate::chrome::dialog("document", title, Some(desc.to_string()), k).width(440.0).on_close(close);
     let d = match which {
         // Wider for the four choices and Target size's sizes beside its field.
         Which::Reduce => compress_dialog(s, k, d(t::reduce_title().into(), &t::reduce_about(&name)).width(520.0)),

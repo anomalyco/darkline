@@ -190,6 +190,7 @@ struct ExportSheet: View {
                     if let note = session.exportNote, note != .noTables { InlineError(note.message) }
                 }
             }
+            .scrollEdgeEffectStyle(.soft, for: .vertical)
             .navigationTitle(Strings.export)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

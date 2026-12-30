@@ -66,6 +66,7 @@ struct PasswordSheet: View {
                 .padding(.horizontal, 24)
                 .padding(.top, 8)
             }
+            .scrollEdgeFade()
             .scrollBounceBehavior(.basedOnSize)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

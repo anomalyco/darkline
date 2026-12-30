@@ -9,7 +9,6 @@
 //! the others. The library also leads to Tools ▸ Watermark… (Apply to all pages…), which writes words
 //! into the pages.
 
-use crate::chrome::DialogActions;
 use super::markup::{self, Tool};
 use crate::app::App;
 use crate::own_menu::{At, Item, Rows};
@@ -739,7 +738,7 @@ fn menu(s: &App, k: &Kit, layer: &mut Vec<El>) {
     if cells.len() > standard {
         list = list.child(heading(t::stamps_mine())).child(grid(cells, standard..cells.len(), k));
     }
-    let list = col().max_h(460.0).scroll(rune::ScrollSpec::default()).child(list).scroll_bar(k);
+    let list = col().max_h(460.0).scroll(rune::ScrollSpec::default()).scroll_edge_fade(16.0).scroll_margin(16.0).child(list).scroll_bar(k);
     let new = Button::new(t::stamps_new()).variant(ButtonVariant::Ghost).icon(&ic::PLUS).on_press(open_create).build(k).key("stamps-new");
     // Words on every page: Tools ▸ Watermark…, where people who look for it here miss it.
     let all = Button::new(t::stamps_apply_all()).variant(ButtonVariant::Ghost).icon(&crate::tools::STAMP).on_press(apply_all).build(k).key("stamps-apply-all");
@@ -922,10 +921,10 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         }
         refresh_preview(s);
         if i == 0 {
-            tx.focus_when_shown("stamps-words", false);
+            tx.focus_when_shown_and_reveal("stamps-words", false);
         }
     });
-    let mut body = col().w_full().px(16.0).gap(12.0).child(modes.build(k).key("stamps-mode"));
+    let mut body = col().w_full().px(16.0).gap(12.0).child(crate::chrome::dialog_start(modes.build(k), "stamps-mode"));
     if c.mode == 0 {
         let words = TextArea::new(&s.edit.sp.words).label(t::stamps_words()).placeholder(t::stamps_words_empty()).width(None).auto_grow(2, 4).on_edit(|s: &mut App| &mut s.edit.sp.words).on_change(|s: &mut App, _tx: &mut Tx| refresh_preview(s));
         body = body.child(labelled(k, t::stamps_words(), words.build(k).key("stamps-words")));
@@ -1011,7 +1010,7 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(|s: &mut App| s.edit.sp.create = None).build(k).key("stamps-cancel"))
         // Return saves it from anywhere in the dialog but the words, where it starts a new line.
         .child(Button::new(t::stamps_save()).variant(ButtonVariant::Submit).shortcut("↩").on_press(save).build(k).key("stamps-save").default_button());
-    crate::chrome::dialog("new-stamp", t::stamps_new_title(), Some(t::stamps_new_about().into()), k).width(BODY_W + 32.0).fit().open(true).on_close(|s: &mut App| s.edit.sp.create = None).child(crate::chrome::wide_form(body, BODY_W + 32.0))
+    crate::chrome::dialog("new-stamp", t::stamps_new_title(), Some(t::stamps_new_about().into()), k).width(BODY_W + 32.0).on_close(|s: &mut App| s.edit.sp.create = None).child(crate::chrome::wide_form(body, BODY_W + 32.0))
         .child(text(t::sign_kept_here()).font(k.ty.small).color(k.c.text_muted).wrap_anywhere().w_full().px(16.0).py(8.0)).actions(foot).build(k, layer);
 }
 

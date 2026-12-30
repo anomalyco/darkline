@@ -115,6 +115,7 @@ struct RenameGroupSheet: View {
                 }
                 .padding(16)
             }
+            .scrollEdgeFade()
             .scrollBounceBehavior(.basedOnSize)
             .navigationTitle(TabText.renameTabGroup)
             .navigationBarTitleDisplayMode(.inline)
@@ -428,6 +429,7 @@ struct VerticalTabRail: View {
                         }
                         .padding(.vertical, 4)
                     }
+                    .scrollEdgeFade()
                     .scrollIndicators(.automatic)
                     .onAppear { reveal(proxy) }
                     .onChange(of: Focus(active: tabs.strip.active, rows: rows.map(\.id), width: width)) { _, _ in reveal(proxy) }

@@ -41,6 +41,7 @@ struct NameSheet: View {
                 }
                 .padding(16)
             }
+            .scrollEdgeFade()
             .scrollBounceBehavior(.basedOnSize)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)

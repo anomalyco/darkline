@@ -5,7 +5,6 @@
 //! report exists. Repairs use one undoable Op; after applying, the check runs again at once so
 //! the Findings pane shows which rows flipped.
 
-use crate::chrome::DialogActions;
 use crate::app::App;
 use crate::chrome;
 use reader_core::{CancelToken, Document, PixelRect, RenderRequest};
@@ -2679,11 +2678,10 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(pane);
     // Keep space for the scrollable pane when a wrapped header and two action rows
     // would otherwise collapse the form on a short window.
-    let body = if s.dialog_window.get().1 < 240.0 { body.min_h(260.0) } else { body };
+    let body = if s.dialog_window.get().1 <= 240.0 { body.min_h(260.0) } else { body };
     let d = crate::chrome::dialog("accessibility", t::a11y_title(), None, k)
         .width(640.0)
         .height(582.0)
-        .open(true)
         .on_close(close);
     d.child(body)
         .actions(footer(s, k, report.as_deref()))

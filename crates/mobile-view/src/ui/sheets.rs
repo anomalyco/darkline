@@ -1358,7 +1358,7 @@ impl<H: Host> Ui<'_, H> {
             .center_y()
             .child(text(title.to_owned()).font(TextStyle::new(18., 600.)).color(k.c.text_base).grow(1.).min_w(0.).truncate_middle())
             .child(self.glyph(t::close(), &ic::CLOSE, MobileView::back).key("close-sheet"));
-        let mut body = col().key(format!("sheet-{sheet:?}")).w_full().grow(1.).min_h(0.).scroll(ScrollSpec::default()).gap(4.);
+        let mut body = col().key(format!("sheet-{sheet:?}")).w_full().grow(1.).min_h(0.).scroll(ScrollSpec::default()).scroll_edge_fade(16.0).scroll_margin(16.0).gap(4.);
         if two_columns {
             body = body.gap(0.);
             let cell = (width - 40.) * 0.5;

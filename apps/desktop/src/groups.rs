@@ -2,7 +2,6 @@
 //! group from its menu, renaming, colouring, folding, moving and closing a group. The layout and
 //! the groups themselves live on the session and in `reader_core::tabs`.
 
-use crate::chrome::DialogActions;
 use crate::app::App;
 use crate::own_menu::{Item, Row, Rows};
 use reader_core::tabs::{GROUP_COLORS_LIGHT, TabGroup};
@@ -402,8 +401,6 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         );
     crate::chrome::dialog("tab-group-name", t::rename_tab_group(), None, k)
         .width(420.0)
-        .fit()
-        .open(true)
         .on_close(|s: &mut App| s.rail.edit = None)
         .child(
             rune::row()

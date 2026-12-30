@@ -40,7 +40,6 @@ pub mod text_fonts;
 pub mod tool_palette;
 pub mod watermarks;
 
-use crate::chrome::DialogActions;
 use reader_i18n::t;
 use crate::app::App;
 use crate::tiles::Shown;
@@ -1747,6 +1746,8 @@ pub fn save_as_then(s: &mut App, tx: &mut Tx, then: fn(&mut App, &mut Tx)) {
         let saved = if prompt { save_for_prompt(s, i, to, false) } else { save(s, i, to) };
         if saved {
             then(s, tx);
+        } else if prompt {
+            tx.scroll_into_view(if s.edit.signed_save == Some(id) { "signed-error" } else { "changed-error" });
         }
     });
 }
@@ -1776,7 +1777,7 @@ pub fn closing_dialog(s: &App, k: &rune_kit::Kit, layer: &mut Vec<rune::El>) {
                     });
                 }).build(k).key("signed-save-copy").default_button());
         let mut dialog = crate::chrome::dialog("signed-save", t::save_changes(&tab.title), Some(t::signed_save_about().into()), k)
-            .width(440.0).fit().open(true).on_close(cancel);
+            .width(440.0).on_close(cancel);
         if let Some(e) = prompt_error(s, tab.id) {
             dialog = dialog.child(row().w_full().px(16.0).child(crate::chrome::dialog_error("signed-error", e.to_owned(), k).grow(1.0)));
         }
@@ -1798,7 +1799,7 @@ pub fn closing_dialog(s: &App, k: &rune_kit::Kit, layer: &mut Vec<rune::El>) {
         .child(rune::el().grow(1.0))
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(|s: &mut App, tx: &mut Tx| settle(s, None, tx)).build(k).key("cancel"))
         .child(Button::new(t::save()).variant(ButtonVariant::Submit).shortcut("↩").on_press(|s: &mut App, tx: &mut Tx| settle(s, Some(true), tx)).build(k).key("save").default_button());
-    let mut d = crate::chrome::dialog("closing", title, Some(t::save_changes_about().into()), k).width(420.0).fit().open(true).on_close(|s: &mut App| {
+    let mut d = crate::chrome::dialog("closing", title, Some(t::save_changes_about().into()), k).width(420.0).on_close(|s: &mut App| {
         // Esc or a click outside cancels as Cancel does (`settle`).
         cancel_closing(s);
     });
@@ -1968,6 +1969,7 @@ pub fn settle(s: &mut App, save_first: Option<bool>, tx: &mut Tx) {
                         go_on(s, closing, tx);
                     } else if !crate::scan::defer_closing(s, id, closing) {
                         s.edit.closing = Some(closing);
+                        tx.scroll_into_view("closing-error");
                     }
                 }
                 _ => {
@@ -1987,6 +1989,7 @@ pub fn settle(s: &mut App, save_first: Option<bool>, tx: &mut Tx) {
             // continuation; otherwise keep the question up with the failure or file-changed dialog.
             if !crate::scan::defer_closing(s, id, closing) {
                 s.edit.closing = Some(closing);
+                tx.scroll_into_view("closing-error");
             }
             return;
         }

@@ -3,7 +3,6 @@
 //! Applying is one `Op::Impose`, undone like any edit and saved incrementally, with a short
 //! neutral hint pill saying what was arranged.
 
-use crate::chrome::DialogActions;
 use crate::app::App;
 use crate::chrome::{self, Countdown};
 use reader_core::{CancelToken, Document, RenderRequest};
@@ -564,7 +563,8 @@ fn controls(s: &App, k: &Kit, st: &State, plan: &Result<Plan, String>, layer: &m
                         refresh(s);
                     })
                     .build(k)
-                    .key("impose-mode"),
+                    .key("impose-mode")
+                    .on_mount(|_: &mut App, tx: &mut Tx| chrome::reveal_dialog_control(tx, "impose-mode")),
             )
             .build(k),
     );
@@ -923,8 +923,6 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .child(Button::new(ok).variant(ButtonVariant::Submit).on_press(apply).build(k).key("impose-ok"));
         chrome::dialog("impose", t::impose_title(), None, k)
             .width(600.0)
-            .fit()
-            .open(true)
             .on_close(close)
             .child(body)
             .child(text(summary).font(k.ty.small.features(chrome::TNUM)).color(k.c.text_muted).wrap_anywhere().w_full().px(16.0).py(8.0).key("impose-foot"))

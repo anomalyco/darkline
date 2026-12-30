@@ -216,6 +216,7 @@ struct TextEntrySheet: View {
                 }
                 .padding(16)
             }
+            .scrollEdgeFade()
             .scrollBounceBehavior(.basedOnSize)
             .navigationTitle(entry.isTextBox ? Strings.textBox : Strings.note)
             .navigationBarTitleDisplayMode(.inline)

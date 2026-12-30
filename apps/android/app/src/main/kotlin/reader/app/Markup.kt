@@ -4,10 +4,8 @@ import android.content.ContentResolver
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,11 +18,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -44,16 +40,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -72,6 +61,8 @@ import reader.engine.Edit
 import reader.engine.StampInfo
 import reader.engine.Style
 import reader.pages.PageView
+import reader.app.ui.fadedHorizontalScroll
+import reader.app.ui.fadedVerticalScroll
 
 // The markup bar, the bar of a selected annotation, the close prompts and the text dialogs: all
 // shown complete on the frame they're asked for (DESIGN.md), each a plain composable over the pages.
@@ -132,17 +123,7 @@ internal fun Chip(colour: Color, size: Int, ringed: Boolean) {
  */
 @Composable
 private fun BarRow(content: @Composable RowScope.() -> Unit) {
-    val scroll = rememberScrollState()
-    Row(Modifier.fadedEdges(scroll).horizontalScroll(scroll), verticalAlignment = Alignment.CenterVertically, content = content)
-}
-
-private fun Modifier.fadedEdges(s: ScrollState) = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
-    drawContent()
-    val w = 24.dp.toPx()
-    if (s.value > 0) drawRect(Brush.horizontalGradient(listOf(Color.Transparent, Color.Black), endX = w), size = Size(w, size.height), blendMode = BlendMode.DstIn)
-    if (s.value < s.maxValue) {
-        drawRect(Brush.horizontalGradient(listOf(Color.Black, Color.Transparent), startX = size.width - w, endX = size.width), topLeft = Offset(size.width - w, 0f), size = Size(w, size.height), blendMode = BlendMode.DstIn)
-    }
+    Row(Modifier.fadedHorizontalScroll(), verticalAlignment = Alignment.CenterVertically, content = content)
 }
 
 internal fun removalLabel(kind: Int): Int = when (kind) {
@@ -284,7 +265,7 @@ internal fun TextDialog(title: String, initial: String, error: String?, onDismis
         containerColor = t.bgBase,
         title = { Text(title, color = t.text) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.fadedVerticalScroll()) {
                 OutlinedTextField(
                     value = text,
                     onValueChange = {
@@ -315,7 +296,7 @@ internal fun FailureDetailsDialog(d: FailureDetails, onClose: () -> Unit) {
         containerColor = t.bgBase,
         title = { Text(d.title, color = t.text) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.fadedVerticalScroll()) {
                 Text(d.why, color = t.textMuted)
             }
         },
@@ -344,7 +325,7 @@ internal fun SaveChanges(name: String, onAnswer: (Boolean?) -> Unit) {
         containerColor = t.bgBase,
         title = { Text(stringResource(R.string.save_changes, name), color = t.text, maxLines = 3, overflow = TextOverflow.MiddleEllipsis) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.fadedVerticalScroll()) {
                 Text(stringResource(R.string.save_changes_about), color = t.textMuted)
                 Spacer(Modifier.height(16.dp))
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
@@ -371,7 +352,7 @@ internal fun FileChanged(name: String, onAnswer: (ReaderModel.FitAnswer) -> Unit
         containerColor = t.bgBase,
         title = { Text(stringResource(R.string.file_changed, name), color = t.text, maxLines = 3, overflow = TextOverflow.MiddleEllipsis) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.fadedVerticalScroll()) {
                 Text(stringResource(R.string.file_changed_about), color = t.textMuted)
                 Spacer(Modifier.height(16.dp))
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
@@ -399,7 +380,7 @@ internal fun LeaveFailed(name: String, readOnly: Boolean, onSaveCopy: () -> Unit
         containerColor = t.bgBase,
         title = { Text(stringResource(R.string.save_failed, name), color = t.text, maxLines = 3, overflow = TextOverflow.MiddleEllipsis) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.fadedVerticalScroll()) {
                 Text(stringResource(if (readOnly) R.string.save_read_only else R.string.save_failed_about), color = t.textMuted)
                 Spacer(Modifier.height(16.dp))
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {

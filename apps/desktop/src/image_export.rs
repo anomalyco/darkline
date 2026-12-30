@@ -2,7 +2,6 @@
 //! the images embedded in them; one image saves to a file, many to a folder (desktop) or as
 //! one ZIP (the browser). Work runs in the background with live progress and a CancelToken.
 
-use crate::chrome::DialogActions;
 use crate::app::App;
 use crate::chrome::Countdown;
 use reader_core::{CancelToken, Document, RenderRequest};
@@ -906,8 +905,6 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .child(Button::new(t::img_export_replace_btn()).variant(ButtonVariant::Submit).shortcut("↩").on_press(replace_confirm).build(k).key("img-export-replace-ok"));
         crate::chrome::dialog("img-export-replace", title, None, k)
             .width(480.0)
-            .fit()
-            .open(true)
             .on_close(replace_cancel)
             .child(body)
             .actions(actions)
@@ -931,7 +928,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             s.image_export.error = None;
             s.image_export.pressed = false;
             if current_scope(s) == ScopeKind::Range {
-                tx.focus_when_shown("img-export-range", false);
+                tx.focus_when_shown_and_reveal("img-export-range", false);
             }
             if s.image_export.open == Some(Mode::Embedded) {
                 recount(s);
@@ -942,7 +939,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         && st.count.is_some_and(|(n, _)| n == 0);
     let mut body = col().w_full().px(16.0).gap(12.0);
     if !hide_pages {
-        body = body.child(Field::new().label(t::export_pages()).control(scope.build(k).key("img-export-pages")).build(k));
+        body = body.child(Field::new().label(t::export_pages()).control(crate::chrome::dialog_start(scope.build(k), "img-export-pages")).build(k));
     }
     if current_scope(s) == ScopeKind::Range {
         let input = TextInput::new(&st.range)
@@ -1123,8 +1120,6 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     };
     crate::chrome::dialog("img-export", title, Some(name), k)
         .width(480.0)
-        .fit()
-        .open(true)
         .on_close(close)
         .child(body)
         .actions(actions)

@@ -276,6 +276,8 @@ pub fn layer(s: &App, k: &Kit, window: Option<[f32; 2]>, layer: &mut Vec<El>) {
             .pt(4.0)
             .pb(6.0)
             .scroll(rune::ScrollSpec::default())
+            .scroll_edge_fade(16.0)
+            .scroll_margin(16.0)
             .children(rows)
             .scroll_bar(k)
     };

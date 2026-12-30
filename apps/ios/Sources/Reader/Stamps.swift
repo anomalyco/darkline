@@ -78,6 +78,7 @@ struct StampsSheet: View {
                 }
                 .padding(16)
             }
+            .scrollEdgeFade()
             .navigationTitle(Strings.stampsTitle)
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(isPresented: $writing) { NewTextStamp(session: session, library: library) }
@@ -257,6 +258,7 @@ struct NewTextStamp: View {
                     .accessibilityIdentifier("stamp-label")
             }
         }
+        .scrollEdgeEffectStyle(.soft, for: .vertical)
         .navigationTitle(Strings.stampsNewTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

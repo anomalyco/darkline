@@ -10,10 +10,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -36,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import reader.app.ui.LocalTokens
 import java.io.File
+import reader.app.ui.fadedVerticalScroll
 
 /** A file's name as a person types it: what's wrong with it (said under the field), or null. */
 internal object FileNames {
@@ -196,7 +195,7 @@ internal fun NameDialog(title: String, initial: String, confirm: String, error: 
         containerColor = t.bgBase,
         title = { Text(title, color = t.text) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.fadedVerticalScroll()) {
                 OutlinedTextField(
                     value = value,
                     onValueChange = {
@@ -234,7 +233,7 @@ internal fun CantRenameDialog(onCopy: () -> Unit, onDismiss: () -> Unit) {
         containerColor = t.bgBase,
         title = { Text(stringResource(R.string.cant_rename), color = t.text) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.fadedVerticalScroll()) {
                 Text(stringResource(R.string.cant_rename_about), color = t.textMuted)
             }
         },

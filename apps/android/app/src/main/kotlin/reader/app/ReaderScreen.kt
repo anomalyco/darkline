@@ -53,7 +53,6 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
@@ -65,7 +64,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -199,6 +197,8 @@ import reader.pages.MediaOverlay
 import reader.pages.PageView
 import reader.pages.Pages
 import reader.pages.TileKey
+import reader.app.ui.fadedVerticalScroll
+import reader.app.ui.scrollEdgeFade
 
 /** The top bar's row, under the status bar. */
 /**
@@ -2216,7 +2216,7 @@ private fun PageAppearanceSheet(
     val t = LocalTokens.current
     val prefs = PageThemePrefs.get(LocalContext.current)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberOpenSheet(), containerColor = t.bgBase, scrimColor = Color.Transparent, shape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)) {
-        Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 20.dp).selectableGroup()) {
+        Column(Modifier.fillMaxWidth().weight(1f, fill = false).fadedVerticalScroll().padding(horizontal = 20.dp).padding(bottom = 20.dp).selectableGroup()) {
             PageAppearanceRow(stringResource(R.string.page_appearance_use_default), defaultPaper, selected = current == null) { onPick(null) }
             HorizontalDivider(Modifier.padding(vertical = 8.dp), thickness = 1.dp, color = t.border)
             for (preset in PagePreset.entries) {
@@ -2569,7 +2569,7 @@ private fun Thumbnails(pages: Pages, count: Int, current: IntState, actions: Pag
         }
         LazyVerticalGrid(
             GridCells.Adaptive(104.dp),
-            Modifier.weight(1f).fillMaxWidth(),
+            Modifier.weight(1f).fillMaxWidth().scrollEdgeFade(grid),
             state = grid,
             contentPadding = PaddingValues(16.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -2707,7 +2707,7 @@ private fun Matches(model: ReaderModel, search: ReaderModel.Search, onGo: (Int) 
     val list = rememberLazyListState(initialFirstVisibleItemIndex = maxOf(0, search.current - 2))
     Column(Modifier.fillMaxWidth().heightIn(max = 520.dp).windowInsetsPadding(WindowInsets.navigationBars)) {
         Text(stringResource(R.string.matches), Modifier.padding(start = 20.dp, top = 4.dp, bottom = 8.dp), style = MaterialTheme.typography.titleMedium, color = t.text)
-        LazyColumn(Modifier.fillMaxSize(), state = list) {
+        LazyColumn(Modifier.fillMaxSize().scrollEdgeFade(list), state = list) {
             items(search.hits.size) { i ->
                 val hit = search.hits[i]
                 val snippet by produceState<Snippet?>(null, hit) { value = model.snippet(hit) }
@@ -2757,7 +2757,8 @@ private fun Outline(items: List<OutlineItem>, count: Int, onGo: (Int, Float) -> 
         out
     }
     var menu by remember { mutableIntStateOf(-1) }
-    LazyColumn(Modifier.fillMaxSize()) {
+    val scroll = rememberLazyListState()
+    LazyColumn(Modifier.fillMaxSize().scrollEdgeFade(scroll), state = scroll) {
         itemsIndexed(rows) { k, (depth, item) ->
             val action = item.ocgActionJson
             Box {
@@ -2842,7 +2843,7 @@ private fun PasswordPrompt(s: ReaderModel.State.Password, overPages: Boolean = f
             Text(stringResource(R.string.password_title, s.name), style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.MiddleEllipsis)
         },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.fadedVerticalScroll()) {
                 Text(if (s.changes) stringResource(R.string.password_changes_body, s.name) else stringResource(R.string.password_body), style = MaterialTheme.typography.bodyMedium, color = t.textMuted)
                 Spacer(Modifier.height(16.dp))
                 OutlinedTextField(

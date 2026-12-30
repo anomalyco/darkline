@@ -114,7 +114,7 @@ impl<H: Host> Ui<'_, H> {
         let pin_glyph = if pinned { &ic::COLLAPSE } else { &ic::EXPAND };
         let header = if pinned { row().w_full().h(48.).center_y().px(4.).gap(2.).child(text(t::tabs().to_owned()).font(k.ty.ui_medium).color(k.c.text_base).grow(1.).min_w(0.).truncate()).child(self.glyph(toggle_label, toggle_glyph, |s| s.toggle_vertical_tabs())).child(self.glyph(pin_label, pin_glyph, |s| s.toggle_tab_rail())) } else { col().w_full().h(96.).center().child(self.glyph(toggle_label, toggle_glyph, |s| s.toggle_vertical_tabs())).child(self.glyph(pin_label, pin_glyph, |s| s.toggle_tab_rail())) };
         inner = inner.child(header);
-        let mut list = col().w_full().grow(1.).min_h(0.).scroll(ScrollSpec::default()).gap(2.).px(4.);
+        let mut list = col().w_full().grow(1.).min_h(0.).scroll(ScrollSpec::default()).scroll_edge_fade(16.0).scroll_margin(16.0).gap(2.).px(4.);
         let mut index = 0;
         while index < s.pages.len() {
             if let Some(gid) = s.pages[index].group
@@ -156,7 +156,7 @@ impl<H: Host> Ui<'_, H> {
         let k = self.k;
         let [top, right, _, left] = s.view_insets();
         let [w, h] = s.viewport;
-        let mut scroll = row().key("tab-strip-items").h(48.).grow(1.).min_w(0.).scroll_x().center_y().pl(left + 4.).gap(4.);
+        let mut scroll = row().key("tab-strip-items").h(48.).grow(1.).min_w(0.).scroll_x().scroll_edge_fade(16.0).scroll_margin(16.0).center_y().pl(left + 4.).gap(4.);
         let mut index = 0;
         while index < s.pages.len() {
             if let Some(gid) = s.pages[index].group

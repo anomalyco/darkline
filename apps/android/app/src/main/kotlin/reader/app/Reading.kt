@@ -21,13 +21,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -87,6 +86,8 @@ import reader.engine.Document
 import reader.engine.FlowBlock
 import reader.engine.OutlineItem
 import reader.engine.flow
+import reader.app.ui.fadedVerticalScroll
+import reader.app.ui.scrollEdgeFade
 
 /**
  * Reading mode's state for a document: on or off (remembered per document: it reopens in the mode it
@@ -256,7 +257,7 @@ fun AaButton(style: ReadingStyle, wide: Boolean, onStyle: (ReadingStyle) -> Unit
 private fun ReadingSheet(style: ReadingStyle, onStyle: (ReadingStyle) -> Unit, onDismiss: () -> Unit) {
     val t = LocalTokens.current
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberOpenSheet(), containerColor = t.bgBase, scrimColor = Color.Transparent, shape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)) {
-        ReadingOptions(style, onStyle, Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 20.dp))
+        ReadingOptions(style, onStyle, Modifier.weight(1f, fill = false).fadedVerticalScroll().padding(horizontal = 20.dp).padding(bottom = 20.dp))
     }
 }
 
@@ -433,7 +434,8 @@ fun ReadingContents(outline: List<OutlineItem>?, headings: Headings, doc: Docume
             Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) { Text(stringResource(R.string.no_headings), color = t.textMuted) }
             return@ModalBottomSheet
         }
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 520.dp)) {
+        val scroll = rememberLazyListState()
+        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 520.dp).scrollEdgeFade(scroll), state = scroll) {
             items(items) { (row, action) ->
                 val (depth, title, at) = row
                 val spoken = pageLabel.getString(R.string.page, at.first + 1)

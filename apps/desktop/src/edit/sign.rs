@@ -7,7 +7,6 @@
 pub(crate) mod graph;
 #[cfg(feature = "fs")]
 pub(crate) mod certificate;
-use crate::chrome::DialogActions;
 use reader_ink::{Material,Style};
 
 use reader_i18n::{Msg, msg, t};
@@ -1408,11 +1407,11 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
             refresh(s);
         }
         if i == 1 {
-            tx.focus_when_shown("sign-text", false);
+            tx.focus_when_shown_and_reveal("sign-text", false);
         }
     });
 
-    let mut body = col().w_full().px(16.0).gap(12.0).child(modes.build(k).key("sign-mode"));
+    let mut body = col().w_full().px(16.0).gap(12.0).child(crate::chrome::dialog_start(modes.build(k), "sign-mode"));
     if c.mode < 2 {
         let styles = style_entries(s,c.mode);
         if !styles.is_empty() {
@@ -1504,8 +1503,6 @@ fn create_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(Button::new(t::sign_save()).variant(ButtonVariant::Submit).on_press(save).build(k).key("sign-save"));
     crate::chrome::dialog("signature", t::sign_new_title(), Some(t::sign_new_about().into()), k)
         .width(PAD[0] + 32.0)
-        .fit()
-        .open(true)
         .on_close(|s: &mut App| close_create(s))
         .child(crate::chrome::wide_form(body, PAD[0] + 32.0))
         .child(text(t::sign_kept_here()).font(k.ty.small).color(k.c.text_muted).wrap_anywhere().w_full().px(16.0).py(8.0))

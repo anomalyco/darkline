@@ -16,6 +16,7 @@ struct ReadingPanel: View {
             ScrollView(.vertical) {
                 measuredContent
             }
+            .scrollEdgeFade()
             .scrollBounceBehavior(.basedOnSize)
         }
         .frame(minWidth: 300, idealWidth: 340)
@@ -231,6 +232,7 @@ struct ContentsSheet: View {
                     ProgressView().frame(maxWidth: .infinity).listRowSeparator(.hidden)
                 }
             }
+            .scrollEdgeEffectStyle(.soft, for: .vertical)
             .listStyle(.plain)
         }
     }

@@ -312,6 +312,8 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .shrink()
         .min_h(0.0)
         .scroll(rune::ScrollSpec { stick_bottom: false })
+        .scroll_edge_fade(16.0)
+        .scroll_margin(16.0)
         .child(heading)
         .child(row().w_full().mt(8.0).child(file.shrink().min_w(0.0)));
     match &d.passage {

@@ -145,6 +145,8 @@ impl<H: Host> Ui<'_, H> {
             .grow(1.)
             .min_h(0.)
             .scroll(ScrollSpec::default())
+            .scroll_edge_fade(16.0)
+            .scroll_margin(16.0)
             .gap(22.)
             .pt(8.)
             .pb(12.)

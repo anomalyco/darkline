@@ -29,8 +29,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
@@ -77,6 +75,7 @@ import kotlinx.coroutines.withContext
 import reader.app.ui.LocalTokens
 import reader.app.ui.ReaderTheme
 import reader.engine.Document
+import reader.app.ui.fadedVerticalScroll
 
 /**
  * The camera scanner: pages photographed into a draft, reviewed, then added after a page of an
@@ -245,7 +244,7 @@ private fun Scan(model: ScanModel, camera: ScanSource, close: () -> Unit, added:
             containerColor = LocalTokens.current.bgBase,
             title = { Text(stringResource(R.string.name_taken_title, FileNames.pdf(name)), color = LocalTokens.current.text, maxLines = 3, overflow = TextOverflow.MiddleEllipsis) },
             text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
+                Column(Modifier.fadedVerticalScroll()) {
                     Text(stringResource(R.string.name_taken_about), color = LocalTokens.current.textMuted)
                 }
             },

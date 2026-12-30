@@ -3,7 +3,6 @@
 //! dialog asks before Google's sign-in window opens, since a browser lets a page open a window
 //! only from a click.
 
-use crate::chrome::DialogActions;
 use super::{File, Launch, file_name};
 use crate::app::App;
 use crate::brand::NAME;
@@ -785,8 +784,6 @@ pub fn name_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(Button::new(t::save()).variant(ButtonVariant::Submit).shortcut("↩").on_press(save_named).build(k).key("drive-save-as-save").default_button());
     crate::chrome::dialog("drive-save-as", t::drive_save_as_title(), Some(t::drive_save_as_about().into()), k)
         .width(420.0)
-        .fit()
-        .open(true)
         .on_close(|s: &mut App| s.drive_name = None)
         .child(rune::row().w_full().px(16.0).pb(4.0).child(input.build(k).key("drive-save-as-name").grow(1.0)))
         .actions(actions)
@@ -893,7 +890,7 @@ pub fn dialog(_: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(rune::el().grow(1.0))
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(cancel).build(k).key("drive-cancel"))
         .child(Button::new(t::drive_sign_in()).variant(ButtonVariant::Submit).shortcut("↩").on_press(sign_in).build(k).key("drive-sign-in").default_button());
-    crate::chrome::dialog("drive", title, Some(about), k).width(420.0).fit().open(true).on_close(cancel).actions(actions).build(k, layer);
+    crate::chrome::dialog("drive", title, Some(about), k).width(420.0).on_close(cancel).actions(actions).build(k, layer);
 }
 
 /// Drive's toast, bottom right where the others show: opening or saving, saved, view only, or

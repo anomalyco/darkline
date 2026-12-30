@@ -38,15 +38,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.text.TextAutoSize
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -126,6 +125,9 @@ import reader.app.ui.LocalTokens
 import reader.app.ui.Menu
 import reader.app.ui.Tokens
 import reader.app.ui.rememberOpenSheet
+import reader.app.ui.fadedVerticalScroll
+import reader.app.ui.horizontalEdgeFade
+import reader.app.ui.scrollEdgeFade
 
 // The scan's review and a page's corners (the scanner design, 2026-11-29). Rune's tokens only; the
 // only colour is the photo. Everything is complete on its first frame and holds still while a page
@@ -164,7 +166,7 @@ internal fun ReviewSheet(model: ScanModel, primary: String, error: String?, savi
                     Box(Modifier.weight(1f).fillMaxHeight().padding(16.dp), contentAlignment = Alignment.Center) {
                         r.Preview(Modifier.widthIn(max = 390.dp).heightIn(max = 518.dp).aspectRatio(390f / 518f, matchHeightConstraintsFirst = true))
                     }
-                    Column(Modifier.width(300.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp)) {
+                    Column(Modifier.width(300.dp).fillMaxHeight().fadedVerticalScroll().padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp)) {
                         r.Actions(rows = true)
                         Spacer(Modifier.height(10.dp))
                         r.ModeControl()
@@ -182,7 +184,7 @@ internal fun ReviewSheet(model: ScanModel, primary: String, error: String?, savi
         ) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val previewHeight = minOf(maxWidth * 4f / 3f, maxHeight * 0.36f).coerceAtLeast(120.dp)
-                Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).windowInsetsPadding(WindowInsets.navigationBars)) {
+                Column(Modifier.fillMaxWidth().fadedVerticalScroll().windowInsetsPadding(WindowInsets.navigationBars)) {
                     r.Header()
                     r.Strip(vertical = false, Modifier.fillMaxWidth())
                     Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
@@ -330,11 +332,13 @@ private class Review(
             }
         }
         if (vertical) {
-            LazyColumn(modifier, contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(gap - 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            val scroll = rememberLazyListState()
+            LazyColumn(modifier.scrollEdgeFade(scroll), state = scroll, contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(gap - 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 itemsIndexed(pages, key = { _, p -> p.photo }) { i, p -> item(i, p) }
             }
         } else {
-            LazyRow(modifier, contentPadding = PaddingValues(horizontal = 15.dp), horizontalArrangement = Arrangement.spacedBy(gap - 10.dp)) {
+            val scroll = rememberLazyListState()
+            LazyRow(modifier.horizontalEdgeFade(scroll), state = scroll, contentPadding = PaddingValues(horizontal = 15.dp), horizontalArrangement = Arrangement.spacedBy(gap - 10.dp)) {
                 itemsIndexed(pages, key = { _, p -> p.photo }) { i, p -> item(i, p) }
             }
         }

@@ -4,7 +4,6 @@
 //! extracting the text again. Until the file is saved, Undo brings everything back; saving is
 //! always a full rewrite, checked the same way before it replaces the file.
 
-use crate::chrome::DialogActions;
 use reader_i18n::t;
 use crate::app::App;
 use reader_core::{Query, SearchOptions};
@@ -170,8 +169,6 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(Button::new(t::redact_apply()).variant(ButtonVariant::Danger).on_press(|s: &mut App, _tx: &mut Tx| apply(s)).build(k).key("redact-confirm"));
     let mut d = crate::chrome::dialog("redact", title, Some(t::redact_about().to_string()), k)
         .width(440.0)
-        .fit()
-        .open(true)
         .on_close(|s: &mut App| s.edit.rd.confirm = false);
     // What can't be cut exactly (a mesh shading, a tiling pattern, forms nested too deep) becomes a
     // picture of the page there, the marks blank: said once, briefly.

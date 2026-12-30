@@ -644,12 +644,12 @@ fn connect_action(s: &mut App, tx: &mut Tx) {
     let raw = st.cloud.url.text.trim().to_owned();
     if raw.is_empty() {
         st.cloud.url_error = Some(t::cert_cloud_url_needed().to_owned());
-        tx.focus_when_shown("cert-cloud-url", false);
+        tx.focus_when_shown_and_reveal("cert-cloud-url", false);
         return;
     }
     if csc::validate_https_url(&raw, false).is_err() {
         st.cloud.url_error = Some(t::cert_cloud_https_only().to_owned());
-        tx.focus_when_shown("cert-cloud-url", false);
+        tx.focus_when_shown_and_reveal("cert-cloud-url", false);
         return;
     }
     let ca = st.cloud.ca_path.clone();
@@ -710,7 +710,7 @@ fn sign_in_action(s: &mut App, tx: &mut Tx) {
         AuthMethod::Browser => {
             if client_id.is_empty() {
                 st.cloud.client_id_error = Some(t::cert_cloud_client_id_needed().to_owned());
-                tx.focus_when_shown("cert-cloud-client-id", false);
+                tx.focus_when_shown_and_reveal("cert-cloud-client-id", false);
                 return;
             }
             let Some(endpoints) = st.cloud.endpoints.clone() else {
@@ -793,13 +793,13 @@ fn sign_in_action(s: &mut App, tx: &mut Tx) {
         AuthMethod::Client => {
             if client_id.is_empty() {
                 st.cloud.client_id_error = Some(t::cert_cloud_client_id_needed().to_owned());
-                tx.focus_when_shown("cert-cloud-client-id", false);
+                tx.focus_when_shown_and_reveal("cert-cloud-client-id", false);
                 return;
             }
             if client_secret_text.trim().is_empty() {
                 st.cloud.client_secret_error =
                     Some(t::cert_cloud_client_secret_needed().to_owned());
-                tx.focus_when_shown("cert-cloud-client-secret", false);
+                tx.focus_when_shown_and_reveal("cert-cloud-client-secret", false);
                 return;
             }
             let Some(endpoints) = st.cloud.endpoints.clone() else {
@@ -847,7 +847,7 @@ fn sign_in_action(s: &mut App, tx: &mut Tx) {
             let token = Zeroizing::new(st.cloud.token_input.text.trim().to_owned());
             if token.is_empty() {
                 st.cloud.token_error = Some(t::cert_cloud_token_needed().to_owned());
-                tx.focus_when_shown("cert-cloud-token", false);
+                tx.focus_when_shown_and_reveal("cert-cloud-token", false);
                 return;
             }
             st.cloud.token_input.text.zeroize();
@@ -946,7 +946,7 @@ fn details_action(s: &mut App, tx: &mut Tx) {
         if let Some(kind) = status {
             st.cloud.cred_error = Some(error_text(kind).to_owned());
             st.cloud.footer_error = None;
-            tx.focus_when_shown("cert-cloud-cred", false);
+            tx.focus_when_shown_and_reveal("cert-cloud-cred", false);
             return;
         }
         st.cloud.cred_error = None;
@@ -960,7 +960,7 @@ fn details_action(s: &mut App, tx: &mut Tx) {
         (signer, needs_pos, invalid_timestamp)
     };
     if invalid_timestamp {
-        tx.focus_when_shown("cert-url", false);
+        tx.focus_when_shown_and_reveal("cert-url", false);
         return;
     }
     if needs_pos {
@@ -1007,7 +1007,7 @@ fn details_action(s: &mut App, tx: &mut Tx) {
             }
         });
         if !focus.is_empty() {
-            tx.focus_when_shown(focus, false);
+            tx.focus_when_shown_and_reveal(focus, false);
         }
     });
 }
@@ -1039,12 +1039,12 @@ fn sign_action(s: &mut App, tx: &mut Tx) {
         }
         if cred.needs_pin() && st.cloud.pin.text.trim().is_empty() {
             st.cloud.pin_error = Some(t::cert_cloud_pin_needed().to_owned());
-            tx.focus_when_shown("cert-cloud-pin", false);
+            tx.focus_when_shown_and_reveal("cert-cloud-pin", false);
             return;
         }
         if cred.needs_otp() && st.cloud.otp.text.trim().is_empty() {
             st.cloud.otp_error = Some(t::cert_cloud_otp_needed().to_owned());
-            tx.focus_when_shown("cert-cloud-otp", false);
+            tx.focus_when_shown_and_reveal("cert-cloud-otp", false);
             return;
         }
         if matches!(cred.auth.mode, AuthMode::OAuth2Code) {

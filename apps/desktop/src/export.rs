@@ -2,7 +2,6 @@
 //! panel, then `reader-export` on a worker; and Edit ▸ Copy as Markdown for the selection. The
 //! options are kept for the session, per format.
 
-use crate::chrome::DialogActions;
 use crate::app::App;
 use crate::plugins::{self, Hook};
 use reader_core::{CancelToken, Document, PageKind};
@@ -472,7 +471,7 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         s.export.pages = i;
         s.export.error = None;
         if i == 2 {
-            tx.focus_when_shown("export-range", false);
+            tx.focus_when_shown_and_reveal("export-range", false);
         }
     });
     let mut body = col().w_full().px(16.0).gap(12.0).child(Field::new().label(t::export_pages()).control(which.build(k).key("export-pages")).build(k));
@@ -539,6 +538,8 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
                     .shrink()
                     .min_h(0.0)
                     .scroll(ScrollSpec::default())
+                    .scroll_edge_fade(16.0)
+                    .scroll_margin(16.0)
                     .child(list)
                     .scroll_bar(k),
             );
@@ -554,5 +555,5 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .justify_end()
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key("export-cancel"))
         .child(crate::chrome::busy_button(t::export_button(), busy, ButtonVariant::Submit, k).shortcut("↩").on_press(choose).build(k).key("export-ok"));
-    crate::chrome::dialog("export", title, Some(name), k).width(440.0).fit().open(true).on_close(close).child(body).actions(actions).build(k, layer);
+    crate::chrome::dialog("export", title, Some(name), k).width(440.0).on_close(close).child(body).actions(actions).build(k, layer);
 }

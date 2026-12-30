@@ -3,7 +3,6 @@
 //! chooses the pages and says how many images and colour spaces will change; one undoable edit
 //! and a short done pill report the result.
 
-use crate::chrome::DialogActions;
 use crate::app::App;
 use crate::chrome::{self, Countdown};
 use crate::edit::crop::Scope;
@@ -227,7 +226,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .flex_wrap()
             .shrink()
             .min_w(0.0)
-            .child(col().w_full().scroll_x().child(seg.build(k).key("grey-scope")));
+            .child(col().w_full().scroll_x().scroll_edge_fade(16.0).scroll_margin(16.0).child(seg.build(k).key("grey-scope")));
         if st.scope == Scope::Range {
             picker = picker.child(
                 TextInput::new(&st.range)
@@ -292,8 +291,6 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         }
         chrome::dialog("greyscale", t::grey_title(), Some(name), k)
             .width(480.0)
-            .fit()
-            .open(true)
             .on_close(close)
             .child(body)
             .actions(foot)

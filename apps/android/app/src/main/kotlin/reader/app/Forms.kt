@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -55,6 +56,7 @@ import kotlin.math.min
 import reader.app.ui.LocalTokens
 import reader.app.ui.rememberOpenSheet
 import reader.engine.Field
+import reader.app.ui.scrollEdgeFade
 
 // Filling a form: a text field is typed in a bar over the keyboard (the field scrolled into view
 // above it, ringed on the page), a choice field's options open in a sheet; both appear complete
@@ -165,7 +167,8 @@ internal fun ChoiceSheet(field: Field, onChoose: (IntArray) -> Unit, onText: (St
                 Spacer(Modifier.size(8.dp))
             }
             val chosen = remember { mutableStateListOf<Int>().apply { field.options.forEachIndexed { i, o -> if (o.selected) add(i) } } }
-            LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 440.dp)) {
+            val scroll = rememberLazyListState()
+            LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 440.dp).scrollEdgeFade(scroll), state = scroll) {
                 itemsIndexed(field.options) { i, o ->
                     val on = i in chosen
                     Row(

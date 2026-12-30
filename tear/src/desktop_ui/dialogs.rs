@@ -371,6 +371,57 @@ fn open_surface(rt: &mut Rt, surface: u8) -> Result<(), String> {
     Ok(())
 }
 
+/// Check the painted edge of the actual dialog viewport, including renderers that
+/// store its fade on the spatial node shared by the form's draw instances.
+fn check_encrypt_scroll(rt: &mut Rt) -> Result<(), String> {
+    use reader_desktop::rune::render::unpack_fade;
+
+    let element = |rt: &Rt, key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .ok_or_else(|| format!("Encrypt is missing {key}"))
+    };
+    let viewport = element(rt, "dialog-scroll")?.rect;
+    let footer = element(rt, "encrypt-ok")?.rect;
+    let last = element(rt, "enc-encrypt-metadata")?;
+    let bottom = viewport[1] + viewport[3];
+    if last.rect[1] + last.rect[3] <= bottom + 0.5 {
+        return Ok(());
+    }
+
+    let has_fade = |rt: &Rt, side: usize, y: f32| {
+        let scale = rt.input_scale();
+        let faded = |clip: [f32; 4], fade| {
+            let (width, offset) = unpack_fade(fade);
+            (clip[0] - viewport[0] * scale).abs() < 1.0
+                && (clip[2] - (viewport[0] + viewport[2]) * scale).abs() < 1.0
+                && (clip[side] - y * scale).abs() < 1.0
+                && width[side] > 0.0
+                && offset[side] < 1.0
+        };
+        rt.instances().iter().any(|i| {
+            faded(i.clip, i.fade)
+                || rt.spatial_nodes().get(i.spatial_id() as usize).is_some_and(|n| faded(n.clip, n.fade))
+        })
+    };
+    if !has_fade(rt, 3, bottom) {
+        return Err(format!("Encrypt has content below {bottom} but no bottom fade"));
+    }
+
+    rt.wheel(viewport[0] + 8.0, viewport[1] + viewport[3] / 2.0, -10000.0);
+    rt.wheel_ended();
+    settle_dialog(rt);
+    let last = element(rt, "enc-encrypt-metadata")?;
+    if last.visible[3] < last.rect[3] - 0.5 || element(rt, "encrypt-ok")?.rect != footer {
+        return Err("Encrypt must reveal its last checkbox without moving the actions".into());
+    }
+    if !has_fade(rt, 1, viewport[1]) {
+        return Err("Encrypt has content above the viewport but no top fade".into());
+    }
+    ui_geometry::require_clean(rt, "scrolled Encrypt")
+}
+
 fn force_error(rt: &mut Rt, surface: u8) -> Result<(), String> {
     let error = HOSTILE_URL.to_string();
     rt.update(|app, tx| match surface {
@@ -394,13 +445,18 @@ fn force_error(rt: &mut Rt, surface: u8) -> Result<(), String> {
     });
     settle_dialog(rt);
     let alerts = ui_geometry::dialog_alert_texts(&rt.elements());
-    if surface == CLOSING
+    let expected = match surface {
+        CLOSING => Some("closing-error"),
+        ENCRYPT => Some("doc-error"),
+        _ => None,
+    };
+    if let Some(key) = expected
         && !rt
             .elements()
             .iter()
-            .any(|e| e.key.as_deref() == Some("closing-error") && e.visible[3] >= 12.0)
+            .any(|e| !e.exiting && e.key.as_deref() == Some(key) && e.visible[3] >= 12.0)
     {
-        return Err("save failure is out of view".into());
+        return Err(format!("{key} is out of view"));
     }
     if alerts.is_empty() {
         return Err(format!(
@@ -529,6 +585,9 @@ fn apply(rt: &mut Rt, action: &Action) -> Result<(), String> {
                 ));
             }
             ui_geometry::require_clean(rt, &format!("open/{surface}"))?;
+            if *surface == ENCRYPT {
+                check_encrypt_scroll(rt)?;
+            }
         }
         Action::Fail(surface) => {
             if !error_capable(*surface) {

@@ -6,7 +6,7 @@
 //! pages on other paper (`Op::Resize`): scaled to fit, or kept at their size and centred. Each is
 //! one edit, undone with the others and saved as an incremental update.
 
-use crate::chrome::{self, DialogActions};
+use crate::chrome;
 use reader_i18n::t;
 use crate::app::App;
 use reader_core::Point;
@@ -935,7 +935,8 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 s.edit.cr.m_pressed = false;
             })
             .build(k)
-            .key("size-mode"),
+            .key("size-mode")
+            .on_mount(|_: &mut App, tx: &mut Tx| chrome::reveal_dialog_control(tx, "size-mode")),
     );
     let mut body = col().w_full().gap(14.0).child(mode_row);
     let margin_mode = cr.size_mode == 1;
@@ -1112,8 +1113,6 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(primary);
     chrome::dialog("page-size", t::page_size_title(), Some(t::page_size_about().to_string()), k)
         .width(500.0)
-        .fit()
-        .open(true)
         .on_close(close_size)
         .child(body)
         .child(foot_note.w_full().px(16.0).py(8.0))

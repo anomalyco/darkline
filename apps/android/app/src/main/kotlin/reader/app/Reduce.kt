@@ -18,12 +18,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -63,6 +61,7 @@ import reader.app.ui.rememberOpenSheet
 import reader.engine.Edit
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+import reader.app.ui.fadedVerticalScroll
 
 // The Reduce file size sheet (More > Reduce file size…), the desktop's dialog: the three levels
 // with what each does, the copy for the one picked made in the background (the core's reduce:
@@ -150,7 +149,7 @@ internal fun ReduceSheet(
     val size = { bytes: Long -> sizeText(context, bytes) }
     val target = { bytes: Long -> targetText(context, bytes) }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberOpenSheet(), containerColor = t.bgBase, shape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)) {
-        Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).windowInsetsPadding(WindowInsets.navigationBars).padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.fillMaxWidth().weight(1f, fill = false).fadedVerticalScroll().windowInsetsPadding(WindowInsets.navigationBars).padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(stringResource(R.string.reduce_title), style = MaterialTheme.typography.titleMedium, color = t.text)
             Column(Modifier.selectableGroup().semantics { contentDescription = compression }) {
                 for ((level, name, about) in LEVELS) {
@@ -305,7 +304,7 @@ internal fun ReplaceWithReducedDialog(name: String, onReplace: () -> Unit, onDis
         onDismissRequest = onDismiss,
         containerColor = t.bgBase,
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.fadedVerticalScroll()) {
                 Text(stringResource(R.string.reduce_replace_question, name), color = t.text)
             }
         },

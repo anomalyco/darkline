@@ -9,7 +9,6 @@ pub mod editor;
 pub mod ipc;
 pub mod wire;
 
-use crate::chrome::DialogActions;
 use crate::app::App;
 use crate::edit::reload::Reload;
 use crate::files::watch::Stamp;
@@ -520,8 +519,6 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(open);
     crate::chrome::dialog("synctex-confirm", t::synctex_confirm_title(&name), Some(t::synctex_confirm_body(&name)), k)
         .width(440.0)
-        .fit()
-        .open(true)
         .on_close(cancel_confirm)
         .child(row().w_full().px(16.0).child(path))
         .actions(actions)

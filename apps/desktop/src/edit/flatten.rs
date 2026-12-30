@@ -3,7 +3,6 @@
 //! to flatten, warns when scripts or signatures would stop working, and a short hint pill says
 //! what was flattened.
 
-use crate::chrome::DialogActions;
 use crate::app::App;
 use crate::chrome::{self, Countdown};
 use reader_i18n::t;
@@ -253,8 +252,6 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     };
     crate::chrome::dialog("flatten", title, Some(t::flatten_about().into()), k)
         .width(480.0)
-        .fit()
-        .open(true)
         .on_close(close)
         .child(body)
         .actions(actions)

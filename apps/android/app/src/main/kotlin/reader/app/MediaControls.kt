@@ -7,8 +7,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -41,6 +39,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import reader.app.ui.LocalTokens
+import reader.app.ui.fadedVerticalScroll
 
 // The controls of the clip playing. A video's are docked (a bar above the page pill, never on the
 // picture, which moves with the page: a control following it would be a frame late); a sound's are
@@ -159,7 +158,7 @@ internal fun RemoteMediaDialog(r: Playback.Remote, onOpen: () -> Unit, onDismiss
         containerColor = t.bgBase,
         title = { Text(stringResource(R.string.media_external_title), color = t.text) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.fadedVerticalScroll()) {
                 Text(stringResource(R.string.media_external_body, r.host), color = t.textMuted)
             }
         },

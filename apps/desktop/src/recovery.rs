@@ -6,13 +6,12 @@
 //! replays them into the tab's history, unsaved, to review, undo or save. A file that changed on
 //! disk since is said so, and restoring it is a choice, never automatic.
 
-use crate::chrome::DialogActions;
 use reader_i18n::t;
 use crate::app::App;
 use reader_ops::edit::{EditDoc, Op};
 use reader_ops::edit::journal::{self, Fit, Journal};
 use rune::{El, Tx, Waker, col, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog, Kit};
+use rune_kit::{Button, ButtonVariant, Kit};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
@@ -578,8 +577,6 @@ pub fn result_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let actions = row().w_full().padding(16.0).gap(8.0).child(rune::el().grow(1.0)).child(Button::new(t::ok()).variant(ButtonVariant::Submit).shortcut("↩").on_press(close).build(k).key("result-ok").default_button());
     crate::chrome::dialog_closable("recovery-result", title.clone(), Some(words.clone()), t::close(), close, k)
         .width(460.0)
-        .fit()
-        .open(true)
         .actions(actions)
         .build(k, layer);
 }
@@ -656,8 +653,6 @@ pub fn changed_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(Button::new(t::save_copy()).variant(ButtonVariant::Submit).shortcut("↩").on_press(|s: &mut App, tx: &mut Tx| changed_answer(s, tx, Answer::Copy)).build(k).key("changed-save-copy").default_button().autofocus());
     let mut d = crate::chrome::dialog("file-changed", t::file_changed(&tab.title), Some(t::file_changed_about().into()), k)
         .width(500.0)
-        .fit()
-        .open(true)
         // Esc or a click outside cancels as Cancel does.
         .on_close(changed_cancel);
     if let Some(e) = crate::edit::prompt_error(s, id) {
@@ -668,7 +663,7 @@ pub fn changed_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     if s.dialog_window.get().1 < 240.0 {
         d.child(other.px(16.0).pb(12.0)).actions(keep).build(k, layer);
     } else {
-        d.body_scrollable(true).footer(col().w_full().gap(8.0).child(other).child(keep)).build(k, layer);
+        d.finish().footer(col().w_full().gap(8.0).child(other).child(keep)).build(k, layer);
     }
 }
 
@@ -701,6 +696,8 @@ fn changed_answer(s: &mut App, tx: &mut Tx, answer: Answer) {
                 // modal so that prompt is visible.
                 if s.edit.save_error.is_none() {
                     changed_cancel(s);
+                } else {
+                    tx.scroll_into_view("changed-error");
                 }
                 return;
             }
@@ -709,6 +706,7 @@ fn changed_answer(s: &mut App, tx: &mut Tx, answer: Answer) {
             let path = s.tabs[i].path.clone();
             if !crate::edit::reload::from_disk(s, i, path) {
                 s.edit.save_error = Some((id, t::open_unreadable().into()));
+                tx.scroll_into_view("changed-error");
                 return;
             }
             s.edit.save_error = None;
@@ -757,8 +755,6 @@ pub fn failed_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(Button::new(t::ok()).variant(ButtonVariant::Submit).shortcut("↩").on_press(close).build(k).key("failed-ok").default_button());
     crate::chrome::dialog_closable("save-failed", t::save_failed(&tab.title), Some(t::save_failed_about().into()), t::close(), close, k)
         .width(460.0)
-        .fit()
-        .open(true)
         .child(text(why.clone()).font(k.ty.small).color(k.c.text_muted).wrap_anywhere().w_full().px(16.0).pb(12.0).key("failed-why"))
         .actions(actions)
         .build(k, layer);
@@ -886,14 +882,10 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         }
         rows = rows.child(line);
     }
-    Dialog::new("recovery", t::recovery_title()).close_label(t::close())
-        .description(t::recovery_about(crate::brand::NAME))
+    crate::chrome::dialog_closable("recovery", t::recovery_title(), Some(t::recovery_about(crate::brand::NAME)), t::close(), |s: &mut App| s.recovery.offer = false, k)
         .width(500.0)
-        .fit()
-        .open(true)
-        .on_close(|s: &mut App| s.recovery.offer = false)
-        .body_scrollable(true)
         .child(rows)
+        .finish()
         .build(k, layer);
 }
 

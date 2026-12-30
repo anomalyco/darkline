@@ -16,12 +16,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -51,6 +49,7 @@ import kotlinx.coroutines.delay
 import reader.app.ui.LocalTokens
 import reader.app.ui.rememberOpenSheet
 import reader.ffi.Native
+import reader.app.ui.fadedVerticalScroll
 
 // The Export sheet (More > Export): the document as a Word or an Excel file, written by the core,
 // then handed to the share sheet or saved in Files. Once it has taken a moment (most take less,
@@ -79,7 +78,7 @@ internal fun ExportSheet(state: ReaderModel.Export, canConvertPdf: Boolean, onFo
         }
     }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberOpenSheet(), containerColor = t.bgBase, shape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)) {
-        Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState()).windowInsetsPadding(WindowInsets.navigationBars).padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.fillMaxWidth().weight(1f, fill = false).fadedVerticalScroll().windowInsetsPadding(WindowInsets.navigationBars).padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(stringResource(R.string.export), style = MaterialTheme.typography.titleMedium, color = t.text)
             Column(Modifier.selectableGroup()) {
                 for ((format, name, about) in formats(canConvertPdf)) {
