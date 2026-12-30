@@ -54,8 +54,7 @@ struct ScanScreen: View {
         }
         .sheet(isPresented: $model.reviewing) {
             ReviewSheet(model: model)
-                // The form sheet fits its 880 × 700 content on iPad; a .large detent stretched it to
-                // the screen's height, leaving blank bands above and below the review.
+                .presentationDetents([.large])
                 .presentationSizing(.form.fitted(horizontal: sizeClass == .regular, vertical: sizeClass == .regular))
                 .interactiveDismissDisabled()
         }
@@ -513,7 +512,8 @@ struct ReviewSheet: View {
                 Rectangle().fill(Color(.border)).frame(width: 1)
                 if let page = current {
                     PageBox(model: model, page: page)
-                        .frame(width: 390, height: 518)
+                        .frame(maxWidth: 390, maxHeight: 518)
+                        .padding(.horizontal, 12)
                         .frame(maxWidth: .infinity)
                     VStack(alignment: .leading, spacing: 0) {
                         actions(page, rows: true)
@@ -526,7 +526,9 @@ struct ReviewSheet: View {
                 }
             }
         }
-        .frame(width: 880, height: 700)
+        // A narrow iPad window can present the form as a full-height sheet.
+        // Let the preview shrink between the columns and keep Save at the bottom.
+        .frame(idealWidth: 880, idealHeight: 700)
     }
 
     /// "N pages", the size line (or what went wrong), Keep scanning.
