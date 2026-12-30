@@ -156,9 +156,7 @@ pub fn run(a: &SignaturesArgs, g: &Global, strict: bool) -> Result<(), Fail> {
         Trust::new(a.trust_root.as_deref().map(Path::new), timestamp_root)
     }
     .map_err(|e| Fail::usage(format!("verification root: {e}")))?;
-    let trust = trust.with_eutl(eutl_store(a)?);
-    .map_err(|e| Fail::usage(format!("verification root: {e}")))?
-    .with_fetch(a.fetch_revocation);
+    let trust = trust.with_fetch(a.fetch_revocation).with_eutl(eutl_store(a)?);
     let password = a.password.get()?;
     let input = Input::open(&a.file, password)?;
     let signatures = certificate::verify_bytes(input.bytes.clone(), password, &trust).map_err(|e| Fail::from(e).file(&a.file))?;

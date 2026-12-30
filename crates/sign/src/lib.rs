@@ -198,6 +198,7 @@ pub struct IneligibleCertificate {
     pub expires: String,
     pub not_before: String,
     pub token: Option<String>,
+    pub label: Option<String>,
     pub reason: IneligibleReason,
     pub opt_in_eligible: bool,
     pub purposes: Vec<CertPurpose>,
@@ -259,6 +260,7 @@ impl Candidate {
                 policy,
                 non_document_signing,
                 purposes,
+                label: None,
             })),
             Ok(UsageOutcome::Denied { reason, purposes }) => {
                 Ok(Self::Ineligible(IneligibleCertificate::from_cert(der, &cert, reason, purposes)))
@@ -301,6 +303,7 @@ impl IneligibleCertificate {
             expires: tbs.validity().not_after.to_date_time().to_string(),
             not_before: tbs.validity().not_before.to_date_time().to_string(),
             token: None,
+            label: None,
             reason,
             opt_in_eligible: reason.opt_in_eligible(),
             purposes,

@@ -318,13 +318,12 @@ fn begin(s: &mut App, target: Option<String>) {
         return;
     }
     super::super::markup::set_tool(s, super::Tool::Select);
-    let Some(editor) = super::super::editor(s) else {
+    if super::super::editor(s).is_none() {
         return;
-    };
+    }
     library(s);
     // A card is the likely key for a person with the eID middleware, so it is offered first.
     let card = certificate::eid_module();
-    }
     if let Some((id, revision)) = s.tab().map(|t| (t.id, t.edit.rev())) {
         let mut state = State::default();
         state.tab = Some(id);
@@ -1221,31 +1220,22 @@ fn save(s: &mut App, tx: &mut Tx) {
             st.show_details,
         );
         st.work(move || {
-        .segment_key(local, "cert-local")
-        .segment_key(cloud, "cert-cloud")
-        .on_pick(pick_source);
-    let pick = if seg.labels_fit(k) {
-        seg.build(k).key("cert-source")
-    } else {
-        let current = selected.unwrap_or(0).to_string();
-        let options = labels
-            .iter()
-            .enumerate()
-            .map(|(i, label)| SelectOption::new(i.to_string(), label.clone()));
-        let select = Select::options("cert-source", options)
-            .appearance(SelectAppearance::Field)
-            .fill()
-            .match_trigger_width()
-            .label(t::cert_source())
-            .current(Some(&current))
-            .open(st.menu == Some("cert-source"))
-            .on_toggle(|s: &mut App| {
-                let st = &mut s.edit.sg.cert;
-                st.menu = (st.menu != Some("cert-source")).then_some("cert-source");
-            })
-            .on_close(|s: &mut App| {
-                if s.edit.sg.cert.menu == Some("cert-source") {
-                    s.edit.sg.cert.menu = None;
+            let _root_scope = root.as_deref().map(crate::files::acquire_scope);
+            let _crl_scopes: Vec<_> = crls.iter().map(|p| crate::files::acquire_scope(p)).collect();
+            let timestamp = url
+                .map(|url| TimestampServer::new(&url, root.as_deref()))
+                .transpose()
+                .map_err(|e| e.to_string())?;
+            let long_term = if timestamp.is_some() && !crls.is_empty() {
+                Some(LongTerm {
+                    crls: read_crls(&crls)?,
+                    ocsps: vec![],
+                    archive,
+                    fetch: false,
+                })
+            } else {
+                None
+            };
             let identity = key.lock().map_err(|e| e.to_string())?;
             let pin = (!pin.is_empty()).then_some(pin.as_str());
             let options = Options {
@@ -1494,22 +1484,31 @@ fn source(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let seg = SegmentedControl::new(&labels, selected)
         .width(Some(456.0))
         .label(t::cert_source())
-            let _root_scope = root.as_deref().map(crate::files::acquire_scope);
-            let _crl_scopes: Vec<_> = crls.iter().map(|p| crate::files::acquire_scope(p)).collect();
-            let timestamp = url
-                .map(|url| TimestampServer::new(&url, root.as_deref()))
-                .transpose()
-                .map_err(|e| e.to_string())?;
-            let long_term = if timestamp.is_some() && !crls.is_empty() {
-                Some(LongTerm {
-                    crls: read_crls(&crls)?,
-                    ocsps: vec![],
-                    archive,
-                    fetch: false,
-                })
-            } else {
-                None
-            };
+        .segment_key(local, "cert-local")
+        .segment_key(cloud, "cert-cloud")
+        .on_pick(pick_source);
+    let pick = if seg.labels_fit(k) {
+        seg.build(k).key("cert-source")
+    } else {
+        let current = selected.unwrap_or(0).to_string();
+        let options = labels
+            .iter()
+            .enumerate()
+            .map(|(i, label)| SelectOption::new(i.to_string(), label.clone()));
+        let select = Select::options("cert-source", options)
+            .appearance(SelectAppearance::Field)
+            .fill()
+            .match_trigger_width()
+            .label(t::cert_source())
+            .current(Some(&current))
+            .open(st.menu == Some("cert-source"))
+            .on_toggle(|s: &mut App| {
+                let st = &mut s.edit.sg.cert;
+                st.menu = (st.menu != Some("cert-source")).then_some("cert-source");
+            })
+            .on_close(|s: &mut App| {
+                if s.edit.sg.cert.menu == Some("cert-source") {
+                    s.edit.sg.cert.menu = None;
                 }
             })
             .on_choose(|s: &mut App, v: &str, tx: &mut Tx| {
