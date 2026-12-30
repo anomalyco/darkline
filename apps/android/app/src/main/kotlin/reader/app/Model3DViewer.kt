@@ -27,10 +27,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -103,6 +101,7 @@ import reader.engine.Cancel
 import reader.engine.Document
 import reader.engine.Scene3D
 import reader.ffi.Native
+import reader.app.ui.fadedVerticalScroll
 
 /**
  * The 3D model open over the reader: a page's 3D annotation ([annot], its place in [page]'s /Annots) from its badge (the
@@ -230,9 +229,9 @@ private fun Reading(onClose: () -> Unit) {
 @Composable
 private fun Failed(reason: String, onClose: () -> Unit) {
     val t = LocalTokens.current
-    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-        Surface(Modifier.widthIn(max = 400.dp).fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = t.bgBase, border = BorderStroke(1.dp, t.border)) {
-            Column(Modifier.padding(20.dp).semantics { liveRegion = LiveRegionMode.Assertive }) {
+    BoxWithConstraints(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+        Surface(Modifier.widthIn(max = 400.dp).heightIn(max = maxHeight).fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = t.bgBase, border = BorderStroke(1.dp, t.border)) {
+            Column(Modifier.padding(20.dp).fadedVerticalScroll().semantics { liveRegion = LiveRegionMode.Assertive }) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(painterResource(R.drawable.ic_r_error), null, Modifier.size(20.dp), tint = t.danger)
                     Spacer(Modifier.width(8.dp))
@@ -470,7 +469,7 @@ private fun ChoiceSheet(title: String, onDismiss: () -> Unit, content: @Composab
     val half = (LocalConfiguration.current.screenHeightDp / 2).dp
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberOpenSheet(), containerColor = t.bgBase, scrimColor = Color.Transparent, shape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)) {
         Text(title, Modifier.padding(horizontal = 20.dp, vertical = 8.dp).semantics { heading() }, style = MaterialTheme.typography.titleMedium, color = t.text)
-        Column(Modifier.fillMaxWidth().heightIn(max = half).verticalScroll(rememberScrollState()).padding(horizontal = 8.dp).padding(bottom = 16.dp), content = content)
+        Column(Modifier.fillMaxWidth().heightIn(max = half).fadedVerticalScroll().padding(horizontal = 8.dp).padding(bottom = 16.dp), content = content)
     }
 }
 

@@ -11,18 +11,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -60,6 +59,7 @@ import kotlin.math.roundToInt
 import reader.app.ui.LocalTokens
 import reader.app.ui.rememberOpenSheet
 import reader.engine.Edit
+import reader.app.ui.fadedVerticalScroll
 
 // The Stamp sheet (the desktop's Stamp, as iOS has it): a watermark across the pages, or a stamp
 // at an edge or a corner; its text ({page}, {pages} and {file} filled in), colour, size and opacity, on
@@ -117,7 +117,7 @@ internal fun StampSheet(choice: StampChoice, picked: List<Int>?, onStamp: (pages
         }
     }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberOpenSheet(), containerColor = t.bgBase, shape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)) {
-        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).windowInsetsPadding(WindowInsets.navigationBars).padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(Modifier.fillMaxWidth().fadedVerticalScroll().windowInsetsPadding(WindowInsets.navigationBars).padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             // The style, and the one thing the sheet is for (up here, so the grid coming and going moves nothing above it).
             // At a large font size Add stamp goes under the styles, each with the width it needs.
             val styles: @Composable (Modifier) -> Unit = { m ->
@@ -139,7 +139,7 @@ internal fun StampSheet(choice: StampChoice, picked: List<Int>?, onStamp: (pages
                 }
             }
             val add: @Composable (Modifier) -> Unit = { m ->
-                Box(m.height(40.dp).clip(RoundedCornerShape(10.dp)).background(t.contrast).clickable(role = Role.Button, onClick = stamp).padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
+                Box(m.heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp)).background(t.contrast).clickable(role = Role.Button, onClick = stamp).padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
                     Text(stringResource(R.string.add_stamp), color = t.onContrast, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                 }
             }

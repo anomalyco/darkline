@@ -473,6 +473,7 @@ pub fn adopt(s: &mut App, i: usize, focused: bool) {
         }
     }
     if focused {
+        crate::edit::markup::leave_tab(s);
         swap(s);
     }
     arrange(s);

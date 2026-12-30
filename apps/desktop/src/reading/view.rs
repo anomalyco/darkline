@@ -197,6 +197,7 @@ pub fn column(app: &App, k: &Kit, dark: bool) -> El {
             .scroll(ScrollSpec::default())
             // Lines at an edge with more beyond it fade rather than cut (DESIGN.md: controls).
             .scroll_edge_fade(16.0)
+            .scroll_margin(16.0)
             .scroll_anchor()
             .child(row().w_full().justify_center().child(col().w(colw).max_w(colw).shrink().min_w(0.0).px(18.0).pb(room).child(list)))
             .scroll_bar(k),
@@ -684,7 +685,7 @@ fn table(r: &Reading, key: &str, row_: &super::Row, rows: &[Vec<String>], spans:
         } else {
             // A bar under it, always showing, says it scrolls sideways: the columns past the edge
             // were simply missing (Table 3 showed 5 of its 13).
-            col().w_full().scroll_x().pb(8.0).child(grid.w(least_all)).scroll_bar_styled(ScrollBarStyle::native(i.faint, i.muted).horizontal().always_visible())
+            col().w_full().scroll_x().scroll_edge_fade(16.0).scroll_margin(16.0).pb(8.0).child(grid.w(least_all)).scroll_bar_styled(ScrollBarStyle::native(i.faint, i.muted).horizontal().always_visible())
         }
     } else {
         row().w_full().justify_center().child(region(r, key, row_, st, i).label(t::reading_table_page(page).to_string()).role("img"))
@@ -818,7 +819,7 @@ fn note(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let x = at[0].min(right - w - 12.0).max(12.0);
     let below = at[1] + at[3] + 6.0;
     let words = text(format!("{mark} {}", super::plain(&Block::Para(t_.clone())))).font(k.ty.small).color(c.text_base).wrap().selectable(true);
-    let card = col().key("reading-note").w(w).max_h((bottom * 0.6).max(80.0)).scroll(ScrollSpec::default()).padding(10.0).radius(k.radius.md).fill(c.bg_base).border(1.0, c.border_base).role("dialog").label(t::reading_footnote(mark.clone())).child(words);
+    let card = col().key("reading-note").w(w).max_h((bottom * 0.6).max(80.0)).scroll(ScrollSpec::default()).scroll_edge_fade(16.0).scroll_margin(16.0).padding(10.0).radius(k.radius.md).fill(c.bg_base).border(1.0, c.border_base).role("dialog").label(t::reading_footnote(mark.clone())).child(words);
     let card = k.elevate(card, &k.elevation.floating);
     layer.push(
         el()

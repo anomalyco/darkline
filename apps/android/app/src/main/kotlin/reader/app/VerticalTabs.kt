@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import reader.app.ui.scrollEdgeFade
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -223,7 +224,7 @@ internal fun VerticalTabRail(
                 HorizontalDivider(color = t.border, thickness = 1.dp)
                 LazyColumn(
                     state = list,
-                    modifier = Modifier.fillMaxWidth().weight(1f).selectableGroup(),
+                    modifier = Modifier.fillMaxWidth().weight(1f).scrollEdgeFade(list).selectableGroup(),
                 ) {
                     itemsIndexed(
                         railItems,

@@ -7,7 +7,7 @@ use reader_ops::edit::certificate::{
     self, Candidate, CertPurpose, Identity, IneligibleReason, LongTerm, Options, Placement, Source,
     TimestampServer, UsagePolicy,
 };
-use rune::{El, FileDialogOptions, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune::{El, FileDialogOptions, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, Checkbox, ControlSize, Field, Kit, SegmentedControl, Select,
     SelectAppearance, SelectOption, TextInput,
@@ -742,7 +742,7 @@ fn pick_key(_: &mut App, tx: &mut Tx) {
             && let Some(path) = paths.into_iter().next()
         {
             st.set_key_file(Some(path));
-            tx.focus_when_shown("cert-secret", false);
+            tx.focus_when_shown_and_reveal("cert-secret", false);
         }
     });
 }
@@ -774,7 +774,7 @@ fn pick_file(s: &mut App, tx: &mut Tx) {
             st.file = Some(path);
             st.set_key_file(None);
             if kind == Provider::File {
-                tx.focus_when_shown("cert-secret", false);
+                tx.focus_when_shown_and_reveal("cert-secret", false);
             }
         }
     });
@@ -808,6 +808,7 @@ fn signing_document(s: &mut App) -> Option<reader_ops::edit::EditDoc> {
 
 fn load(s: &mut App, tx: &mut Tx) {
     let Some(doc) = signing_document(s) else {
+        tx.scroll_into_view("cert-error");
         return;
     };
     let st = &mut s.edit.sg.cert;
@@ -839,7 +840,8 @@ fn load(s: &mut App, tx: &mut Tx) {
                     }
                     .to_owned(),
                 );
-                tx.focus_when_shown("cert-local-name", false);
+                tx.focus_when_shown_and_reveal("cert-local-name", false);
+                tx.scroll_into_view("cert-error");
                 return;
             }
             None
@@ -849,7 +851,7 @@ fn load(s: &mut App, tx: &mut Tx) {
             let token = &st.tokens[st.token];
             if token.needs_pin && st.secret.text.is_empty() {
                 st.missing_pin = true;
-                tx.focus_when_shown("cert-secret", false);
+                tx.focus_when_shown_and_reveal("cert-secret", false);
                 return;
             }
             Some(Source::Pkcs11Login {
@@ -1078,7 +1080,7 @@ fn begin_placement(s: &mut App, tx: &mut Tx, signer: &str) -> bool {
             reason,
             location,
         });
-        tx.focus_when_shown(focus, false);
+        tx.focus_when_shown_and_reveal(focus, false);
         return false;
     }
     s.edit.sg.cert.details_error = None;
@@ -1107,7 +1109,7 @@ fn open_settings(s: &mut App, tx: &mut Tx) {
     st.paused_for_settings = true;
     st.policy_at_pause = crate::signatures::allow_non_document_certs();
     crate::settings::open_at(s, "signatures", tx);
-    tx.focus_when_shown("settings-non-doc-certs-toggle", false);
+    tx.focus_when_shown_and_reveal("settings-non-doc-certs-toggle", false);
 }
 
 fn save(s: &mut App, tx: &mut Tx) {
@@ -1122,6 +1124,7 @@ fn save(s: &mut App, tx: &mut Tx) {
         }
         if st.revision != revision {
             s.edit.sg.cert.error = Some(t::cert_changed().to_string());
+            tx.scroll_into_view("cert-error");
             return;
         }
     }
@@ -1143,7 +1146,7 @@ fn save(s: &mut App, tx: &mut Tx) {
     }
     if st.timestamp && st.custom && !TimestampServer::valid_url(st.url.text.trim()) {
         s.edit.sg.cert.invalid_url = true;
-        tx.focus_when_shown("cert-url", false);
+        tx.focus_when_shown_and_reveal("cert-url", false);
         return;
     }
     if st
@@ -1153,7 +1156,7 @@ fn save(s: &mut App, tx: &mut Tx) {
         && st.secret.text.is_empty()
     {
         s.edit.sg.cert.missing_pin = true;
-        tx.focus_when_shown("cert-secret", false);
+        tx.focus_when_shown_and_reveal("cert-secret", false);
         return;
     }
     let options = FileDialogOptions {
@@ -1162,12 +1165,13 @@ fn save(s: &mut App, tx: &mut Tx) {
         ..Default::default()
     }
     .filter("PDF", &["pdf"]);
-    crate::files::ask_save(tx, options, move |s, path, _| {
+    crate::files::ask_save(tx, options, move |s, path, tx| {
         let Some(tab) = s.tab().filter(|t| t.id == id) else {
             return;
         };
         if tab.edit.rev() != revision {
             s.edit.sg.cert.error = Some(t::cert_changed().to_string());
+            tx.scroll_into_view("cert-error");
             return;
         }
         {
@@ -1469,7 +1473,7 @@ fn pick_source(s: &mut App, i: usize, tx: &mut Tx) {
             st.local_name = TextEdit::new(t::cert_sign_new_signer());
             st.local_name.anchor = 0;
         }
-        tx.focus_when_shown("cert-local-name", false);
+        tx.focus_when_shown_and_reveal("cert-local-name", false);
     }
 }
 
@@ -1484,13 +1488,13 @@ fn source(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .map(|(_, label)| (*label).to_owned())
         .collect();
     let seg = SegmentedControl::new(&labels, selected)
-        .width(Some(456.0))
+        .width(Some(crate::chrome::dialog_body_w(s, 496.0, 20.0)))
         .label(t::cert_source())
         .segment_key(local, "cert-local")
         .segment_key(cloud, "cert-cloud")
         .on_pick(pick_source);
     let pick = if seg.labels_fit(k) {
-        seg.build(k).key("cert-source")
+        crate::chrome::dialog_start(seg.build(k), "cert-source")
     } else {
         let current = selected.unwrap_or(0).to_string();
         let options = labels
@@ -1524,6 +1528,7 @@ fn source(s: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             .control(select.build(k, layer))
             .build(k)
             .key("cert-source-row")
+            .on_mount(|_: &mut App, tx: &mut Tx| crate::chrome::reveal_dialog_control(tx, "cert-source-row"))
     };
     #[cfg_attr(not(any(windows, target_os = "macos")), allow(unused_mut))]
     let mut body = col().key("cert-source-body").w_full().gap(12.0).child(pick);
@@ -2178,8 +2183,8 @@ pub(super) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     if !st.refused && !ready && unlocking {
         body = unlock(st, k, layer);
     }
-    if !ready && let Some(e) = &st.error {
-        body = body.child(crate::chrome::inline_error("cert-error", e.clone(), k).w_full());
+    if let Some(e) = &st.error {
+        body = body.child(crate::chrome::dialog_error("cert-error", e.clone(), k).w_full());
     }
     let mut actions = row().w_full().gap(8.0).center_y();
     if (ready || unlocking) && !busy {
@@ -2239,14 +2244,6 @@ pub(super) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 .key("cert-ok"),
         );
     }
-    // Signing options can scroll. Keep a failed save in view beside the retry action.
-    if ready && let Some(e) = &st.error {
-        actions = col()
-            .w_full()
-            .gap(8.0)
-            .child(crate::chrome::inline_error("cert-error", e.clone(), k).w_full())
-            .child(actions);
-    }
     frame(
         st,
         &tab.title,
@@ -2272,22 +2269,12 @@ fn frame(
         Some(name) => t::cert_about_field(name, title),
         None => t::cert_about(title),
     };
-    let scroll = col()
-        .w_full()
-        .shrink()
-        .min_h(0.0)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        })
-        .child(if busy { body.inert() } else { body }.px(20.0).pb(18.0));
     crate::chrome::dialog("certificate", t::cert_title(), Some(desc), k)
         .width(496.0)
-        .fit()
-        .open(true)
-        .close_disabled(signing)
         .on_close(close)
-        .child(scroll)
-        .child(crate::chrome::dialog_footer(actions, k))
+        .child(if busy { body.inert() } else { body }.px(20.0).pb(18.0))
+        .actions(actions)
+        .close_disabled(signing)
         .build(k, layer);
 }
 

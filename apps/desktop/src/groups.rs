@@ -7,7 +7,7 @@ use crate::own_menu::{Item, Row, Rows};
 use reader_core::tabs::{GROUP_COLORS_LIGHT, TabGroup};
 use reader_i18n::t;
 use rune::{Color, El, PointerPress, TextEdit, Tx};
-use rune_kit::{Button, ButtonVariant, Dialog, Kit, TextInput};
+use rune_kit::{Button, ButtonVariant, Kit, TextInput};
 use rune_theme_opencode::icons as ic;
 
 /// The group being renamed: its id and the field's text.
@@ -399,11 +399,8 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 .key("tab-group-name-save")
                 .default_button(),
         );
-    Dialog::new("tab-group-name", t::rename_tab_group())
-        .close_button(false)
+    crate::chrome::dialog("tab-group-name", t::rename_tab_group(), None, k)
         .width(420.0)
-        .fit()
-        .open(true)
         .on_close(|s: &mut App| s.rail.edit = None)
         .child(
             rune::row()
@@ -412,6 +409,6 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 .pb(4.0)
                 .child(input.build(k).key("tab-group-name-input").grow(1.0)),
         )
-        .child(actions)
+        .actions(actions)
         .build(k, layer);
 }

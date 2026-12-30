@@ -44,6 +44,8 @@ impl<H: Host> Ui<'_, H> {
             .grow(1.)
             .min_h(0.)
             .scroll(ScrollSpec::default())
+            .scroll_edge_fade(16.0)
+            .scroll_margin(16.0)
             .gap(if split { 4. } else { 10. });
         if creating {
             if !split {
@@ -159,7 +161,12 @@ impl<H: Host> Ui<'_, H> {
         if centered {
             panel = panel.pb(12.);
         }
-        panel = panel.role("dialog").label(title.to_string()).child(head).child(body).on_background_press(|_: &mut H| {});
+        panel = panel
+            .role("dialog")
+            .label(title.to_string())
+            .dir(self.dir())
+            .child(head)
+            .child(body);
         if !creating {
             panel = panel.drag_threshold(8.).claims_drag_axis(false).on_drag(move |h: &mut H, d: &mut rune::Drag, _: &mut Tx| {
                 let s = h.mobile();
@@ -173,10 +180,11 @@ impl<H: Host> Ui<'_, H> {
                 }
             });
         }
+        panel = panel.modal(true, |h: &mut H| h.mobile().back());
         if !centered {
             panel = panel.child(el().h(bottom + 28.));
         }
-        let scrim = el().absolute(0., 0.).size(w, h).fill(Color::BLACK.alpha(0.35)).on_background_press(|h: &mut H| h.mobile().back());
+        let scrim = el().absolute(0., 0.).size(w, h).fill(Color::BLACK.alpha(0.35)).a11y_hidden();
         root.child(scrim).child(panel)
     }
 

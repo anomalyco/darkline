@@ -450,7 +450,7 @@ fn views(vp: &Viewport3D, viewer: &Viewer3D, k: &Kit) -> El {
             super::set_view(s, GoTo3DViewTarget::Index(i));
         })
     }));
-    col().max_h(360.0).scroll(rune::ScrollSpec::default()).child(list(rows)).scroll_bar(k)
+    col().max_h(360.0).scroll(rune::ScrollSpec::default()).scroll_edge_fade(16.0).scroll_margin(16.0).child(list(rows)).scroll_bar(k)
 }
 
 /// The render modes people pick from, grouped: surfaces, then lines and points.
@@ -575,7 +575,7 @@ fn parts(viewer: &Viewer3D, k: &Kit) -> El {
     col()
         .w(280.0)
         .gap(6.0)
-        .child(col().max_h(320.0).scroll(rune::ScrollSpec::default()).child(col().w_full().gap(1.0).role("group").children(rows)).scroll_bar(k))
+        .child(col().max_h(320.0).scroll(rune::ScrollSpec::default()).scroll_edge_fade(16.0).scroll_margin(16.0).child(col().w_full().gap(1.0).role("group").children(rows)).scroll_bar(k))
         .child(row().w_full().justify_end().child(all.build(k).key("scene3d-show-all")))
 }
 

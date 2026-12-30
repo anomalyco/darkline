@@ -6,7 +6,7 @@ use reader_i18n::t;
 use reader_ops::edit::certificate::{self, SignatureReport};
 #[cfg(not(target_arch = "wasm32"))]
 use reader_ops::edit::certificate::{Identity, Options, Placement, Trust};
-use rune::{El, FileDialogOptions, FileHandle, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune::{El, FileDialogOptions, FileHandle, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Checkbox, Dialog, Field, Kit, SegmentedControl, Select, SelectAppearance, SelectOption, TextInput};
 #[cfg(target_arch = "wasm32")]
 use serde_json::json;
@@ -333,7 +333,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 form.secret.text.zeroize();
                 form.secret = TextEdit::default();
             }
-            tx.focus_when_shown("web-sign-password", false);
+            tx.focus_when_shown_and_reveal("web-sign-password", false);
         }
         Ok(Outcome::Loaded { choices, fields, can_certify }) => {
             *form = Form::default();
@@ -673,7 +673,7 @@ fn choose(k: &Kit, file: Option<&Picked>, kind: Input, label: &'static str, key:
 
 fn source(form: &Form, k: &Kit) -> El {
     let modes = SegmentedControl::new(&[t::cert_file(), t::web_sign_format()], Some(usize::from(form.pem)))
-        .width(Some(448.0))
+        .width(None)
         .label(t::cert_source())
         .on_pick(|s: &mut App, i, _: &mut Tx| {
             let form = &mut s.signatures.form;
@@ -877,18 +877,10 @@ pub(crate) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>, size: (f32, f32), in
     if !st.refused {
         actions = actions.child(chrome::busy_button(label, busy, ButtonVariant::Submit, k).on_press(action).build(k).key("web-sign-ok"));
     }
-    let scroll = col()
-        .w_full()
-        .shrink()
-        .min_h(0.0)
-        .scroll(ScrollSpec { stick_bottom: false })
-        .child(if busy { body.inert() } else { body }.px(16.0).pb(12.0));
     chrome::dialog("web-sign", t::cert_title(), Some(t::cert_about(&tab.title)), k)
         .width(480.0)
-        .fit()
-        .open(true)
         .on_close(close)
-        .child(scroll)
-        .child(chrome::dialog_footer(actions, k))
+        .child(if busy { body.inert() } else { body }.px(16.0).pb(12.0))
+        .actions(actions)
         .build(k, layer);
 }

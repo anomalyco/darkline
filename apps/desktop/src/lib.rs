@@ -154,6 +154,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let text_scale = app::sanitize_text_scale(cx.system_text_scale());
     s.observed_text_scale.set(text_scale);
     cx.zoom(text_scale);
+    s.dialog_window.set(cx.window_size());
     if (text_scale - 1.0).abs() > 1e-4 {
         cx.titlebar_height(chrome::TITLEBAR_H * text_scale.max(1.0));
     }

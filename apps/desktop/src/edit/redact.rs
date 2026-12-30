@@ -9,7 +9,7 @@ use crate::app::App;
 use reader_core::{Query, SearchOptions};
 use reader_ops::edit::{Op, OpResult, redact};
 use rune::{El, Tx, el, row, text};
-use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Dialog, Kit};
+use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Kit};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -19,6 +19,7 @@ pub struct State {
     tab: u64,
     /// The Apply Redactions question is open.
     pub confirm: bool,
+    error: Option<String>,
     /// The text under the marks, as the question opened (to find it outside the pages too).
     terms: Vec<String>,
     /// Bookmarks and document properties that hold it.
@@ -143,7 +144,7 @@ pub fn controls(s: &App, k: &Kit, tool: bool) -> Option<El> {
 
 /// Open the question: the text under the marks, and where outside the pages it is too.
 fn ask(s: &mut App) {
-    s.edit.error = None;
+    s.edit.rd.error = None;
     let areas = areas(s);
     let terms = s.tab().and_then(|t| t.doc.as_ref()).and_then(|d| redact::text_under(d, &areas).ok()).unwrap_or_default();
     let hidden = super::editor(s).map(|ed| redact::hidden(&ed.doc, &terms)).unwrap_or_default();
@@ -163,17 +164,15 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .padding(16.0)
         .gap(8.0)
         .justify_end()
+        .flex_wrap()
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(|s: &mut App| s.edit.rd.confirm = false).build(k).key("redact-cancel"))
         .child(Button::new(t::redact_apply()).variant(ButtonVariant::Danger).on_press(|s: &mut App, _tx: &mut Tx| apply(s)).build(k).key("redact-confirm"));
-    let mut d = Dialog::new("redact", title).close_button(false)
-        .description(t::redact_about())
+    let mut d = crate::chrome::dialog("redact", title, Some(t::redact_about().to_string()), k)
         .width(440.0)
-        .fit()
-        .open(true)
         .on_close(|s: &mut App| s.edit.rd.confirm = false);
     // What can't be cut exactly (a mesh shading, a tiling pattern, forms nested too deep) becomes a
     // picture of the page there, the marks blank: said once, briefly.
-    d = d.child(text(t::redact_pictures()).font(k.ty.small).color(k.c.text_muted).wrap().w_full().px(16.0).pb(8.0).key("redact-pictures"));
+    d = d.child(text(t::redact_pictures()).font(k.ty.small).color(k.c.text_muted).wrap_anywhere().w_full().px(16.0).pb(8.0).key("redact-pictures"));
     // The marked text is in bookmarks or document properties too: say so, and offer to take it out.
     let n_hidden = s.edit.rd.hidden.len();
     if n_hidden > 0 {
@@ -183,14 +182,14 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 .w_full()
                 .px(16.0)
                 .gap(8.0)
-                .child(text(t::redact_hidden(n_hidden as u64)).font(k.ty.ui).color(k.c.text_base).wrap().w_full())
-                .child(Checkbox::new(!s.edit.rd.keep_hidden).label(t::redact_remove_hidden()).on_toggle(|s: &mut App| s.edit.rd.keep_hidden = !s.edit.rd.keep_hidden).build(k).key("redact-remove-hidden")),
+                .child(text(t::redact_hidden(n_hidden as u64)).font(k.ty.ui).color(k.c.text_base).wrap_anywhere().w_full())
+                .child(Checkbox::new(!s.edit.rd.keep_hidden).label(t::redact_remove_hidden()).wrap_anywhere().on_toggle(|s: &mut App| s.edit.rd.keep_hidden = !s.edit.rd.keep_hidden).build(k).key("redact-remove-hidden")),
         );
     }
-    if let Some(e) = &s.edit.error {
+    if let Some(e) = &s.edit.rd.error {
         d = d.child(rune::row().w_full().px(16.0).child(crate::chrome::inline_error("redact-error", e.clone(), k).grow(1.0)));
     }
-    d.child(actions).build(k, layer);
+    d.actions(actions).build(k, layer);
 }
 
 /// The marks by page.
@@ -210,19 +209,22 @@ fn apply(s: &mut App) {
         s.edit.rd.confirm = false;
         return;
     }
-    let Some(ed) = super::editor(s) else { return };
+    let Some(ed) = super::editor(s) else {
+        s.edit.rd.error = s.edit.error.take();
+        return;
+    };
     let images = match redact::images_under(&ed.doc, &areas) {
         Ok(i) => i,
         Err(e) => {
             reader_log::error!("redaction not applied: {e}");
-            s.edit.error = Some(t::redact_not_applied_because(e));
+            s.edit.rd.error = Some(t::redact_not_applied_because(e));
             return;
         }
     };
     let (terms, remove_hidden) = (s.edit.rd.terms.clone(), !s.edit.rd.keep_hidden);
     let Some(OpResult::Redacted(report)) = super::apply(s, Op::Redact { areas: areas.clone(), images, fill: Some([0.0, 0.0, 0.0]), terms, remove_hidden }) else {
-        if let Some(e) = &s.edit.error {
-            s.edit.error = Some(t::redact_not_applied_because(e));
+        if let Some(e) = s.edit.error.take() {
+            s.edit.rd.error = Some(t::redact_not_applied_because(e));
         }
         return;
     };
@@ -246,7 +248,7 @@ fn apply(s: &mut App) {
             if let Some(ed) = s.tab_mut().and_then(|t| t.edit.editor.as_mut()) {
                 ed.doc.forget_redo();
             }
-            s.edit.error = Some(match other {
+            s.edit.rd.error = Some(match other {
                 Some(Ok((n, sample))) => t::redact_left(n as u64, sample),
                 Some(Err(e)) => t::redact_unchecked(e),
                 None => t::redact_not_applied().into(),

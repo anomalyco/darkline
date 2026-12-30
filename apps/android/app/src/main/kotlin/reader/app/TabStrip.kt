@@ -11,6 +11,7 @@ import androidx.compose.foundation.gestures.drag
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.foundation.horizontalScroll
+import reader.app.ui.horizontalEdgeFade
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -209,7 +210,7 @@ internal fun TabStrip(tabs: ReaderTabs, view: Tabs.View, onNew: () -> Unit, onOp
                 }
             }
             Row(Modifier.fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
-                Row(Modifier.weight(1f).fillMaxHeight().horizontalScroll(scroll).selectableGroup()) {
+                Row(Modifier.weight(1f).fillMaxHeight().horizontalEdgeFade(scroll).horizontalScroll(scroll).selectableGroup()) {
                     view.tabs.forEachIndexed { i, row ->
                         // A separator before each tab where neither it nor the one before is active (the desktop's
                         // strip): many narrow tabs still read as tabs.

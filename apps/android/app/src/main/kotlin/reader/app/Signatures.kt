@@ -29,6 +29,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -84,6 +85,7 @@ import org.json.JSONObject
 import reader.app.ui.LocalTokens
 import reader.app.ui.mainButtonColors
 import reader.app.ui.rememberOpenSheet
+import reader.app.ui.fadedVerticalScroll
 
 /**
  * A signature kept on this device: [kind] DRAW ([strokes]: x, y pairs in the pad's dp), TYPE
@@ -275,17 +277,13 @@ internal fun SignSheet(saved: List<Signature>?, onPlace: (Signature) -> Unit, on
                 }
             }
         }
-        if (onViewSignatures == null) {
+        Column(Modifier.fillMaxWidth().weight(1f, fill = false).fadedVerticalScroll()) {
             body()
-        } else {
-            Column(Modifier.fillMaxWidth()) {
-                body()
-                TextButton(
-                    onClick = onViewSignatures,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp).height(48.dp),
-                    shape = MaterialTheme.shapes.small,
-                ) { Text(stringResource(R.string.sig_view), color = t.text) }
-            }
+            if (onViewSignatures != null) TextButton(
+                onClick = onViewSignatures,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp).height(48.dp),
+                shape = MaterialTheme.shapes.small,
+            ) { Text(stringResource(R.string.sig_view), color = t.text) }
         }
     }
 }
@@ -344,7 +342,7 @@ private fun NewSignature(onCancel: () -> Unit, onSave: (Signature) -> Unit) {
                     shape = SegmentedButtonDefaults.itemShape(i, 3, MaterialTheme.shapes.small),
                     colors = SegmentedButtonDefaults.colors(activeContainerColor = t.layer03, activeContentColor = t.text, inactiveContainerColor = t.bgBase, inactiveContentColor = t.textMuted, activeBorderColor = t.border, inactiveBorderColor = t.border),
                     icon = {},
-                ) { Text(stringResource(label)) }
+                ) { Text(stringResource(label), maxLines = 1, autoSize = TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 14.sp)) }
             }
         }
         if (mode == Signature.TYPE) {

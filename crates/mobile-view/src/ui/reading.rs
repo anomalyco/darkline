@@ -60,6 +60,8 @@ impl<H: Host> Ui<'_, H> {
             .key(format!("reflow-{}", s.page()))
             .size(w, h)
             .scroll(ScrollSpec::default())
+            .scroll_edge_fade(16.0)
+            .scroll_margin(16.0)
             .fill(bg)
             .role("document")
             .label(t::reading_mode().to_string())

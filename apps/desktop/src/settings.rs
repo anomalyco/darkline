@@ -347,6 +347,8 @@ fn page_menu(s: &App, k: &Kit) -> El {
         .px(11.0)
         .gap(6.0)
         .center_y()
+        .shrink()
+        .min_w(0.0)
         .radius(6.0)
         .fill(k.c.layer_01)
         .border(1.0, k.c.border_muted)
@@ -368,7 +370,7 @@ fn page_menu(s: &App, k: &Kit) -> El {
                 }
             });
         })
-        .child(text((current(s).title)()).font(TAB).color(k.c.text_strong))
+        .child(text((current(s).title)()).font(TAB).color(k.c.text_strong).truncate().shrink().min_w(0.0))
         .child(icon(&ic::CHEVRON_DOWN, 16.0).color(k.c.icon_muted))
 }
 
@@ -382,7 +384,7 @@ fn page(s: &App, k: &Kit, narrow: bool) -> El {
         .pb(8.0)
         .fill(k.c.bg_deep)
         .sticky_top(0.0)
-        .child(text((p.title)()).font(title_style(k)).color(k.c.text_strong));
+        .child(text((p.title)()).font(title_style(k)).color(k.c.text_strong).wrap_anywhere());
     col()
         .key(format!("settings-page-{}", p.id))
         .role("tabpanel")
@@ -398,7 +400,7 @@ pub fn screen(s: &App, k: &Kit, (width, height): (f32, f32), layer: &mut Vec<El>
         return;
     }
     let top = crate::chrome::titlebar_h(s.observed_text_scale.get());
-    let scroll = |inner: El| col().key("settings-scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(inner).scroll_bar(k);
+    let scroll = |inner: El| col().key("settings-scroll").w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).scroll_edge_fade(16.0).scroll_margin(16.0).child(inner).scroll_bar(k);
     let narrow = width > 0.0 && width < 800.0;
     let body = if narrow {
         let bar = row()
@@ -406,6 +408,7 @@ pub fn screen(s: &App, k: &Kit, (width, height): (f32, f32), layer: &mut Vec<El>
             .w_full()
             .px(16.0)
             .py(8.0)
+            .gap(8.0)
             .center_y()
             .justify_between()
             .border_sides([0.0, 0.0, 1.0, 0.0], k.c.border_muted)

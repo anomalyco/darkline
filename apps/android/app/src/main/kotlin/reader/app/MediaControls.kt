@@ -2,6 +2,7 @@ package reader.app
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -38,6 +39,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import reader.app.ui.LocalTokens
+import reader.app.ui.fadedVerticalScroll
 
 // The controls of the clip playing. A video's are docked (a bar above the page pill, never on the
 // picture, which moves with the page: a control following it would be a frame late); a sound's are
@@ -155,7 +157,11 @@ internal fun RemoteMediaDialog(r: Playback.Remote, onOpen: () -> Unit, onDismiss
         onDismissRequest = onDismiss,
         containerColor = t.bgBase,
         title = { Text(stringResource(R.string.media_external_title), color = t.text) },
-        text = { Text(stringResource(R.string.media_external_body, r.host), color = t.textMuted) },
+        text = {
+            Column(Modifier.fadedVerticalScroll()) {
+                Text(stringResource(R.string.media_external_body, r.host), color = t.textMuted)
+            }
+        },
         confirmButton = { TextButton(onClick = onOpen, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.media_external_open)) } },
         dismissButton = { TextButton(onClick = onDismiss, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.cancel)) } },
     )

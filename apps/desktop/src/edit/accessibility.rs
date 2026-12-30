@@ -22,7 +22,7 @@ use rune::{
     icon, row, text,
 };
 use rune_kit::{
-    Button, ButtonVariant, Checkbox, ControlSize, Dialog, Kit, SegmentedControl, TextInput,
+    Button, ButtonVariant, Checkbox, ControlSize, Kit, SegmentedControl, TextInput,
 };
 use rune_theme_opencode::icons as ic;
 use std::collections::{HashMap, HashSet};
@@ -517,6 +517,7 @@ pub fn open(s: &mut App, pane: Pane, tx: &mut Tx) {
 pub fn close(s: &mut App) {
     let st = &mut s.edit.a11y;
     st.open = false;
+    st.error = None;
     reset_crops_window(st);
     st.crops.leave_all();
     cancel_crop(st);
@@ -2606,6 +2607,8 @@ fn footer(s: &App, k: &Kit, report: Option<&StandardsReport>) -> El {
             } else {
                 let disabled = !rep.modify_permitted || lang_input_invalid(st, rep);
                 let w = apply_width(k, count);
+                let available = crate::chrome::dialog_body_w(s, 640.0, 16.0);
+                let label = if w <= available { t::a11y_apply(count as u64) } else { t::apply().into() };
                 actions(k)
                     .child(
                         Button::new(t::cancel())
@@ -2615,13 +2618,13 @@ fn footer(s: &App, k: &Kit, report: Option<&StandardsReport>) -> El {
                             .key("a11y-cancel"),
                     )
                     .child(
-                        Button::new(t::a11y_apply(count as u64))
+                        Button::new(label)
                             .variant(ButtonVariant::Submit)
                             .disabled(disabled)
                             .on_press(|s: &mut App, _tx: &mut Tx| apply(s))
                             .build(k)
                             .key("a11y-apply")
-                            .w(w),
+                            .w(w.min(available)),
                     )
             }
         }
@@ -2673,14 +2676,15 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .min_h(0.0)
         .child(row().w_full().child(pane_switch))
         .child(pane);
-    let d = Dialog::new("accessibility", t::a11y_title())
-        .close_button(false)
+    // Keep space for the scrollable pane when a wrapped header and two action rows
+    // would otherwise collapse the form on a short window.
+    let body = if s.dialog_window.get().1 <= 240.0 { body.min_h(260.0) } else { body };
+    let d = crate::chrome::dialog("accessibility", t::a11y_title(), None, k)
         .width(640.0)
         .height(582.0)
-        .open(true)
         .on_close(close);
     d.child(body)
-        .child(footer(s, k, report.as_deref()))
+        .actions(footer(s, k, report.as_deref()))
         .build(k, layer);
 }
 

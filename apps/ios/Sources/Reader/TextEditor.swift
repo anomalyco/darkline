@@ -681,6 +681,7 @@ struct TextEditBar: View {
             }
             .controlSize(.small)
         }
+        .scrollEdgeFade(.horizontal)
     }
 
     @ViewBuilder

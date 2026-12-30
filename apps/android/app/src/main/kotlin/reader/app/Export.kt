@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -50,6 +49,7 @@ import kotlinx.coroutines.delay
 import reader.app.ui.LocalTokens
 import reader.app.ui.rememberOpenSheet
 import reader.ffi.Native
+import reader.app.ui.fadedVerticalScroll
 
 // The Export sheet (More > Export): the document as a Word or an Excel file, written by the core,
 // then handed to the share sheet or saved in Files. Once it has taken a moment (most take less,
@@ -78,7 +78,7 @@ internal fun ExportSheet(state: ReaderModel.Export, canConvertPdf: Boolean, onFo
         }
     }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberOpenSheet(), containerColor = t.bgBase, shape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)) {
-        Column(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars).padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.fillMaxWidth().weight(1f, fill = false).fadedVerticalScroll().windowInsetsPadding(WindowInsets.navigationBars).padding(start = 20.dp, end = 20.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(stringResource(R.string.export), style = MaterialTheme.typography.titleMedium, color = t.text)
             Column(Modifier.selectableGroup()) {
                 for ((format, name, about) in formats(canConvertPdf)) {
@@ -91,9 +91,9 @@ internal fun ExportSheet(state: ReaderModel.Export, canConvertPdf: Boolean, onFo
                         Spacer(Modifier.width(12.dp))
                         Column {
                             Text(if (format == Native.EXPORT_PDF) "PDF" else stringResource(name), style = MaterialTheme.typography.bodyLarge, color = t.text)
-                            // Two lines kept, so a failure said here moves nothing.
+                            // Reserve the description height, but let a failure explain how to retry.
                             val error = state.error.takeIf { picked }
-                            Text(error ?: stringResource(about), style = MaterialTheme.typography.bodyMedium, color = if (error != null) t.danger else t.textMuted, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            Text(error ?: stringResource(about), style = MaterialTheme.typography.bodyMedium, color = if (error != null) t.danger else t.textMuted, minLines = 2, maxLines = if (error == null) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -120,7 +120,7 @@ private fun SheetButton(modifier: Modifier, main: Boolean, text: String, spinnin
     val fg = if (main) t.onContrast else t.text
     val label = stringResource(R.string.exporting)
     Box(
-        modifier.height(44.dp).clip(RoundedCornerShape(10.dp)).background(if (main) t.contrast else Color.Transparent)
+        modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp)).background(if (main) t.contrast else Color.Transparent)
             .then(if (main) Modifier else Modifier.border(1.dp, t.border, RoundedCornerShape(10.dp)))
             .then(if (spinning) Modifier.semantics { contentDescription = label } else Modifier.clickable(role = Role.Button, onClick = onClick)),
         contentAlignment = Alignment.Center,

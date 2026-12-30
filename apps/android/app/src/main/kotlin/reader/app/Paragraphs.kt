@@ -1,6 +1,5 @@
 package reader.app
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
@@ -34,6 +32,8 @@ import reader.app.ui.LocalTokens
 import reader.engine.TextBlock
 import reader.engine.TextRun
 import reader.pages.PageView
+import reader.app.ui.fadedHorizontalScroll
+import reader.app.ui.fadedVerticalScroll
 
 /**
  * A paragraph typed in place (Edit text): its [block], the page's [blocks] as told, what its text
@@ -88,7 +88,7 @@ internal fun ParagraphBar(
                 }
             }
             // A line has no more to offer.
-            if (p.run == null) Row(Modifier.horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (p.run == null) Row(Modifier.fadedHorizontalScroll().padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (p.asked) {
                     p.fit?.let { f -> Chip(stringResource(R.string.text_fit, "%.1f".format(f.second)), "text-fit", primary = true, onFit) }
                     Chip(stringResource(R.string.text_overlap), "text-overlap", onClick = onOverlap)
@@ -152,7 +152,11 @@ internal fun KeptTextNotice(onDismiss: () -> Unit) {
         onDismissRequest = onDismiss,
         containerColor = t.bgBase,
         title = { Text(stringResource(R.string.text_saved_signed), color = t.text) },
-        text = { Text(stringResource(R.string.text_saved_signed_about), color = t.textMuted) },
+        text = {
+            Column(Modifier.fadedVerticalScroll()) {
+                Text(stringResource(R.string.text_saved_signed_about), color = t.textMuted)
+            }
+        },
         confirmButton = { TextButton(onClick = onDismiss, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.ok)) } },
     )
 }

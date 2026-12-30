@@ -460,6 +460,7 @@ struct ReviewSheet: View {
                     .padding(.horizontal, 20)
                     .padding(.vertical, 6)
             }
+            .scrollEdgeFade(.horizontal)
             .fixedSize(horizontal: false, vertical: true)
             if let page = current {
                 PageBox(model: model, page: page)
@@ -508,6 +509,7 @@ struct ReviewSheet: View {
                         .padding(.vertical, 8)
                         .frame(maxWidth: .infinity)
                 }
+                .scrollEdgeFade()
                 .frame(width: 112)
                 Rectangle().fill(Color(.border)).frame(width: 1)
                 if let page = current {

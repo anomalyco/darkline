@@ -909,6 +909,7 @@ private struct Model3DParts: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(shown ? Strings.scene3dHidePart(p.name) : Strings.scene3dShowPart(p.name))
             }
+            .scrollEdgeEffectStyle(.soft, for: .vertical)
             .listStyle(.plain)
             .navigationTitle(Strings.scene3dParts)
             .navigationBarTitleDisplayMode(.inline)

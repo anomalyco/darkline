@@ -19,7 +19,7 @@ use reader_ops::edit::{self, LayerWord, Op, Pick, SaveOptions, ScanPage};
 use reader_scan::process::{ColourChoice, Options};
 use reader_scan::{Capabilities, ColourMode, DeviceId, DeviceInfo, ErrorKind, Feeder, Scanners, Settings, Side, Size, Source, State as Power};
 use rune::{El, TextEdit, Tx, col, el, icon, row, text};
-use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Kit, Placement, Popover, SegmentedControl, Select, Switch, TextInput};
+use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Kit, Placement, Popover, SegmentedControl, Select, SelectAppearance, SelectOption, Switch, TextInput};
 use rune_theme_opencode::icons as ic;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -211,6 +211,7 @@ pub struct Scan {
     help_open: bool,
     address_open: bool,
     menu_open: bool,
+    option_menu: Option<&'static str>,
     pub address: TextEdit,
     address_failed: bool,
     adding: Option<DeviceId>,
@@ -307,6 +308,7 @@ pub fn close(s: &mut App) {
     sc.open = false;
     sc.start_when_ready = false;
     (sc.options_open, sc.help_open, sc.address_open, sc.menu_open) = (false, false, false, false);
+    sc.option_menu = None;
     (sc.problem, sc.next_page, sc.offer_backs, sc.backs, sc.rescan) = (None, false, None, None, None);
     sc.rescan_next.clear();
 }
@@ -1142,9 +1144,13 @@ pub fn poll(s: &mut App, _tx: &mut Tx) -> bool {
     {
         s.scan.save_after = None;
         if let Some(i) = tab_index(s, id) {
-            if crate::edit::save(s, i, to) {
+            let prompt = crate::edit::has_save_prompt(s, id);
+            let saved = if closing.is_some() || prompt { crate::edit::save_for_prompt(s, i, to, false) } else { crate::edit::save(s, i, to) };
+            if saved {
                 if let Some(closing) = closing {
                     crate::edit::go_on(s, closing, _tx);
+                } else if prompt {
+                    crate::recovery::changed_settled(s, _tx);
                 }
             } else if let Some(closing) = closing {
                 s.edit.closing = Some(closing);
@@ -1314,7 +1320,10 @@ fn options_popover(s: &App, k: &Kit) -> Popover {
         .build(k)
         .key("scan-options")
         .preserve_focus_on_press(true);
-    Popover::new("scan-options-pop").label(t::scan_options()).trigger(trigger).open(s.scan.options_open).placement(Placement::BottomEnd).on_close(|s: &mut App| s.scan.options_open = false)
+    Popover::new("scan-options-pop").label(t::scan_options()).trigger(trigger).open(s.scan.options_open).placement(Placement::BottomEnd).on_close(|s: &mut App| {
+        s.scan.options_open = false;
+        s.scan.option_menu = None;
+    })
 }
 
 fn help_popover(s: &App, k: &Kit) -> Popover {
@@ -1636,6 +1645,64 @@ fn cancel_rescan(s: &mut App) {
     s.scan.count += std::mem::take(&mut s.scan.uncounted);
 }
 
+fn scan_choice(
+    k: &Kit,
+    layer: &mut Vec<El>,
+    (key, label): (&'static str, &'static str),
+    labels: &[String],
+    picked: usize,
+    open: Option<&'static str>,
+    pick: fn(&mut App, usize),
+) -> El {
+    let seg = SegmentedControl::new(labels, Some(picked))
+        .width(Some(280.0))
+        .label(label)
+        .on_pick(move |s: &mut App, i, _tx: &mut Tx| pick(s, i));
+    if seg.labels_fit(k) {
+        return seg.build(k).key(key);
+    }
+    let options = labels
+        .iter()
+        .enumerate()
+        .map(|(i, words)| SelectOption::new(i.to_string(), words.clone()));
+    Select::options(key, options)
+        .appearance(SelectAppearance::Field)
+        .width(280.0)
+        .label(label)
+        .current(Some(&picked.to_string()))
+        .open(open == Some(key))
+        .on_toggle(move |s: &mut App| {
+            s.scan.option_menu = (s.scan.option_menu != Some(key)).then_some(key);
+        })
+        .on_close(move |s: &mut App| {
+            if s.scan.option_menu == Some(key) {
+                s.scan.option_menu = None;
+            }
+        })
+        .on_choose(move |s: &mut App, v: &str, _tx: &mut Tx| {
+            s.scan.option_menu = None;
+            if let Ok(i) = v.parse::<usize>() {
+                pick(s, i);
+            }
+        })
+        .build(k, layer)
+}
+
+fn set_colour(s: &mut App, i: usize) {
+    s.scan.set.colour = [Tone::Auto, Tone::Colour, Tone::Grey, Tone::BlackAndWhite][i.min(3)];
+    save_settings(s);
+}
+
+fn set_dpi(s: &mut App, i: usize) {
+    s.scan.set.dpi = [200, 300, 600][i.min(2)];
+    save_settings(s);
+}
+
+fn set_paper(s: &mut App, i: usize) {
+    s.scan.set.paper = [Paper::Auto, Paper::A4, Paper::Letter, Paper::Legal][i.min(3)];
+    save_settings(s);
+}
+
 /// The row's popovers and menus, in the window's layer.
 pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     if !shown(s) {
@@ -1648,14 +1715,14 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     }
     if s.scan.options_open {
         let set = &s.scan.set;
-        let colours = [t::scan_colour_auto(), t::scan_colour_colour(), t::scan_colour_grey(), t::scan_colour_bw()];
+        let colours: Vec<String> = [t::scan_colour_auto(), t::scan_colour_colour(), t::scan_colour_grey(), t::scan_colour_bw()].into_iter().map(str::to_owned).collect();
         let colour_at = match set.colour {
             Tone::Auto => 0,
             Tone::Colour => 1,
             Tone::Grey => 2,
             Tone::BlackAndWhite => 3,
         };
-        let papers = [t::scan_paper_auto(), t::scan_paper_a4(), t::scan_paper_letter(), t::scan_paper_legal()];
+        let papers: Vec<String> = [t::scan_paper_auto(), t::scan_paper_a4(), t::scan_paper_letter(), t::scan_paper_legal()].into_iter().map(str::to_owned).collect();
         let paper_at = match set.paper {
             Paper::Auto => 0,
             Paper::A4 => 1,
@@ -1679,20 +1746,11 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .w(280.0)
             .gap(10.0)
             .child(text(t::scan_colour()).font(k.ty.small).color(c.text_muted))
-            .child(SegmentedControl::new(&colours, Some(colour_at)).width(Some(280.0)).label(t::scan_colour()).on_pick(|s: &mut App, i, _tx: &mut Tx| {
-                s.scan.set.colour = [Tone::Auto, Tone::Colour, Tone::Grey, Tone::BlackAndWhite][i.min(3)];
-                save_settings(s);
-            }).build(k).key("scan-colour"))
+            .child(scan_choice(k, layer, ("scan-colour", t::scan_colour()), &colours, colour_at, s.scan.option_menu, set_colour))
             .child(text(t::scan_resolution()).font(k.ty.small).color(c.text_muted))
-            .child(SegmentedControl::new(&dpi_labels, Some(dpi_at)).width(Some(280.0)).label(t::scan_resolution()).on_pick(move |s: &mut App, i, _tx: &mut Tx| {
-                s.scan.set.dpi = [200, 300, 600][i.min(2)];
-                save_settings(s);
-            }).build(k).key("scan-dpi"))
+            .child(scan_choice(k, layer, ("scan-dpi", t::scan_resolution()), &dpi_labels, dpi_at, s.scan.option_menu, set_dpi))
             .child(text(t::scan_paper()).font(k.ty.small).color(c.text_muted))
-            .child(SegmentedControl::new(&papers, Some(paper_at)).width(Some(280.0)).label(t::scan_paper()).on_pick(|s: &mut App, i, _tx: &mut Tx| {
-                s.scan.set.paper = [Paper::Auto, Paper::A4, Paper::Letter, Paper::Legal][i.min(3)];
-                save_settings(s);
-            }).build(k).key("scan-paper"))
+            .child(scan_choice(k, layer, ("scan-paper", t::scan_paper()), &papers, paper_at, s.scan.option_menu, set_paper))
             .child(el().w_full().h(1.0).my(2.0).fill(c.border_muted))
             .child(check(set.straighten, t::scan_straighten(), "scan-straighten", |r| r.straighten = !r.straighten))
             .child(check(set.upright, t::scan_upright(), "scan-upright", |r| r.upright = !r.upright))

@@ -19,8 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -79,6 +78,8 @@ import kotlin.math.max
 import reader.app.ui.LocalTokens
 import reader.engine.Edit
 import reader.engine.PageNote
+import reader.app.ui.fadedVerticalScroll
+import reader.app.ui.scrollEdgeFade
 
 /** What TalkBack calls a note's marker: its kind and first words (as the desktop's). */
 internal fun noteName(n: PageNote, res: Resources): String {
@@ -163,7 +164,7 @@ internal fun NoteBubble(model: ReaderModel, note: PageNote, anchor: RectF) {
                     }
                 }
                 // The rest scrolls when the keyboard leaves less room than it takes; Done stays in view.
-                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.weight(1f, fill = false).fadedVerticalScroll(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     note.quote?.let { Text(it, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 2) }
                     OutlinedTextField(
                         field, { field = it },
@@ -239,7 +240,8 @@ internal fun NotesList(model: ReaderModel, modifier: Modifier, onPick: (PageNote
                 if (shown.isEmpty()) {
                     Placeholder(stringResource(R.string.notes_no_match, query))
                 } else {
-                    LazyColumn(Modifier.fillMaxSize()) {
+                    val scroll = rememberLazyListState()
+                    LazyColumn(Modifier.fillMaxSize().scrollEdgeFade(scroll), state = scroll) {
                         shown.groupBy { it.page }.forEach { (page, rows) ->
                             item(key = "page-$page") {
                                 Text(stringResource(R.string.page, page + 1), color = t.textMuted, fontSize = 13.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp).semantics { heading() })

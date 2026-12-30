@@ -778,17 +778,21 @@ fn certificate(st: &State, v: &Verification, k: &Kit) -> El {
         group = group.child(hexadecimal(st, k, t::signature_fingerprint(), fingerprint, "signature-copy-fingerprint"));
     }
     let trust = identity(st, v, k);
-    let choose = Button::new(t::signature_root())
+    let root_label = t::signature_root();
+    let choose = Button::new(root_label)
         .variant(ButtonVariant::Outline)
         .icon(&ic::FOLDER)
+        .label_with(move |font, ink| text(root_label).font(font).color(ink).truncate().grow(1.0).min_w(0.0).shrink())
+        .help(root_label)
         .on_press(choose_root)
         .build(k)
+        .w_full()
         .key("signature-root");
     let mut body = col().w_full().gap(12.0).child(group).child(divider(k)).child(trust).child(
         col()
             .w_full()
             .gap(6.0)
-            .child(row().child(choose))
+            .child(choose)
             .child(text(t::sig_panel_root_hint()).font(k.ty.small).color(c.text_muted).wrap().w_full()),
     );
     if !v.chain.is_empty() {

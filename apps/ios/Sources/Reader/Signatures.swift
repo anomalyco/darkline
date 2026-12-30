@@ -197,6 +197,7 @@ struct SignSheet: View {
                 Button { making = true } label: { Label(Strings.signNew, systemImage: "plus").frame(minHeight: 44) }
             }
         }
+        .scrollEdgeEffectStyle(.soft, for: .vertical)
         .navigationTitle(Strings.signatures)
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -247,6 +248,7 @@ struct NewSignature: View {
             }
             .padding(16)
         }
+        .scrollEdgeFade()
         .scrollDisabled(mode == 0)
         .scrollBounceBehavior(.basedOnSize)
         .safeAreaInset(edge: .bottom) {

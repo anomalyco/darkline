@@ -11,7 +11,7 @@ use reader_ops::edit::{self, Op, PageGeom};
 use rune::time::Instant;
 use rune::{El, FileDialogOptions, ScrollSpec, Tx, col, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Checkbox, ControlSize, Dialog, Kit, ScrollBar, SegmentedControl,
+    Button, ButtonVariant, Checkbox, ControlSize, Kit, ScrollBar, SegmentedControl,
 };
 use rune_theme_opencode::icons as ic;
 use std::collections::HashSet;
@@ -461,11 +461,8 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let st = &s.edit.rpg;
     {
         let c = &k.c;
-        let dialog = Dialog::new("replace-pages", t::replace_pages_title())
-            .close_button(false)
+        let dialog = chrome::dialog("replace-pages", t::replace_pages_title(), None, k)
             .width(560.0)
-            .fit()
-            .open(true)
             .on_close(close);
         let Some(plan) = st.plan.as_ref() else {
             let mut body = col().w_full().px(16.0).py(16.0).gap(12.0).items_center();
@@ -473,7 +470,7 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 text(t::replace_pages_empty_prompt())
                     .font(k.ty.ui)
                     .color(c.text_muted)
-                    .wrap()
+                    .wrap_anywhere()
                     .align(rune::Align::Center)
                     .key("replace-pages-empty"),
             );
@@ -499,7 +496,7 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
                         .build(k)
                         .key("replace-pages-cancel"),
                 );
-            dialog.child(body).child(foot).build(k, layer);
+            dialog.child(body).actions(foot).build(k, layer);
             return;
         };
         let rev_pages = all_revised_pages(plan);
@@ -557,13 +554,17 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
             t::replace_pages_match_index().to_string(),
         ];
         let picked = if st.mode == MatchMode::Label { 0 } else { 1 };
-        let mode = SegmentedControl::new(&labels, Some(picked))
-            .fit()
-            .label(t::replace_pages_title())
-            .on_pick(|s: &mut App, i: usize, _tx: &mut Tx| {
-                let mode = if i == 0 { MatchMode::Label } else { MatchMode::Index };
-                recompute_plan(s, mode);
-            });
+        let avail = chrome::dialog_body_w(s, 560.0, 16.0);
+        let widest = labels
+            .iter()
+            .map(|w| rune::text::measure(w, &[], k.ty.small_medium, None).0 + 24.0)
+            .fold(0.0_f32, f32::max);
+        let equal_w = widest * labels.len() as f32 + 16.0;
+        let mode = SegmentedControl::new(&labels, Some(picked)).label(t::replace_pages_title()).on_pick(|s: &mut App, i: usize, _tx: &mut Tx| {
+            let mode = if i == 0 { MatchMode::Label } else { MatchMode::Index };
+            recompute_plan(s, mode);
+        });
+        let mode = if equal_w > avail { mode.width(Some(avail)) } else { mode.fit() };
         body = body.child(mode.build(k).key("replace-pages-mode"));
 
         let headers = row()
@@ -594,10 +595,11 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
             );
         body = body.child(headers);
 
+        let list_h = chrome::dialog_body_h(s, 340.0, LIST_H);
         let mut list = col()
             .w_full()
             .gap(2.0)
-            .max_h(LIST_H)
+            .max_h(list_h)
             .scroll(ScrollSpec::default())
             .scroll_edge_fade(16.0)
             .key("replace-pages-list");
@@ -649,7 +651,7 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
                     } else {
                         c.text_muted
                     })
-                    .wrap(),
+                    .wrap_anywhere(),
             );
             if r.size_differs {
                 let warn = if k.dark {
@@ -671,7 +673,7 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
                             text(t::replace_pages_size_differs())
                                 .font(k.ty.small)
                                 .color(warn)
-                                .wrap(),
+                                .wrap_anywhere(),
                         ),
                 );
             }
@@ -705,7 +707,7 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
                     .label(t::replace_pages_append_unmatched(
                         plan.unmatched_revised.len() as u64,
                     ))
-                    .wrap()
+                    .wrap_anywhere()
                     .on_toggle(|s: &mut App| {
                         s.edit.rpg.append_unmatched = !s.edit.rpg.append_unmatched;
                         s.mark_dirty();
@@ -722,7 +724,7 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
             ))
             .font(k.ty.small.features(chrome::TNUM))
             .color(c.text_muted)
-            .wrap()
+            .wrap_anywhere()
             .w_full()
             .key("replace-pages-summary"),
         );
@@ -731,7 +733,7 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 text(t::replace_pages_no_match_hint())
                     .font(k.ty.small)
                     .color(c.text_muted)
-                    .wrap()
+                    .wrap_anywhere()
                     .w_full()
                     .key("replace-pages-no-match"),
             );
@@ -740,7 +742,7 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
             body = body.child(chrome::inline_error("replace-pages-error", e, k).w_full());
         }
 
-        let mut foot = row().w_full().padding(16.0).gap(8.0).justify_end();
+        let mut foot = row().w_full().padding(16.0).gap(8.0).justify_end().flex_wrap();
         if plan.matched_count == 0 {
             foot = foot.child(
                 Button::new(t::cancel())
@@ -777,6 +779,6 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
                         .default_button(),
                 );
         }
-        dialog.child(body).child(foot).build(k, layer);
+        dialog.child(body).actions(foot).build(k, layer);
     }
 }

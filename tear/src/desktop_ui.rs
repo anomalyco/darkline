@@ -41,6 +41,12 @@
 //! page colours…), with `desktop-ui-follow-app-raw-os`, `desktop-ui-override-bleed`,
 //! `desktop-ui-change-colours-mutates-default`, `desktop-ui-invalid-hex-applied` and
 //! `desktop-ui-improve-contrast-noop` planted as real runtime-state faults.
+//! Desktop dialogs: exercise the real app across default, error,
+//! empty and busy states, long unbroken words, de/ru/ja/ar and LTR/RTL, 1.5x and 2x text scale and
+//! 480x360, 640x480 and 1180x816 windows, checking the shared geometry and alert-order invariants
+//! and that closing a failed dialog leaves no alert behind. Planted bugs: `dialog-error-below-actions`
+//! (the default `--plant-bug`; an inline error placed under the actions) and
+//! `closing-dialog-leaks-edit-error` (`--bug-name`; Save Changes displays a page edit failure).
 //! Outline folding/filtering and arrow-key navigation: nested, flat and malformed depth-1-only
 //! outlines, Expand all / Collapse all label and shown-row transitions, the folds button hidden
 //! while filtering with the other tools unmoved and adjacent, and tool-button geometry across
@@ -3808,6 +3814,7 @@ impl Test for SplitClip {
 
 mod appearance;
 mod autosave;
+mod dialogs;
 mod direct_editing;
 mod image_paste;
 mod invariants;
@@ -3839,5 +3846,5 @@ mod handoff;
 mod wheel_glide;
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(DesktopUi), Box::new(menus::Menus), Box::new(direct_editing::DirectEditing), Box::new(ocr_page::OcrPage), Box::new(ocr_parity::OcrParity), Box::new(print_orientation::Printing), Box::new(page_output::Output), Box::new(page_frames::PageFrames), Box::new(present_frame::PresentFrame), Box::new(present_frame::PresentCycle), Box::new(signatures::Signatures), Box::new(TabSwitch), Box::new(ReadingFonts), Box::new(TilePreservation), Box::new(SplitClip), Box::new(tile_cache::TileCacheConvergence), Box::new(image_paste::ImagePaste), Box::new(launch_prefs::LaunchPrefs), Box::new(outline_picks::OutlinePicks), Box::new(pages_ui::PagesUi), Box::new(wheel_glide::WheelGlide), Box::new(linux_touchpad_scroll::LinuxTouchpadScroll), Box::new(autosave::AutoSave), Box::new(markup_ux::MarkupUx), Box::new(context_menus::ContextMenus), Box::new(markups_list::MarkupsList), Box::new(memory_trim::MemoryTrim), Box::new(scripted_tabs::ScriptedTabs), Box::new(shortcut_scopes::ShortcutScopes), Box::new(synctex::SyncTex), Box::new(text_scale::TextScale), Box::new(tool_palette::ToolPaletteUi), Box::new(tools_surface::ToolsSurface), Box::new(handoff::Handoff)]
+    vec![Box::new(DesktopUi), Box::new(menus::Menus), Box::new(dialogs::Dialogs), Box::new(direct_editing::DirectEditing), Box::new(ocr_page::OcrPage), Box::new(ocr_parity::OcrParity), Box::new(print_orientation::Printing), Box::new(page_output::Output), Box::new(page_frames::PageFrames), Box::new(present_frame::PresentFrame), Box::new(present_frame::PresentCycle), Box::new(signatures::Signatures), Box::new(TabSwitch), Box::new(ReadingFonts), Box::new(TilePreservation), Box::new(SplitClip), Box::new(tile_cache::TileCacheConvergence), Box::new(image_paste::ImagePaste), Box::new(launch_prefs::LaunchPrefs), Box::new(outline_picks::OutlinePicks), Box::new(pages_ui::PagesUi), Box::new(wheel_glide::WheelGlide), Box::new(linux_touchpad_scroll::LinuxTouchpadScroll), Box::new(autosave::AutoSave), Box::new(markup_ux::MarkupUx), Box::new(context_menus::ContextMenus), Box::new(markups_list::MarkupsList), Box::new(memory_trim::MemoryTrim), Box::new(scripted_tabs::ScriptedTabs), Box::new(shortcut_scopes::ShortcutScopes), Box::new(synctex::SyncTex), Box::new(text_scale::TextScale), Box::new(tool_palette::ToolPaletteUi), Box::new(tools_surface::ToolsSurface), Box::new(handoff::Handoff)]
 }

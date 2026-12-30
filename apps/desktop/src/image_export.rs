@@ -905,11 +905,9 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .child(Button::new(t::img_export_replace_btn()).variant(ButtonVariant::Submit).shortcut("↩").on_press(replace_confirm).build(k).key("img-export-replace-ok"));
         crate::chrome::dialog("img-export-replace", title, None, k)
             .width(480.0)
-            .fit()
-            .open(true)
             .on_close(replace_cancel)
             .child(body)
-            .child(actions)
+            .actions(actions)
             .build(k, layer);
         return;
     }
@@ -930,7 +928,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             s.image_export.error = None;
             s.image_export.pressed = false;
             if current_scope(s) == ScopeKind::Range {
-                tx.focus_when_shown("img-export-range", false);
+                tx.focus_when_shown_and_reveal("img-export-range", false);
             }
             if s.image_export.open == Some(Mode::Embedded) {
                 recount(s);
@@ -941,7 +939,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         && st.count.is_some_and(|(n, _)| n == 0);
     let mut body = col().w_full().px(16.0).gap(12.0);
     if !hide_pages {
-        body = body.child(Field::new().label(t::export_pages()).control(scope.build(k).key("img-export-pages")).build(k));
+        body = body.child(Field::new().label(t::export_pages()).control(crate::chrome::dialog_start(scope.build(k), "img-export-pages")).build(k));
     }
     if current_scope(s) == ScopeKind::Range {
         let input = TextInput::new(&st.range)
@@ -1030,6 +1028,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
                     text(t::embed_counting())
                         .font(k.ty.ui_medium.features(crate::chrome::TNUM))
                         .color(k.c.text_muted)
+                        .wrap_anywhere()
                         .w_full(),
                 );
             } else if let Some((images, _)) = st.count {
@@ -1039,6 +1038,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
                             text(t::embed_empty_all())
                                 .font(k.ty.ui_medium.features(crate::chrome::TNUM))
                                 .color(k.c.text_muted)
+                                .wrap_anywhere()
                                 .w_full(),
                         );
                     } else {
@@ -1046,6 +1046,7 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
                             text(t::embed_empty())
                                 .font(k.ty.ui_medium.features(crate::chrome::TNUM))
                                 .color(k.c.text_muted)
+                                .wrap_anywhere()
                                 .w_full(),
                         );
                         body = body.child(
@@ -1089,7 +1090,10 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     } else {
         t::img_export_btn_many(total as u64)
     };
-    let primary = crate::chrome::busy_button(&label, busy, ButtonVariant::Submit, k)
+    // The count also appears in the form. Use the short action if the full label plus
+    // the reserved spinner and button padding cannot fit even on its own line.
+    let short = rune::text::measure(&label, &[], k.ty.ui_medium, None).0 + 42.0 > crate::chrome::dialog_body_w(s, 480.0, 16.0);
+    let primary = crate::chrome::busy_button(if short { t::export_button() } else { &label }, busy, ButtonVariant::Submit, k)
         .shortcut("↩")
         .on_press(choose)
         .build(k)
@@ -1116,11 +1120,9 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     };
     crate::chrome::dialog("img-export", title, Some(name), k)
         .width(480.0)
-        .fit()
-        .open(true)
         .on_close(close)
         .child(body)
-        .child(actions)
+        .actions(actions)
         .build(k, layer);
 }
 

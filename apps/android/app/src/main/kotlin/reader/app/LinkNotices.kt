@@ -1,6 +1,7 @@
 package reader.app
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,8 +19,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import reader.app.ui.LocalTokens
+import reader.app.ui.fadedVerticalScroll
 
 /**
  * A document that asks to open full screen (/PageMode /FullScreen): a neutral notice under the top bar offering Present
@@ -50,8 +53,12 @@ internal fun RemoteFileDialog(name: String, onPick: () -> Unit, onDismiss: () ->
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = t.bgBase,
-        title = { Text(stringResource(R.string.gotor_sandboxed_title, name), color = t.text) },
-        text = { Text(stringResource(R.string.gotor_sandboxed_body), color = t.textMuted) },
+        title = { Text(stringResource(R.string.gotor_sandboxed_title, name), color = t.text, maxLines = 3, overflow = TextOverflow.MiddleEllipsis) },
+        text = {
+            Column(Modifier.fadedVerticalScroll()) {
+                Text(stringResource(R.string.gotor_sandboxed_body), color = t.textMuted)
+            }
+        },
         confirmButton = { TextButton(onClick = onPick, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.gotor_sandboxed_pick)) } },
         dismissButton = { TextButton(onClick = onDismiss, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.cancel)) } },
     )

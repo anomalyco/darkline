@@ -12,7 +12,7 @@ use reader_ops::edit::{EditDoc, Op};
 use rune::time::Instant;
 use rune::{El, Pixels, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Checkbox, ControlSize, Dialog, Field, IconButton, IconButtonVariant, Kit,
+    Button, ButtonVariant, Checkbox, ControlSize, Field, IconButton, IconButtonVariant, Kit,
     SegmentedControl, Select, SelectAppearance, TextInput,
 };
 use rune_theme_opencode::icons as ic;
@@ -536,7 +536,8 @@ fn scope_choices(s: &App) -> Vec<(usize, String)> {
 }
 
 fn controls(s: &App, k: &Kit, st: &State, plan: &Result<Plan, String>, layer: &mut Vec<El>) -> El {
-    let mut c = col().w(296.0).gap(14.0).shrink();
+    let col_w = chrome::dialog_body_w(s, 600.0, 16.0).min(296.0);
+    let mut c = col().w(col_w).gap(14.0).shrink();
     let mode_idx = match st.mode {
         Mode::NUp => 0,
         Mode::Booklet => 1,
@@ -547,7 +548,7 @@ fn controls(s: &App, k: &Kit, st: &State, plan: &Result<Plan, String>, layer: &m
             .control(
                 SegmentedControl::new(&[t::impose_mode_nup(), t::impose_mode_booklet()], Some(mode_idx))
                     .label(t::impose_mode())
-                    .width(Some(296.0))
+                    .width(Some(col_w))
                     .on_pick(|s: &mut App, i, _tx: &mut Tx| {
                         with_state(|st| {
                             let next = if i == 1 { Mode::Booklet } else { Mode::NUp };
@@ -562,7 +563,8 @@ fn controls(s: &App, k: &Kit, st: &State, plan: &Result<Plan, String>, layer: &m
                         refresh(s);
                     })
                     .build(k)
-                    .key("impose-mode"),
+                    .key("impose-mode")
+                    .on_mount(|_: &mut App, tx: &mut Tx| chrome::reveal_dialog_control(tx, "impose-mode")),
             )
             .build(k),
     );
@@ -574,7 +576,7 @@ fn controls(s: &App, k: &Kit, st: &State, plan: &Result<Plan, String>, layer: &m
                     .control(
                         SegmentedControl::new(&SHEET_NUMBERS, Some(st.per_sheet_idx.min(SHEET_NUMBERS.len() - 1)))
                             .label(t::impose_per_sheet())
-                            .width(Some(296.0))
+                            .width(Some(col_w))
                             .on_pick(|s: &mut App, i, _tx: &mut Tx| {
                                 with_state(|st| {
                                     st.per_sheet_idx = i.min(PER_SHEET.len() - 1);
@@ -595,7 +597,7 @@ fn controls(s: &App, k: &Kit, st: &State, plan: &Result<Plan, String>, layer: &m
                     .control(
                         SegmentedControl::new(&[t::impose_binding_left(), t::impose_binding_right()], Some(st.binding_rtl as usize))
                             .label(t::impose_binding())
-                            .width(Some(296.0))
+                            .width(Some(col_w))
                             .on_pick(|s: &mut App, i, _tx: &mut Tx| {
                                 with_state(|st| {
                                     st.binding_rtl = i == 1;
@@ -617,7 +619,7 @@ fn controls(s: &App, k: &Kit, st: &State, plan: &Result<Plan, String>, layer: &m
             .control(
                 SegmentedControl::new(&papers, Some(st.sheet_idx.min(PAPERS.len() - 1)))
                     .label(t::impose_sheet())
-                    .width(Some(296.0))
+                    .width(Some(col_w))
                     .on_pick(|s: &mut App, i, _tx: &mut Tx| {
                         with_state(|st| {
                             st.sheet_idx = i.min(PAPERS.len() - 1);
@@ -637,7 +639,7 @@ fn controls(s: &App, k: &Kit, st: &State, plan: &Result<Plan, String>, layer: &m
                 .control(
                     SegmentedControl::new(&[t::impose_orient_portrait(), t::impose_orient_landscape()], Some(st.landscape as usize))
                         .label(t::impose_orientation())
-                        .width(Some(296.0))
+                        .width(Some(col_w))
                         .on_pick(|s: &mut App, i, _tx: &mut Tx| {
                             with_state(|st| {
                                 st.landscape = i == 1;
@@ -656,7 +658,7 @@ fn controls(s: &App, k: &Kit, st: &State, plan: &Result<Plan, String>, layer: &m
             text(t::impose_booklet_orient_note())
                 .font(k.ty.small)
                 .color(k.c.text_muted)
-                .wrap()
+                .wrap_anywhere()
                 .w_full()
                 .key("impose-booklet-orient"),
         );
@@ -665,7 +667,7 @@ fn controls(s: &App, k: &Kit, st: &State, plan: &Result<Plan, String>, layer: &m
         let labels = order_labels();
         let order = Select::new("impose-order", &labels)
             .appearance(SelectAppearance::Field)
-            .width(296.0)
+            .width(col_w)
             .label(t::impose_order())
             .current(labels.get(st.order_idx).map(String::as_str))
             .open(st.order_open)
@@ -687,13 +689,20 @@ fn controls(s: &App, k: &Kit, st: &State, plan: &Result<Plan, String>, layer: &m
     }
     let gutter_bad = amount(&st.gutter, st.unit).is_none();
     let margin_bad = amount(&st.margin, st.unit).is_none();
+    // Keep both values aligned, giving each its translated label's natural width. The
+    // existing wrapping row puts the unit picker on the next line when space runs out.
+    let value_width = |label: &str| rune::text::measure(label, &[], k.ty.ui_medium, None).0.ceil().clamp(76.0, col_w.max(76.0));
+    let gutter_w = value_width(t::impose_gutter());
+    let margin_w = value_width(t::impose_margin());
+    let unit_w = if gutter_w + margin_w + 144.0 <= col_w { 128.0 } else { col_w };
     c = c.child(
         row()
-            .w(296.0)
+            .w(col_w)
             .gap(8.0)
             .items_start()
+            .flex_wrap()
             .child(
-                col().w(76.0).child(
+                col().w(gutter_w).child(
                     Field::new()
                         .label(t::impose_gutter())
                         .control(input(&st.gutter, "impose-gutter", t::impose_gutter(), gutter_lens, gutter_bad, k))
@@ -701,7 +710,7 @@ fn controls(s: &App, k: &Kit, st: &State, plan: &Result<Plan, String>, layer: &m
                 ),
             )
             .child(
-                col().w(76.0).child(
+                col().w(margin_w).child(
                     Field::new()
                         .label(t::impose_margin())
                         .control(input(&st.margin, "impose-margin", t::impose_margin(), margin_lens, margin_bad, k))
@@ -709,13 +718,13 @@ fn controls(s: &App, k: &Kit, st: &State, plan: &Result<Plan, String>, layer: &m
                 ),
             )
             .child(
-                col().w(128.0).child(
+                col().w(unit_w).child(
                     Field::new()
                         .label(t::page_size_unit())
                         .control(
                             SegmentedControl::new(&UNIT_NAMES, Some(st.unit.min(UNIT_NAMES.len() - 1)))
                                 .label(t::page_size_unit())
-                                .width(Some(128.0))
+                                .width(Some(unit_w))
                                 .on_pick(|s: &mut App, i, _tx: &mut Tx| {
                                     with_state(|st| st.unit = i.min(UNITS.len() - 1));
                                     refresh(s);
@@ -734,7 +743,7 @@ fn controls(s: &App, k: &Kit, st: &State, plan: &Result<Plan, String>, layer: &m
     if st.mode == Mode::NUp {
         c = c.child(
             Checkbox::new(st.auto_rotate)
-                .label(t::impose_auto_rotate())
+                .label(t::impose_auto_rotate()).wrap_anywhere()
                 .on_toggle(|s: &mut App| {
                     with_state(|st| st.auto_rotate = !st.auto_rotate);
                     refresh(s);
@@ -753,7 +762,7 @@ fn controls(s: &App, k: &Kit, st: &State, plan: &Result<Plan, String>, layer: &m
             .control(
                 SegmentedControl::new(&words, Some(current))
                     .label(t::impose_pages())
-                    .width(Some(296.0))
+                    .width(Some(col_w))
                     .on_pick(move |s: &mut App, i, tx: &mut Tx| {
                         let scope = values.get(i).copied().unwrap_or(0);
                         with_state(|st| {
@@ -776,7 +785,7 @@ fn controls(s: &App, k: &Kit, st: &State, plan: &Result<Plan, String>, layer: &m
             TextInput::new(&st.range)
                 .label(t::impose_pages())
                 .placeholder("1-3, 8")
-                .width(Some(296.0))
+                .width(Some(col_w))
                 .invalid(bad)
                 .on_edit(range_lens)
                 .on_change(|s: &mut App, _tx: &mut Tx| refresh(s))
@@ -792,7 +801,7 @@ fn controls(s: &App, k: &Kit, st: &State, plan: &Result<Plan, String>, layer: &m
             text(t::impose_booklet_padding(blanks as u64, plan.sheets as u64, plan.pages as u64))
                 .font(k.ty.small.features(chrome::TNUM))
                 .color(k.c.text_muted)
-                .wrap()
+                .wrap_anywhere()
                 .w_full()
                 .key("impose-padding"),
         );
@@ -888,15 +897,17 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         };
         let controls = controls(s, k, st, &plan, layer);
         let preview = preview_panel(s, k, st);
-        let win_h = if s.viewport[1] > 0.0 { s.viewport[1] } else { crate::WINDOW.1 };
-        let fixed_h = (win_h - 190.0).clamp(320.0, 490.0);
+        let content_w = chrome::dialog_body_w(s, 600.0, 16.0);
+        let fixed_h = chrome::dialog_body_h(s, 190.0, 490.0);
+        let mut inner = row().w_full().gap(20.0).items_start().flex_wrap().child(controls);
+        inner = inner.child(if content_w >= PREVIEW[0] { preview } else { chrome::wide_form(preview, PREVIEW[0]) });
         let scroll = col()
             .key("impose-scroll")
             .w_full()
             .h(fixed_h)
             .scroll(ScrollSpec::default())
             .scroll_edge_fade(16.0)
-            .child(row().w_full().gap(20.0).items_start().child(controls).child(preview));
+            .child(inner);
         let body = col().w_full().px(16.0).child(scroll);
         let ok = match st.mode {
             Mode::NUp => t::impose_btn_nup(),
@@ -907,35 +918,26 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .padding(16.0)
             .gap(8.0)
             .center_y()
-            .child(
-                text(summary)
-                    .font(k.ty.small.features(chrome::TNUM))
-                    .color(k.c.text_muted)
-                    .wrap()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .key("impose-foot"),
-            )
+            .flex_wrap()
             .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key("impose-cancel"))
             .child(Button::new(ok).variant(ButtonVariant::Submit).on_press(apply).build(k).key("impose-ok"));
-        Dialog::new("impose", t::impose_title())
-            .close_button(false)
+        chrome::dialog("impose", t::impose_title(), None, k)
             .width(600.0)
-            .fit()
-            .open(true)
             .on_close(close)
             .child(body)
-            .child(foot)
+            .child(text(summary).font(k.ty.small.features(chrome::TNUM)).color(k.c.text_muted).wrap_anywhere().w_full().px(16.0).py(8.0).key("impose-foot"))
+            .actions(foot)
             .build(k, layer);
     });
 }
 
 /// The neutral hint pill after imposing, with its time left along the foot; hover pauses it.
-pub fn pill(_s: &App, k: &Kit) -> Option<El> {
+pub fn pill(s: &App, k: &Kit) -> Option<El> {
     let (words, started) = with_state(|st| st.done.as_ref().map(|(w, at)| (w.clone(), *at)))?;
     let c = &k.c;
     let font = k.ty.small_medium.features(chrome::TNUM);
-    let width = rune::text::measure(&words, &[], font, None).0.ceil() + 20.0;
+    let avail = if s.viewport[0] > 0.0 { (s.viewport[0] - 32.0).max(48.0) } else { f32::INFINITY };
+    let width = (rune::text::measure(&words, &[], font, None).0.ceil() + 20.0).min(avail);
     let line = HINT.with(|h| {
         let mut h = h.borrow_mut();
         if h.as_ref().is_none_or(|(at, _)| *at != started) {
@@ -958,7 +960,7 @@ pub fn pill(_s: &App, k: &Kit) -> Option<El> {
             text(words)
                 .font(font)
                 .color(c.text_muted)
-                .wrap()
+                .wrap_anywhere()
                 .align(rune::Align::Center)
                 .shrink()
                 .min_w(0.0),

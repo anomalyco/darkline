@@ -325,7 +325,7 @@ pub fn open(s: &mut App, which: Which, tx: &mut Tx) {
         Which::Reduce => {}
         Which::Encrypt => {
             reset_encrypt(s, false);
-            tx.focus_when_shown("doc-pw", false);
+            tx.focus_when_shown_and_reveal("doc-pw", false);
         }
         Which::Properties => {
             super::accessibility::ensure_cached(s);
@@ -394,7 +394,7 @@ pub fn open_encrypt_restrict(s: &mut App, tx: &mut Tx) {
         return;
     }
     reset_encrypt(s, true);
-    tx.focus_when_shown("doc-owner-pw", false);
+    tx.focus_when_shown_and_reveal("doc-owner-pw", false);
 }
 
 fn set_enc_defaults(st: &mut State, restrict_mode: bool) {
@@ -855,8 +855,7 @@ pub fn size_text(n: u64) -> String {
 }
 
 fn reduce_body_h(s: &App) -> f32 {
-    let win_h = if s.viewport[1] > 0.0 { s.viewport[1] } else { crate::WINDOW.1 };
-    (win_h - 216.0).clamp(320.0, 436.0)
+    crate::chrome::dialog_body_h(s, 216.0, 436.0)
 }
 
 fn size_category_name(cat: usize) -> &'static str {
@@ -890,6 +889,7 @@ fn largest_size_category(b: &reader_ops::inspect::SizeBreakdown) -> Option<usize
 }
 
 fn size_bar_row(prefix: &str, label: &str, data: Option<&reader_ops::inspect::SizeBreakdown>, highlight: usize, max_total: u64, neutral: rune::Color, k: &Kit) -> El {
+    let label_w = [t::size_bar_now(), t::size_bar_copy()].iter().map(|s| rune::text::measure(s, &[], k.ty.small, None).0.ceil()).fold(36.0, f32::max);
     let scale = max_total.max(1) as f64;
     let bar_total = data.map_or(0u64, |b| b.by_category.iter().copied().fold(0u64, |a, v| a.saturating_add(v)));
     let frac = (bar_total as f64 / scale).clamp(0.0, 1.0) as f32;
@@ -942,7 +942,7 @@ fn size_bar_row(prefix: &str, label: &str, data: Option<&reader_ops::inspect::Si
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(text(label.to_string()).font(k.ty.small).color(k.c.text_muted).w(36.0))
+        .child(text(label.to_string()).font(k.ty.small).color(k.c.text_muted).w(label_w))
         .child(track)
 }
 
@@ -1061,7 +1061,7 @@ fn size_breakdown_section(st: &State, k: &Kit) -> El {
     section
 }
 
-fn compress_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
+fn compress_dialog(s: &App, k: &Kit, d: crate::chrome::Dialog) -> Dialog {
     let st = &s.edit.dc;
     let what = [t::reduce_lossless_about(), t::reduce_balanced_about(), t::reduce_smallest_about(), t::reduce_target_about()][st.level];
     let pick = SegmentedControl::new(&levels(), Some(st.level)).width(None).label(t::reduce_compression()).on_pick(|s: &mut App, i, _tx: &mut Tx| {
@@ -1089,7 +1089,7 @@ fn compress_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
     let mut inner = col()
         .w_full()
         .gap(8.0)
-        .child(pick.build(k).key("compress-level"))
+        .child(crate::chrome::dialog_start(pick.build(k), "compress-level"))
         .child(text(what).font(k.ty.small).color(k.c.text_muted).wrap().w_full());
     // Fixed 50 pt slot: switching to and from Target size never moves the outcome or the bottom.
     let mut slot = row().w_full().h(50.0).items_center();
@@ -1146,7 +1146,7 @@ fn compress_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
     let actions = actions(k)
         .child(Button::new(cancel_label).variant(ButtonVariant::Ghost).on_press(close).build(k).key("doc-cancel"))
         .children((working || ready).then(|| crate::chrome::busy_button(t::reduce_save_copy(), working, ButtonVariant::Submit, k).on_press(save_copy).build(k).key("reduce-ok")));
-    d.child(body).child(actions)
+    d.child(body).actions(actions)
 }
 
 /// Target size's sizes: the presets, the one picked starting its copy at once, then a field for
@@ -1320,7 +1320,11 @@ fn encrypt(s: &mut App, tx: &mut Tx) {
             s.edit.dc.error = None;
             write_protected(s, Some(opts), tx);
         }
-        Err(e) => s.edit.dc.error = Some(e),
+        Err(e) => {
+            s.edit.dc.error = Some(e);
+            // Retrying unchanged input leaves the same alert mounted.
+            tx.scroll_into_view("doc-error");
+        }
     }
 }
 
@@ -1369,6 +1373,7 @@ fn set_perm(st: &mut State, p: Perm, on: bool) {
 fn perm_box(st: &State, k: &Kit, key: &'static str, label: &str, p: Perm) -> El {
     Checkbox::new(perm_on(st, p))
         .label(label)
+        .wrap_anywhere()
         .on_toggle(move |s: &mut App| {
             let next = !perm_on(&s.edit.dc, p);
             set_perm(&mut s.edit.dc, p, next);
@@ -1384,7 +1389,7 @@ fn perm_box(st: &State, k: &Kit, key: &'static str, label: &str, p: Perm) -> El 
         .key(key)
 }
 
-fn encrypt_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
+fn encrypt_dialog(s: &App, k: &Kit, d: crate::chrome::Dialog) -> Dialog {
     let st = &s.edit.dc;
     let restrict_mode = st.enc_mode == 1;
     let labels = [t::enc_mode_open(), t::enc_mode_restrict()];
@@ -1413,7 +1418,9 @@ fn encrypt_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
         .w_full()
         .min_h(40.0)
         .child(text(about).font(k.ty.ui.lh(k.text_size(20.0))).color(k.c.text_muted).wrap_anywhere().w_full().min_w(0.0));
-    let mut inner = col().w_full().gap(12.0).child(description).child(mode);
+    // Leave a peek at the first permissions checkbox on short windows.
+    let gap = if s.dialog_window.get().1 < 400.0 { 8.0 } else { 12.0 };
+    let mut inner = col().w_full().gap(gap).child(description).child(mode);
     if restrict_mode {
         inner = inner
             .child(Field::new().label(t::enc_owner_password()).control(secure(&st.owner_pw, "doc-owner-pw", t::enc_owner_password(), |s| &mut s.edit.dc.owner_pw, k)).build(k))
@@ -1425,6 +1432,7 @@ fn encrypt_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
             .child(
                 Checkbox::new(st.enc_restrict)
                     .label(t::enc_restrict_toggle())
+                    .wrap_anywhere()
                     .on_toggle(|s: &mut App| {
                         s.edit.dc.enc_restrict = !s.edit.dc.enc_restrict;
                         s.edit.dc.error = None;
@@ -1467,6 +1475,7 @@ fn encrypt_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
         inner = inner.child(
             Checkbox::new(st.enc_metadata)
                 .label(t::enc_encrypt_metadata())
+                .wrap_anywhere()
                 .on_toggle(|s: &mut App| {
                     s.edit.dc.enc_metadata = !s.edit.dc.enc_metadata;
                     s.edit.dc.error = None;
@@ -1475,18 +1484,9 @@ fn encrypt_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
                 .key("enc-encrypt-metadata"),
         );
     }
-    let win_h = if s.viewport[1] > 0.0 { s.viewport[1] } else { crate::WINDOW.1 };
-    let fixed_h = (win_h - 320.0).clamp(240.0, 380.0);
-    let scroll = col()
-        .key("enc-scroll")
-        .w_full()
-        .h(fixed_h)
-        .scroll(ScrollSpec::default())
-        .scroll_edge_fade(16.0)
-        .child(inner);
-    let mut body = col().w_full().px(16.0).gap(10.0).child(scroll);
+    let mut body = col().w_full().px(16.0).gap(10.0).child(inner);
     if let Some(e) = &st.error {
-        body = body.child(crate::chrome::inline_error("doc-error", e.clone(), k).w_full());
+        body = body.child(crate::chrome::dialog_error("doc-error", e.clone(), k).w_full());
     }
     let mut actions = actions(k);
     // An encrypted file's dialog is Password: a new one, or none.
@@ -1503,7 +1503,7 @@ fn encrypt_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
     let actions = actions
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key("doc-cancel"))
         .child(Button::new(label).variant(ButtonVariant::Submit).on_press(encrypt).build(k).key("encrypt-ok"));
-    d.child(body).child(actions)
+    d.child(body).actions(actions)
 }
 
 // ---- Properties ----
@@ -1536,7 +1536,7 @@ fn setup_properties(s: &mut App, tab: PropsTab, strip_checked: bool, section: Pr
     refresh_properties(s);
     start_text_stats(s);
     start_props_analysis(s);
-    tx.focus_when_shown(if tab == PropsTab::Info { "doc-title" } else { "props-tabs" }, false);
+    tx.focus_when_shown_and_reveal(if tab == PropsTab::Info { "doc-title" } else { "props-tabs" }, false);
     s.edit.dc.props_scroll = None;
     s.edit.dc.props_scroll_frames = 0;
     if tab == PropsTab::Pages {
@@ -1877,7 +1877,7 @@ fn info_tab(s: &App, k: &Kit) -> El {
             .w_full()
             .gap(2.0)
             .child(strip)
-            .child(text(t::props_strip_metadata_note()).font(k.ty.small).color(c.text_muted).wrap().w_full().pl(24.0)),
+            .child(text(t::props_strip_metadata_note()).font(k.ty.small).color(c.text_muted).wrap_anywhere().w_full().pl(24.0)),
     );
     // What the file says about itself, not edited here.
     let m = st.meta.clone().unwrap_or_default();
@@ -1987,8 +1987,7 @@ fn info_tab(s: &App, k: &Kit) -> El {
 }
 
 fn props_body_h(s: &App) -> f32 {
-    let win_h = if s.viewport[1] > 0.0 { s.viewport[1] } else { crate::WINDOW.1 };
-    (win_h - 240.0).clamp(240.0, 430.0)
+    crate::chrome::dialog_body_h(s, 240.0, 430.0)
 }
 
 fn security_tab(s: &App, k: &Kit) -> El {
@@ -2010,7 +2009,7 @@ fn security_tab(s: &App, k: &Kit) -> El {
                     .child(rune::icon(&crate::tools::LOCK_OPEN, 22.0).color(c.icon_base)),
             )
             .child(text(t::sec_not_protected()).font(k.ty.ui_medium).color(c.text_base).align(rune::Align::Center))
-            .child(text(t::sec_not_protected_about()).font(k.ty.small).color(c.text_muted).wrap().align(rune::Align::Center).max_w(360.0))
+            .child(text(t::sec_not_protected_about()).font(k.ty.small).color(c.text_muted).wrap_anywhere().align(rune::Align::Center).max_w(360.0))
             .child(el().pt(12.0).child(
                 Button::new(t::encrypt())
                     .variant(ButtonVariant::Outline)
@@ -2056,7 +2055,7 @@ fn security_tab(s: &App, k: &Kit) -> El {
                 .child(facts)
                 .child(text(t::sec_what_people_can_do()).font(k.ty.small_medium).color(c.text_base).pt(4.0))
                 .child(list)
-                .child(text(t::sec_honour_note()).font(k.ty.small).color(c.text_muted).wrap().w_full())
+                .child(text(t::sec_honour_note()).font(k.ty.small).color(c.text_muted).wrap_anywhere().w_full())
                 .child(
                     row()
                         .w_full()
@@ -2119,7 +2118,7 @@ fn fonts_tab(s: &App, k: &Kit) -> El {
                 .gap(4.0)
                 .items_center()
                 .child(text(t::fonts_empty_title()).font(k.ty.ui_medium).color(k.c.text_base))
-                .child(text(t::fonts_empty_about()).font(k.ty.small).color(k.c.text_muted).wrap().align(rune::Align::Center).w_full()),
+                .child(text(t::fonts_empty_about()).font(k.ty.small).color(k.c.text_muted).wrap_anywhere().align(rune::Align::Center).w_full()),
         );
         return body;
     }
@@ -2289,7 +2288,7 @@ fn attachments_tab(s: &App, k: &Kit) -> El {
                     .child(rune::icon(&crate::tools::PAPERCLIP, 22.0).color(k.c.icon_base)),
             )
             .child(text(t::attach_empty_title()).font(k.ty.ui_medium).color(k.c.text_base).align(rune::Align::Center))
-            .child(text(t::attach_empty_about()).font(k.ty.small).color(k.c.text_muted).wrap().align(rune::Align::Center).max_w(360.0))
+            .child(text(t::attach_empty_about()).font(k.ty.small).color(k.c.text_muted).wrap_anywhere().align(rune::Align::Center).max_w(360.0))
             .child(el().pt(12.0).child(
                 Button::new(t::attach_add())
                     .variant(ButtonVariant::Outline)
@@ -2824,7 +2823,7 @@ fn properties_actions(s: &App, k: &Kit) -> El {
     }
 }
 
-fn properties_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
+fn properties_dialog(s: &App, k: &Kit, d: crate::chrome::Dialog) -> Dialog {
     let st = &s.edit.dc;
     let labels = [
         t::props_tab_info(),
@@ -2867,7 +2866,7 @@ fn properties_dialog(s: &App, k: &Kit, d: Dialog) -> Dialog {
                 .scroll_edge_fade(16.0)
                 .child(inner),
         );
-    d.child(body).child(properties_actions(s, k))
+    d.child(body).actions(properties_actions(s, k))
 }
 
 fn dismiss_attach_error(s: &mut App) {
@@ -2935,7 +2934,7 @@ pub fn focus_password(s: &mut App, tx: &mut Tx) {
     let select = |s: &mut App, tx: &mut Tx| {
         let n = s.edit.dc.ask.text.len();
         s.edit.dc.ask.set_selection(0, n);
-        tx.focus_when_shown("open-pw", false);
+        tx.focus_when_shown_and_reveal("open-pw", false);
     };
     if let Some(ask) = &mut s.agents.password {
         if !ask.focused {
@@ -3034,6 +3033,7 @@ fn prompt(s: &App, k: &Kit, layer: &mut Vec<El>, a: Asking) {
         .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
+        .scroll_edge_fade(16.0)
         .items_center()
         .gap(6.0)
         .child(text(title.clone()).font(TextStyle { size: 17.0, weight: 650.0, ..k.ty.ui_medium }.lh(22.0)).color(c.text_strong).wrap_anywhere().align(rune::Align::Center).w_full().min_w(0.0))
@@ -3075,8 +3075,8 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     password_dialog(s, k, layer);
     let Some(which) = s.edit.dc.open else { return };
     let name = s.tab().map(|t| t.title.clone()).unwrap_or_default();
-    let base = |title: String| crate::chrome::dialog("document", title, None, k).width(440.0).fit().open(true).on_close(close);
-    let d = |title: String, desc: &str| crate::chrome::dialog("document", title, Some(desc.to_string()), k).width(440.0).fit().open(true).on_close(close);
+    let base = |title: String| crate::chrome::dialog("document", title, None, k).width(440.0).on_close(close);
+    let d = |title: String, desc: &str| crate::chrome::dialog("document", title, Some(desc.to_string()), k).width(440.0).on_close(close);
     let d = match which {
         // Wider for the four choices and Target size's sizes beside its field.
         Which::Reduce => compress_dialog(s, k, d(t::reduce_title().into(), &t::reduce_about(&name)).width(520.0)),

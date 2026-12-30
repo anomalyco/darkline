@@ -8,6 +8,8 @@
 //!   card.
 //! - (c) The thumbnail sidebar's hover `+` insert-page button (`gap-plus`) or gap hover strips
 //!   (`gap-before`, `gap-after`) overlapping the scroll bar track, thumb, or resize grip.
+//! - (d) A dialog's inline alert starting below its action buttons, and alert wording from a
+//!   closed dialog that is still visible (stale error helper `stale_alert_violations`).
 
 use reader_desktop::rune::{ElementInfo, Runtime, render};
 
@@ -54,6 +56,10 @@ fn is_live(e: &ElementInfo) -> bool {
         && e.opacity > 0.01
         && e.layer_opacity > 0.01
         && e.rect.iter().all(|v| v.is_finite())
+}
+
+fn is_alert(e: &ElementInfo) -> bool {
+    is_live(e) && e.role == "alert"
 }
 
 /// Whether `e` is a bounded UI surface whose descendant text must stay inside it without
@@ -420,11 +426,54 @@ pub fn check_elements(elems: &[ElementInfo], viewport: (f32, f32)) -> Vec<String
         }
     }
 
+    // (b2) An inline error in a dialog belongs above the dialog's actions, never under them.
+    check_dialog_error_order(elems, &mut out);
+
     // (c) Sidebar hover `+` insert-page button and gap hover strips vs scroll bar & resize grip.
     check_sidebar_gap(elems, &mut out);
     out
 }
 
+/// The body can scroll behind the footer. Compare the order in the tree and the clipped
+/// painted extent: off-screen content in a scroller has a larger *layout* rect by design.
+fn check_dialog_error_order(elems: &[ElementInfo], out: &mut Vec<String>) {
+    for (di, d) in elems.iter().enumerate().filter(|(_, d)| d.role == "dialog" && is_live(d)) {
+        let Some((fi, footer)) = elems.iter().enumerate().find(|(_, e)| {
+            e.parent == Some(di) && e.key.as_deref() == Some("footer") && is_live(e)
+        }) else { continue };
+        let [left, top, width, height] = d.rect;
+        let mut buttons: Vec<(usize, &ElementInfo)> = Vec::new();
+        for (i, e) in elems.iter().enumerate() {
+            if !is_live(e) || !is_ancestor(elems, i, di) || out.len() >= MAX_VIOLATIONS {
+                continue;
+            }
+            if e.parent == Some(di) && e.key.as_deref() == Some("body") && e.visible[3] < 16.0 {
+                out.push(format!("COLLAPSED DIALOG BODY dialog={:?} visible={:?}", d.key, e.visible));
+            }
+            if is_alert(e) {
+                let [_, y, _, h] = e.visible;
+                if i > fi || (h > 0.5 && y + h > footer.rect[1] + 1.0) {
+                    out.push(format!("DIALOG ERROR BELOW ACTIONS dialog={:?} alert={:?}", d.key, e.key));
+                }
+            }
+            if e.role != "button" || !is_ancestor(elems, i, fi) {
+                continue;
+            }
+            let [x, y, w, h] = e.rect;
+            if x < left + 3.0 || x + w > left + width - 3.0 || y < top + 3.0 || y + h > top + height - 3.0
+                || e.visible[2] < w - 1.0 || e.visible[3] < h - 1.0 {
+                out.push(format!("DIALOG FOOTER INSET dialog={:?} {:?} button={:?} {:?} visible={:?}", d.key, d.rect, e.key, e.rect, e.visible));
+            }
+            for &(oi, other) in &buttons {
+                let overlap = clip_rect(e.visible, other.visible);
+                if overlap[2] > 1.0 && overlap[3] > 1.0 && !is_ancestor(elems, i, oi) {
+                    out.push(format!("OVERLAPPING ACTIONS {:?} {:?}", e.key, other.key));
+                }
+            }
+            buttons.push((i, e));
+        }
+    }
+}
 /// Assert no live `gap-plus`, `gap-before`, or `gap-after` overlaps the thumbnail sidebar's
 /// scroll bar track, thumb slot, thumb, or resize grip (#818).
 fn check_sidebar_gap(elems: &[ElementInfo], out: &mut Vec<String>) {
@@ -491,6 +540,66 @@ fn check_sidebar_gap(elems: &[ElementInfo], out: &mut Vec<String>) {
             ));
         }
     }
+}
+
+/// The visible words of each live alert, gathered from the alert row and its descendant text.
+/// A dialog's alert row has no text of its own, so scanning only its node would miss the message.
+fn alert_text(elems: &[ElementInfo], idx: usize) -> String {
+    let mut parts = Vec::new();
+    for (j, e) in elems.iter().enumerate() {
+        if j != idx && !is_ancestor(elems, j, idx) {
+            continue;
+        }
+        if let Some(t) = e.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+            parts.push(t);
+        }
+    }
+    parts.join(" ")
+}
+
+/// Every live alert's words in tree order (inside and outside dialogs).
+pub fn visible_alert_texts(elems: &[ElementInfo]) -> Vec<String> {
+    elems
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| is_alert(e))
+        .map(|(i, _)| alert_text(elems, i))
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+/// Every live alert's words that sit inside a live dialog.
+pub fn dialog_alert_texts(elems: &[ElementInfo]) -> Vec<String> {
+    let dialogs: Vec<usize> = elems
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| is_live(e) && e.role == "dialog")
+        .map(|(i, _)| i)
+        .collect();
+    elems
+        .iter()
+        .enumerate()
+        .filter(|(i, e)| is_alert(e) && dialogs.iter().any(|&d| *i == d || is_ancestor(elems, *i, d)))
+        .map(|(i, _)| alert_text(elems, i))
+        .filter(|t| !t.is_empty())
+        .collect()
+}
+
+/// Alerts still visible after a dialog closed whose words belonged to that dialog's inline errors.
+pub fn stale_alert_violations(elems: &[ElementInfo], closed: &[String]) -> Vec<String> {
+    let live = visible_alert_texts(elems);
+    let mut out = Vec::new();
+    for old in closed.iter().map(String::as_str).filter(|t| !t.is_empty()) {
+        for now in &live {
+            if now.as_str() == old || now.contains(old) || old.contains(now.as_str()) {
+                out.push(format!("STALE ALERT after close: was {old:?}, still {now:?}"));
+                if out.len() >= MAX_VIOLATIONS {
+                    return out;
+                }
+            }
+        }
+    }
+    out
 }
 
 fn instance_visible<S: 'static>(rt: &Runtime<S>, inst: &render::Instance) -> Option<[f32; 4]> {

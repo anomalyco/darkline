@@ -519,11 +519,9 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .child(open);
     crate::chrome::dialog("synctex-confirm", t::synctex_confirm_title(&name), Some(t::synctex_confirm_body(&name)), k)
         .width(440.0)
-        .fit()
-        .open(true)
         .on_close(cancel_confirm)
         .child(row().w_full().px(16.0).child(path))
-        .child(actions)
+        .actions(actions)
         .build(k, layer);
 }
 

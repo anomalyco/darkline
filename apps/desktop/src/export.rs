@@ -467,11 +467,11 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     };
     let busy = st.running.is_some();
     let labels = [t::export_pages_all(), t::export_pages_current(), t::export_pages_range()];
-    let which = SegmentedControl::new(&labels, Some(st.pages)).width(Some(392.0)).label(t::export_pages()).on_pick(|s: &mut App, i, tx: &mut Tx| {
+    let which = SegmentedControl::new(&labels, Some(st.pages)).width(Some(crate::chrome::dialog_body_w(s, 440.0, 16.0).min(392.0))).label(t::export_pages()).on_pick(|s: &mut App, i, tx: &mut Tx| {
         s.export.pages = i;
         s.export.error = None;
         if i == 2 {
-            tx.focus_when_shown("export-range", false);
+            tx.focus_when_shown_and_reveal("export-range", false);
         }
     });
     let mut body = col().w_full().px(16.0).gap(12.0).child(Field::new().label(t::export_pages()).control(which.build(k).key("export-pages")).build(k));
@@ -491,15 +491,15 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         }
         Kind::Text => {
             let layouts = [t::export_layout_paragraphs(), t::export_layout_lines(), t::export_layout_keep()];
-            let layout = SegmentedControl::new(&layouts, Some(st.layout)).width(Some(392.0)).label(t::export_layout()).on_pick(|s: &mut App, i, _tx: &mut Tx| s.export.layout = i);
+            let layout = SegmentedControl::new(&layouts, Some(st.layout)).width(Some(crate::chrome::dialog_body_w(s, 440.0, 16.0).min(392.0))).label(t::export_layout()).on_pick(|s: &mut App, i, _tx: &mut Tx| s.export.layout = i);
             body = body
                 .child(Field::new().label(t::export_layout()).control(layout.build(k).key("export-layout")).build(k))
-                .child(Checkbox::new(st.form_feeds).label(t::export_form_feeds()).on_toggle(|s: &mut App| s.export.form_feeds = !s.export.form_feeds).build(k).key("export-ff"));
+                .child(Checkbox::new(st.form_feeds).label(t::export_form_feeds()).wrap_anywhere().on_toggle(|s: &mut App| s.export.form_feeds = !s.export.form_feeds).build(k).key("export-ff"));
         }
         Kind::Word => {}
         Kind::Excel => {
             let choices = [t::export_sheets_table(), t::export_sheets_page(), t::export_sheets_document()];
-            let sheets = SegmentedControl::new(&choices, Some(st.sheets)).width(Some(392.0)).label(t::export_sheets()).on_pick(|s: &mut App, i, _tx: &mut Tx| s.export.sheets = i);
+            let sheets = SegmentedControl::new(&choices, Some(st.sheets)).width(Some(crate::chrome::dialog_body_w(s, 440.0, 16.0).min(392.0))).label(t::export_sheets()).on_pick(|s: &mut App, i, _tx: &mut Tx| s.export.sheets = i);
             body = body.child(Field::new().label(t::export_sheets()).control(sheets.build(k).key("export-sheets")).build(k));
         }
     }
@@ -538,6 +538,8 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
                     .shrink()
                     .min_h(0.0)
                     .scroll(ScrollSpec::default())
+                    .scroll_edge_fade(16.0)
+                    .scroll_margin(16.0)
                     .child(list)
                     .scroll_bar(k),
             );
@@ -553,5 +555,5 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .justify_end()
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key("export-cancel"))
         .child(crate::chrome::busy_button(t::export_button(), busy, ButtonVariant::Submit, k).shortcut("↩").on_press(choose).build(k).key("export-ok"));
-    crate::chrome::dialog("export", title, Some(name), k).width(440.0).fit().open(true).on_close(close).child(body).child(actions).build(k, layer);
+    crate::chrome::dialog("export", title, Some(name), k).width(440.0).on_close(close).child(body).actions(actions).build(k, layer);
 }

@@ -26,6 +26,7 @@ struct ResultsSheet: View {
                         }
                     }
                 }
+                .scrollEdgeEffectStyle(.soft, for: .vertical)
                 .listStyle(.plain)
                 .onAppear { if let id = session.currentID { proxy.scrollTo(id, anchor: .center) } }
             }

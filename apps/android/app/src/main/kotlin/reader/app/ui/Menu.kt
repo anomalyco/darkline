@@ -1,7 +1,6 @@
 package reader.app.ui
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -14,9 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -29,14 +26,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -67,19 +56,8 @@ fun Menu(expanded: Boolean, onDismissRequest: () -> Unit, content: @Composable C
         Surface(shape = MaterialTheme.shapes.medium, color = t.bgBase, border = BorderStroke(1.dp, t.border)) {
             // Taller than the window (a phone on its side, a tablet's long menu), it scrolls, its cut edge faded, the
             // rows past it showing there are more (DESIGN.md), rather than a row cut hard at the window's foot.
-            val scroll = rememberScrollState()
-            Column(Modifier.width(IntrinsicSize.Max).widthIn(min = 112.dp, max = 280.dp).fadedEdges(scroll).verticalScroll(scroll).padding(vertical = 8.dp), content = content)
+            Column(Modifier.width(IntrinsicSize.Max).widthIn(min = 112.dp, max = 280.dp).fadedVerticalScroll().padding(vertical = 8.dp), content = content)
         }
-    }
-}
-
-/** The top and foot faded where the content scrolls on past them. */
-private fun Modifier.fadedEdges(s: ScrollState) = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
-    drawContent()
-    val h = 32.dp.toPx()
-    if (s.value > 0) drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black), endY = h), size = Size(size.width, h), blendMode = BlendMode.DstIn)
-    if (s.value < s.maxValue) {
-        drawRect(Brush.verticalGradient(listOf(Color.Black, Color.Transparent), startY = size.height - h, endY = size.height), topLeft = Offset(0f, size.height - h), size = Size(size.width, h), blendMode = BlendMode.DstIn)
     }
 }
 

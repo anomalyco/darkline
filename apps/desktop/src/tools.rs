@@ -1163,6 +1163,8 @@ pub fn grid_el(s: &App, k: &Kit) -> Option<El> {
         .min_h(0.0)
         .shrink()
         .scroll(rune::ScrollSpec { stick_bottom: false })
+        .scroll_edge_fade(16.0)
+        .scroll_margin(16.0)
         .child(grid)
         .scroll_bar(k);
     let mut panel = col()

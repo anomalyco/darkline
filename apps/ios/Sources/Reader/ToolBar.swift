@@ -194,6 +194,7 @@ struct TextEntrySheet: View {
     @Bindable var entry: TextEntry
     let session: ReaderSession
     @FocusState private var focused: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var adding: Bool {
         if case .change = entry.target { false } else { true }
@@ -201,19 +202,22 @@ struct TextEntrySheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 8) {
-                TextField(entry.isTextBox ? Strings.text : Strings.note, text: $entry.text, axis: .vertical)
-                    .lineLimit(3...8)
-                    .focused($focused)
-                    .padding(12)
-                    .background(.fill.tertiary, in: .rect(cornerRadius: 12))
-                    .overlay {
-                        if entry.problem != nil { RoundedRectangle(cornerRadius: 12).strokeBorder(Color(.danger), lineWidth: 1) }
-                    }
-                if let problem = entry.problem { InlineError(problem) }
-                Spacer(minLength: 0)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    TextField(entry.isTextBox ? Strings.text : Strings.note, text: $entry.text, axis: .vertical)
+                        .lineLimit(3...8)
+                        .focused($focused)
+                        .padding(12)
+                        .background(.fill.tertiary, in: .rect(cornerRadius: 12))
+                        .overlay {
+                            if entry.problem != nil { RoundedRectangle(cornerRadius: 12).strokeBorder(Color(.danger), lineWidth: 1) }
+                        }
+                    if let problem = entry.problem { InlineError(problem) }
+                }
+                .padding(16)
             }
-            .padding(16)
+            .scrollEdgeFade()
+            .scrollBounceBehavior(.basedOnSize)
             .navigationTitle(entry.isTextBox ? Strings.textBox : Strings.note)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -229,7 +233,7 @@ struct TextEntrySheet: View {
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
         .onAppear { focused = true }
     }
 }

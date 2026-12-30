@@ -47,6 +47,7 @@ struct SignatureDetailsSheet: View {
                                 }
                             }
                         }
+                        .scrollEdgeEffectStyle(.soft, for: .vertical)
                     }
                 }
             }

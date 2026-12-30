@@ -201,6 +201,8 @@ pub struct App {
     pub scale: f32,
     /// The system text scale the interface is zoomed by.
     pub text_scale: f32,
+    /// Whole window in logical points after text zoom, including sidebars and split panes.
+    pub(crate) dialog_window: std::cell::Cell<(f32, f32)>,
     /// The system text scale the last view saw.
     pub observed_text_scale: std::cell::Cell<f32>,
     /// The appearance changed: the window is told on the next `poll` (appearance.rs).
@@ -575,6 +577,7 @@ fn restored(headless: bool) -> App {
         viewport: [0.0, 0.0],
         scale: 2.0,
         text_scale: 1.0,
+        dialog_window: std::cell::Cell::new(crate::WINDOW),
         observed_text_scale: std::cell::Cell::new(1.0),
         sync_color_scheme: false,
         system_dark,

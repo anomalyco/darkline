@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,12 +38,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.systemGestureExclusion
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -122,6 +125,9 @@ import reader.app.ui.LocalTokens
 import reader.app.ui.Menu
 import reader.app.ui.Tokens
 import reader.app.ui.rememberOpenSheet
+import reader.app.ui.fadedVerticalScroll
+import reader.app.ui.horizontalEdgeFade
+import reader.app.ui.scrollEdgeFade
 
 // The scan's review and a page's corners (the scanner design, 2026-11-29). Rune's tokens only; the
 // only colour is the photo. Everything is complete on its first frame and holds still while a page
@@ -160,11 +166,11 @@ internal fun ReviewSheet(model: ScanModel, primary: String, error: String?, savi
                     Box(Modifier.weight(1f).fillMaxHeight().padding(16.dp), contentAlignment = Alignment.Center) {
                         r.Preview(Modifier.widthIn(max = 390.dp).heightIn(max = 518.dp).aspectRatio(390f / 518f, matchHeightConstraintsFirst = true))
                     }
-                    Column(Modifier.width(300.dp).fillMaxHeight().padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp)) {
+                    Column(Modifier.width(300.dp).fillMaxHeight().fadedVerticalScroll().padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp)) {
                         r.Actions(rows = true)
                         Spacer(Modifier.height(10.dp))
                         r.ModeControl()
-                        Spacer(Modifier.weight(1f))
+                        Spacer(Modifier.height(16.dp))
                         r.Save()
                     }
                 }
@@ -176,18 +182,21 @@ internal fun ReviewSheet(model: ScanModel, primary: String, error: String?, savi
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             dragHandle = { Box(Modifier.padding(top = 10.dp, bottom = 6.dp).size(32.dp, 4.dp).clip(RoundedCornerShape(2.dp)).background(t.borderStrong)) },
         ) {
-            Column(Modifier.fillMaxHeight().windowInsetsPadding(WindowInsets.navigationBars)) {
-                r.Header()
-                r.Strip(vertical = false, Modifier.fillMaxWidth())
-                Box(Modifier.weight(1f).fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
-                    r.Preview(Modifier.fillMaxHeight().aspectRatio(3f / 4f, matchHeightConstraintsFirst = true))
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val previewHeight = minOf(maxWidth * 4f / 3f, maxHeight * 0.36f).coerceAtLeast(120.dp)
+                Column(Modifier.fillMaxWidth().fadedVerticalScroll().windowInsetsPadding(WindowInsets.navigationBars)) {
+                    r.Header()
+                    r.Strip(vertical = false, Modifier.fillMaxWidth())
+                    Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
+                        r.Preview(Modifier.height(previewHeight).aspectRatio(3f / 4f, matchHeightConstraintsFirst = true))
+                    }
+                    r.ThumbBanner()
+                    r.Actions(rows = false)
+                    Spacer(Modifier.height(8.dp))
+                    Box(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 14.dp)) { r.ModeControl() }
+                    Box(Modifier.padding(horizontal = 20.dp)) { r.Save() }
+                    Spacer(Modifier.height(40.dp))
                 }
-                r.ThumbBanner()
-                r.Actions(rows = false)
-                Spacer(Modifier.height(8.dp))
-                Box(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 14.dp)) { r.ModeControl() }
-                Box(Modifier.padding(horizontal = 20.dp)) { r.Save() }
-                Spacer(Modifier.height(40.dp))
             }
         }
     }
@@ -245,7 +254,7 @@ private class Review(
                     Text(pluralStringResource(R.plurals.page_count, pages.size, pages.size), style = style(22.sp, FontWeight.Normal, t.text, tnum = true))
                     Text(error ?: getting?.let { stringResource(R.string.getting_ocr, it) } ?: size, style = style(13.sp, FontWeight.Normal, if (error != null) t.danger else t.textMuted, tnum = true), minLines = 1, maxLines = 2)
                 }
-                NeutralButton(stringResource(R.string.keep_scanning), R.drawable.ic_r_photo_camera, Modifier.height(40.dp), radius = 10.dp, onClick = onKeepScanning)
+                NeutralButton(stringResource(R.string.keep_scanning), R.drawable.ic_r_photo_camera, Modifier.heightIn(min = 48.dp), radius = 10.dp, onClick = onKeepScanning)
             }
             if (unsearchable && getting == null) {
                 Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -323,11 +332,13 @@ private class Review(
             }
         }
         if (vertical) {
-            LazyColumn(modifier, contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(gap - 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            val scroll = rememberLazyListState()
+            LazyColumn(modifier.scrollEdgeFade(scroll), state = scroll, contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(gap - 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 itemsIndexed(pages, key = { _, p -> p.photo }) { i, p -> item(i, p) }
             }
         } else {
-            LazyRow(modifier, contentPadding = PaddingValues(horizontal = 15.dp), horizontalArrangement = Arrangement.spacedBy(gap - 10.dp)) {
+            val scroll = rememberLazyListState()
+            LazyRow(modifier.horizontalEdgeFade(scroll), state = scroll, contentPadding = PaddingValues(horizontal = 15.dp), horizontalArrangement = Arrangement.spacedBy(gap - 10.dp)) {
                 itemsIndexed(pages, key = { _, p -> p.photo }) { i, p -> item(i, p) }
             }
         }
@@ -366,12 +377,12 @@ private class Review(
             ActionButton(R.drawable.ic_r_photo_camera, stringResource(R.string.retake), rows, m) { onRetake(selected) }
             // The menu under More, from its start (its end, where there isn't room).
             Box(m) {
-                ActionButton(R.drawable.ic_r_more_horiz, stringResource(R.string.more), rows, if (rows) Modifier.fillMaxWidth() else Modifier) { more = true }
+                ActionButton(R.drawable.ic_r_more_horiz, stringResource(R.string.more), rows, Modifier.fillMaxWidth()) { more = true }
                 Menu(more, onDismissRequest = { more = false }) { PageMenu { more = false } }
             }
         }
         if (rows) Column(Modifier.fillMaxWidth()) { items(Modifier.fillMaxWidth()) }
-        else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)) { items(Modifier) }
+        else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) { items(Modifier.weight(1f)) }
     }
 
     /** Move left, Move right (where the page can go), then Delete page in red, last. */
@@ -424,7 +435,7 @@ private class Review(
         val t = LocalTokens.current
         val shape = RoundedCornerShape(12.dp)
         Box(
-            Modifier.fillMaxWidth().height(52.dp).clip(shape).background(t.contrast)
+            Modifier.fillMaxWidth().heightIn(min = 52.dp).clip(shape).background(t.contrast)
                 .drawBehind { if (t.dark) drawLine(Color.White.copy(alpha = 0.12f), Offset(12.dp.toPx(), 0.25.dp.toPx()), Offset(size.width - 12.dp.toPx(), 0.25.dp.toPx()), 0.5.dp.toPx()) }
                 .clickable(role = Role.Button, onClick = onPrimary),
             contentAlignment = Alignment.Center,
@@ -454,16 +465,16 @@ private fun ActionButton(icon: Int, label: String, row: Boolean, modifier: Modif
     val shape = RoundedCornerShape(if (row) 10.dp else 12.dp)
     val base = modifier.clip(shape).background(if (pressed) t.layer02 else Color.Transparent).clickable(interactionSource = press, indication = null, role = Role.Button, onClick = onClick)
     if (row) {
-        Row(base.height(44.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(base.heightIn(min = 48.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(painterResource(icon), null, Modifier.size(22.dp), tint = t.icon)
             Spacer(Modifier.width(12.dp))
             Text(label, style = style(15.sp, FontWeight.Normal, t.text), maxLines = 1)
         }
     } else {
-        Column(base.size(76.dp, 56.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(base.fillMaxWidth().heightIn(min = 56.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(painterResource(icon), null, Modifier.size(22.dp), tint = t.icon)
             Spacer(Modifier.height(3.dp))
-            Text(label, style = style(12.sp, FontWeight.Medium, t.text), maxLines = 1)
+            Text(label, style = style(12.sp, FontWeight.Medium, t.text), maxLines = 1, overflow = TextOverflow.Ellipsis, autoSize = TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 12.sp))
         }
     }
 }
@@ -502,7 +513,7 @@ internal fun Modes(mode: Int, sizes: LongArray?, withSizes: Boolean, onMode: (In
     val names = listOf(R.string.auto, R.string.text_mode, R.string.colour_mode)
     val shape = RoundedCornerShape(14.dp)
     val group = stringResource(R.string.colour_mode_label)
-    Row(Modifier.fillMaxWidth().height(if (withSizes) 54.dp else 48.dp).clip(shape).border(1.dp, t.borderStrong, shape).selectableGroup().semantics { contentDescription = group }) {
+    Row(Modifier.fillMaxWidth().heightIn(min = if (withSizes) 54.dp else 48.dp).height(IntrinsicSize.Min).clip(shape).border(1.dp, t.borderStrong, shape).selectableGroup().semantics { contentDescription = group }) {
         for (m in 0..2) {
             if (m > 0) Box(Modifier.width(1.dp).fillMaxHeight().background(t.borderStrong))
             val on = m == mode

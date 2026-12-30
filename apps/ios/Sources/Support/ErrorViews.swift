@@ -98,6 +98,7 @@ struct ErrorPill: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(16)
                 }
+                .scrollEdgeFade()
                 .navigationTitle(error.title)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button(Strings.done) { detailsShown = false } } }

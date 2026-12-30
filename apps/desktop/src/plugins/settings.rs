@@ -7,7 +7,7 @@ use crate::settings::Page;
 use reader_i18n::t;
 use reader_plugins::Capability;
 use rune::shape::Shape as Drawn;
-use rune::{Cursor, Drag, El, LineCap, Phase, Tx, canvas, col, el, icon, row, text};
+use rune::{Cursor, Drag, El, LineCap, Phase, Tx, canvas_with, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Switch};
 use rune_theme_opencode::icons as ic;
 
@@ -167,7 +167,8 @@ fn plugin_card(s: &App, i: usize, k: &Kit) -> El {
                 .child(
                     text(format!("{} · {}", manifest.id, manifest.version))
                         .font(k.ty.small)
-                        .color(k.c.text_muted),
+                        .color(k.c.text_muted)
+                        .wrap_anywhere(),
                 ),
         )
         .child(text(status.to_owned()).font(k.ty.small).color(status_color))
@@ -280,6 +281,7 @@ fn plugin_card(s: &App, i: usize, k: &Kit) -> El {
                 .gap(8.0)
                 .justify_end()
                 .center_y()
+                .flex_wrap()
                 .children(footer),
         );
     }
@@ -398,7 +400,11 @@ fn pad(target: super::Target, plugin_id: &str, entry: &Entry, k: &Kit) -> El {
         .key(format!("plugins-preview-{plugin_id}"))
         .label(t::plugins_preview())
         .help(t::plugins_preview())
-        .size(PAD_W, PAD_H)
+        .h(PAD_H)
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .max_w(PAD_W)
         .radius(k.radius.md)
         .fill(paper.c.bg_base)
         .border(1.0, k.c.border_base)
@@ -413,23 +419,33 @@ fn pad(target: super::Target, plugin_id: &str, entry: &Entry, k: &Kit) -> El {
                 return;
             }
             let Some(i) = target.index(s) else { return };
-            let point = [(d.x / PAD_W).clamp(0.0, 1.0), (d.y / PAD_H).clamp(0.0, 1.0)];
+            let point = [
+                if d.w > 0.0 { (d.x / d.w).clamp(0.0, 1.0) } else { 0.0 },
+                if d.h > 0.0 { (d.y / d.h).clamp(0.0, 1.0) } else { 0.0 },
+            ];
             super::draw(s, i, point, d.phase == Phase::Down);
         });
     if let Some(pixels) = &entry.pixels {
         pad = pad.pixels(pixels);
     } else if !entry.strokes.is_empty() {
         let ink = paper.c.text_base;
-        let mut shape = Drawn::new();
-        for stroke in &entry.strokes {
-            let points: Vec<[f32; 2]> = stroke.iter().map(|p| [p[0] * PAD_W, p[1] * PAD_H]).collect();
-            shape = match points.as_slice() {
-                [] => shape,
-                [only] => shape.line(*only, *only, STROKE, LineCap::Round, ink),
-                _ => shape.stroke(points, STROKE, ink),
-            };
-        }
-        pad = pad.child(canvas(shape).size(PAD_W, PAD_H));
+        let strokes = entry.strokes.clone();
+        pad = pad.child(
+            canvas_with(move |size, _| {
+                let mut shape = Drawn::new();
+                for stroke in &strokes {
+                    let points: Vec<[f32; 2]> = stroke.iter().map(|p| [p[0] * size[0], p[1] * size[1]]).collect();
+                    shape = match points.as_slice() {
+                        [] => shape,
+                        [only] => shape.line(*only, *only, STROKE, LineCap::Round, ink),
+                        _ => shape.stroke(points, STROKE, ink),
+                    };
+                }
+                shape
+            })
+            .w_full()
+            .h_full(),
+        );
     } else {
         pad = pad.child(text(t::plugins_preview()).font(k.ty.small).color(paper.c.text_faint));
     }

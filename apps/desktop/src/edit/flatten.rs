@@ -252,11 +252,9 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     };
     crate::chrome::dialog("flatten", title, Some(t::flatten_about().into()), k)
         .width(480.0)
-        .fit()
-        .open(true)
         .on_close(close)
         .child(body)
-        .child(actions)
+        .actions(actions)
         .build(k, layer);
 }
 

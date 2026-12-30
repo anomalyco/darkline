@@ -585,7 +585,7 @@ fn page_colours_row(s: &App, k: &Kit) -> El {
         .focus_group()
         .flex_wrap()
         .children(swatches);
-    let fields = row().key("page-colour-fields").w_full().gap(24.0).items_start().child(colour_field(s, k, HexField::Paper)).child(colour_field(s, k, HexField::Ink));
+    let fields = row().key("page-colour-fields").w_full().gap(24.0).items_start().flex_wrap().child(colour_field(s, k, HexField::Paper)).child(colour_field(s, k, HexField::Ink));
     let mut body = col()
         .key("set-page-colours")
         .w_full()
@@ -758,7 +758,7 @@ fn keep_image_colours_row(s: &App, k: &Kit) -> El {
 /// ignored (an entry kept as it is, or the whole file while it doesn't read).
 fn settings_file(s: &App, k: &Kit) -> El {
     let button = |label: &str, key: &str, f: fn(&mut App, &mut Tx)| Button::new(label.to_string()).variant(ButtonVariant::Neutral).control_size(ControlSize::Regular).on_press(f).build(k).key(key);
-    let mut buttons = rune::row().gap(8.0);
+    let mut buttons = rune::row().gap(8.0).flex_wrap().justify_end().shrink().min_w(0.0);
     // Show in folder where there's a folder (the browser gives the app none).
     if crate::config::path().is_some() {
         buttons = buttons.child(button(reveal_words(), "settings-file-show", |_, tx| {

@@ -16,11 +16,9 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -50,10 +48,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import reader.app.ui.LocalTokens
 import reader.engine.SubmitConfirmation
+import reader.app.ui.fadedVerticalScroll
 
 // What a document's scripts show (Scripts.kt): the neutral notice under the top bar while they don't run, the pill where
 // the status pills sit (paused, or a request refused), a script's alert or question, and the confirmations for a link or
@@ -133,7 +133,7 @@ internal fun ScriptDialog(scripts: DocumentScripts, p: DocumentScripts.Prompt) {
             // available height (small phones, landscape, keyboard up, or large font scale).
             Column(
                 Modifier
-                    .verticalScroll(rememberScrollState())
+                    .fadedVerticalScroll()
                     .padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = 8.dp),
             ) {
                 Text(p.header, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = t.text)
@@ -189,12 +189,10 @@ internal fun SubmitConfirmDialog(scripts: DocumentScripts, ask: DocumentScripts.
     AlertDialog(
         onDismissRequest = onCancel,
         containerColor = t.bgBase,
-        title = { Text(stringResource(R.string.submit_title, prepared.host), color = t.text) },
+        title = { Text(stringResource(R.string.submit_title, prepared.host), color = t.text, maxLines = 3, overflow = TextOverflow.MiddleEllipsis) },
         text = {
-            Column {
-                Column(Modifier.heightIn(max = 120.dp).verticalScroll(rememberScrollState())) {
-                    Text(stringResource(R.string.submit_about, prepared.displayUrl), color = t.text, modifier = Modifier.testTag("submit-about"))
-                }
+            Column(Modifier.fadedVerticalScroll()) {
+                Text(stringResource(R.string.submit_about, prepared.displayUrl), color = t.text, modifier = Modifier.testTag("submit-about"))
                 if (prepared.wholeDocument) {
                     Text(stringResource(R.string.submit_whole_heading), modifier = Modifier.padding(top = 12.dp).testTag("submit-whole-heading"), color = t.textMuted, style = MaterialTheme.typography.labelMedium)
                     Text(stringResource(R.string.submit_whole_pdf), modifier = Modifier.padding(top = 2.dp).testTag("submit-whole-pdf"), color = t.text)
@@ -203,10 +201,8 @@ internal fun SubmitConfirmDialog(scripts: DocumentScripts, ask: DocumentScripts.
                     if (prepared.fields.isEmpty()) {
                         Text(stringResource(R.string.submit_fields_empty), modifier = Modifier.padding(top = 2.dp).testTag("submit-fields-empty"), color = t.textMuted)
                     } else {
-                        Column(Modifier.heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
-                            prepared.fields.forEachIndexed { i, f ->
-                                Text("${f.name}: ${f.value}", modifier = Modifier.testTag("submit-field-$i"), color = t.text)
-                            }
+                        prepared.fields.forEachIndexed { i, f ->
+                            Text("${f.name}: ${f.value}", modifier = Modifier.testTag("submit-field-$i"), color = t.text)
                         }
                     }
                 }
@@ -232,10 +228,10 @@ internal fun ScriptConfirm(a: DocumentScripts.Ask, onConfirm: () -> Unit, onCanc
     AlertDialog(
         onDismissRequest = onCancel,
         containerColor = t.bgBase,
-        title = { Text(title, color = t.text) },
+        title = { Text(title, color = t.text, maxLines = 3, overflow = TextOverflow.MiddleEllipsis) },
         text = {
             // A long address wraps and scrolls, so every character stays inspectable.
-            Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
+            Column(Modifier.heightIn(max = 320.dp).fadedVerticalScroll()) {
                 Text(about, color = t.textMuted)
                 if (a is DocumentScripts.Ask.Link && a.leakedFields.isNotEmpty()) {
                     Text(

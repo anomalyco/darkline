@@ -289,7 +289,7 @@ pub fn dialog(s: &App, k: &Kit, still: bool, layer: &mut Vec<El>) {
     let Some(d) = &s.agents.connect else { return };
     let c = &k.c;
     let buttons = handoff::button_kit(k);
-    let heading = text(title(d)).font(crate::about::display(k, 19.0)).color(c.text_strong).wrap().align(rune::Align::Center).max_w(408.0);
+    let heading = text(title(d)).font(crate::about::display(k, 19.0)).color(c.text_strong).wrap_anywhere().align(rune::Align::Center).max_w(408.0);
     let heading = match d.phase {
         // The spinner before the words while it connects.
         Phase::Connecting => row().gap(8.0).center().child(Spinner::new().size(14.0).color(crate::chrome::progress(k, c.icon_muted)).build(k)).child(heading),
@@ -301,7 +301,7 @@ pub fn dialog(s: &App, k: &Kit, still: bool, layer: &mut Vec<El>) {
         Phase::Failed(why) => reason(why),
     };
     let ready = matches!(d.phase, Phase::Connected(_));
-    let about = text(about).font(k.ty.ui).color(c.text_muted).wrap().align(rune::Align::Center).max_w(if ready { 540.0 } else { 390.0 });
+    let about = text(about).font(k.ty.ui).color(c.text_muted).wrap_anywhere().align(rune::Align::Center).max_w(if ready { 540.0 } else { 390.0 }).shrink().min_w(0.0);
     let button = |label: &str, variant: ButtonVariant, key: &'static str, f: fn(&mut App, &mut Tx)| Button::new(label.to_string()).variant(variant).on_press(f).build(&buttons).key(key);
     let actions = match d.phase {
         Phase::Connecting => vec![button(t::close(), ButtonVariant::Neutral, "connect-close", done)],
@@ -316,11 +316,26 @@ pub fn dialog(s: &App, k: &Kit, still: bool, layer: &mut Vec<El>) {
             button(t::agents_try_again(), ButtonVariant::Submit, "connect-retry", try_again).default_button(),
         ],
     };
+    let body = col()
+        .key("connect-body")
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .items_center()
+        .scroll(rune::ScrollSpec { stick_bottom: false })
+        .scroll_edge_fade(16.0)
+        .scroll_margin(16.0)
+        .child(emblem(d, k, still))
+        .child(heading.w_full().mt(14.0))
+        .child(row().w_full().min_h(if ready { k.ty.ui.line_px() } else { 2.0 * k.ty.ui.line_px() }).justify_center().items_start().mt(6.0).child(about))
+        .children(ready.then(|| handoff::example_card(s, k).mt(16.0)))
+        .children(handoff::feedback(s, k));
     let card = col()
         .key("connect-dialog")
         .role("dialog")
         .label(title(d))
         .w_full().max_w(if ready { 592.0 } else { 492.0 })
+        .max_h_full()
         .radius(14.0)
         .clip_rounded(14.0)
         .fill(c.layer_01)
@@ -329,11 +344,7 @@ pub fn dialog(s: &App, k: &Kit, still: bool, layer: &mut Vec<El>) {
         .pt(24.0)
         .px(24.0)
         .pb(20.0)
-        .child(emblem(d, k, still))
-        .child(heading.w_full().mt(14.0))
-        .child(row().w_full().min_h(if ready { k.ty.ui.line_px() } else { 2.0 * k.ty.ui.line_px() }).justify_center().items_start().mt(6.0).child(about))
-        .children(ready.then(|| handoff::example_card(s, k).mt(16.0)))
-        .children(handoff::feedback(s, k))
+        .child(body)
         .child(row().key("connect-actions").w_full().justify_center().gap(8.0).flex_wrap().mt(22.0).children(actions))
         .modal(true, close);
     layer.push(el().key("connect-scrim").absolute(0.0, 0.0).w_full().h_full().fill(c.scrim).a11y_hidden());

@@ -1590,11 +1590,11 @@ fn question(s: &App, k: &Kit, layer: &mut Vec<El>) {
                 .key("media-ask-open")
                 .default_button(),
         );
-    let mut d = crate::chrome::dialog("media-ask", t::media_ask_title(), Some(t::media_ask_body(&host)), k).width(420.0).fit().open(true).on_close(move |s: &mut App| s.media.host.dismiss_prompt(key));
+    let mut d = crate::chrome::dialog("media-ask", t::media_ask_title(), Some(t::media_ask_body(&host)), k).width(420.0).on_close(move |s: &mut App| s.media.host.dismiss_prompt(key));
     if plain {
         d = d.child(row().w_full().px(16.0).child(text(t::media_ask_unencrypted().to_string()).font(k.ty.small).color(k.c.text_muted).wrap().grow(1.0)));
     }
-    d.child(actions).build(k, layer);
+    d.actions(actions).build(k, layer);
 }
 
 /// Full screen: the picture over the whole window, black at 92%, 48 pt in, its bar under it;

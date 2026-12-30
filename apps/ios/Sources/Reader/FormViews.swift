@@ -618,6 +618,7 @@ struct ChoiceSheet: View {
                     .accessibilityAddTraits(chosen.contains(i) ? .isSelected : [])
                 }
             }
+            .scrollEdgeEffectStyle(.soft, for: .vertical)
             .navigationTitle(entry.field.label)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
