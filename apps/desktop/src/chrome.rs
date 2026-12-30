@@ -67,15 +67,25 @@ pub fn kit(dark: bool) -> &'static Kit {
 }
 
 /// The kit a switch is built with: on in the primary button's colours (the theme colour's, when
-/// one is chosen), as a checked box is (`kit`), not the kit's accent, which is for selection and
-/// focus.
+/// one is chosen), as a checked box is (`kit`), except Black and white in dark appearance where
+/// the primary fill is near-white (`#DBDBDB`) and a dark knob (`#161616`) inverts under Rune's
+/// white knob depth sheen. There the neutral dark accent (`#8C8C8C`) with a white knob keeps
+/// 3.36:1 contrast against the knob, 4.62:1 against the dark card surface, and 3.38:1 against
+/// the recessed `layer_03` (`#3A3A3A`) unchecked track.
 pub fn switch_kit(dark: bool) -> &'static Kit {
     static KITS: Kits = kits();
     let srgb = rune::theme::blends_srgb();
-    KITS[crate::theme_color::chosen()][dark as usize][srgb as usize].get_or_init(|| {
+    let colour = crate::theme_color::chosen();
+    KITS[colour][dark as usize][srgb as usize].get_or_init(|| {
         let mut k = kit(dark).clone();
-        k.c.bg_accent = k.c.bg_icon_button_contrast;
-        k.c.knob_on = k.c.submit_fg;
+        if colour == 0 && dark {
+            // `kit(true)` already sets `bg_accent` to `MONO_ACCENT_DARK` (#8C8C8C).
+            k.c.layer_04 = k.c.layer_03;
+            k.c.knob_on = Color::WHITE;
+        } else {
+            k.c.bg_accent = k.c.bg_icon_button_contrast;
+            k.c.knob_on = k.c.submit_fg;
+        }
         k
     })
 }
@@ -4736,5 +4746,61 @@ pub(crate) mod tests {
         rt.update(|s, _| s.tab_layout.vertical = true);
         scale_frames(&mut rt, 3);
         assert!(rt.presented("tab-rail").is_some(), "vertical tab rail must mount cleanly");
+    }
+
+    #[test]
+    fn switch_kit_keeps_legible_contrast_and_bright_knob_across_all_theme_colours() {
+        for colour in 0..=crate::theme_color::ALL.len() {
+            crate::theme_color::with_test(colour, || {
+                for dark in [false, true] {
+                    let sk = switch_kit(dark);
+                    let on_track = sk.c.bg_accent;
+                    let off_track = sk.c.layer_04;
+                    let knob_on = sk.c.knob_on;
+
+                    // Checked knob must stay bright so Rune's white depth sheen (`depth_top`)
+                    // never creates an inverted white-to-dark metallic gradient.
+                    assert!(
+                        knob_on.luminance() >= 0.85,
+                        "colour {colour} dark={dark}: knob_on luminance {} must stay bright (got {})",
+                        knob_on.luminance(),
+                        knob_on.hex(),
+                    );
+
+                    // WCAG 1.4.11 non-text contrast (>= 3:1) between checked track and knob.
+                    let track_knob = on_track.contrast(knob_on);
+                    assert!(
+                        track_knob >= 3.0,
+                        "colour {colour} dark={dark}: ON track {} vs knob {} contrast {track_knob:.2} < 3.0",
+                        on_track.hex(),
+                        knob_on.hex(),
+                    );
+
+                    // Checked track must remain clearly distinguishable from the unchecked track
+                    // and from the Settings card surface (`layer_01`).
+                    assert_ne!(
+                        on_track.hex(),
+                        off_track.hex(),
+                        "colour {colour} dark={dark}: ON track must differ from OFF track",
+                    );
+                    if colour == 0 && dark {
+                        let on_vs_off = on_track.contrast(off_track);
+                        assert!(
+                            on_vs_off >= 3.0,
+                            "Black & white dark ON track {} vs OFF track {} contrast {on_vs_off:.2} < 3.0",
+                            on_track.hex(),
+                            off_track.hex(),
+                        );
+                        let track_card = on_track.contrast(sk.c.layer_01);
+                        assert!(
+                            track_card >= 3.0,
+                            "Black & white dark ON track {} vs card {} contrast {track_card:.2} < 3.0",
+                            on_track.hex(),
+                            sk.c.layer_01.hex(),
+                        );
+                    }
+                }
+            });
+        }
     }
 }
