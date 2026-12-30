@@ -183,6 +183,11 @@ pub struct PageContent {
     /// under headers): straight horizontal and vertical strokes, and filled bars at most 3 pt
     /// thick, each at least 4 pt long.
     pub rules: Vec<crate::geom::Rect>,
+    /// Drawn images inside a marked-content sequence with an `/MCID` (tagged PDFs): the MCID
+    /// and the image's unit square in page space. Like `RawGlyph::mcid`, the MCID comes from
+    /// the active marked-content stack while the page is interpreted (page content stream and
+    /// any Form XObjects it invokes share that stack).
+    pub image_mcids: Vec<(i32, Quad)>,
 }
 
 /// Objects that replace or add to a document's own: an edit, shown without writing the file.
@@ -427,6 +432,17 @@ pub trait Backend: Send + Sync {
     /// The structure tree's headings on page `page`, found from its marked content (none when
     /// untagged): one page's without walking the whole tree.
     fn page_headings(&self, _page: usize) -> Vec<StructHeading> {
+        Vec::new()
+    }
+    /// The tagged semantic structure of `page`, with links matched to `links` (the page's
+    /// [`Backend::links`]); `None` when untagged or when the structure yields nothing for this
+    /// page, so the caller falls back to reading order.
+    fn page_semantics(&self, _page: usize, _links: &[crate::outline::PageLink]) -> Option<crate::a11y::PageSemantics> {
+        None
+    }
+    /// Link annotations' `/Contents` text and page-space rectangle, for labels of links without
+    /// visible text when [`Backend::page_semantics`] has no tagged structure.
+    fn link_contents(&self, _page: usize) -> Vec<(crate::geom::Rect, String)> {
         Vec::new()
     }
     /// Page `page`'s label from the catalog's `/PageLabels` number tree, when present and non-empty.

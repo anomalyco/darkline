@@ -11,7 +11,7 @@ doctest = false
 
 [dependencies]
 bytemuck = { version = "1", features = ["derive"] }
-wgpu = { package = "rune-gpu", git = "https://github.com/anomalyco/rune", rev = "bbbf8f0dfab3c614bce4313426f2678d84707305", default-features = false, features = ["dx12-backend", "metal-backend"] }
+wgpu = { package = "rune-gpu", git = "https://github.com/anomalyco/rune", rev = "2327e7048dbd4ab3731ccd2186f69890840c88ca", default-features = false, features = ["dx12-backend", "metal-backend"] }
 
 [build-dependencies]
 naga = { version = "30", features = ["wgsl-in"] }

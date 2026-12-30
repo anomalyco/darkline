@@ -301,6 +301,9 @@ pub struct MobileView {
     read_page: usize,
     flow: Option<ui::ReadingPage>,
     readonly_dismissed: bool,
+    /// Whether the invisible page semantic accessibility overlay is attached. Mobile Web (wasm32)
+    /// enables it; native hosts and tests can opt in with [`MobileView::set_a11y_active`].
+    a11y_active: bool,
     /// The browser window's outer size; `viewport` is the page area beside a vertical rail.
     window: [f32; 2],
     tablet_hint: bool,
@@ -389,6 +392,7 @@ impl MobileView {
             read_page: 0,
             flow: None,
             readonly_dismissed: false,
+            a11y_active: cfg!(target_arch = "wasm32"),
             window: [390., 844.],
             tablet_hint: false,
             pages: Vec::new(),
@@ -980,6 +984,16 @@ impl MobileView {
         self.page_appearance.resolve(self.dark, self.custom_paper, self.custom_ink, self.keep_images)
     }
     /// This tab's effective page theme: its pinned preset, else the global default.
+    /// Whether the invisible page semantic accessibility overlay is attached.
+    pub fn a11y_active(&self) -> bool {
+        self.a11y_active
+    }
+
+    /// Turn the page semantic accessibility overlay on or off (Mobile Web enables it by default).
+    pub fn set_a11y_active(&mut self, on: bool) {
+        self.a11y_active = on;
+    }
+
     pub fn page_theme(&self) -> PageTheme {
         match self.page_theme_override {
             Some(preset) => preset.resolve(self.custom_paper, self.custom_ink, self.keep_images),

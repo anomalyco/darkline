@@ -401,7 +401,7 @@ pub(crate) fn join(acc: &mut Inline, next: Inline, vocab: &HashSet<String>) {
             let (l, r) = (left.to_lowercase(), token.chars().take_while(|c| c.is_alphabetic()).collect::<String>());
             vocab.contains(&l) && !vocab.contains(&format!("{l}{r}"))
         };
-        let keep = code || hy != '\u{00AD}' && (compound_hyphen(&left, &token, vocab) || caps && named());
+        let keep = hy != '\u{00AD}' && (code || compound_hyphen(&left, &token, vocab) || caps && named());
         // Drop trailing whitespace and, unless kept, the hyphen.
         while let Some(last) = acc.last_mut() {
             let t = last.text.trim_end().to_string();

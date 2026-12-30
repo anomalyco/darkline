@@ -3088,6 +3088,18 @@ a11y-sec-person = Kişi gerekli
 # Section summary: how many checks failed in this section.
 a11y-sec-fails = { $total } denetimden { $fail } tanesi başarısız
 a11y-sec-all-pass = { $total } denetimin tümü geçti
+a11y-status-pass = Geçti
+a11y-status-fail = Başarısız
+a11y-status-warn = Uyarı
+a11y-status-info = Bilgi
+a11y-status-not-applicable = Uygulanamaz
+a11y-pane-label = Denetçi görünümleri
+a11y-sec-warns = { $count ->
+    [one] 1 uyarı
+   *[other] { $count } uyarı
+}
+a11y-figure-alt-saved = { $page }. sayfa, şekil { $index } için alternatif metin kaydedildi
+a11y-figure-decorative-saved = { $page }. sayfa, şekil { $index } dekoratif olarak işaretlendi
 # Head strip states.
 a11y-checking-pages = { $pages } sayfa denetleniyor…
 a11y-head-fails = { $fail ->

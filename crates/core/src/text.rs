@@ -269,7 +269,7 @@ fn to_logical<T>(cells: &mut [T], ch: impl Fn(&T) -> char, size: impl Fn(&T) -> 
                     let raised: Vec<bool> = (from..end).map(|k| k + 1 < end && script_step(&cells[k], &cells[k + 1])).collect();
                     let at = |k: usize| cs[k - from];
                     let digit = |k: usize| is_bidi_digit(at(k));
-                    let separator = |k: usize| matches!(at(k), ',' | '.' | ':' | '/') || !arabic && matches!(at(k), '+' | '-' | '\u{2212}');
+                    let separator = |k: usize| matches!(at(k), ',' | '.' | ':' | '/') || !arabic && matches!(at(k), '+' | '-' | '\u{00AD}' | '\u{2212}');
                     let terminator = |k: usize| !arabic && matches!(at(k), '#' | '$' | '%' | '°' | '¢' | '£' | '¤' | '¥' | '€' | '‰' | '±');
                     // A step to or from a script's size between k and k + 1.
                     let step = |k: usize| raised[k - from];
@@ -1071,6 +1071,19 @@ impl TextPage {
         }
         let mut back = Vec::new();
         let rtl = to_logical(&mut cells, |c| c.0, |c| c.2, page_rtl, &mut back);
+        // A soft hyphen inside the line: drawn (it has width), it's a hyphen the reader sees (TeX's
+        // fonts map theirs to U+00AD: a CV's "Front-end"). At the line's end (ignoring trailing
+        // whitespace and non-SHY invisibles, as search does) it may split a word.
+        let end = cells
+            .iter()
+            .rposition(|(c, ..)| !c.is_whitespace() && !matches!(c, '\u{200B}'..='\u{200F}' | '\u{2060}' | '\u{FEFF}'))
+            .unwrap_or(0);
+        for (c, q, size, ..) in &mut cells[..end] {
+            let [a, b, ..] = q.points;
+            if *c == '\u{00AD}' && (b.x - a.x).hypot(b.y - a.y) > 0.15 * *size {
+                *c = '-';
+            }
+        }
         let start = self.chars.len();
         reversed.extend(back.into_iter().map(|k| start + k));
         let wstart = self.words.len();

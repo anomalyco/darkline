@@ -58,7 +58,7 @@ pub fn notice(s: &App, k: &Kit) -> Option<El> {
         .min_w(0.0)
         .fill(c.bg_base)
         .child(text(words).font(k.ty.small_medium).color(c.text_muted).wrap().shrink().min_w(0.0))
-        .child(Button::new(t::save_repaired_copy()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(save_copy_dialog).build(ck).key("repair-save"))
+        .child(Button::new(t::save_repaired_copy()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(save_copy_dialog).build(ck).key("repair-save").hit_slop_xy(0.0, 2.0))
         .child(
             IconButton::new(&ic::XMARK_SMALL)
                 .variant(IconButtonVariant::GhostMuted)

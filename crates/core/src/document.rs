@@ -24,6 +24,7 @@ const ANNOT_CACHE_PAGES: usize = 128;
 const MEDIA_CACHE_PAGES: usize = 256;
 const REGION_CACHE_PAGES: usize = 256;
 const ANALYSIS_CACHE_PAGES: usize = 512;
+const SEMANTICS_CACHE_PAGES: usize = 16;
 
 /// Wraps shared bytes so a resolved file can be handed to the PDF engine without copying.
 struct SharedPdfData(crate::format::SharedBytes);
@@ -181,6 +182,12 @@ enum MediaEntry {
     Some(Arc<[crate::media::PageMedia]>),
 }
 
+struct SemanticEntry {
+    value: Arc<crate::a11y::PageSemantics>,
+    layer: u64,
+    text: u64,
+}
+
 struct Inner {
     backend: Box<dyn Backend>,
     path: Option<PathBuf>,
@@ -195,6 +202,9 @@ struct Inner {
     annots: Mutex<PageLru<Arc<[crate::outline::PageAnnot]>>>,
     has_media: std::sync::OnceLock<bool>,
     media: Mutex<PageLru<MediaEntry>>,
+    semantics: Mutex<PageLru<SemanticEntry>>,
+    /// Bumped whenever OCR changes a page's text layer; semantic caches key on it.
+    text_epoch: std::sync::atomic::AtomicU64,
     index: TextIndex,
     /// BLAKE3 of the file's bytes, for the OCR cache (worked out on first use, or in the
     /// background: `hash_file_in_background`).
@@ -506,6 +516,8 @@ impl Document {
                 annots: Mutex::new(PageLru::default()),
                 has_media: std::sync::OnceLock::new(),
                 media: Mutex::new(PageLru::default()),
+                semantics: Mutex::new(PageLru::default()),
+                text_epoch: std::sync::atomic::AtomicU64::new(0),
                 index: TextIndex::new(pages),
                 #[cfg(feature = "ocr")]
                 file_hash: std::sync::OnceLock::new(),
@@ -685,6 +697,43 @@ impl Document {
         self.inner.backend.page_headings(page)
     }
 
+    /// Bumped whenever OCR changes a page's text layer.
+    pub fn text_epoch(&self) -> u64 {
+        self.inner.text_epoch.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The page's semantic structure: the tagged structure tree when the document has one for
+    /// this page, else paragraphs and links in reading order. Cached per page until the layer
+    /// state or OCR text changes.
+    pub fn page_semantics(&self, page: usize) -> Result<Arc<crate::a11y::PageSemantics>> {
+        self.page_size(page)?;
+        let layer = self.layer_generation();
+        let epoch = self.text_epoch();
+        {
+            let mut cache = self.inner.semantics.lock().unwrap();
+            if let Some(entry) = cache.get(page) {
+                if entry.layer == layer && entry.text == epoch {
+                    return Ok(entry.value.clone());
+                }
+                cache.remove(page);
+            }
+        }
+        let links = self.links(page);
+        let semantics = match self.inner.backend.page_semantics(page, &links) {
+            Some(semantics) => semantics,
+            None => {
+                let text = self.text_page(page)?;
+                let contents = self.inner.backend.link_contents(page);
+                crate::a11y::reading_order(page, &text, &links, &contents, &|p| self.page_label(p))
+            }
+        };
+        let value = Arc::new(semantics);
+        if self.layer_generation() == layer && self.text_epoch() == epoch {
+            self.inner.semantics.lock().unwrap().insert(page, SemanticEntry { value: value.clone(), layer, text: epoch }, SEMANTICS_CACHE_PAGES);
+        }
+        Ok(value)
+    }
+
     /// Page `page`'s label from the catalog's `/PageLabels` tree, when the file defines one.
     pub fn page_label(&self, page: usize) -> Option<String> {
         self.inner.backend.page_label(page)
@@ -777,6 +826,7 @@ impl Document {
         self.inner.analysis.lock().unwrap().clear();
         self.inner.regions.lock().unwrap().clear();
         self.inner.annots.lock().unwrap().clear();
+        self.inner.semantics.lock().unwrap().clear();
         self.inner.index.invalidate_all();
     }
 
@@ -1116,6 +1166,8 @@ impl Document {
         self.inner.ocr.lock().unwrap().insert(page, Arc::new(ocr));
         self.inner.text.lock().unwrap().pages.remove(&page);
         self.inner.analysis.lock().unwrap().remove(page);
+        self.inner.semantics.lock().unwrap().remove(page);
+        self.inner.text_epoch.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.inner.index.invalidate(page);
         Ok(())
     }
@@ -1224,6 +1276,8 @@ impl Document {
         let out = Arc::new(out);
         self.inner.ocr.lock().unwrap().insert(page, out.clone());
         self.inner.text.lock().unwrap().pages.remove(&page);
+        self.inner.semantics.lock().unwrap().remove(page);
+        self.inner.text_epoch.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // What the page draws is the same: only whether its text has recognised words changes.
         if let Some(a) = self.inner.analysis.lock().unwrap().get_mut(page) {
             a.ocr = out.word_count() > 0;
@@ -1325,6 +1379,7 @@ impl Document {
     /// Hand memory freed by a pass over many pages back to the system (glibc keeps freed
     /// buffers in per-thread arenas): call it every few hundred pages of a one-shot scan.
     pub fn release_memory(&self) {
+        self.inner.semantics.lock().unwrap().clear();
         crate::text_index::release_memory();
     }
 
@@ -1337,6 +1392,7 @@ impl Document {
         self.inner.regions.lock().unwrap().clear();
         self.inner.annots.lock().unwrap().clear();
         self.inner.media.lock().unwrap().clear();
+        self.inner.semantics.lock().unwrap().clear();
         let budget = self.inner.index.budget();
         self.inner.index.set_budget(0);
         self.inner.index.set_budget(budget);
@@ -1353,6 +1409,7 @@ impl Document {
         self.inner.regions.lock().unwrap().retain(|page| keep.contains(page));
         self.inner.annots.lock().unwrap().retain(|page| keep.contains(page));
         self.inner.media.lock().unwrap().retain(|page| keep.contains(page));
+        self.inner.semantics.lock().unwrap().retain(|page| keep.contains(page));
     }
 
     /// Search `pages` in order, calling `on_hit` (on this thread, in page order) for each page

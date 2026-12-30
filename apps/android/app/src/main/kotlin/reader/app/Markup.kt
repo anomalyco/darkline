@@ -52,8 +52,10 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -237,7 +239,7 @@ private fun TextSize(size: Float, onSize: (Float) -> Unit) {
 @Composable
 internal fun FileMissingBanner(name: String, onSaveCopy: () -> Unit) {
     val t = LocalTokens.current
-    Row(Modifier.fillMaxWidth().background(t.layer01).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().background(t.layer01).padding(start = 16.dp, end = 4.dp).semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically) {
         Text(stringResource(R.string.file_missing, name), Modifier.weight(1f).padding(vertical = 12.dp), style = MaterialTheme.typography.bodyMedium, color = t.text)
         TextButton(onClick = onSaveCopy, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.save_copy), color = t.text) }
     }
@@ -247,7 +249,7 @@ internal fun FileMissingBanner(name: String, onSaveCopy: () -> Unit) {
 @Composable
 internal fun JournalFailedBanner() {
     val t = LocalTokens.current
-    Row(Modifier.fillMaxWidth().background(t.layer01).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().background(t.layer01).padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Assertive }, verticalAlignment = Alignment.CenterVertically) {
         Icon(painterResource(R.drawable.ic_r_error), null, Modifier.size(20.dp), tint = t.danger)
         Text(stringResource(R.string.journal_failed), Modifier.weight(1f).padding(start = 12.dp).padding(vertical = 12.dp), style = MaterialTheme.typography.bodyMedium, color = t.text)
     }
@@ -257,7 +259,7 @@ internal fun JournalFailedBanner() {
 @Composable
 internal fun RepairedBanner(onClose: () -> Unit) {
     val t = LocalTokens.current
-    Row(Modifier.fillMaxWidth().background(t.layer01).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().background(t.layer01).padding(start = 16.dp, end = 4.dp).semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically) {
         Text(stringResource(R.string.repaired_notice, stringResource(R.string.app_name)), Modifier.weight(1f).padding(vertical = 12.dp), style = MaterialTheme.typography.bodyMedium, color = t.text)
         IconButton(onClick = onClose) { Icon(painterResource(R.drawable.ic_r_close), stringResource(R.string.close), Modifier.size(20.dp), tint = t.icon) }
     }

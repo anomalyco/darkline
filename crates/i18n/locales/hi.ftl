@@ -3099,6 +3099,18 @@ a11y-sec-person = व्यक्ति की ज़रूरत
 # Section summary: how many checks failed in this section.
 a11y-sec-fails = { $total } में से { $fail } विफल
 a11y-sec-all-pass = सभी { $total } पास
+a11y-status-pass = पास
+a11y-status-fail = विफल
+a11y-status-warn = चेतावनी
+a11y-status-info = जानकारी
+a11y-status-not-applicable = लागू नहीं
+a11y-pane-label = निरीक्षक दृश्य
+a11y-sec-warns = { $count ->
+    [one] 1 चेतावनी
+   *[other] { $count } चेतावनियाँ
+}
+a11y-figure-alt-saved = पृष्ठ { $page }, चित्र { $index } के लिए वैकल्पिक टेक्स्ट सहेजा गया
+a11y-figure-decorative-saved = पृष्ठ { $page }, चित्र { $index } को सजावटी चिह्नित किया गया
 # Head strip states.
 a11y-checking-pages = { $pages } पृष्ठ जाँचे जा रहे हैं…
 a11y-head-fails = { $fail ->

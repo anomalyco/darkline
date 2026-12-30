@@ -35,9 +35,16 @@ struct ReadingStyle: Equatable, Sendable {
             UIColor(named: name)!.resolvedColor(with: UITraitCollection(userInterfaceStyle: style))
         }
 
+        private static func dynamic(_ color: UIColor, _ style: UIUserInterfaceStyle) -> UIColor {
+            UIColor { traits in
+                color.resolvedColor(with: traits.modifyingTraits { $0.userInterfaceStyle = style })
+            }
+        }
+
         private static func of(_ style: UIUserInterfaceStyle) -> Colors {
-            Colors(background: rune("BgBase", style), ink: UIColor.label.resolvedColor(with: UITraitCollection(userInterfaceStyle: style)),
-                   muted: rune("TextMuted", style), faint: rune("TextFaint", style), line: rune("Border", style))
+            Colors(background: rune("BgBase", style), ink: dynamic(.label, style),
+                   muted: dynamic(Palette.textMuted, style), faint: dynamic(Palette.textFaint, style),
+                   line: dynamic(Palette.border, style))
         }
 
         static let light = of(.light)

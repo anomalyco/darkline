@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -180,21 +181,23 @@ internal fun NoteBubble(model: ReaderModel, note: PageNote, anchor: RectF) {
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        SWATCHES.forEachIndexed { i, s ->
-                            val name = stringResource(s.name)
-                            Box(
-                                Modifier.size(34.dp).clip(CircleShape).border(2.dp, if (i == colour) t.text else Color.Transparent, CircleShape).padding(5.dp).background(s.color, CircleShape)
-                                    .clickable(role = Role.RadioButton) {
+                        Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                            SWATCHES.forEachIndexed { i, s ->
+                                val name = stringResource(s.name)
+                                Box(
+                                    Modifier.size(48.dp).clickable(role = Role.RadioButton) {
                                         colour = i
                                         model.recolourNote(note, floatArrayOf(s.color.red, s.color.green, s.color.blue), words)
-                                    }
-                                    .semantics {
+                                    }.semantics {
                                         contentDescription = name
                                         selected = i == colour
                                     },
-                            )
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Box(Modifier.size(34.dp).clip(CircleShape).border(2.dp, if (i == colour) t.text else Color.Transparent, CircleShape).padding(5.dp).background(s.color, CircleShape))
+                                }
+                            }
                         }
-                        Spacer(Modifier.weight(1f))
                         IconButton(onClick = { model.deleteNote(note) }, modifier = Modifier.testTag("note-delete")) {
                             Icon(painterResource(R.drawable.ic_r_delete), stringResource(removalLabel(note.kind)), tint = t.danger)
                         }
@@ -270,7 +273,7 @@ private fun NoteRow(n: PageNote, onClick: () -> Unit) {
             else -> R.string.note
         },
     )
-    Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp).semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    Column(Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp).semantics(mergeDescendants = true) {}, verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             n.color?.let { c -> Box(Modifier.size(8.dp).background(Color(c[0], c[1], c[2]), CircleShape)) }
             Text(kind, color = t.textMuted, fontSize = 13.sp)

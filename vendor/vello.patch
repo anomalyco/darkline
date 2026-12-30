@@ -20,7 +20,7 @@ diff -ruN a/Cargo.toml b/Cargo.toml
 -]
 +package = "rune-gpu"
 +git = "https://github.com/anomalyco/rune"
-+rev = "bbbf8f0dfab3c614bce4313426f2678d84707305"
++rev = "2327e7048dbd4ab3731ccd2186f69890840c88ca"
 +features = ["dx12-backend", "metal-backend"]
  optional = true
  default-features = false

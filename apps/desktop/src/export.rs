@@ -479,7 +479,7 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         let input = TextInput::new(&st.range).label(t::export_range()).placeholder(t::export_range_example()).width(None).on_edit(|s: &mut App| &mut s.export.range).on_submit(choose).build(k).key("export-range");
         body = body.child(input);
         if let (Err(e), true) = (pages(s), st.pressed || !st.range.text.trim().is_empty()) {
-            body = body.child(text(e).font(k.ty.small).color(k.c.text_muted).wrap().w_full());
+            body = body.child(text(e).font(k.ty.small).color(k.c.text_muted).wrap().w_full().role("alert"));
         }
     }
     match kind {
@@ -510,7 +510,7 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         body = body.child(Checkbox::new(st.ocr).label(t::export_ocr()).on_toggle(|s: &mut App| s.export.ocr = !s.export.ocr).build(k).key("export-ocr"));
     }
     if busy {
-        body = body.child(text(t::export_working()).font(k.ty.ui_medium).color(k.c.text_muted).w_full().key("export-working"));
+        body = body.child(text(t::export_working()).font(k.ty.ui_medium).color(k.c.text_muted).w_full().role("status").key("export-working"));
     } else {
         let plugin_actions = plugins::actions(s, Hook::Export);
         if !plugin_actions.is_empty() {

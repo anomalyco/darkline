@@ -128,7 +128,7 @@ internal fun TextBoxError(onClose: () -> Unit) {
 @Composable
 private fun Chip(label: String, tag: String, primary: Boolean = false, onClick: () -> Unit) {
     val t = LocalTokens.current
-    Surface(onClick = onClick, modifier = Modifier.heightIn(min = 36.dp).testTag(tag), shape = RoundedCornerShape(50), color = if (primary) t.contrast else t.layer02, contentColor = if (primary) t.onContrast else t.text) {
+    Surface(onClick = onClick, modifier = Modifier.heightIn(min = 48.dp).testTag(tag), shape = RoundedCornerShape(50), color = if (primary) t.contrast else t.layer02, contentColor = if (primary) t.onContrast else t.text) {
         Text(label, Modifier.padding(horizontal = 14.dp, vertical = 8.dp), style = MaterialTheme.typography.labelLarge, maxLines = 1)
     }
 }

@@ -136,7 +136,7 @@ fn header(k: &Kit, release: &Release<'_>, close_button: El) -> El {
                 .gap(10.0)
                 .center_y()
                 .flex_wrap()
-                .child(text(t::whats_new()).font(crate::about::display(k, 23.0)).color(c.text_strong))
+                .child(text(t::whats_new()).font(crate::about::display(k, 23.0)).color(c.text_strong).role("heading").level(1))
                 .child(version_pill(k, version)),
         )
         .child(close_button)
@@ -153,7 +153,7 @@ fn section(k: &Kit, index: usize, section: &Section<'_>) -> El {
         .padding(14.0)
         .radius(10.0)
         .fill(c.layer_02)
-        .child(text(section.title.to_string()).font(title_font).color(c.text_strong).wrap().w_full())
+        .child(text(section.title.to_string()).font(title_font).color(c.text_strong).wrap().w_full().role("heading").level(2))
         .children(section.bullets.iter().enumerate().map(|(i, bullet)| {
             row()
                 .key(format!("whats-new-bullet-{index}-{i}"))

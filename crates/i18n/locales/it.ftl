@@ -3164,6 +3164,18 @@ a11y-sec-person = Da rivedere a mano
 # Section summary: how many checks failed in this section.
 a11y-sec-fails = { $fail } su { $total } non superati
 a11y-sec-all-pass = Tutti i { $total } controlli superati
+a11y-status-pass = Superato
+a11y-status-fail = Non superato
+a11y-status-warn = Avviso
+a11y-status-info = Info
+a11y-status-not-applicable = Non applicabile
+a11y-pane-label = Viste dell’ispettore
+a11y-sec-warns = { $count ->
+    [one] 1 avviso
+   *[other] { $count } avvisi
+}
+a11y-figure-alt-saved = Testo alternativo salvato per la pagina { $page }, figura { $index }
+a11y-figure-decorative-saved = Pagina { $page }, figura { $index } contrassegnata come decorativa
 # Head strip states.
 a11y-checking-pages = Controllo di { $pages } pagine in corso…
 a11y-head-fails = { $fail ->

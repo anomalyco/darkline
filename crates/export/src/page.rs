@@ -283,21 +283,28 @@ fn read_line(tp: &TextPage, li: usize, flags: &[Flags], links: &[(Rect, Link)], 
             push(&mut spans, (prev.bold, prev.italic, prev.mono && !mono, prev_sup, prev_link), &SPACES[..count]);
             continue;
         }
-        // A soft hyphen inside a line: drawn (it has width), it's a hyphen the reader sees (TeX's
-        // fonts map theirs to U+00AD: the CV's "high-impact"); undrawn, nothing.
-        if ch.c == '\u{00AD}' && k + 1 < idx.len() {
-            if ch.quad.bbox().width() > 0.15 * ch.size {
-                push(&mut spans, (prev.bold, prev.italic, prev.mono && !mono, prev_sup, prev_link), "-");
+        // A soft hyphen: drawn (it has width), a hyphen as the reader sees it; undrawn, nothing
+        // inside a line and kept at the line's end only so doc::join can join a split word.
+        let last_real = *real.last().unwrap();
+        let out_c = if ch.c == '\u{00AD}' {
+            let [a, b, ..] = ch.quad.points;
+            if (b.x - a.x).hypot(b.y - a.y) > 0.15 * ch.size {
+                '-'
+            } else if i != last_real {
+                continue;
+            } else {
+                '\u{00AD}'
             }
-            continue;
-        }
+        } else {
+            ch.c
+        };
         let f = flag(i);
         let b = ch.quad.bbox();
         let sup = raised(i);
         let centre = b.center();
         let link = links.iter().position(|(r, _)| r.contains(centre));
         let mut buf = [0u8; 4];
-        push(&mut spans, (f.bold, f.italic, f.mono && !mono, sup, link), ch.c.encode_utf8(&mut buf));
+        push(&mut spans, (f.bold, f.italic, f.mono && !mono, sup, link), out_c.encode_utf8(&mut buf));
         prev = f;
         prev_sup = sup;
         prev_link = link;

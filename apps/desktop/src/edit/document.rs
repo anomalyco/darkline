@@ -910,7 +910,6 @@ fn size_bar_row(prefix: &str, label: &str, data: Option<&reader_ops::inspect::Si
             let fill = if cat == highlight { k.c.bg_accent } else { neutral };
             let key = format!("{prefix}-seg-{cat}");
             let tip = t::size_bytes_tip(bytes);
-            let cat_label = size_category_name(cat);
             let seg = el()
                 .key(key)
                 .h(10.0)
@@ -918,7 +917,7 @@ fn size_bar_row(prefix: &str, label: &str, data: Option<&reader_ops::inspect::Si
                 .min_w(0.0)
                 .fill(fill)
                 .help(tip)
-                .label(cat_label.to_string())
+                .a11y_hidden()
                 .on_hover_change(move |s: &mut App, over: bool, _tx: &mut Tx| {
                     if over {
                         s.edit.dc.size_highlight = Some(cat);
@@ -1030,7 +1029,13 @@ fn size_breakdown_section(st: &State, k: &Kit) -> El {
             .radius(4.0)
             .px(4.0)
             .py(2.0)
+            .min_h(24.0)
             .fill(if selected { rune::Color { a: 0.08, ..c.bg_accent } } else { rune::Color::TRANSPARENT })
+            .role("button")
+            .checked(selected)
+            .focusable(true)
+            .press_on_return()
+            .focus_ring(2.0, -2.0, c.border_focus)
             .help(tip)
             .on_hover_change(move |s: &mut App, over: bool, _tx: &mut Tx| {
                 if over {
@@ -1980,7 +1985,8 @@ fn info_tab(s: &App, k: &Kit) -> El {
                         super::accessibility::open(s, super::accessibility::Pane::Findings, tx);
                     })
                     .build(k)
-                    .key("props-standards-check"),
+                    .key("props-standards-check")
+                    .hit_slop_xy(0.0, 2.0),
             ),
     );
     body.child(grid)
@@ -2585,7 +2591,8 @@ fn props_hidden_section(st: &State, k: &Kit) -> El {
                 .control_size(ControlSize::Small)
                 .on_press(start_hidden_text)
                 .build(k)
-                .key("props-hidden-check"),
+                .key("props-hidden-check")
+                .hit_slop_xy(0.0, 2.0),
         );
     }
     section = section.child(heading);
@@ -2680,7 +2687,8 @@ fn boxes_tab(s: &App, k: &Kit) -> El {
         .on_press(|s: &mut App| step_boxes_page(s, -1))
         .build(k)
         .key("boxes-prev")
-        .preserve_focus_on_press(true);
+        .preserve_focus_on_press(true)
+        .hit_slop(2.0);
     let next = IconButton::new(&ic::CHEVRON_RIGHT)
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
@@ -2689,7 +2697,8 @@ fn boxes_tab(s: &App, k: &Kit) -> El {
         .on_press(|s: &mut App| step_boxes_page(s, 1))
         .build(k)
         .key("boxes-next")
-        .preserve_focus_on_press(true);
+        .preserve_focus_on_press(true)
+        .hit_slop(2.0);
     let unit_labels = ["mm", "in", "pt"];
     let units = SegmentedControl::new(&unit_labels, Some(st.boxes_unit.min(2)))
         .fit()
@@ -3006,6 +3015,7 @@ fn prompt(s: &App, k: &Kit, layer: &mut Vec<El>, a: Asking) {
     let eye = IconButton::new(if reveal { &ic::OUTLINE_EYE_SLASH } else { &ic::OUTLINE_EYE })
         .variant(IconButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
+        .pressed(reveal)
         .help(if reveal { t::password_hide() } else { t::password_show() })
         .on_press(|s: &mut App| s.edit.dc.reveal = !s.edit.dc.reveal)
         .build(k)

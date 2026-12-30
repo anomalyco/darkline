@@ -2905,6 +2905,18 @@ a11y-sec-person = 要確認
 # Section summary: how many checks failed in this section.
 a11y-sec-fails = { $total }件中{ $fail }件が不合格
 a11y-sec-all-pass = { $total }件すべて合格
+a11y-status-pass = 合格
+a11y-status-fail = 不合格
+a11y-status-warn = 警告
+a11y-status-info = 情報
+a11y-status-not-applicable = 該当なし
+a11y-pane-label = 検査ビュー
+a11y-sec-warns = { $count ->
+    [one] 1件の警告
+   *[other] { $count }件の警告
+}
+a11y-figure-alt-saved = { $page }ページの図 { $index } の代替テキストを保存しました
+a11y-figure-decorative-saved = { $page }ページの図 { $index } を装飾としてマークしました
 # Head strip states.
 a11y-checking-pages = { $pages }ページを確認中…
 a11y-head-fails = { $fail ->

@@ -2906,6 +2906,17 @@ a11y-sec-person = 需人工处理
 # 栏目摘要：此栏目有多少项检查未通过。
 a11y-sec-fails = { $total } 项中有 { $fail } 项未通过
 a11y-sec-all-pass = 全部 { $total } 项均通过
+a11y-status-pass = 通过
+a11y-status-fail = 未通过
+a11y-status-warn = 警告
+a11y-status-info = 信息
+a11y-status-not-applicable = 不适用
+a11y-pane-label = 检查器视图
+a11y-sec-warns = { $count ->
+   *[other] { $count } 项警告
+}
+a11y-figure-alt-saved = 已为第 { $page } 页的图形 { $index } 保存替代文本
+a11y-figure-decorative-saved = 已将第 { $page } 页的图形 { $index } 标记为装饰
 # 顶部状态条状态。
 a11y-checking-pages = 正在检查 { $pages } 页…
 a11y-head-fails = 有 { $fail } 项检查未通过 · 需人工处理 { $review } 项

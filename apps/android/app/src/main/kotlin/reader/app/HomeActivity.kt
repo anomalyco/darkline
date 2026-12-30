@@ -602,7 +602,7 @@ private fun ResumeCard(d: ScanDraft, thumb: ImageBitmap?, wide: Boolean, onResum
         }
     }
     Surface(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), shape = MaterialTheme.shapes.small, color = t.layer01, border = BorderStroke(1.dp, t.border)) {
-        Column(Modifier.clickable(onClick = onResume).padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 4.dp)) {
+        Column(Modifier.clickable(role = Role.Button, onClick = onResume).padding(start = 12.dp, top = 12.dp, bottom = 12.dp, end = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(width = 36.dp, height = 48.dp).background(Color.White).border(1.dp, t.border), contentAlignment = Alignment.Center) {
                 if (thumb != null) Image(thumb, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
@@ -760,7 +760,7 @@ private fun Row(r: Recent, thumb: ImageBitmap?, swiped: Boolean, onSwiped: (Bool
                 Modifier.fillMaxWidth().background(t.bgBase)
                     // Where the finger went down: a long press's menu opens there.
                     .pointerInput(Unit) { awaitEachGesture { pressAt = awaitFirstDown(requireUnconsumed = false).position } }
-                    .combinedClickable(onClick = onOpen, onLongClickLabel = stringResource(R.string.more), onLongClick = {
+                    .combinedClickable(role = Role.Button, onClick = onOpen, onLongClickLabel = stringResource(R.string.more), onLongClick = {
                         Feedback.haptic(view, HapticFeedbackConstants.LONG_PRESS)
                         onSwiped(false)
                         menu = true

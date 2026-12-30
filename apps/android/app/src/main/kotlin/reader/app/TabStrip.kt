@@ -383,6 +383,7 @@ internal fun NewTab(tabs: ReaderTabs, closed: Boolean, onNew: () -> Unit) {
     Box {
         Box(
             Modifier.size(BUTTON).clip(CircleShape).combinedClickable(
+                role = Role.Button,
                 onLongClickLabel = label.takeIf { closed },
                 onLongClick = { if (closed) recent = tabs.closed() },
                 onClick = onNew,

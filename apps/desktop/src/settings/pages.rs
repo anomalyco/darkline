@@ -381,7 +381,7 @@ fn page_appearance_row(s: &App, k: &Kit) -> El {
             col()
                 .w_full()
                 .gap(2.0)
-                .child(text(t::page_appearance()).font(k.ty.ui_medium).color(k.c.text_strong))
+                .child(text(t::page_appearance()).font(k.ty.ui_medium).color(k.c.text_strong).role("heading").level(2))
                 .child(text(t::page_appearance_about()).font(k.ty.small).color(k.c.text_muted).wrap_anywhere().w_full().min_w(0.0)),
         )
         .child(grid)
@@ -591,7 +591,7 @@ fn page_colours_row(s: &App, k: &Kit) -> El {
         .w_full()
         .py(12.0)
         .gap(12.0)
-        .child(text(t::page_colours()).font(k.ty.ui_medium).color(k.c.text_strong))
+        .child(text(t::page_colours()).font(k.ty.ui_medium).color(k.c.text_strong).role("heading").level(2))
         .child(swatches)
         .child(fields);
     if s.settings.paper_error || s.settings.ink_error {
@@ -616,7 +616,8 @@ fn colour_field(s: &App, k: &Kit, field: HexField) -> El {
         .size(20.0, 20.0)
         .radius(10.0)
         .fill(Color::srgb_u8(rgb[0], rgb[1], rgb[2]))
-        .border(1.0, if k.dark { k.c.border_strong } else { k.c.border_base });
+        .border(1.0, if k.dark { k.c.border_strong } else { k.c.border_base })
+        .a11y_hidden();
     let input = TextInput::new(field.edit(&s.settings))
         .label(label)
         .width(Some(112.0))

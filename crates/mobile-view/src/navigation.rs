@@ -65,6 +65,27 @@ impl MobileView {
         handled
     }
 
+    /// Follow the link at `PageSemantics::links[index]` on `page`, as an assistive click does.
+    pub(super) fn activate_link_index(&mut self, page: usize, index: usize) -> bool {
+        let targets = {
+            let Some(doc) = self.doc.as_ref() else {
+                return false;
+            };
+            let Ok(semantics) = doc.page_semantics(page) else {
+                return false;
+            };
+            let Some(link) = semantics.links.get(index) else {
+                return false;
+            };
+            std::iter::once(&link.target).chain(&link.next).cloned().collect::<Vec<_>>()
+        };
+        let mut handled = false;
+        for target in targets {
+            handled |= self.follow_target(target);
+        }
+        handled
+    }
+
     pub(super) fn follow_target(&mut self, target: LinkTarget) -> bool {
         match target {
             LinkTarget::Page { page, top } => {

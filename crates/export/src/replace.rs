@@ -123,8 +123,11 @@ pub fn replace(d: &mut EditDoc, view: &Document, hits: &[Match], with: &str, can
         units.sort_by(|a, b| b.0.total_cmp(&a.0));
         for (_, block, list) in units {
             let r = match block {
-                Some(k) => in_block(d, page, &blocks[k].lines, found[k].lines[0].chars.start, &tp, &list, with),
-                None => in_runs(d, page, &list, with),
+                Some(k) => {
+                    let block_chars: Vec<std::ops::Range<usize>> = found[k].lines.iter().map(|l| l.chars.clone()).collect();
+                    in_block(d, page, &blocks[k].lines, &block_chars, &tp, &list, with)
+                }
+                None => in_runs(d, page, &tp, &list, with),
             };
             for (n, refusals, setting) in r {
                 done.replaced += n;
@@ -136,9 +139,51 @@ pub fn replace(d: &mut EditDoc, view: &Document, hits: &[Match], with: &str, can
     Ok(done)
 }
 
-/// A paragraph's matches replaced in one edit of block `lines`, whose text starts at caret
-/// `start` of `tp`.
-fn in_block(d: &mut EditDoc, page: usize, lines: &[[f64; 4]], start: usize, tp: &TextPage, list: &[Named], with: &str) -> Vec<Edited> {
+/// Whether `ch` (a soft hyphen) is drawn on the page (width > 0.15 em).
+fn drawn_shy(ch: &reader_core::TextChar) -> bool {
+    let [a, b, ..] = ch.quad.points;
+    (b.x - a.x).hypot(b.y - a.y) > 0.15 * ch.size
+}
+
+/// Map each character index in `block_chars` to its `[start, end)` byte range in `plain`
+/// (`block_text` with `'\u{AD}'` stripped). Returns `None` if `tp` and `plain` diverge.
+fn align_block(tp: &TextPage, block_chars: &[std::ops::Range<usize>], plain: &str) -> Option<Vec<(usize, usize, usize)>> {
+    let mut map = Vec::new();
+    let mut p = 0usize;
+    let total = block_chars.len();
+    for (li, r) in block_chars.iter().enumerate() {
+        let slice = &tp.chars[r.clone()];
+        let last_vis = slice.iter().rposition(|c| !c.c.is_whitespace());
+        for (k, ch) in slice.iter().enumerate() {
+            let idx = r.start + k;
+            let start = p;
+            if ch.c.is_whitespace() {
+                if p > 0 && plain[p..].starts_with(' ') {
+                    p += 1;
+                }
+            } else if ch.c == '\u{AD}' {
+                if drawn_shy(ch) && plain[p..].starts_with('-') {
+                    p += 1;
+                }
+            } else if plain[p..].starts_with(ch.c) {
+                p += ch.c.len_utf8();
+            } else if Some(k) == last_vis && matches!(ch.c, '-' | '\u{2010}') && li + 1 < total {
+                // Line-end hyphen joined as soft hyphen in `block_text` and stripped from `plain`.
+            } else {
+                return None;
+            }
+            map.push((idx, start, p));
+        }
+        if li + 1 < total && plain[p..].starts_with(' ') {
+            p += 1;
+        }
+    }
+    (p == plain.len()).then_some(map)
+}
+
+/// A paragraph's matches replaced in one edit of block `lines`, whose lines cover `block_chars`
+/// of `tp`.
+fn in_block(d: &mut EditDoc, page: usize, lines: &[[f64; 4]], block_chars: &[std::ops::Range<usize>], tp: &TextPage, list: &[Named], with: &str) -> Vec<Edited> {
     let refuse = |why: String| vec![(0, list.iter().map(|(i, _, _)| Refusal { index: *i, kind: Refused::Other, reason: why.clone() }).collect(), None)];
     let old = match text::block_text(d, page, lines) {
         Ok(t) => t,
@@ -152,9 +197,22 @@ fn in_block(d: &mut EditDoc, page: usize, lines: &[[f64; 4]], start: usize, tp: 
         plain.push(c);
         at.extend(i..i + c.len_utf8());
     }
+    let aligned = align_block(tp, block_chars, &plain);
+    let start = block_chars.first().map_or(0, |r| r.start);
     let mut ranges = Vec::new();
     for (i, h, t) in list {
-        // The match is its text's nth time in the paragraph, as many times as before it.
+        if let Some(map) = &aligned {
+            let first = map.iter().find(|&&(idx, _, _)| idx >= h.start);
+            let last = map.iter().rev().find(|&&(idx, _, _)| idx < h.end);
+            match (first, last) {
+                (Some(&(_, p0, _)), Some(&(_, _, p1))) if p0 < p1 => {
+                    ranges.push((at[p0], at[p1 - 1] + 1, *i));
+                    continue;
+                }
+                _ => return refuse("its paragraph's text reads differently from the page's text there".into()),
+            }
+        }
+        // Fallback when `tp` and `block_text` differ (for example ligatures): match the nth occurrence.
         let t = t.replace('\n', " ");
         let nth = tp.text_range(start..h.start).replace('\n', " ").matches(t.as_str()).count();
         match plain.match_indices(t.as_str()).nth(nth) {
@@ -177,7 +235,7 @@ fn in_block(d: &mut EditDoc, page: usize, lines: &[[f64; 4]], start: usize, tp: 
 
 /// Matches outside a paragraph replaced in their runs, a run's in one edit, from the page's last
 /// run (an edit may add runs after its own).
-fn in_runs(d: &mut EditDoc, page: usize, list: &[Named], with: &str) -> Vec<Edited> {
+fn in_runs(d: &mut EditDoc, page: usize, tp: &TextPage, list: &[Named], with: &str) -> Vec<Edited> {
     let runs = match text::runs(d, page) {
         Ok(r) => r,
         Err(e) => return vec![(0, list.iter().map(|(i, _, _)| Refusal { index: *i, kind: Refused::Other, reason: e.to_string() }).collect(), None)],
@@ -191,11 +249,31 @@ fn in_runs(d: &mut EditDoc, page: usize, list: &[Named], with: &str) -> Vec<Edit
     let mut edits: BTreeMap<usize, (String, Spans)> = Default::default();
     let mut refused = Vec::new();
     for (i, h, t) in list {
-        match run_of(&runs, &h.rects, t, dir) {
+        // A drawn line-end soft hyphen reads as `'-'` in the run (`Face::decode`), while `tp`
+        // kept it as `'\u{AD}'` for line-break joining.
+        let run_text: String;
+        let query = if t.contains('\u{AD}') {
+            let a = h.start.min(tp.chars.len());
+            let b = h.end.min(tp.chars.len());
+            run_text = tp.chars[a..b]
+                .iter()
+                .filter_map(|c| {
+                    if c.c == '\u{AD}' {
+                        drawn_shy(c).then_some('-')
+                    } else {
+                        Some(c.c)
+                    }
+                })
+                .collect();
+            run_text.as_str()
+        } else {
+            t.as_str()
+        };
+        match run_of(&runs, &h.rects, query, dir) {
             Ok((run, at)) => {
                 let e = edits.entry(run.index).or_insert_with(|| (run.text.clone(), Vec::new()));
-                if !e.1.iter().any(|(a, b, _)| at < *b && at + t.len() > *a) {
-                    e.1.push((at, at + t.len(), *i));
+                if !e.1.iter().any(|(a, b, _)| at < *b && at + query.len() > *a) {
+                    e.1.push((at, at + query.len(), *i));
                 }
             }
             Err((kind, reason)) => refused.push(Refusal { index: *i, kind, reason }),

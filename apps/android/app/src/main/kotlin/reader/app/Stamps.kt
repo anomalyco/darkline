@@ -6,11 +6,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -87,7 +90,7 @@ private val PLACES = listOf(
  * stamps (its pages, null for all) and hears the status: the sheet goes once it's done; with a
  * character the font lacks it stays, saying so.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun StampSheet(choice: StampChoice, picked: List<Int>?, onStamp: (pages: List<Int>?, text: String, place: Int, colour: Int, size: Float, opacity: Float, done: (Int) -> Unit) -> Unit, onDismiss: () -> Unit) {
     val t = LocalTokens.current
@@ -139,7 +142,7 @@ internal fun StampSheet(choice: StampChoice, picked: List<Int>?, onStamp: (pages
                 }
             }
             val add: @Composable (Modifier) -> Unit = { m ->
-                Box(m.height(40.dp).clip(RoundedCornerShape(10.dp)).background(t.contrast).clickable(role = Role.Button, onClick = stamp).padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
+                Box(m.heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp)).background(t.contrast).clickable(role = Role.Button, onClick = stamp).padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
                     Text(stringResource(R.string.add_stamp), color = t.onContrast, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                 }
             }
@@ -172,10 +175,10 @@ internal fun StampSheet(choice: StampChoice, picked: List<Int>?, onStamp: (pages
             Column {
                 Text(stringResource(R.string.colour), style = MaterialTheme.typography.labelLarge, color = t.text)
                 Spacer(Modifier.height(8.dp))
-                Row(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                FlowRow(Modifier.selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     SWATCHES.forEachIndexed { i, s ->
                         val name = stringResource(s.name)
-                        Box(Modifier.size(44.dp).selectable(i == colour, role = Role.RadioButton) { colour = i }.semantics { contentDescription = name }, contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(48.dp).selectable(i == colour, role = Role.RadioButton) { colour = i }.semantics { contentDescription = name }, contentAlignment = Alignment.Center) {
                             Chip(s.color, 26, i == colour)
                         }
                     }
@@ -214,12 +217,12 @@ internal fun StampSheet(choice: StampChoice, picked: List<Int>?, onStamp: (pages
                 Column(Modifier.alpha(if (stampOnly) 1f else 0f).then(if (stampOnly) Modifier else Modifier.clearAndSetSemantics {})) {
                     Text(group, style = MaterialTheme.typography.labelLarge, color = t.text)
                     Spacer(Modifier.height(8.dp))
-                    Column(Modifier.width(132.dp).border(1.dp, t.borderStrong, RoundedCornerShape(6.dp)).padding(4.dp).selectableGroup().semantics { contentDescription = group }) {
+                    Column(Modifier.width(152.dp).border(1.dp, t.borderStrong, RoundedCornerShape(6.dp)).padding(4.dp).selectableGroup().semantics { contentDescription = group }) {
                         for (row in 0 until 3) Row {
                             for (col in 0 until 3) {
                                 val p = row * 3 + col
                                 val name = stringResource(PLACES[p])
-                                Box(Modifier.size(41.dp, 52.dp).selectable(p == choice.place, enabled = stampOnly, role = Role.RadioButton) { choice.place = p }.semantics { contentDescription = name }, contentAlignment = Alignment.Center) {
+                                Box(Modifier.size(48.dp, 52.dp).selectable(p == choice.place, enabled = stampOnly, role = Role.RadioButton) { choice.place = p }.semantics { contentDescription = name }, contentAlignment = Alignment.Center) {
                                     Box(Modifier.size(12.dp).clip(CircleShape).background(if (p == choice.place) t.text else Color.Transparent).border(1.dp, if (p == choice.place) t.text else t.borderStrong, CircleShape))
                                 }
                             }

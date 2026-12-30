@@ -2906,6 +2906,17 @@ a11y-sec-person = 사람 확인 필요
 # Section summary: how many checks failed in this section.
 a11y-sec-fails = { $total }개 중 { $fail }개 실패
 a11y-sec-all-pass = { $total }개 모두 통과
+a11y-status-pass = 통과
+a11y-status-fail = 실패
+a11y-status-warn = 경고
+a11y-status-info = 정보
+a11y-status-not-applicable = 해당 없음
+a11y-pane-label = 검사 보기
+a11y-sec-warns = { $count ->
+   *[other] 경고 { $count }개
+}
+a11y-figure-alt-saved = { $page }페이지의 그림 { $index }에 대체 텍스트를 저장했습니다
+a11y-figure-decorative-saved = { $page }페이지의 그림 { $index }을 장식용으로 표시했습니다
 # Head strip states.
 a11y-checking-pages = { $pages }페이지 확인 중…
 a11y-head-fails = { $fail ->

@@ -149,6 +149,7 @@ struct SignSheet: View {
     @State private var making = false
     @State private var signatureCount = 0
     @State private var showingSignatures = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         NavigationStack {
@@ -202,7 +203,7 @@ struct SignSheet: View {
     }
 
     private func delete(_ s: SavedSignature) -> some View {
-        Button(role: .destructive) { withAnimation { library.delete(s) } } label: { Label(Strings.signDelete, systemImage: "trash") }
+        Button(role: .destructive) { withAnimation(reduceMotion ? nil : .default) { library.delete(s) } } label: { Label(Strings.signDelete, systemImage: "trash") }
     }
 }
 

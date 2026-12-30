@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 reader-core = { path = "../core", default-features = false }
-rune = { git = "https://github.com/anomalyco/rune", rev = "bbbf8f0dfab3c614bce4313426f2678d84707305", default-features = false, features = ["icons"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "2327e7048dbd4ab3731ccd2186f69890840c88ca", default-features = false, features = ["icons"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "0.2"

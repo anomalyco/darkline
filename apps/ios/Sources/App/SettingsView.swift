@@ -382,7 +382,7 @@ private struct PageAppearanceEditor: View {
                 Circle().fill(Color(uiColor: ThemeColor.rgb(swatch.ink))).frame(width: 12, height: 12)
             }
             .frame(width: 32, height: 32)
-            .overlay(Circle().strokeBorder(Color(.borderStrong), lineWidth: 1))
+            .overlay(Circle().strokeBorder(Color(uiColor: Palette.borderStrong), lineWidth: 1))
             .padding(4)
             .overlay(Circle().strokeBorder(on ? Color.primary : Color.clear, lineWidth: 2))
             .frame(width: 44, height: 44)

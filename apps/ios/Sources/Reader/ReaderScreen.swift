@@ -1053,8 +1053,9 @@ private struct ReplaceNoticePill: View {
                     .tint(.primary)
                     .accessibilityIdentifier("replace-details")
             }
+            // Drawn 36 as the pill's items are, taken 44 (out to the pill's edge) where it's tapped.
             Button { session.replaceNotice = nil } label: {
-                Image(systemName: "xmark").frame(width: 36, height: 36).contentShape(.rect)
+                Image(systemName: "xmark").frame(width: 36, height: 36).contentShape(Rectangle().inset(by: -4))
             }
             .foregroundStyle(.primary)
             .accessibilityLabel(Strings.close)
@@ -1140,6 +1141,7 @@ private struct RepairedBanner: View {
         .frame(maxWidth: 520)
         .surface(in: .rect(cornerRadius: 24))
         .accessibilityElement(children: .contain)
+        .onAppear { UIAccessibility.post(notification: .announcement, argument: Strings.repairedNotice(About.name)) }
     }
 
     /// Side by side each on one line; stacked, each the card's width, its words wrapping.
@@ -1182,6 +1184,7 @@ private struct ReadOnlyBanner: View {
         .surface(in: .rect(cornerRadius: 24))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("read-only-notice")
+        .onAppear { UIAccessibility.post(notification: .announcement, argument: Strings.formatReadOnlyNotice(session.formatName)) }
     }
 
     @ViewBuilder private func buttons(stacked: Bool) -> some View {
@@ -1215,5 +1218,6 @@ private struct AddedPill: View {
         .padding(.horizontal, 18)
         .frame(minHeight: 44)
         .surface(in: .capsule, interactive: true)
+        .onAppear { UIAccessibility.post(notification: .announcement, argument: Strings.pagesAdded(count)) }
     }
 }

@@ -2923,6 +2923,17 @@ a11y-sec-person = Perlu ditinjau manusia
 # Section summary: how many checks failed in this section.
 a11y-sec-fails = { $fail } dari { $total } gagal
 a11y-sec-all-pass = Semua { $total } lulus
+a11y-status-pass = Lulus
+a11y-status-fail = Gagal
+a11y-status-warn = Peringatan
+a11y-status-info = Info
+a11y-status-not-applicable = Tidak berlaku
+a11y-pane-label = Tampilan pemeriksa
+a11y-sec-warns = { $count ->
+   *[other] { $count } peringatan
+}
+a11y-figure-alt-saved = Teks alternatif disimpan untuk halaman { $page }, gambar { $index }
+a11y-figure-decorative-saved = Halaman { $page }, gambar { $index } ditandai sebagai dekoratif
 # Head strip states.
 a11y-checking-pages = Memeriksa { $pages } halaman…
 a11y-head-fails = { $fail } pemeriksaan gagal · { $review } perlu ditinjau manusia

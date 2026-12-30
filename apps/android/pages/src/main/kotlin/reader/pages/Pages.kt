@@ -449,15 +449,16 @@ class Pages(doc: Document, val previewWidth: Int, tileBytes: Int, previewBytes: 
         return have
     }
 
-    /** The page's links if they're loaded; else they load and null comes back. */
-    fun linksNow(page: Int): List<Link>? {
+    /** The page's links if they're loaded; else they load and null comes back, calling [landed] on the main thread once they're in. */
+    fun linksNow(page: Int, landed: () -> Unit = {}): List<Link>? {
         links.get(page)?.let { return it }
-        if (!loadingLinks.add(page)) return null
+        if (data.isShutdown || !loadingLinks.add(page)) return null
         data.execute {
             // As [pageString]: a page's links read across a change are dropped, and asked for again.
             val g = generation
             if (links.get(page) == null) runCatching { doc.links(page) }.getOrDefault(emptyList()).let { if (generation == g) links.put(page, it) }
             loadingLinks.remove(page)
+            if (generation == g && !data.isShutdown) main.post(landed)
         }
         return null
     }

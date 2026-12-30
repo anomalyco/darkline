@@ -664,6 +664,20 @@ impl Backend for HayroBackend {
         structure::page_headings(&self.pdf, page)
     }
 
+    fn page_semantics(&self, page: usize, links: &[crate::outline::PageLink]) -> Option<crate::a11y::PageSemantics> {
+        if self.check(page).is_err() {
+            return None;
+        }
+        crate::error::contained(ErrorKind::InvalidPdf, "reading the page's structure", || Ok(structure::page_semantics(self, page, links))).ok().flatten()
+    }
+
+    fn link_contents(&self, page: usize) -> Vec<(crate::geom::Rect, String)> {
+        if self.check(page).is_err() {
+            return Vec::new();
+        }
+        crate::error::contained(ErrorKind::InvalidPdf, "reading the page's link annotations", || Ok(outline::link_contents(&self.pdf, page, &self.current_visibility()))).unwrap_or_default()
+    }
+
     fn page_label(&self, page: usize) -> Option<String> {
         if page >= self.count {
             return None;
