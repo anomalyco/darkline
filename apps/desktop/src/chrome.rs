@@ -6,10 +6,10 @@
 use crate::app::App;
 use crate::tab::{Fit, Tab};
 use rune::time::Instant;
-use rune::{Color, Direction, El, Icon, LineCap, PointerPress, Shape, TextStyle, Tween, Tx, canvas, col, el, icon, row, text, text_input};
+use rune::{Color, Direction, El, Icon, LineCap, PointerPress, ScrollSpec, Shape, TextStyle, Tween, Tx, canvas, col, el, icon, row, text, text_input};
 use std::time::Duration;
 use rune_kit::shell::{Sidebar, SidebarRow, TabDensity, TabItem, TabItemStatus, TabOrientation, TabStrip, TabWords, WindowTitlebar};
-use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Kit, Placement, SegmentedControl};
+use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, IconButton, IconButtonVariant, Kit, Placement, ScrollBar, SegmentedControl};
 use reader_i18n::t;
 use rune_theme_opencode::icons as ic;
 
@@ -470,6 +470,17 @@ fn tab_status_description(status: Option<TabItemStatus>) -> &'static str {
     }
 }
 
+/// Give the focusable `role="tab"` pill its name and description. The custom-painted title is
+/// hidden from accessibility (`a11y_hidden`), and `TabItem`'s own title is empty so it never
+/// paints a second copy over the app's pill; the pill itself must still answer a screen reader.
+fn name_tab_pill(mut slot: El, title: &str, description: &'static str) -> El {
+    if let Some(i) = slot.children.iter().position(|c| c.key_ref() == Some("pill")) {
+        let pill = std::mem::replace(&mut slot.children[i], el());
+        slot.children[i] = pill.label(title.to_string()).description_static(description);
+    }
+    slot
+}
+
 /// Top-edge-reaching `+` button for the horizontal tab bar: the hit target fills `bar_h` from
 /// `y = 0` while the visual 28×28 ghost button stays inset at `top_inset`.
 fn horizontal_new_tab_button(k: &Kit, bar_h: f32, top_inset: f32) -> El {
@@ -618,7 +629,7 @@ fn horizontal_tab_pill(
     // Title (matches rune-kit's horizontal TabStrip fade and hover behaviour).
     if !icon_only {
         let font = TextStyle { weight: k.ty.ui_medium.weight, tracking: 0.0, ..k.ty.ui_compact };
-        let ink = if active { c.text_base } else { c.text_faint };
+        let ink = if active { c.text_base } else { c.text_muted };
         let make_label = || {
             text(label.to_owned())
                 .key("label")
@@ -825,7 +836,7 @@ fn horizontal_strip(s: &App, k: &Kit, strip_w: Option<f32>, bar_h: f32, row_pad:
             .help(title_full.clone())
             .decorate(move |e: El, density: TabDensity| {
                 let mut e = e
-                    .label(title_full)
+                    .label(title_full.clone())
                     .description_static(desc)
                     .on_middle_press(move |s: &mut App, tx: &mut Tx| {
                         if lock_w > 0.0 {
@@ -836,6 +847,7 @@ fn horizontal_strip(s: &App, k: &Kit, strip_w: Option<f32>, bar_h: f32, row_pad:
                     })
                     .on_secondary_press(move |s: &mut App, p: PointerPress, tx: &mut Tx| tab_menu(s, tab_id, p, tx));
                 e = crate::rail::decorate(s, e, tab_id, false, k);
+                e = name_tab_pill(e, &title_full, desc);
                 if let Some(prev_id) = sep_prev {
                     let line = el()
                         .key("line")
@@ -943,6 +955,8 @@ pub(crate) fn strip(s: &App, k: &Kit, strip_w: Option<f32>, vertical: bool, comp
         // accessibility tree; it is painted over a transparent spacer in `decorate` instead.
         let audio_mark = crate::media::tab_mark(s, tab_id, k);
         let label = distinct_title(&tab.title, &s.tabs, vertical, s.tab_layout.width);
+        let title_full = tab.title.clone();
+        let desc = tab_status_description(status);
         let item = TabItem::new(id.as_str(), if vertical { "" } else { label })
             .drag_out(!s.tab_groups.is_empty()).help(tab.title.clone());
         // Playing/muted audio icon on the tab (or an agent working in it), seen from any tab.
@@ -956,8 +970,9 @@ pub(crate) fn strip(s: &App, k: &Kit, strip_w: Option<f32>, vertical: bool, comp
             .decorate(move |e: El, density: TabDensity| {
                 let e = e.on_secondary_press(move |s: &mut App, p: PointerPress, tx: &mut Tx| tab_menu(s, tab_id, p, tx));
                 let e = crate::rail::decorate(s, e, tab_id, vertical, k);
+                let e = name_tab_pill(e, &title_full, desc);
                 let e = if vertical {
-                    let mut e = e.label(tab.title.clone());
+                    let mut e = e.label(title_full);
                     if !compact {
                         let (left, right) = (32.0, 26.0);
                         let label = text(label.to_owned()).font(k.ty.ui_compact).color(if s.tab().is_some_and(|t| t.id == tab_id) { c.text_strong } else { c.text_base }).truncate_middle().w_full().a11y_hidden();
@@ -1239,9 +1254,61 @@ fn active_editable(s: &App) -> bool {
 pub fn toolbar(s: &App, k: &Kit) -> El {
     let c = &k.c;
     let tk = toolbar_kit(k.dark, s.large_icons);
+    // Customising: when the row of tools doesn't fit between the toolbar's normal ends, it takes
+    // the bar alone (scrolling sideways when longer still) so no control is clipped or overlapped.
+    // The customizer is modal (Done and Escape leave it), so its ends aren't needed meanwhile.
+    if s.custom.open && !crate::tools::custom_fits(s, tk) {
+        let bar = row()
+            .key("toolbar-row")
+            .window_drag()
+            .w_full()
+            .grow(1.0)
+            .pl(2.0)
+            .pr(6.0)
+            .center_y()
+            .justify_center()
+            .child(crate::tools::group_full(s, tk))
+            .on_secondary_press(|s: &mut App, p: PointerPress, tx: &mut Tx| {
+                if s.tab().is_some_and(|t| t.doc.is_some()) {
+                    crate::tools::context(s, p, tx);
+                }
+            });
+        return col()
+            .key("toolbar")
+            .role("banner")
+            .w_full()
+            .h(toolbar_h(s.large_icons))
+            .instant_changes()
+            .child(bar)
+            .child(el().key("toolbar-rule").w_full().h(1.0).fill(c.border_muted));
+    }
     // A narrow frame (a small window with the sidebar open) drops zoom − and + (the zoom's menu
     // and ⌘− ⌘+ stay) and Notes (in ⋯), and the page number gives way before Find and ⋯ do.
     let narrow = narrow_frame(s);
+    // A frame narrower still (150% text with a sidebar or compact rail open) can't hold the page
+    // number, page layout and zoom beside the sidebar, Find and ⋯: they step out in that order
+    // (the page number first) so the remaining controls never overlap or leave the frame; the
+    // same actions stay in the ≡ menu's View section and their shortcuts.
+    let step = crate::tools::icon_side(tk);
+    let reading_mode = s.tab().is_some_and(|t| t.reading.on);
+    let overlaying = crate::overlay::active(s);
+    let cw = s.canvas[0];
+    let (show_page, show_layout, show_zoom) = if reading_mode || !narrow || cw <= 0.0 {
+        (true, true, true)
+    } else {
+        let n = if overlaying { crate::overlay::page_count(s) } else { s.tab().map_or(0, |t| t.view.layout.len()) };
+        let page_w = rune::text::measure(&format!("{n} / {n}"), &[], tk.ty.ui.features(TNUM), None).0 + 2.0 * crate::tools::NUMBER_PAD;
+        let pct = if overlaying {
+            t::zoom_percent(format_args!("{}", (s.overlay.zoom * 100.0).round() as u32))
+        } else {
+            t::zoom_percent(format_args!("{:.0}", s.tab().map_or(1.0, |t| t.view.user_zoom()) * 100.0))
+        };
+        let zoom_w = (rune::text::measure(&pct, &[], tk.ty.ui.features(TNUM), None).0 + 2.0 * crate::tools::NUMBER_PAD).max(56.0);
+        // Insets, three fixed icons (sidebar, Find, More), zoom and the gaps between them.
+        let with_zoom = 12.0 + 3.0 * (step + 2.0) + zoom_w + crate::compare::toolbar_width(s, tk);
+        let with_layout = with_zoom + step + 2.0;
+        (cw >= with_layout + page_w + 2.0, cw >= with_layout, cw >= with_zoom)
+    };
     // `lead` and `trail` size to their own buttons; equal flexible spacers flank the tool group
     // so it stays centered in the open space between them rather than standing off after Read
     // while the wider trailing controls crowd it. `lead` keeps 4 pt padding all round for focus
@@ -1275,7 +1342,7 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
             lead = lead.children(crate::compare::toolbar(s, tk));
         } else if s.goto_open {
             lead = lead.child(goto_field(s, k, "page"));
-        } else {
+        } else if show_page {
             let label = if crate::overlay::active(s) {
                 format!("{} / {}", s.overlay.page + 1, crate::overlay::page_count(s))
             } else {
@@ -1312,7 +1379,6 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
             );
         }
         // Reading mode, beside where the pages are (hidden while the revision overlay replaces the pages).
-        let overlaying = crate::overlay::active(s);
         if !narrow && !overlaying {
             lead = lead.child(crate::reading::view::toggle(s, tk, crate::tools::labels(s, tk)));
         }
@@ -1368,9 +1434,11 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
         // the tool group out from under the pointer.
         if !overlaying {
             width_btn = crate::edit::markup::width_button(s, tk);
-            trail = trail.child(crate::arrange::button(s, tk));
+            if show_layout {
+                trail = trail.child(crate::arrange::button(s, tk));
+            }
         }
-        if !narrow {
+        if !narrow && show_zoom {
             trail = trail.child(
                 tool(&ic::MINUS, t::zoom_out_help(), crate::keymap::label("zoom-out"))
                     .on_press(|s: &mut App| {
@@ -1385,32 +1453,34 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
                     .preserve_focus_on_press(true),
             );
         }
-        trail = trail
-            .child(
-                Button::new(pct.clone())
-                    .variant(ButtonVariant::GhostMuted)
-                    .control_size(ControlSize::Large)
-                    .label_with(move |font, ink| text(pct).font(font.features(TNUM)).color(ink))
-                    .help(t::zoom())
-                    .expanded(crate::own_menu::open_under(s, "zoom"))
-                    .on_press(|s: &mut App, tx: &mut Tx| zoom_menu(s, tx))
-                    .build(tk)
-                    .px(crate::tools::NUMBER_PAD).key("zoom").preserve_focus_on_press(true)
-                    .min_w(56.0),
-            )
-            .children((!narrow).then(|| {
-                tool(&ic::PLUS, t::zoom_in_help(), crate::keymap::label("zoom-in"))
-                    .on_press(|s: &mut App| {
-                        if crate::overlay::active(s) {
-                            crate::overlay::zoom_step(s, true);
-                        } else {
-                            s.zoom_step(true);
-                        }
-                    })
-                    .build(tk)
-                    .key("zoom-in")
-                    .preserve_focus_on_press(true)
-            }));
+        if show_zoom {
+            trail = trail
+                .child(
+                    Button::new(pct.clone())
+                        .variant(ButtonVariant::GhostMuted)
+                        .control_size(ControlSize::Large)
+                        .label_with(move |font, ink| text(pct).font(font.features(TNUM)).color(ink))
+                        .help(t::zoom())
+                        .expanded(crate::own_menu::open_under(s, "zoom"))
+                        .on_press(|s: &mut App, tx: &mut Tx| zoom_menu(s, tx))
+                        .build(tk)
+                        .px(crate::tools::NUMBER_PAD).key("zoom").preserve_focus_on_press(true)
+                        .min_w(56.0),
+                )
+                .children((!narrow).then(|| {
+                    tool(&ic::PLUS, t::zoom_in_help(), crate::keymap::label("zoom-in"))
+                        .on_press(|s: &mut App| {
+                            if crate::overlay::active(s) {
+                                crate::overlay::zoom_step(s, true);
+                            } else {
+                                s.zoom_step(true);
+                            }
+                        })
+                        .build(tk)
+                        .key("zoom-in")
+                        .preserve_focus_on_press(true)
+                }));
+        }
         }
         if !overlaying {
             trail = trail
@@ -1732,6 +1802,9 @@ pub fn find_bar(s: &App, k: &Kit) -> Option<El> {
     let tab = s.tab()?;
     let c = &k.c;
     let found = &tab.search;
+    // Below 370 pt the two reserved arrows squeeze even “No matches” to “No…”.
+    // Show the current match and total, omitting the optional page suffix at this width.
+    let compact = s.canvas[0] > 0.0 && s.canvas[0] < 370.0;
     let count = match (found.total(), found.position(), found.done) {
         _ if found.error.is_some() => t::find_invalid().to_string(),
         (0, _, true) if !found.query.trim().is_empty() => t::find_no_matches().to_string(),
@@ -1739,7 +1812,7 @@ pub fn find_bar(s: &App, k: &Kit) -> Option<El> {
         // The match stepped to, and beside it its page (the approved mockup: a hit's page beside
         // it), in reading mode as on the pages.
         (n, Some(i), done) => {
-            let page = found.current.map_or(String::new(), |(p, _)| format!(" · {}", t::find_hit_page(p + 1)));
+            let page = found.current.filter(|_| !compact).map_or(String::new(), |(p, _)| format!(" · {}", t::find_hit_page(p + 1)));
             format!("{} / {n}{}{page}", i + 1, if done { "" } else { "+" })
         }
         (n, None, done) => format!("{n}{}", if done { "" } else { "+" }),
@@ -1789,6 +1862,8 @@ pub fn find_bar(s: &App, k: &Kit) -> Option<El> {
             step(&CHEVRON_UP, t::previous_match(), crate::keymap::label("find-previous"), false).key("find-prev").preserve_focus_on_press(true),
             step(&ic::CHEVRON_DOWN, t::next_match(), crate::keymap::label("find-next"), true).key("find-next").preserve_focus_on_press(true),
         ]
+    } else if compact || (narrow && recognise.is_some()) {
+        Vec::new()
     } else {
         let side = ck.metrics.icon_button.unwrap_or_else(|| rune_kit::IconButtonMetrics::kit(ck)).get(ControlSize::Regular).size;
         vec![el().w(side), el().w(side)]
@@ -1805,11 +1880,26 @@ pub fn find_bar(s: &App, k: &Kit) -> Option<El> {
         // A pattern that can't be searched for is said in the danger colour after its sign, in
         // the field, until it's fixed (DESIGN.md: errors).
         .child({
-            let room = if narrow { 0.0 } else { count_room(tab, k) };
+            let room = if narrow {
+                // Horizontal insets, chevron, magnifier, Close, gaps and the field's 64 pt minimum.
+                let fixed = 2.0 * INSET + 8.0 + 24.0 + 14.0 + 24.0 + 4.0 * 6.0 + 64.0;
+                let arrows = if steps.is_empty() { 0.0 } else { 60.0 };
+                let ocr = if recognise.is_some() {
+                    let metrics = ck.metrics.button.unwrap_or_else(|| rune_kit::ButtonMetrics::kit(ck)).get(ControlSize::Small);
+                    rune::text::measure(t::ocr_web_find(), &[], ck.ty.ui, None).0.ceil() + 2.0 * metrics.padding_x + 6.0
+                } else {
+                    0.0
+                };
+                let needed = rune::text::measure(&count, &[], k.ty.small.features(TNUM), None).0.ceil()
+                    + if found.error.is_some() { 18.0 } else { 0.0 };
+                (s.canvas[0] - fixed - arrows - ocr).clamp(0.0, needed.min(120.0))
+            } else {
+                count_room(tab, k)
+            };
             if found.error.is_some() {
                 row().key("find-count").shrink().min_w(room).max_w(180.0).gap(4.0).center_y().justify_end().role("alert").child(icon(&ic::CIRCLE_EXCLAMATION, 14.0).color(c.danger.fg)).child(text(count).font(k.ty.small).color(c.danger.fg).truncate().shrink().min_w(0.0))
             } else {
-                row().key("find-count").shrink().min_w(room).max_w(180.0).justify_end().child(text(count).font(k.ty.small.features(TNUM)).color(c.text_faint).truncate().shrink().min_w(0.0))
+                row().key("find-count").shrink().min_w(room).max_w(180.0).justify_end().child(text(count).font(k.ty.small.features(TNUM)).color(c.text_muted).truncate().shrink().min_w(0.0))
             }
         })
         .children(recognise)
@@ -2334,6 +2424,20 @@ impl Countdown {
     }
 }
 
+/// A document's outline title is content: let its own script choose the text direction, so a
+/// Latin title in a right-to-left window keeps its ellipsis at the end and its mixed words in
+/// order.
+fn auto_label_dir(mut e: El) -> El {
+    if e.key_ref() == Some("label") {
+        e = e.dir(Direction::Auto);
+    }
+    if !e.children.is_empty() {
+        let old = std::mem::take(&mut e.children);
+        e.children = old.into_iter().map(auto_label_dir).collect();
+    }
+    e
+}
+
 /// The sidebar beside the frame: the pages (the editor's), or the outline, rune-kit's sidebar
 /// with the entry the reader is in selected.
 /// Whether `sidebar` shows anything: the reader asked for it and the document is open.
@@ -2399,7 +2503,7 @@ fn sidebar_at(s: &App, k: &Kit, dark: bool, side_w: f32) -> Option<El> {
                 if let Some(p) = page {
                     r = r.detail((p + 1).to_string());
                 }
-                return r.build(k).key(format!("o{i}"));
+                return auto_label_dir(r.build(k)).key(format!("o{i}"));
             }
             let Some(r) = tab.ov.shown.get(i).map(|&r| r as usize) else { return el() };
             let item = &tab.outline[r];
@@ -2433,7 +2537,7 @@ fn sidebar_at(s: &App, k: &Kit, dark: bool, side_w: f32) -> Option<El> {
                     })
                     .reorder(&s.edit.ol.reorder, i, tab.ov.shown.len(), |s: &mut App| &mut s.edit.ol.reorder, bookmarks::drop_row);
             }
-            let el = row_.build(k).key(format!("o{i}"));
+            let el = auto_label_dir(row_.build(k)).key(format!("o{i}"));
             if renaming {
                 el.chain_on_focus_within_change(|s: &mut App, within, _| {
                     if !within {
@@ -2639,7 +2743,7 @@ fn filtered_row(tab: &crate::tab::Tab, r: usize, picked: bool, k: &Kit, dark: bo
     let c = &k.c;
     let item = &tab.outline[r];
     let hit = tab.ov.hit[r] == 2;
-    let mut title = text(item.title.clone()).key("label").font(k.ty.ui).color(if hit { c.text_base } else { c.text_faint }).truncate().grow(1.0).shrink().a11y_hidden();
+    let mut title = text(item.title.clone()).key("label").dir(Direction::Auto).font(k.ty.ui).color(if hit { c.text_base } else { c.text_faint }).truncate().grow(1.0).shrink().a11y_hidden();
     if let Some((a, b)) = tab.ov.matched(&tab.outline, r) {
         let mut span = rune::Span::new(a, b);
         span.bg = Some(rune_theme_opencode::scale("amber", dark, 9).alpha(0.40));
@@ -2729,8 +2833,9 @@ pub fn frame(s: &App, k: &Kit, sidebar: bool, notes: bool, col_h: f32, content: 
 pub fn body(s: &App, k: &Kit, dark: bool, window: (f32, f32), body_y: f32, content: El) -> El {
     let open = sidebar_open(s);
     // Notes on the right (`edit::notes`), as the pages and outline are on the left.
-    let notes = active_editable(s).then(|| crate::edit::notes::sidebar(s, k)).flatten();
-    let width = if notes.is_some() { SIDEBAR_W } else { 0.0 };
+    let notes_w = crate::edit::notes::width_for(window.0);
+    let notes = active_editable(s).then(|| crate::edit::notes::sidebar(s, k, notes_w)).flatten();
+    let width = if notes.is_some() { notes_w } else { 0.0 };
     #[cfg(feature = "fs")]
     let (notes, width) = if let Some(panel) = crate::signatures::panel(s, k) {
         // A narrow frame cannot give up another column and still fit its toolbar.
@@ -2887,7 +2992,7 @@ impl Failure {
 
 /// A document that couldn't be opened, where the pages would be: its name, why in words, and the
 /// engine's error under Details.
-pub fn failed(tab: &crate::tab::Tab, error: &str, k: &Kit) -> El {
+pub fn failed(tab: &crate::tab::Tab, error: &str, k: &Kit, viewport: [f32; 2]) -> El {
     let c = &k.c;
     let id = tab.id;
     let why = tab.failure.unwrap_or(Failure::Unreadable).words();
@@ -2937,19 +3042,34 @@ pub fn failed(tab: &crate::tab::Tab, error: &str, k: &Kit) -> El {
         })
         .build(k)
         .key("failed-details");
+    // A long file name is cut in the middle rather than filling the card with its lines and
+    // pushing the reason and Details below the fold on a short window.
+    let cap = if viewport[0] < 360.0 { 18 } else if viewport[0] < 520.0 { 28 } else { 40 };
+    let shown_title = t::cant_open(crate::chrome::ellipsize_middle(&tab.title, cap));
+    let tight = viewport[1] < 220.0;
+    let inner = col()
+        .w_full()
+        .min_h(viewport[1].max(0.0))
+        .center()
+        .px(24.0)
+        .py(if tight { 4.0 } else { 8.0 })
+        .gap(if tight { 4.0 } else { 6.0 })
+        .child(text(shown_title).font(TITLE).color(c.text_base).wrap_anywhere().align(rune::Align::Center).w_full().min_w(0.0).max_w(520.0))
+        .child(text(why).font(k.ty.ui).color(c.text_muted).wrap().align(rune::Align::Center).w_full().min_w(0.0).max_w(420.0))
+        .child(el().h(if tight { 2.0 } else { 6.0 }))
+        .children(action)
+        .child(details)
+        .children(tab.details.then(|| text(error.to_string()).font(k.ty.small).color(c.text_muted).wrap_anywhere().align(rune::Align::Center).w_full().min_w(0.0).max_w(520.0).key("failed-why")));
+    // Scrolls when a long name or open Details is taller than a short window, as the start screen.
     col()
         .key("failed")
         .w_full()
         .h_full()
-        .center()
-        .px(24.0)
-        .gap(6.0)
-        .child(text(t::cant_open(&tab.title)).font(TITLE).color(c.text_base).wrap_anywhere().align(rune::Align::Center).w_full().min_w(0.0).max_w(520.0))
-        .child(text(why).font(k.ty.ui).color(c.text_muted).wrap().align(rune::Align::Center).w_full().min_w(0.0).max_w(420.0))
-        .child(el().h(6.0))
-        .children(action)
-        .child(details)
-        .children(tab.details.then(|| text(error.to_string()).font(k.ty.small).color(c.text_faint).wrap_anywhere().align(rune::Align::Center).w_full().min_w(0.0).max_w(520.0).key("failed-why")))
+        .min_h(0.0)
+        .scroll(ScrollSpec { stick_bottom: false })
+        .scroll_edge_fade(16.0)
+        .child(inner)
+        .scroll_bar(k)
 }
 
 /// The caption buttons' symbols (Windows, frameless Linux): whichever of white and black reads

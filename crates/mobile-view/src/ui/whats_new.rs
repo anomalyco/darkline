@@ -177,6 +177,7 @@ impl<H: Host> Ui<'_, H> {
         let panel = col()
             .key("whats-new-dialog")
             .absolute(x, y + s.sheet_offset)
+            .unmirrored()
             .size(width, if centered { height } else { height + bottom + 16. })
             .radius(16.)
             .border(1., k.c.border_base)
@@ -194,10 +195,18 @@ impl<H: Host> Ui<'_, H> {
     /// On its own above the dock; over the status pills, it tops their stack (`ui.rs`).
     pub(super) fn whats_new_toast(&self, root: El) -> El {
         let s = self.s;
-        let w = s.viewport[0];
+        let [_, right, inset, left] = s.view_insets();
+        let w = s.viewport[0] - left - right;
         let width = (w - 32.).clamp(1., 560.);
-        let bottom = if s.doc.is_some() { 102. } else { 24. };
-        root.child(self.whats_new_card(width).pin(Some((w - width) / 2.), None, None, Some(s.view_insets()[2] + bottom)))
+        // On a phone the 48 pt page scrubber sits 56 pt above the dock (bars.rs).
+        let bottom = if s.doc.is_none() {
+            24.
+        } else if w < 680. && s.chrome && s.tool.is_none() && !s.reading {
+            68. + 56. + 12.
+        } else {
+            84.
+        };
+        root.child(self.whats_new_card(width).pin(Some(left + (w - width) / 2.), None, None, Some(inset + bottom)).unmirrored())
     }
 
     pub(super) fn whats_new_card(&self, width: f32) -> El {

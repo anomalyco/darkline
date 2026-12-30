@@ -388,26 +388,16 @@ struct ReduceSheet: View {
     /// under the field until it's a size (each try is several copies, so never on a keystroke).
     private var targetSizes: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                ForEach(ReduceModel.targets, id: \.self) { size in
-                    let picked = model.targetSize == size
-                    Button {
-                        other = ""
-                        otherBad = false
-                        model.pick(size: size)
-                    } label: {
-                        Text(ReduceModel.targetText(size))
-                            .monospacedDigit()
-                            .lineLimit(1)
-                            .foregroundStyle(.primary)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .background(RoundedRectangle(cornerRadius: 10).fill(Color(.secondarySystemGroupedBackground)))
-                            .overlay(WithThemeColor { _ in RoundedRectangle(cornerRadius: 10).strokeBorder(picked ? Color(Palette.adaptiveAccent) : Color(.separator), lineWidth: picked ? 2 : 1) })
-                            .contentShape(RoundedRectangle(cornerRadius: 10))
+            // At the accessibility text sizes two columns: four across cut every preset to "2…".
+            Group {
+                if typeSize.isAccessibilitySize {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2), spacing: 8) {
+                        ForEach(ReduceModel.targets, id: \.self) { targetButton($0) }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(picked ? .isSelected : [])
-                    .accessibilityIdentifier("reduce-target-\(size >> 20)")
+                } else {
+                    HStack(spacing: 8) {
+                        ForEach(ReduceModel.targets, id: \.self) { targetButton($0) }
+                    }
                 }
             }
             .accessibilityElement(children: .contain)
@@ -439,6 +429,27 @@ struct ReduceSheet: View {
                 InlineError(Strings.reduceTargetInvalid).accessibilityIdentifier("reduce-other-error")
             }
         }
+    }
+
+    private func targetButton(_ size: UInt64) -> some View {
+        let picked = model.targetSize == size
+        return Button {
+            other = ""
+            otherBad = false
+            model.pick(size: size)
+        } label: {
+            Text(ReduceModel.targetText(size))
+                .monospacedDigit()
+                .lineLimit(1)
+                .foregroundStyle(.primary)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color(.secondarySystemGroupedBackground)))
+                .overlay(WithThemeColor { _ in RoundedRectangle(cornerRadius: 10).strokeBorder(picked ? Color(Palette.adaptiveAccent) : Color(.separator), lineWidth: picked ? 2 : 1) })
+                .contentShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(picked ? .isSelected : [])
+        .accessibilityIdentifier("reduce-target-\(size >> 20)")
     }
 
     /// Apply (or Done on the keyboard) in Target size's field: the copy for the size typed, or why

@@ -21,8 +21,8 @@ use reader_ops::edit::{EditDoc, Op, OpResult};
 use rune::shape::Shape as Drawn;
 use rune::time::Instant;
 use rune::{
-    Color, Cursor, Drag, El, FileDialogOptions, Icon, LineCap, Phase, TextEdit, TextStyle, Tx,
-    canvas, col, el, row, text,
+    Color, Cursor, Drag, El, FileDialogOptions, Icon, LineCap, Phase, ScrollSpec, TextEdit,
+    TextStyle, Tx, canvas, col, el, row, text,
 };
 use rune_kit::{
     Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Placement, Popover,
@@ -1270,7 +1270,16 @@ fn done(s: &mut App) {
 /// The popovers' layers (the scale popover and the colour swatches).
 pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     if s.edit.ms.scale_open {
-        let body = scale_body(s, k);
+        // The presets are taller than a short window (480x360, 150% text): a scroll viewport
+        // lets the popover shrink to the window and keeps every preset reachable.
+        let body = col()
+            .key("measure-scale-scroll")
+            .w(POP_W)
+            .shrink()
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .scroll_edge_fade(16.0)
+            .child(scale_body(s, k));
         let wide = s.canvas[0] >= NARROW;
         let _ = scale_popover(s, k, wide).padding(12.0).child(body).build(k, layer);
     }

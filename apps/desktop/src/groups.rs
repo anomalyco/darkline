@@ -406,11 +406,13 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .open(true)
         .on_close(|s: &mut App| s.rail.edit = None)
         .child(
-            rune::row()
+            rune::col()
                 .w_full()
                 .px(16.0)
                 .pb(4.0)
-                .child(input.build(k).key("tab-group-name-input").grow(1.0)),
+                .gap(6.0)
+                .child(input.build(k).key("tab-group-name-input").grow(1.0))
+                .children(empty.then(|| crate::chrome::inline_error("tab-group-name-error", t::mobile_name_empty().to_string(), k).w_full())),
         )
         .child(actions)
         .build(k, layer);

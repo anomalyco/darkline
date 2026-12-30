@@ -738,11 +738,20 @@ fn menu(s: &App, k: &Kit, layer: &mut Vec<El>) {
     if cells.len() > standard {
         list = list.child(heading(t::stamps_mine())).child(grid(cells, standard..cells.len(), k));
     }
-    let list = col().max_h(460.0).scroll(rune::ScrollSpec::default()).child(list).scroll_bar(k);
+    let list = col().max_h((s.viewport[1] - 100.0).clamp(48.0, 460.0)).min_h(0.0).shrink()
+        .scroll(rune::ScrollSpec::default()).scroll_edge_fade(12.0).scroll_margin(12.0)
+        .child(list).scroll_bar(k);
     let new = Button::new(t::stamps_new()).variant(ButtonVariant::Ghost).icon(&ic::PLUS).on_press(open_create).build(k).key("stamps-new");
     // Words on every page: Tools ▸ Watermark…, where people who look for it here miss it.
     let all = Button::new(t::stamps_apply_all()).variant(ButtonVariant::Ghost).icon(&crate::tools::STAMP).on_press(apply_all).build(k).key("stamps-apply-all");
-    let _ = popover(s, k).padding(10.0).child(col().gap(8.0).child(list).child(row().gap(4.0).flex_wrap().child(new).child(all))).build(k, layer);
+    // Leave room for the actions even when they wrap below a short stamp list.
+    let actions = row().gap(4.0).flex_wrap().child(new).child(all);
+    let library = popover(s, k).padding(10.0).child(col().gap(8.0).child(list).child(actions));
+    if crate::tools::tool_visible(s, k, "stamps") {
+        let _ = library.build(k, layer);
+    } else {
+        library.anchor_key("more").build_overlay(k, layer);
+    }
 }
 
 /// Apply to all pages…: the library closed, Tools ▸ Watermark… open.

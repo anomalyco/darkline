@@ -1116,33 +1116,62 @@ pub fn describe(c: &Change) -> String {
 
 // ---- Toolbar, pill, list ----
 
+fn toolbar_count(c: &Compare) -> String {
+    let n = c.order.len();
+    match (n, c.done, c.current) {
+        (0, true, _) => t::no_differences().to_string(),
+        (0, false, _) => t::comparing().to_string(),
+        (_, _, Some(i)) => t::change_n_of(i as u64 + 1, n as u64),
+        (_, _, None) => t::changes_count(n as u64),
+    }
+}
+
+/// Space claimed beside the sidebar toggle, including each leading gap.
+pub fn toolbar_width(s: &App, k: &Kit) -> f32 {
+    let Some(c) = &s.compare else { return 0.0 };
+    let cw = s.canvas[0];
+    let steps = if !c.order.is_empty() && cw >= 240.0 { 2.0 * (crate::tools::icon_side(k) + 2.0) } else { 0.0 };
+    let count = if cw >= 330.0 {
+        rune::text::measure(&toolbar_count(c), &[], k.ty.ui.features(crate::chrome::TNUM), None).0.ceil() + 6.0
+    } else {
+        0.0
+    };
+    steps + count + 12.0
+}
+
 /// The toolbar's compare cluster: ▲ ▼ and "3 of 17", "No differences", or "Comparing…".
 pub fn toolbar(s: &App, k: &Kit) -> Vec<El> {
     let Some(c) = &s.compare else { return Vec::new() };
     let tool = |glyph: &'static Icon, help: &str, keys: String| IconButton::new(glyph).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Large).help(help.to_string()).shortcut(keys);
     let n = c.order.len();
-    let words = match (n, c.done, c.current) {
-        (0, true, _) => t::no_differences().to_string(),
-        (0, false, _) => t::comparing().to_string(),
-        (_, _, Some(i)) => t::change_n_of(i as u64 + 1, n as u64),
-        (_, _, None) => t::changes_count(n as u64),
-    };
+    // On a narrow frame (a half-width window or 150% text with the Changes sidebar open) the
+    // compare controls drop out of the toolbar before they collide with its trailing end: the
+    // Overlay toggle moves into ⋯, the count steps out below 330 pt, and the change steps below
+    // 240 pt (both stay in View ▸ Compare and the sidebar's change rows).
+    let cw = s.canvas[0];
+    let narrow = cw <= 0.0 || cw < 600.0;
+    let hide_count = cw <= 0.0 || cw < 330.0;
+    let hide_steps = cw <= 0.0 || cw < 240.0;
     // The steps show once there's a change to step to (DESIGN.md: no greyed-out buttons).
     let mut out = Vec::new();
-    if n > 0 {
+    if n > 0 && !hide_steps {
         out.push(tool(&UP, t::previous_change(), crate::keymap::label("previous-change")).on_press(previous).build(k).key("change-prev").preserve_focus_on_press(true));
         out.push(tool(&DOWN, t::next_change(), crate::keymap::label("next-change")).on_press(next).build(k).key("change-next").preserve_focus_on_press(true));
     }
-    out.push(text(words).font(k.ty.ui.features(crate::chrome::TNUM)).color(k.c.text_muted).ml(4.0).single_line().key("change-count"));
-    out.push(
-        Button::new(t::overlay_toggle())
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Small)
-            .on_press(crate::overlay::toggle_from_compare)
-            .build(k)
-            .key("compare-overlay")
-            .preserve_focus_on_press(true),
-    );
+    if !hide_count {
+        out.push(text(toolbar_count(c)).font(k.ty.ui.features(crate::chrome::TNUM)).color(k.c.text_muted).ml(4.0).single_line().key("change-count"));
+    }
+    if !narrow {
+        out.push(
+            Button::new(t::overlay_toggle())
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(crate::overlay::toggle_from_compare)
+                .build(k)
+                .key("compare-overlay")
+                .preserve_focus_on_press(true),
+        );
+    }
     out
 }
 

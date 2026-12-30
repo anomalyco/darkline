@@ -344,7 +344,7 @@ fn layer_row(st: &State, i: usize, k: &Kit) -> El {
         FlatLayerKind::Label(_) => {
             // A heading from `/Order`: nothing to show or hide; a press folds what's under it.
             let font = TextStyle { weight: 500.0, ..k.ty.ui };
-            e = e.child(text(name).key("label").font(font).color(c.text_muted).truncate().grow(1.0).shrink().a11y_hidden());
+            e = e.child(text(name).key("label").dir(Direction::Auto).font(font).color(c.text_muted).truncate().grow(1.0).shrink().a11y_hidden());
             if item.has_children {
                 e = e.on_press(move |s: &mut App, tx: &mut Tx| fold(s, r, tx.mods().alt));
             }
@@ -355,7 +355,7 @@ fn layer_row(st: &State, i: usize, k: &Kit) -> El {
             // Full ink while shown, faint while hidden, a locked group's too: the name says its
             // state, never a disabled look.
             let ink = if visible { c.text_base } else { c.text_faint };
-            e = e.child(text(name.clone()).key("label").font(k.ty.ui).color(ink).truncate().grow(1.0).shrink().a11y_hidden());
+            e = e.child(text(name.clone()).key("label").dir(Direction::Auto).font(k.ty.ui).color(ink).truncate().grow(1.0).shrink().a11y_hidden());
             let side = k.text_size(20.0);
             if look.locked {
                 let lock = row()

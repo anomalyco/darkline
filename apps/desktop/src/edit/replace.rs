@@ -355,12 +355,15 @@ fn current(s: &App) -> Option<&Said> {
 pub fn toast(s: &App, k: &Kit) -> Option<El> {
     let said = current(s)?;
     let timer = said.timer.as_ref()?;
+    // The kit's toast is 320 pt wide, its corners 8; in a narrower window (480x360 at 150%
+    // text) it narrows to the page's 16 pt side insets instead of hanging off the frame.
+    let w = if s.canvas[0] > 0.0 { 320.0_f32.min((s.canvas[0] - 16.0).max(120.0)) } else { 320.0 };
     Some(
         Toast::new("replace-toast", said.title.clone())
+            .width(w)
             .on_close(dismiss)
             .build(k)
-            // The kit's toast is 320 pt wide, its corners 8.
-            .child(timer.line("replace-toast-time", 320.0, 8.0, k))
+            .child(timer.line("replace-toast-time", w, 8.0, k))
             .on_hover_change(|s: &mut App, over: bool, tx: &mut Tx| {
                 if let Some(timer) = s.edit.rp.toast.as_mut().and_then(|t| t.timer.as_mut()) {
                     timer.hover(over, tx);

@@ -54,7 +54,8 @@ struct ScanScreen: View {
         }
         .sheet(isPresented: $model.reviewing) {
             ReviewSheet(model: model)
-                .presentationDetents([.large])
+                // The form sheet fits its 880 × 700 content on iPad; a .large detent stretched it to
+                // the screen's height, leaving blank bands above and below the review.
                 .presentationSizing(.form.fitted(horizontal: sizeClass == .regular, vertical: sizeClass == .regular))
                 .interactiveDismissDisabled()
         }

@@ -476,10 +476,15 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     });
     let mut body = col().w_full().px(16.0).gap(12.0).child(Field::new().label(t::export_pages()).control(which.build(k).key("export-pages")).build(k));
     if st.pages == 2 {
-        let input = TextInput::new(&st.range).label(t::export_range()).placeholder(t::export_range_example()).width(None).on_edit(|s: &mut App| &mut s.export.range).on_submit(choose).build(k).key("export-range");
+        let error = pages(s).err().filter(|_| st.pressed || !st.range.text.trim().is_empty());
+        let input = TextInput::new(&st.range)
+            .label(t::export_range()).placeholder(t::export_range_example()).width(None)
+            .invalid(error.is_some())
+            .on_edit(|s: &mut App| &mut s.export.range)
+            .on_submit(choose).build(k).key("export-range");
         body = body.child(input);
-        if let (Err(e), true) = (pages(s), st.pressed || !st.range.text.trim().is_empty()) {
-            body = body.child(text(e).font(k.ty.small).color(k.c.text_muted).wrap().w_full());
+        if let Some(e) = error {
+            body = body.child(crate::chrome::inline_error("export-range-error", e, k).w_full());
         }
     }
     match kind {

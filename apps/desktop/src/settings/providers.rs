@@ -250,6 +250,7 @@ fn editor(d: &Draft, k: &Kit) -> El {
         .gap(8.0)
         .center_y()
         .justify_end()
+        .flex_wrap()
         .child(
             Button::new(t::cancel())
                 .variant(ButtonVariant::Ghost)

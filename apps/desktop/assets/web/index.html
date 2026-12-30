@@ -89,7 +89,11 @@ html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; overscroll-
 /* Leaving may fade (DESIGN.md), and a fade is allowed under Reduce Motion too. */
 #boot.gone { opacity: 0; transition: opacity .15s linear }
 #fail { display: none; max-width: 40ch; padding: 0 24px; text-align: center }
+#boot.failed { pointer-events: auto; overflow-y: auto; touch-action: pan-y }
+#boot.failed #under { left: 0; right: 0; transform: none; padding-bottom: 16px }
 #boot.failed #work { display: none }
+#fail details { margin-top: 10px }
+#fail summary { cursor: pointer; color: var(--accent); padding-block: 6px }
 #boot.failed #fail { display: block }
 #fail b { display: block; margin-bottom: 6px; font-weight: 600 }
 #fail p { margin: 0; color: var(--dim) }
@@ -138,7 +142,7 @@ html.notice #notice { display: grid }
 #notice.ready #notice-go { background: var(--theme); border-color: var(--theme); color: #ffffff }
 #notice-go:focus-visible, #notice-card a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px }
 @media (pointer: coarse) { #notice-go { height: 48px; border-radius: 24px } }
-@media (pointer: coarse) and (max-height: 460px) {
+@media (max-height: 460px) {
   #notice { padding-block: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-bottom)) }
   #notice-card { width: min(100%, 620px); padding: 16px 20px }
   #notice-card svg { margin-bottom: 8px }
@@ -165,7 +169,7 @@ html.notice #notice { display: grid }
     <div id="fail" role="alert">
       <b id="fail-what"></b>
       <p id="fail-do"></p>
-      <code id="fail-detail"></code>
+      <details><summary>Details</summary><code id="fail-detail"></code></details>
     </div>
   </div>
 </div>

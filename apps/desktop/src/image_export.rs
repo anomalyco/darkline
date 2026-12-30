@@ -944,7 +944,9 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
         body = body.child(Field::new().label(t::export_pages()).control(scope.build(k).key("img-export-pages")).build(k));
     }
     if current_scope(s) == ScopeKind::Range {
+        let error = range_bad(s, st);
         let input = TextInput::new(&st.range)
+            .invalid(error.is_some())
             .label(t::export_range())
             .placeholder(t::export_range_example())
             .width(None)
@@ -960,8 +962,8 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
             .build(k)
             .key("img-export-range");
         body = body.child(input);
-        if let Some(e) = range_bad(s, st) {
-            body = body.child(text(e).font(k.ty.small).color(k.c.text_muted).wrap().w_full());
+        if let Some(e) = error {
+            body = body.child(crate::chrome::inline_error("img-export-range-error", e, k).w_full());
         }
     }
     match mode {

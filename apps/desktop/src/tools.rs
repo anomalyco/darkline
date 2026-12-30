@@ -251,6 +251,16 @@ fn fit(s: &App, k: &Kit, tools: &[&'static Command]) -> (bool, usize) {
     (false, fitting(false))
 }
 
+/// A popover opened by a command needs another anchor when its toolbar button is absent.
+pub fn tool_visible(s: &App, k: &Kit, id: &str) -> bool {
+    if s.custom.open || crate::reading::active(s) {
+        return false;
+    }
+    let tools = visible_items(s);
+    let (_, n) = fit(s, crate::chrome::toolbar_kit(k.dark, s.large_icons), &tools);
+    tools[..n].iter().any(|tool| tool.id() == id)
+}
+
 /// A row tile's width while customising: its icon square without words, else its labelled button.
 fn edit_tile_w(k: &Kit, id: &str, labels: bool) -> f32 {
     if !labels {
@@ -282,22 +292,25 @@ fn edit_labels(s: &App, k: &Kit) -> bool {
     let (lead, trail) = ends(s, k, true);
     let room = s.canvas[0] - lead - trail - 16.0;
     let ids: Vec<&'static str> = tools.iter().filter_map(|e| e.tool.map(|(id, _)| id)).collect();
+    edit_width(s, k, &ids, true) + 6.0 <= room
+}
+
+fn edit_width(s: &App, k: &Kit, ids: &[&'static str], labels: bool) -> f32 {
     // Counting an in-flight grid drag up front keeps the row from overflowing `room` or shifting its
     // center when a wide tool hovers over it.
     let incoming = s.custom.drag.as_ref().filter(|d| d.started && d.from.is_none()).map(|d| d.id);
-    let row_w = edit_row_w(k, &ids, true);
+    let row_w = edit_row_w(k, ids, labels);
     let need = match incoming {
         Some(id) => {
             if ids.is_empty() {
-                edit_tile_w(k, id, true)
+                edit_tile_w(k, id, labels)
             } else {
-                row_w + ROW_GAP + edit_tile_w(k, id, true)
+                row_w + ROW_GAP + edit_tile_w(k, id, labels)
             }
         }
         None => row_w,
     };
-    // The customiser frame adds 2 pt padding and 1 pt border on each side.
-    need.max(icon_side(k)) + 6.0 <= room
+    need.max(icon_side(k))
 }
 
 /// Whether the toolbar's buttons show their words now: Reading mode's follows the group's,
@@ -449,19 +462,50 @@ pub fn group(s: &App, k: &Kit) -> (El, Vec<&'static Command>) {
     (g, tools[n..].to_vec())
 }
 
+/// The width the toolbar ends take when customising: the normal ends, without the Undo/Redo
+/// room reserved for a clean document (those buttons only show while there is a step to take).
+fn custom_room(s: &App, k: &Kit, labels: bool) -> f32 {
+    let (lead, trail) = ends(s, k, labels);
+    let reading = s.tab().is_some_and(|t| t.reading.on);
+    let history = if reading || crate::edit::can_undo(s) || crate::edit::can_redo(s) { 0.0 } else { 2.0 * icon_step(k) };
+    s.canvas[0] - (lead - history).max(0.0) - trail
+}
+
+/// Whether the customised row, with its frame and the toolbar's gaps, fits between the toolbar's
+/// ends. When it doesn't (a narrow window, or 150% text), the toolbar shows only the row so its
+/// ends never clip or overlap the tools being edited (the panel's Done and Escape still leave).
+pub fn custom_fits(s: &App, k: &Kit) -> bool {
+    if !s.custom.open || s.canvas[0] <= 0.0 {
+        return true;
+    }
+    let labels = edit_labels(s, k);
+    let ids = list(s);
+    let row_w = edit_width(s, k, &ids, labels);
+    row_w + 16.0 <= custom_room(s, k, labels)
+}
+
+/// The customised row alone for a narrow window: as wide as the tools (capped to the toolbar), a
+/// horizontal scroll viewport when there are more tools than fit, with the normal frame.
+pub fn group_full(s: &App, k: &Kit) -> El {
+    let labels = edit_labels(s, k);
+    let ids = list(s);
+    let row_w = edit_width(s, k, &ids, labels);
+    let max_w = (s.canvas[0] - 8.0).max(0.0);
+    let w = (row_w + 4.0).min(max_w);
+    row()
+        .key("tool-group")
+        .w(w)
+        .min_w(0.0)
+        .padding(2.0)
+        .radius(9.0)
+        .border(1.0, k.c.border_strong)
+        .child(el().key("tools-scroll").w_full().min_w(0.0).scroll_x().scroll_edge_fade(16.0).child(edit_row(s, k)))
+}
+
 /// ⋯ after Find, the document's menu: tools the toolbar had no room for, then Insert after page n,
 /// Pages, Add and Document, then Customize toolbar…. The app's items are the titlebar's ≡'s.
 pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
     let open = s.custom.menu == Some("more");
-    let trigger = IconButton::new(&ic::OUTLINE_DOTS)
-        .variant(IconButtonVariant::GhostMuted)
-        .control_size(ControlSize::Large)
-        .help(t::more())
-        .expanded(open)
-        .on_press(|s: &mut App| s.custom.menu = if s.custom.menu == Some("more") { None } else { Some("more") })
-        .build(k)
-        .key("more")
-        .preserve_focus_on_press(true);
     let item = |e: &'static Command| {
         let mut i = MenuItem::new(e.title()).key(format!("more-{}", e.id())).on_select_tx(move |s: &mut App, tx: &mut Tx| {
             s.custom.menu = None;
@@ -474,12 +518,46 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
         let keys = crate::keymap::label(e.id());
         if keys.is_empty() { i } else { i.shortcut(keys) }
     };
-    let mut m = Menu::new("more-menu").label(t::more()).trigger(trigger).open(open).placement(Placement::BottomEnd).min_width(220.0).on_close(|s: &mut App| {
-        s.custom.menu = None;
-        s.custom.page_appearance_open = false;
-    });
+    let shell = || {
+        let trigger = IconButton::new(&ic::OUTLINE_DOTS)
+            .variant(IconButtonVariant::GhostMuted)
+            .control_size(ControlSize::Large)
+            .help(t::more())
+            .expanded(open)
+            .on_press(|s: &mut App| s.custom.menu = if s.custom.menu == Some("more") { None } else { Some("more") })
+            .build(k)
+            .key("more")
+            .preserve_focus_on_press(true);
+        Menu::new("more-menu").label(t::more()).trigger(trigger).open(open).placement(Placement::BottomEnd).min_width(220.0).on_close(|s: &mut App| {
+            s.custom.menu = None;
+            s.custom.page_appearance_open = false;
+        })
+    };
+    let mut m = shell();
     // Closed, the trigger is all the frame needs: the rows are built only while shown.
     if !open {
+        return m;
+    }
+    // In a narrow window Page appearance opens in place: the menu becomes its choices under a
+    // back row, as own_menu's submenus do, instead of a submenu squeezed at the window edge.
+    if page_appearance_inline(s) && s.custom.page_appearance_open && !crate::reading::active(s) && !crate::present::is_active(s) {
+        let back = rune::icon(&ic::CHEVRON_LEFT, k.text_size(14.0)).color(k.c.icon_base).mirror_in_rtl();
+        let back_row = MenuItem::new(t::page_appearance())
+            .key("more-page-appearance-back")
+            .lead(back)
+            .close_on_select(false)
+            .on_select_tx(|s: &mut App, tx: &mut Tx| {
+                s.custom.menu = Some("more");
+                s.custom.page_appearance_open = false;
+                tx.instant();
+            });
+        m = m.item(back_row).separator();
+        for item in page_appearance_items(s, k) {
+            m = match item {
+                Some(item) => m.item(item),
+                None => m.separator(),
+            };
+        }
         return m;
     }
     // Every tool by what it's for, first: the panel it opens is under this button (toolbox.rs).
@@ -488,6 +566,14 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
             s.custom.menu = None;
             s.custom.page_appearance_open = false;
             e.run(s, tx);
+        })).separator();
+    }
+    // Comparing in a narrow frame: the Overlay toggle leaves the toolbar for ⋯.
+    if crate::compare::active(s) && (s.canvas[0] <= 0.0 || s.canvas[0] < 600.0) {
+        m = m.item(MenuItem::new(t::overlay_toggle()).key("more-compare-overlay").icon(&ic::OUTLINE_PAIR).on_select_tx(|s: &mut App, _tx: &mut Tx| {
+            s.custom.menu = None;
+            s.custom.page_appearance_open = false;
+            crate::overlay::toggle_from_compare(s);
         })).separator();
     }
     if let Some(e) = crate::commands::by_id("ask-opencode").filter(|e| e.is_enabled(s)) {
@@ -506,7 +592,11 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
     if let Some(e) = crate::commands::by_id("dark-pages").filter(|e| e.is_enabled(s)) {
         m = m.item(item(e).icon(&ic::APPEARANCE).checked(s.dark_pages()));
         if !crate::reading::active(s) && !crate::present::is_active(s) {
-            m = m.item(page_appearance_menu(s, k));
+            if page_appearance_inline(s) {
+                m = m.item(page_appearance_inline_toggle());
+            } else {
+                m = m.item(page_appearance_menu(s, k));
+            }
         }
         m = m.separator();
     }
@@ -636,49 +726,80 @@ pub fn context(s: &mut App, p: PointerPress, _tx: &mut Tx) {
     });
 }
 
-/// ⋯ ▸ Page appearance: the six per-tab choices as one radio group plus Change page colours…
-fn page_appearance_menu(s: &App, k: &Kit) -> MenuItem {
+/// A narrow window cannot hold the menu and its submenu side by side.
+fn page_appearance_inline(s: &App) -> bool {
+    let width = s.window_width.get();
+    width > 0.0 && width < 600.0
+}
+
+/// One Page appearance choice: it applies at once and closes the menu.
+fn page_appearance_choice(s: &App, id: &'static str, label: &str, preset: Option<PagePreset>, lead: Option<El>) -> MenuItem {
     let current = s.page_theme_override();
-    let choice = |id: &'static str, label: &str, preset: Option<PagePreset>, lead: Option<El>| {
-        let mut item = MenuItem::new(label.to_string())
-            .key(format!("more-{id}"))
-            .checked(current == preset)
-            .on_select_tx(move |s: &mut App, tx: &mut Tx| {
-                s.custom.menu = None;
-                s.custom.page_appearance_open = false;
-                tx.instant();
-                s.set_page_preset(s.active, preset);
-            });
-        if let Some(lead) = lead {
-            item = item.lead(lead);
-        }
-        MenuEntry::item(item)
-    };
-    let entries = vec![
-        choice("page-appearance-default", t::page_appearance_use_default(), None, Some(default_page_swatch(s, k))),
-        MenuEntry::Separator,
-        choice("page-appearance-original", t::page_appearance_original(), Some(PagePreset::Original), Some(page_preset_swatch(s, k, PagePreset::Original))),
-        choice("page-appearance-sepia", t::page_appearance_sepia(), Some(PagePreset::Sepia), Some(page_preset_swatch(s, k, PagePreset::Sepia))),
-        choice("page-appearance-sage", t::page_appearance_sage(), Some(PagePreset::Sage), Some(page_preset_swatch(s, k, PagePreset::Sage))),
-        choice("page-appearance-dark", t::page_appearance_dark(), Some(PagePreset::Dark), Some(page_preset_swatch(s, k, PagePreset::Dark))),
-        choice("page-appearance-custom", t::page_appearance_custom(), Some(PagePreset::Custom), Some(page_preset_swatch(s, k, PagePreset::Custom))),
-        MenuEntry::Separator,
-        MenuEntry::item(
-            MenuItem::new(t::page_appearance_change_colours())
-                .key("more-page-appearance-change-colours")
-                .lead(el().size(14.0, 14.0))
-                .on_select_tx(|s: &mut App, tx: &mut Tx| {
-                    s.custom.menu = None;
-                    s.custom.page_appearance_open = false;
-                    crate::settings::open_page_colours(s, tx);
-                }),
-        ),
-    ];
+    let mut item = MenuItem::new(label.to_string())
+        .key(format!("more-{id}"))
+        .checked(current == preset)
+        .on_select_tx(move |s: &mut App, tx: &mut Tx| {
+            s.custom.menu = None;
+            s.custom.page_appearance_open = false;
+            tx.instant();
+            s.set_page_preset(s.active, preset);
+        });
+    if let Some(lead) = lead {
+        item = item.lead(lead);
+    }
+    item
+}
+
+fn page_appearance_swatch_choice(s: &App, k: &Kit, id: &'static str, label: &str, preset: PagePreset) -> MenuItem {
+    page_appearance_choice(s, id, label, Some(preset), Some(page_preset_swatch(s, k, preset)))
+}
+
+fn page_appearance_change_colours() -> MenuItem {
+    MenuItem::new(t::page_appearance_change_colours())
+        .key("more-page-appearance-change-colours")
+        .lead(el().size(14.0, 14.0))
+        .on_select_tx(|s: &mut App, tx: &mut Tx| {
+            s.custom.menu = None;
+            s.custom.page_appearance_open = false;
+            crate::settings::open_page_colours(s, tx);
+        })
+}
+
+/// ⋯ ▸ Page appearance: the six per-tab choices as one radio group plus Change page colours…
+fn page_appearance_items(s: &App, k: &Kit) -> impl Iterator<Item = Option<MenuItem>> {
+    [
+        Some(page_appearance_choice(s, "page-appearance-default", t::page_appearance_use_default(), None, Some(default_page_swatch(s, k)))),
+        None,
+        Some(page_appearance_swatch_choice(s, k, "page-appearance-original", t::page_appearance_original(), PagePreset::Original)),
+        Some(page_appearance_swatch_choice(s, k, "page-appearance-sepia", t::page_appearance_sepia(), PagePreset::Sepia)),
+        Some(page_appearance_swatch_choice(s, k, "page-appearance-sage", t::page_appearance_sage(), PagePreset::Sage)),
+        Some(page_appearance_swatch_choice(s, k, "page-appearance-dark", t::page_appearance_dark(), PagePreset::Dark)),
+        Some(page_appearance_swatch_choice(s, k, "page-appearance-custom", t::page_appearance_custom(), PagePreset::Custom)),
+        None,
+        Some(page_appearance_change_colours()),
+    ].into_iter()
+}
+
+fn page_appearance_menu(s: &App, k: &Kit) -> MenuItem {
+    let entries = page_appearance_items(s, k).map(|item| item.map_or(MenuEntry::Separator, MenuEntry::item)).collect::<Vec<_>>();
     MenuItem::new(t::page_appearance())
         .key("more-page-appearance")
         .icon(&ic::APPEARANCE)
         .submenu(entries, s.custom.page_appearance_open)
         .on_submenu(|s: &mut App, open| s.custom.page_appearance_open = open)
+}
+
+/// The narrow window's Page appearance row: picking it shows its choices in place in ⋯
+/// instead of squeezing a submenu beside the menu at the window edge.
+fn page_appearance_inline_toggle() -> MenuItem {
+    MenuItem::new(t::page_appearance())
+        .key("more-page-appearance")
+        .icon(&ic::APPEARANCE)
+        .close_on_select(false)
+        .on_select_tx(|s: &mut App, tx: &mut Tx| {
+            s.custom.page_appearance_open = !s.custom.page_appearance_open;
+            tx.instant();
+        })
 }
 
 /// The resolved default page theme's paper and ink as a small swatch for the ⋯ submenu.
@@ -1137,39 +1258,68 @@ pub fn grid_el(s: &App, k: &Kit) -> Option<El> {
         grid = grid.child(tile);
     }
     let over = dragging.is_some_and(|d| d.zone == Zone::Grid);
-    let head = row()
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .flex_wrap()
-        .child(text(t::tools_customize_note()).font(k.ty.ui).color(c.text_muted).grow(1.0).truncate())
-        .child(Checkbox::new(!s.hide_labels).label(t::show_tool_labels()).on_toggle(|s: &mut App| {
-            s.hide_labels = !s.hide_labels;
-            keep(s);
-        }).build(k).key("tools-labels"))
-        .child(Checkbox::new(s.large_icons).label(t::large_toolbar_icons()).on_toggle_tx(|s: &mut App, tx: &mut Tx| {
-            s.large_icons = !s.large_icons;
-            keep(s);
-            tx.instant();
-        }).build(k).key("tools-large-icons"))
-        .children(s.tool_ids.is_some().then(|| Button::new(t::reset_to_default()).variant(ButtonVariant::Ghost).on_press(|s: &mut App| {
-            s.tool_ids = None;
-            keep(s);
-        }).build(k).key("tools-reset").preserve_focus_on_press(true)))
-        .child(Button::new(t::done()).variant(ButtonVariant::Submit).on_press(close).build(k).key("tools-done").preserve_focus_on_press(true));
+    let note = text(t::tools_customize_note()).font(k.ty.ui).color(c.text_muted);
+    let toggles = || {
+        row()
+            .gap(8.0)
+            .center_y()
+            .flex_wrap()
+            .child(Checkbox::new(!s.hide_labels).label(t::show_tool_labels()).on_toggle(|s: &mut App| {
+                s.hide_labels = !s.hide_labels;
+                keep(s);
+            }).build(k).key("tools-labels"))
+            .child(Checkbox::new(s.large_icons).label(t::large_toolbar_icons()).on_toggle_tx(|s: &mut App, tx: &mut Tx| {
+                s.large_icons = !s.large_icons;
+                keep(s);
+                tx.instant();
+            }).build(k).key("tools-large-icons"))
+    };
+    // A wrapped third row (Reset + Done) used to consume the entire tile viewport.
+    // In short windows keep the actions pinned, with the toggles at the top of the list.
+    let short = s.canvas[1] > 0.0 && s.canvas[1] < 220.0;
+    let controls = || {
+        let r = if short { row().center_y().gap(8.0).justify_end() } else { toggles() };
+        r
+            .children(s.tool_ids.is_some().then(|| Button::new(t::reset_to_default()).variant(ButtonVariant::Ghost).on_press(|s: &mut App| {
+                s.tool_ids = None;
+                keep(s);
+            }).build(k).key("tools-reset").preserve_focus_on_press(true)))
+            .child(Button::new(t::done()).variant(ButtonVariant::Submit).on_press(close).build(k).key("tools-done").preserve_focus_on_press(true))
+    };
+    let inner_w = s.canvas[0] - 2.0 * crate::chrome::INSET - 24.0;
+    let head = if short {
+        controls().w_full()
+    } else if inner_w >= 700.0 {
+        // Wide: the note and controls share one line, the note taking the room left.
+        row().w_full().gap(8.0).center_y().child(note.grow(1.0).shrink().min_w(0.0).truncate()).child(controls())
+    } else if inner_w >= 360.0 {
+        // Medium: the note keeps a full line and the controls sit under it, wrapping if needed.
+        col().w_full().gap(8.0).child(note.w_full().truncate()).child(controls().w_full().min_w(0.0))
+    } else {
+        // Narrowest: no room for the note; keep only the controls so the grid keeps its height.
+        row().w_full().center_y().child(controls().w_full().min_w(0.0))
+    };
+    let content = if short {
+        col().w_full().gap(8.0).child(toggles().w_full()).child(grid)
+    } else {
+        grid
+    };
     let grid_scroll = col()
         .key("tools-grid-scroll")
         .w_full()
         .min_h(0.0)
         .shrink()
         .scroll(rune::ScrollSpec { stick_bottom: false })
-        .child(grid)
+        .scroll_edge_fade(12.0)
+        .scroll_margin(12.0)
+        .child(content)
         .scroll_bar(k);
     let mut panel = col()
         .key("tools-grid")
         .pin(Some(crate::chrome::INSET), Some(crate::chrome::INSET), Some(crate::chrome::INSET), None)
-        .padding(12.0)
-        .gap(12.0)
+        .px(12.0)
+        .py(if short { 6.0 } else { 12.0 })
+        .gap(if short { 4.0 } else { 12.0 })
         .radius(10.0)
         .fill(c.bg_base)
         .border(if over { 2.0 } else { 1.0 }, if over { c.border_focus } else { c.border_base })

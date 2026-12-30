@@ -356,7 +356,7 @@ private fun ThemeButton(theme: ReadingStyle.Theme, on: Boolean, modifier: Modifi
         contentAlignment = Alignment.Center,
     ) {
         // Clear of its edges, smaller before it's cut (a long word at a large font size: "Dunkel").
-        val label = Modifier.padding(horizontal = 6.dp).then(if (theme == ReadingStyle.Theme.AUTO) Modifier.clip(RoundedCornerShape(4.dp)).background(Color(light.background)).padding(horizontal = 6.dp, vertical = 2.dp) else Modifier)
+        val label = Modifier.padding(horizontal = 6.dp).then(if (theme == ReadingStyle.Theme.AUTO) Modifier.clip(RoundedCornerShape(4.dp)).background(Color(light.background)).border(1.dp, t.border, RoundedCornerShape(4.dp)).padding(horizontal = 6.dp, vertical = 2.dp) else Modifier)
         Text(name, label, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis, autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 14.sp))
     }
 }

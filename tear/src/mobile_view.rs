@@ -1149,6 +1149,19 @@ fn step(rt: &mut Window, action: Action, time: f64, bug: Option<&str>) -> Result
             if !editor.focused || editor.rect.into_iter().zip(expected).any(|(a, b)| (a - b).abs() > 1.) {
                 return Err(format!("expected focused field at {expected:?}, got {:?} focused={}", editor.rect, editor.focused));
             }
+            // Rotating with the keyboard up leaves too little height for an inline editor.
+            rt.set_viewport((667., 375.), 1.);
+            rt.state.insets = [0., 0., 250., 0.];
+            paint(rt);
+            let bar = rect(rt, "mobile-sheet").ok_or("missing compact form editor")?;
+            if !inside(bar, (667., 125.)) || rt.find("mobile-input").is_none()
+                || ["Close", "Done"].iter().any(|label| rt.find_all_by_role_in("mobile-sheet", "button", label).len() != 1)
+            {
+                return Err(format!("compact form editor or actions clipped above the keyboard: {bar:?}"));
+            }
+            rt.state.insets = [0.; 4];
+            rt.set_viewport(PHONE, 1.);
+            paint(rt);
             type_value(rt, "Bob")?;
             if !rt.state.dirty() {
                 return Err("field edit did not change the document".into());
@@ -1240,6 +1253,15 @@ fn step(rt: &mut Window, action: Action, time: f64, bug: Option<&str>) -> Result
                     }
                 }
             } else {
+                rt.state.whats_new.notice = true;
+                paint(rt);
+                let toast = rect(rt, "whats-new-toast").ok_or("missing update notice")?;
+                let scrubber = rect(rt, "page-scrubber").ok_or("missing page scrubber")?;
+                if toast[1] + toast[3] > scrubber[1] {
+                    return Err(format!("update notice {toast:?} covers the page scrubber {scrubber:?}"));
+                }
+                rt.state.whats_new.notice = false;
+                paint(rt);
                 if rt.find("mobile-dock").is_none() {
                     return Err("phone layout missing dock".into());
                 }
@@ -1841,6 +1863,14 @@ fn open_settings_via_more(rt: &mut Window) -> Result<(), String> {
 
 fn open_page_appearance(rt: &mut Window) -> Result<(), String> {
     open_more(rt)?;
+    // The landscape menu puts two actions on each line. Both the action name and
+    // the current choice must survive the narrower column.
+    let labels: Vec<_> = rt.elements().into_iter().filter(|e| {
+        e.path.contains("/mobile-page-appearance-row/") && e.text.is_some() && !e.exiting
+    }).collect();
+    if labels.len() != 2 || labels.iter().any(|e| e.text_cut || e.rect[2] <= 0.0) {
+        return Err("page appearance action or current choice cut off".into());
+    }
     click_key_revealed(rt, "mobile-page-appearance-row")?;
     if rt.state.sheet() != Some(Sheet::PageAppearance) {
         return Err(format!("Page appearance did not open: {:?}", rt.state.sheet()));
@@ -2582,6 +2612,7 @@ fn appearance_geometry(rt: &mut Window, bug: Option<&str>, seed: u8) -> Result<(
         ((360., 800.), 1., false),
         ((844., 390.), 1., false),
         ((800., 360.), 1., false),
+        ((560., 375.), 1., false),
     ];
     if seed & 1 == 0 {
         cases.push(((390., 844.), 1.5, false));

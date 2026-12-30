@@ -127,7 +127,7 @@ impl<H: Host> Ui<'_, H> {
                         f.size = (em * 0.85).round();
                         f.line_height = (f.size * 1.45).round();
                         mb = em * 0.45;
-                        text(words).font(f).color(muted).w_full().wrap_anywhere()
+                        text(words).dir(rune::Direction::Auto).font(f).color(muted).w_full().wrap_anywhere()
                     }
                     Block::Code(lines) => {
                         if lines.iter().all(|l| l.trim().is_empty()) {
@@ -137,7 +137,7 @@ impl<H: Host> Ui<'_, H> {
                         f.family = rune::Family::SystemMono;
                         f.line_height = (f.size * 1.45).round();
                         mb = em * 0.7;
-                        col().w_full().px(8.).py(6.).radius(5.).fill(code_bg).child(text(lines.join("\n")).font(f).color(fg).w_full().wrap_anywhere())
+                        col().w_full().px(8.).py(6.).radius(5.).fill(code_bg).child(text(lines.join("\n")).dir(rune::Direction::Auto).font(f).color(fg).w_full().wrap_anywhere())
                     }
                     Block::List { ordered, items } => {
                         if items.iter().all(|(_, _, v)| blank(v)) {
@@ -168,7 +168,7 @@ impl<H: Host> Ui<'_, H> {
                         let mut table = col().w_full().gap(2.);
                         for r in rows {
                             if r.iter().any(|cell| !cell.trim().is_empty()) {
-                                table = table.child(text(r.join("  ")).font(f).color(fg).w_full().wrap_anywhere());
+                                table = table.child(text(r.join("  ")).dir(rune::Direction::Auto).font(f).color(fg).w_full().wrap_anywhere());
                             }
                         }
                         mb = em * 0.8;
@@ -181,7 +181,7 @@ impl<H: Host> Ui<'_, H> {
                         let mut f = sans((em * 0.85).round(), 400.);
                         f.italic = true;
                         mb = em * 0.8;
-                        text(alt.clone()).font(f).color(muted).w_full().wrap()
+                        text(alt.clone()).dir(rune::Direction::Auto).font(f).color(muted).w_full().wrap()
                     }
                 };
                 child = child.mt(mt).mb(mb);
@@ -194,7 +194,7 @@ impl<H: Host> Ui<'_, H> {
             if words.trim().is_empty() {
                 content = content.child(row().w_full().justify_center().py(24.).child(self.primary(t::ocr_web_find(), |s| s.show(Some(Sheet::Ocr)))));
             } else {
-                content = content.child(text(words).font(font).color(fg).w_full().wrap_anywhere());
+                content = content.child(text(words).dir(rune::Direction::Auto).font(font).color(fg).w_full().wrap_anywhere());
             }
         }
         page = page.child(row().w_full().justify_center().min_w(0.).child(content)).child(el().h(bottom_pad));
@@ -233,6 +233,6 @@ fn inline(spans: &[FlowSpan], font: TextStyle, ink: Color, code_bg: Color) -> El
         }
         styled.push(st);
     }
-    let e = text(s).font(font).color(ink).wrap_anywhere();
+    let e = text(s).dir(rune::Direction::Auto).font(font).color(ink).wrap_anywhere();
     if styled.is_empty() { e } else { e.spans(styled) }
 }

@@ -3038,6 +3038,15 @@ fn prompt(s: &App, k: &Kit, layer: &mut Vec<El>, a: Asking) {
         .gap(6.0)
         .child(text(title.clone()).font(TextStyle { size: 17.0, weight: 650.0, ..k.ty.ui_medium }.lh(22.0)).color(c.text_strong).wrap_anywhere().align(rune::Align::Center).w_full().min_w(0.0))
         .child(text(about.clone()).font(k.ty.ui.lh(20.0)).color(c.text_muted).wrap_anywhere().align(rune::Align::Center).w_full().min_w(0.0));
+    // A short window (480x360 at 150% text) keeps the heading and field above the fold with
+    // tighter spacing; the heading keeps its own scroll for a long file name, while the field,
+    // error line and buttons stay in the card.
+    let compact = s.viewport[1] > 0.0 && s.viewport[1] < 220.0;
+    let (pad_t, pad_b, glyph_box, glyph_icon, icon_gap, field_gap, buttons_gap) = if compact {
+        (12.0, 10.0, 30.0, 18.0, 6.0, 8.0, 6.0)
+    } else {
+        (28.0, 20.0, 44.0, 22.0, 14.0, 20.0, 14.0)
+    };
     let card = col()
         .key("open-password-dialog")
         .role("dialog")
@@ -3048,18 +3057,18 @@ fn prompt(s: &App, k: &Kit, layer: &mut Vec<El>, a: Asking) {
         .shrink()
         .min_h(0.0)
         .px(24.0)
-        .pt(28.0)
-        .pb(20.0)
+        .pt(pad_t)
+        .pb(pad_b)
         .items_center()
         .radius(14.0)
         .fill(c.layer_01)
         .border(1.0, c.border_muted)
-        .child(el().size(44.0, 44.0).radius(12.0).fill(c.layer_02).center().child(rune::icon(glyph, 22.0).color(c.icon_base)))
-        .child(heading.mt(14.0))
-        .child(field.mt(20.0))
+        .child(el().size(glyph_box, glyph_box).radius(if compact { 8.0 } else { 12.0 }).fill(c.layer_02).center().child(rune::icon(glyph, glyph_icon).color(c.icon_base)))
+        .child(heading.mt(icon_gap))
+        .child(field.mt(field_gap))
         // Its line is kept free, so saying a password didn't work moves nothing.
-        .child(row().w_full().min_h(k.ty.ui.line_px()).mt(6.0).justify_center().children(a.wrong.then(|| text(t::password_didnt_work()).font(k.ty.ui).color(c.danger.fg).wrap_anywhere().align(rune::Align::Center).w_full().min_w(0.0).role("alert").key("open-pw-wrong"))))
-        .child(buttons.mt(14.0))
+        .child(row().w_full().min_h(k.ty.ui.line_px()).mt(if compact { 4.0 } else { 6.0 }).justify_center().children(a.wrong.then(|| text(t::password_didnt_work()).font(k.ty.ui).color(c.danger.fg).wrap_anywhere().align(rune::Align::Center).w_full().min_w(0.0).role("alert").key("open-pw-wrong"))))
+        .child(buttons.mt(buttons_gap))
         .modal(true, cancel);
     layer.push(el().key("open-password-scrim").absolute(0.0, 0.0).w_full().h_full().fill(c.scrim).a11y_hidden());
     layer.push(col().key("open-password-layer").absolute(0.0, 0.0).w_full().h_full().padding(16.0).center().child(k.elevate(card, &k.elevation.overlay)));

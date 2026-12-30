@@ -159,7 +159,7 @@ pub fn run_current(s: &mut App, tx: &mut Tx) {
 
 /// The palette over the window, while it's open: the query, then the commands, as OpenCode's
 /// (its large dialog): the window dimmed by the kit's scrim, the card centred across it, 680 wide
-/// and up to 600 tall with 16 to spare at the sides and 48 above and below, its top where a card
+/// and up to 600 tall with 16 to spare at the sides and 48 above and below (16 on narrow screens), its top where a card
 /// that tall would be centred so it grows down as rows come. Nothing animates, as in OpenCode.
 /// `window`: the window's size, once laid out.
 pub fn layer(s: &App, k: &Kit, window: Option<[f32; 2]>, layer: &mut Vec<El>) {
@@ -168,6 +168,8 @@ pub fn layer(s: &App, k: &Kit, window: Option<[f32; 2]>, layer: &mut Vec<El>) {
     }
     let c = &k.c;
     let list = listed(s);
+    let [win_w, win_h] = window.unwrap_or([1280.0, 820.0]);
+    let w = (win_w - 32.0).clamp(0.0, 680.0);
     // The shortcuts in one column, as wide as the longest listed (so the places line up too).
     let keys_w = list
         .iter()
@@ -177,9 +179,10 @@ pub fn layer(s: &App, k: &Kit, window: Option<[f32; 2]>, layer: &mut Vec<El>) {
         })
         .max()
         .map_or(40.0, |n| (n as f32 * 6.5).clamp(40.0, 120.0));
-    let [win_w, win_h] = window.unwrap_or([1280.0, 820.0]);
-    let w = (win_w - 32.0).clamp(0.0, 680.0);
-    let max_h = (win_h - 96.0).clamp(0.0, 600.0);
+    // Reserve 240 for name and group, 78 for padding, icon and gaps, and up to
+    // 120 for shortcuts. Filtering must not flip between one and two lines.
+    let compact = w < 240.0 + 78.0 + 120.0;
+    let max_h = (win_h - if compact { 32.0 } else { 96.0 }).clamp(0.0, 600.0);
     let top = (win_h - max_h) / 2.0;
     // The list as tall as fits under the field (6, 28, then the hairline's 6 and 2).
     let list_h = (max_h - 42.0).max(0.0);
@@ -193,7 +196,7 @@ pub fn layer(s: &App, k: &Kit, window: Option<[f32; 2]>, layer: &mut Vec<El>) {
         .label(name.clone())
         // The highlighted row, as a screen reader hears it while focus stays in the field.
         .active_descendant(list.get(at).map_or_else(String::new, Item::key))
-        .placeholder(t::search_commands().to_string(), c.text_faint)
+        .placeholder(t::search_commands().to_string(), c.text_muted)
         .grow(1.0)
         .shrink()
         .min_w(0.0)
@@ -203,56 +206,37 @@ pub fn layer(s: &App, k: &Kit, window: Option<[f32; 2]>, layer: &mut Vec<El>) {
         .on_input_change(|s: &mut App, _tx: &mut Tx| s.palette.at = 0);
     let empty = list.is_empty();
     let rows = list.into_iter().enumerate().map(move |(i, item)| {
-        let r = match item {
+        let key = item.key();
+        let (name, group, keys, glyph, action) = match item {
             Item::Builtin(e) => {
-                let keys = crate::keymap::label(e.id());
                 let glyph = if e.id() == "dark-pages" {
                     icon(if s.dark_pages() { &ic::CHECK } else { &ic::APPEARANCE }, 16.0).color(c.icon_base)
                 } else {
                     e.tool.map_or_else(|| el().size(16.0, 16.0), |(_, g)| icon(g, 16.0).color(c.icon_base))
                 };
-                let name = e.name_for(s);
-                row()
-                    .key(format!("cmd-{}", e.id()))
-                    .role("option")
-                    .label(name.clone())
-                    .w_full()
-                    .h(32.0)
-                    .px(10.0)
-                    .gap(10.0)
-                    .center_y()
-                    .radius(k.radius.md)
-                    .child(glyph)
-                    .child(text(name).font(k.ty.ui).color(c.text_base).truncate().grow(1.0).shrink().min_w(0.0))
-                    .child(text(e.group()).font(k.ty.small).color(c.text_faint))
-                    .child(
-                        text(keys)
-                            .font(k.ty.small.features(crate::chrome::TNUM))
-                            .color(c.text_muted)
-                            .dir(rune::Direction::Ltr)
-                            .w(keys_w)
-                            .align(rune::Align::End),
-                    )
-                    .on_press(move |s: &mut App, tx: &mut Tx| run_builtin(s, e, tx))
+                let action = row().on_press(move |s: &mut App, tx: &mut Tx| run_builtin(s, e, tx));
+                (e.name_for(s), e.group(), crate::keymap::label(e.id()), glyph, action)
             }
-            Item::Plugin(action) => {
-                let label = action.label.clone();
-                row()
-                    .key(format!("cmd-plugin-{}", action.key))
-                    .role("option")
-                    .label(label.clone())
-                    .w_full()
-                    .h(32.0)
-                    .px(10.0)
-                    .gap(10.0)
-                    .center_y()
-                    .radius(k.radius.md)
-                    .child(icon(&ic::EXTENSIONS, 16.0).color(c.icon_base))
-                    .child(text(label).font(k.ty.ui).color(c.text_base).truncate().grow(1.0).shrink().min_w(0.0))
-                    .child(text(t::plugins_title()).font(k.ty.small).color(c.text_faint))
-                    .child(el().w(keys_w))
-                    .on_press(move |s: &mut App, tx: &mut Tx| run_plugin(s, &action, tx))
+            Item::Plugin(plugin) => {
+                let label = plugin.label.clone();
+                let action = row().on_press(move |s: &mut App, tx: &mut Tx| run_plugin(s, &plugin, tx));
+                (label, t::plugins_title().to_string(), String::new(), icon(&ic::EXTENSIONS, 16.0).color(c.icon_base), action)
             }
+        };
+        let r = action.key(key).role("option").label(name.clone()).w_full().px(10.0).gap(10.0).center_y().radius(k.radius.md).child(glyph);
+        let title = text(name).font(k.ty.ui).color(c.text_base);
+        let place = text(group).font(k.ty.small).color(c.text_muted);
+        let chord = text(keys).font(k.ty.small.features(crate::chrome::TNUM)).color(c.text_muted).dir(rune::Direction::Ltr).align(rune::Align::End);
+        // At high text scales the shortcut column alone can take half the row. Keep
+        // the full command on its own line and its location and shortcut together below.
+        let r = if compact {
+            let details = row().w_full().gap(8.0).center_y()
+                .child(place.wrap_anywhere().grow(1.0).shrink().min_w(0.0))
+                .child(chord.wrap_anywhere().shrink().min_w(0.0));
+            r.py(6.0).child(col().grow(1.0).shrink().min_w(0.0).gap(2.0)
+                .child(title.w_full().wrap_anywhere()).child(details))
+        } else {
+            r.h(32.0).child(title.truncate().grow(1.0).shrink().min_w(0.0)).child(place).child(chord.w(keys_w))
         };
         let r = if i == at { r.fill(c.pressed).focus_selected(true) } else { r };
         k.interactive(r)
@@ -261,7 +245,7 @@ pub fn layer(s: &App, k: &Kit, window: Option<[f32; 2]>, layer: &mut Vec<El>) {
         col().child(
             text(t::no_commands())
                 .font(k.ty.ui)
-                .color(c.text_faint)
+                .color(c.text_muted)
                 .py(20.0)
                 .w_full()
                 .align(rune::Align::Center),
@@ -276,6 +260,8 @@ pub fn layer(s: &App, k: &Kit, window: Option<[f32; 2]>, layer: &mut Vec<El>) {
             .pt(4.0)
             .pb(6.0)
             .scroll(rune::ScrollSpec::default())
+            .scroll_edge_fade(12.0)
+            .scroll_margin(12.0)
             .children(rows)
             .scroll_bar(k)
     };
@@ -320,6 +306,39 @@ pub fn layer(s: &App, k: &Kit, window: Option<[f32; 2]>, layer: &mut Vec<El>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn narrow_palette_keeps_command_names_and_keyboard_selection_visible() {
+        let size = (480.0, 360.0);
+        let mut rt = crate::build_headless_app(size).headless_runtime(size, rune::Env::new(false, 2.0));
+        let frame = 1.0 / 60.0;
+        rt.frame(frame);
+        rt.set_system_text_scale(1.5);
+        rt.frame(frame);
+        rt.update(open);
+        for _ in 0..3 {
+            rt.frame(frame);
+        }
+        let elements = rt.elements();
+        let mut checked = 0;
+        for option in elements.iter().filter(|e| e.role == "option" && e.path.contains("/palette-list/")) {
+            let prefix = format!("{}/", option.path);
+            let title = elements.iter().find(|e| e.path.starts_with(&prefix) && e.text == option.label).expect("command name");
+            assert!(!title.text_cut, "truncated command: {:?}", title.text);
+            assert!(title.rect[0] >= option.rect[0] && title.rect[0] + title.rect[2] <= option.rect[0] + option.rect[2] + 0.5);
+            checked += 1;
+        }
+        assert!(checked > 4);
+        // Up from the first command wraps to the last, well outside the initial viewport.
+        let last = listed(&rt.state).last().unwrap().key();
+        rt.key(rune::KeyEvent { key: rune::Key::Up, mods: rune::Mods::default() });
+        for _ in 0..4 {
+            rt.frame(frame);
+        }
+        let viewport = rt.presented("palette-list").unwrap().0;
+        let row = rt.presented(&last).unwrap().0;
+        assert!(row[1] >= viewport[1] - 0.5 && row[1] + row[3] <= viewport[1] + viewport[3] + 0.5, "{row:?} outside {viewport:?}");
+    }
 
     fn matches(query: &str) -> Vec<&'static str> {
         let q = query.trim().to_lowercase();

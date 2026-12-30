@@ -2805,8 +2805,8 @@ pub fn pill(s: &App, k: &Kit) -> Option<El> {
         items
     } else {
         let redact = mk.tool == Tool::Redact;
-        let controls = super::redact::controls(s, ck, redact)?;
-        vec![controls].into_iter().chain(redact.then_some(done)).collect()
+        let controls = super::redact::controls(s, ck, redact, redact.then_some(done))?;
+        vec![controls]
     };
     Some(row().key("pill-bar").pin(Some(crate::chrome::INSET), None, Some(crate::chrome::INSET), Some(20.0)).justify_center().child(strip("markup-pill", k, items).min_h(44.0).radius(22.0).padding(8.0)))
 }

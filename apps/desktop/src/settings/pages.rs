@@ -194,11 +194,14 @@ fn signatures(s: &App, k: &Kit) -> El {
 }
 
 fn general(s: &App, k: &Kit) -> El {
-    let language = Button::new(crate::i18n::choice_name())
+    let lang = crate::i18n::choice_name();
+    let language = Button::new(lang.clone())
         .variant(ButtonVariant::Neutral)
         .control_size(ControlSize::Regular)
+        .label_with(move |font, ink| text(lang.clone()).font(font).color(ink).truncate())
         .on_press(crate::i18n::menu)
         .build(k)
+        .max_w_full()
         .key("language");
     let mut rows = vec![setting(k, "language", t::language(), Some(t::language_about()), Some(language))];
     #[cfg(all(feature = "fs", not(feature = "mas")))]
@@ -321,8 +324,15 @@ fn recent_files(k: &Kit) -> El {
 fn tab_position(s: &App, k: &Kit) -> El {
     let labels = [t::tabs_on_top(), t::tabs_on_side()];
     let side = usize::from(s.tab_layout.vertical);
-    let control = SegmentedControl::new(&labels, Some(side))
-        .fit()
+    let content = super::content_width(s);
+    let seg = SegmentedControl::new(&labels, Some(side));
+    let seg = if content < 420.0 {
+        let seg = seg.width(Some(content));
+        if seg.labels_fit(k) { seg } else { seg.fit().scrolls(true) }
+    } else {
+        seg.fit()
+    };
+    let control = seg
         .label(t::tab_position())
         .on_pick(|s: &mut App, i, tx: &mut Tx| {
             if (i == 1) != s.tab_layout.vertical {
@@ -335,7 +345,7 @@ fn tab_position(s: &App, k: &Kit) -> El {
 }
 
 fn appearance(s: &App, k: &Kit) -> El {
-    let app_card = vec![crate::appearance::setting(k), crate::theme_color::setting(k), tab_position(s, k)];
+    let app_card = vec![crate::appearance::setting(s, k), crate::theme_color::setting(k), tab_position(s, k)];
     let mut page_rows = vec![page_appearance_row(s, k)];
     if show_page_colours(s) {
         page_rows.push(page_colours_row(s, k));

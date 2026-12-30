@@ -274,7 +274,10 @@ struct ReaderScreen: View {
         pages
             // The page number is read only by this small view, so a page change while scrolling
             // re-evaluates it and not this whole screen.
-            .navigationTitle(session.title)
+            // At the accessibility text sizes the bar drops its title for the buttons and the pill
+            // under it shows the title: the system's empty, so it doesn't clip to an ellipsis beside
+            // the pill.
+            .navigationTitle(ownTitle ? "" : session.title)
             .navigationBarTitleDisplayMode(.inline)
             // In dark mode the bar's glass tinted dark: over a white page its words keep their contrast
             // (on hardware the glass lightens there); elsewhere the system's own.

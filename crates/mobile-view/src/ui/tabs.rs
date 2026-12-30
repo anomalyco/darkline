@@ -77,6 +77,7 @@ impl<H: Host> Ui<'_, H> {
         let label = t::resize_tab_rail();
         el().key("tab-rail-resize")
             .absolute(x, top)
+            .unmirrored()
             .size(48., height)
             .role("separator")
             .label(label.to_owned())
@@ -107,7 +108,7 @@ impl<H: Host> Ui<'_, H> {
         let lead = if rtl { 0. } else { left };
         let x = if rtl { s.window[0] - total } else { 0. };
         let pinned = s.tab_layout.pinned;
-        let mut inner = col().absolute(lead, top).size(width, (s.window[1] - top - bottom).max(1.));
+        let mut inner = col().absolute(lead, top).unmirrored().size(width, (s.window[1] - top - bottom).max(1.));
         let toggle_label = if s.tab_layout.vertical { t::switch_horizontal_tabs() } else { t::switch_vertical_tabs() };
         let toggle_glyph = if s.tab_layout.vertical { &ic::LAYOUT_BOTTOM } else { &ic::LAYOUT_LEFT };
         let pin_label = if pinned { t::collapse_tab_rail() } else { t::expand_tab_rail() };
@@ -143,7 +144,7 @@ impl<H: Host> Ui<'_, H> {
             self.glyph(t::open_a_pdf(), &ic::PLUS, |s| s.request_open_tab())
         };
         inner = inner.child(list).child(plus);
-        let mut rail = el().key("tab-rail").absolute(x, 0.).size(total, s.window[1]).fill(k.c.bg_base).role("navigation").label(t::tabs()).child(inner);
+        let mut rail = el().key("tab-rail").absolute(x, 0.).unmirrored().size(total, s.window[1]).fill(k.c.bg_base).role("navigation").label(t::tabs()).child(inner);
         if pinned {
             let handle_x = if rtl { -24. } else { lead + width - 24. };
             rail = rail.child(self.resize_handle(handle_x, top, (s.window[1] - top - bottom).max(1.)));
@@ -155,8 +156,9 @@ impl<H: Host> Ui<'_, H> {
         let s = self.s;
         let k = self.k;
         let [top, right, _, left] = s.view_insets();
+        let (start, end) = if s.rtl() { (right, left) } else { (left, right) };
         let [w, h] = s.viewport;
-        let mut scroll = row().key("tab-strip-items").h(48.).grow(1.).min_w(0.).scroll_x().center_y().pl(left + 4.).gap(4.);
+        let mut scroll = row().key("tab-strip-items").h(48.).grow(1.).min_w(0.).scroll_x().center_y().pl(start + 4.).gap(4.);
         let mut index = 0;
         while index < s.pages.len() {
             if let Some(gid) = s.pages[index].group
@@ -180,7 +182,7 @@ impl<H: Host> Ui<'_, H> {
         }
         let toggle_label = if s.tab_layout.vertical { t::switch_horizontal_tabs() } else { t::switch_vertical_tabs() };
         let toggle_glyph = if s.tab_layout.vertical { &ic::LAYOUT_BOTTOM } else { &ic::LAYOUT_LEFT };
-        let mut controls = row().h(48.).center_y().pr(right + 2.).gap(2.).child(self.glyph(t::open_a_pdf(), &ic::PLUS, |s| s.request_open_tab()));
+        let mut controls = row().h(48.).center_y().pr(end + 2.).gap(2.).child(self.glyph(t::open_a_pdf(), &ic::PLUS, |s| s.request_open_tab()));
         if MobileView::tablet_landscape(s.window) {
             controls = controls.child(self.glyph(toggle_label, toggle_glyph, |s| s.toggle_vertical_tabs()));
         }

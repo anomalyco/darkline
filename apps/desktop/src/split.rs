@@ -1008,7 +1008,7 @@ pub fn view(s: &App, k: &Kit, dark: bool) -> El {
         .on_secondary_press(|s: &mut App, p: PointerPress, tx: &mut Tx| menu(s, p, tx));
     let mut canvas = canvas.child(panes).child(grip).children(drop_tint(s, k));
     if !sp.choosing() {
-        let ink = if on { c.icon_accent } else { c.icon_faint };
+        let ink = if on { c.icon_accent } else { c.icon_muted };
         let face = row().size(BUTTON_FACE, BUTTON_FACE).radius(k.radius.sm).fill(c.bg_base).border(1.0, c.border_base).justify_center().center_y().child(icon(if on { &LINKED } else { &UNLINKED }, 12.0).color(ink));
         let button = row()
             .key("split-sync")
@@ -1102,7 +1102,7 @@ fn header(s: &App, k: &Kit, side: usize, alone: bool) -> El {
                 }
             }
         })
-        .children(sp.compare.then(|| text(if side == 0 { t::old_side() } else { t::new_side() }).font(k.ty.small).color(c.text_faint).single_line()))
+        .children(sp.compare.then(|| text(if side == 0 { t::old_side() } else { t::new_side() }).font(k.ty.small).color(c.text_muted).single_line()))
         .child(text(title).font(k.ty.small_medium).color(ink).single_line().truncate().shrink().min_w(0.0))
         .child(el().grow(1.0));
     if alone && !sp.choosing() {
@@ -1129,7 +1129,8 @@ fn header(s: &App, k: &Kit, side: usize, alone: bool) -> El {
                 Button::new(label.clone())
                     .variant(ButtonVariant::GhostMuted)
                     .control_size(ControlSize::Small)
-                    .label_with(move |font, ink| text(label).font(font.features(crate::chrome::TNUM)).color(ink))
+                    // "1 / 2" reads left to right in a right-to-left window too ("2 / 1" else).
+                    .label_with(move |font, ink| text(label).font(font.features(crate::chrome::TNUM)).color(ink).dir(rune::Direction::Ltr))
                     .help(t::go_to_page_help())
                     .on_press(move |s: &mut App, tx: &mut Tx| {
                         focus(s, side);
@@ -1175,7 +1176,7 @@ fn chooser(s: &App, k: &Kit) -> El {
         .label(t::open_in_split_view())
         .w_full()
         .max_w(360.0)
-        .child(text(t::open_in_split_view()).font(k.ty.small_medium).color(c.text_faint).px(8.0).pb(4.0))
+        .child(text(t::open_in_split_view()).font(k.ty.small_medium).color(c.text_muted).px(8.0).pb(4.0))
         .children(rows);
     el().key("chooser").w_full().grow(1.0).min_h(0.0).fill(c.bg_base).clip_soft(0.0).child(crate::start::view(s, k, Some(list)))
 }
