@@ -36,8 +36,8 @@ fn append(bytes: Vec<u8>, password: Option<&str>, edit: impl FnOnce(&mut EditDoc
 
 fn dss_update(doc: &mut EditDoc, certs: &[Vec<u8>], crls: &[Vec<u8>], ocsps: &[Vec<u8>], key: &str) -> Result<Vec<u8>> {
     let (root, mut catalog) = catalog_of(doc)?;
-    let (_, mut dss) = sub_dict(doc, &catalog, b"DSS");
-    let (_, mut index) = sub_dict(doc, &dss, b"VRI");
+    let (dss_ref, mut dss) = sub_dict(doc, &catalog, b"DSS");
+    let (vri_ref, mut index) = sub_dict(doc, &dss, b"VRI");
     let mut entry = Dict::new();
     entry.set("Cert", streams(doc, &mut dss, b"Certs", certs)?);
     if !crls.is_empty() {
@@ -47,8 +47,8 @@ fn dss_update(doc: &mut EditDoc, certs: &[Vec<u8>], crls: &[Vec<u8>], ocsps: &[V
         entry.set("OCSP", streams(doc, &mut dss, b"OCSPs", ocsps)?);
     }
     index.set(key.as_bytes(), doc.add(Obj::Dict(entry)));
-    dss.set("VRI", doc.add(Obj::Dict(index)));
-    catalog.set("DSS", doc.add(Obj::Dict(dss)));
+    super::put_sub(doc, &mut dss, b"VRI", vri_ref, index);
+    super::put_sub(doc, &mut catalog, b"DSS", dss_ref, dss);
     doc.set(root, Obj::Dict(catalog));
     let mut update = vec![];
     doc.write_update(&mut update, doc.sources[0].data().len() as u64, &mut SaveReport::default(), None, doc.sources[0].trailer.encrypted)?;
