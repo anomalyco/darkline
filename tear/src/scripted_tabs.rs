@@ -35,6 +35,7 @@ const HOST: &str = "tabs";
 const BUG: &str = "scripted-tabs-press-dropped";
 const BUG_SKIP_WILL_SAVE: &str = "scripted-tabs-save-skips-will-save";
 const BUG_SKIP_OPEN: &str = "scripted-tabs-reopen-skips-open";
+const BUG_LINK_DROPPED: &str = "scripted-tabs-link-dropped";
 const PAGE_HEIGHT: f64 = 792.0;
 const ON: [f64; 3] = [0.33, 0.53, 0.55];
 const OFF: [f64; 3] = [0.75, 0.75, 0.75];
@@ -117,7 +118,7 @@ fn script(p: &Plan) -> String {
     } else {
         s.push_str("var tabColors = {tabOn: [\"RGB\", 0.33, 0.53, 0.55], tabOff: [\"G\", 0.75]};\n");
     }
-    s.push_str("var activeTab;\nvar tabFields = [];\n");
+    s.push_str("var activeTab;\nvar tabFields = [];\nvar linkCount = 0;\n");
     s.push_str(&format!("function start() {{ {this}loadState(); }}\n"));
     let assign = if p.eval { "eval(parts[i]);" } else { "activeTab = Number(parts[i].split(\"=\")[1]);" };
     let read = if p.eval { "eval(this.getField(\"stateTabs\").value)" } else { "JSON.parse(this.getField(\"stateTabs\").value)" };
@@ -174,7 +175,7 @@ fn fixture(p: &Plan) -> Vec<u8> {
     // The probe: a hidden button, so its script is one of the document's (it sees the document's
     // functions as the tabs' buttons do).
     let call = if p.bare { "whoAmI()" } else { "this.whoAmI()" };
-    let probe = format!("var o = {{who: whoAmI}}; color.red = [\"G\", 0]; this.getField(\"probe\").value = [whoAmI(), whoAmI.call(null), o.who(), {call}].join() + \"|\" + typeof color.tabOn + \"|\" + color.red;");
+    let probe = format!("var o = {{who: whoAmI}}; color.red = [\"G\", 0]; this.getField(\"probe\").value = [whoAmI(), whoAmI.call(null), o.who(), {call}].join() + \"|\" + typeof color.tabOn + \"|\" + color.red + \"|\" + linkCount;");
     add(&mut objects, format!("<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (probeButton) /Rect [0 0 0 0] /P 3 0 R /F 2 /A {} >>", action(&probe)));
     let hidden = [("state".to_string(), format!("activeTab={}#", p.start)), ("stateTabs".to_string(), p.tab_fields()), ("probe".to_string(), String::new()), ("probe2".to_string(), String::new())];
     for (name, value) in hidden {
@@ -349,6 +350,8 @@ pub enum Action {
     Boot,
     /// Press tab n.
     Press(usize),
+    /// Follow a Link `/S /JavaScript` calling bare `showTab(n)` and mutating `linkCount` (#1121).
+    LinkSwitch(usize),
     /// Fill a shown field in.
     Fill { field: String, text: String },
     /// Save (Will Save, then a rewrite or an incremental update), reopen and open.
@@ -504,6 +507,14 @@ impl Host for TabsHost {
                 let apply = app.bug.as_deref() != Some(BUG);
                 app.take(o, apply)?;
             }
+            Action::LinkSwitch(t) => {
+                let code = if app.bug.as_deref() == Some(BUG_LINK_DROPPED) {
+                    format!("NoSuchLinkTab_{t}();")
+                } else {
+                    format!("linkCount++; showTab({t});")
+                };
+                app.run(&code)?;
+            }
             Action::Fill { field, text } => {
                 let o = app.session.commit_text(&app.doc, &field, &text, 2, &mut Headless, &PromptAnswers::new());
                 app.take(o.js, true)?;
@@ -566,6 +577,8 @@ pub struct State {
     pub state_tabs: String,
     /// Values printed so far: the next one comes from the plan's salt and this.
     pub trips: u64,
+    /// Link tab switches since the last open: checked against the document global `linkCount`.
+    pub link_count: u64,
 }
 
 pub struct ScriptedTabs;
@@ -598,6 +611,7 @@ impl Test for ScriptedTabs {
             return vec![Choice::exact(Action::Boot)];
         }
         let mut c: Vec<Choice<Action>> = (1..=s.plan.tabs()).map(|t| Choice::exact(Action::Press(t)).weight(3)).collect();
+        c.extend((1..=s.plan.tabs()).map(|t| Choice::exact(Action::LinkSwitch(t)).weight(2)));
         for field in s.plan.inputs(s.active) {
             for text in TEXTS {
                 c.push(Choice::exact(Action::Fill { field: field.clone(), text: text.into() }));
@@ -616,14 +630,19 @@ impl Test for ScriptedTabs {
         match &action {
             Action::Boot => s.booted = true,
             Action::Press(t) => s.active = *t,
+            Action::LinkSwitch(t) => {
+                s.active = *t;
+                s.link_count += 1;
+            }
             Action::Fill { field, text } => {
                 s.values.insert(field.clone(), text.clone());
             }
             Action::Save { .. } => {
-                // The form's Will Save shows the first tab and writes its state.
+                // The form's Will Save shows the first tab and writes its state; reopen resets globals.
                 s.active = 1;
                 s.state = "activeTab=1#".into();
                 s.state_tabs = s.plan.tab_fields();
+                s.link_count = 0;
             }
             Action::RoundTrip(_) => s.trips += 1,
             Action::Probe => {}
@@ -648,7 +667,7 @@ impl Test for ScriptedTabs {
         }
         if let Some(probe) = r.probe {
             let added = if s.plan.color { "object" } else { "undefined" };
-            expect_eq!("this-is-the-document-and-color-keeps-its-own", probe, format!("doc,doc,object,doc|{added}|RGB,1,0,0"));
+            expect_eq!("this-is-the-document-and-color-keeps-its-own", probe, format!("doc,doc,object,doc|{added}|RGB,1,0,0|{}", s.link_count));
         }
         Ok(())
     }

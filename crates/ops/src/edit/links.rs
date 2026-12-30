@@ -205,7 +205,7 @@ impl LinkSpec {
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct LinkView {
     #[serde(skip)]
-    pub annot: Ref,
+    pub annot: Option<Ref>,
     /// Its area in page space.
     pub rect: [f64; 4],
     /// `uri`, `goto`, `goto_named`, `goto_remote`, `launch`, `named` or `none`.
@@ -616,13 +616,19 @@ pub fn list(d: &EditDoc, page: usize) -> Result<Vec<LinkView>> {
     let pages = d.pages();
     let mut out = Vec::new();
     for o in annots::annots_on(d, pr).1 {
-        let Obj::Ref(r) = o else { continue };
-        let Some(a) = d.get_dict(r) else { continue };
+        let (annot, a) = match o {
+            Obj::Ref(r) => match d.get_dict(r) {
+                Some(a) => (Some(r), a),
+                None => continue,
+            },
+            Obj::Dict(a) => (None, a),
+            _ => continue,
+        };
         if a.name(b"Subtype") != Some(b"Link") {
             continue;
         }
         let rect = a.get(b"Rect").and_then(|x| super::rect_of(d, x)).map(|x| annots::page_rect(&g, x)).unwrap_or_default();
-        let mut v = LinkView { annot: r, rect, kind: "none".into(), uri: None, page: None, dest: None, file: None, name: None, highlight: None, border_width: None, ocg_state: None, preserve_rb: None };
+        let mut v = LinkView { annot, rect, kind: "none".into(), uri: None, page: None, dest: None, file: None, name: None, highlight: None, border_width: None, ocg_state: None, preserve_rb: None };
         v.highlight = a.name(b"H").map(|h| match h {
             b"I" => "invert",
             b"O" => "outline",

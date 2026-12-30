@@ -3188,19 +3188,38 @@ fn value_text(d: &EditDoc, a: &Dict, key: &[u8]) -> Option<String> {
     }
 }
 
-/// The pages' annotations (page, reference, dictionary), each once. Widgets aside: their text is
+/// Where a page annotation lives: its own indirect object, or inline at `index` of its page's
+/// `/Annots` array.
+enum AnnotLoc {
+    Indirect(Ref),
+    Inline { page: usize, index: usize },
+}
+
+/// The pages' annotations (page, location, dictionary), each once. Widgets aside: their text is
 /// the form's (`scrub_form`).
-fn annot_items(d: &EditDoc) -> Vec<(usize, Ref, Dict)> {
+fn annot_items(d: &EditDoc) -> Vec<(usize, AnnotLoc, Dict)> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    let mut seen_arrays = std::collections::HashSet::new();
     for p in 0..d.page_count() {
-        let Some(pd) = d.page(p).ok().and_then(|r| d.get_dict(r)) else { continue };
-        let Some(Obj::Array(list)) = pd.get(b"Annots").map(|a| d.resolve(a)) else { continue };
-        for r in list.iter().filter_map(|a| a.as_ref()) {
-            if let Some(a) = d.get_dict(r).filter(|a| a.name(b"Subtype") != Some(b"Widget"))
-                && seen.insert(r)
-            {
-                out.push((p, r, a));
+        let Ok(pr) = d.page(p) else { continue };
+        let (holder, list) = super::annots::annots_on(d, pr);
+        if list.is_empty() || !seen_arrays.insert(holder.unwrap_or(pr)) {
+            continue;
+        }
+        for (index, item) in list.iter().enumerate() {
+            match item {
+                Obj::Ref(r) => {
+                    if let Some(a) = d.get_dict(*r).filter(|a| a.name(b"Subtype") != Some(b"Widget"))
+                        && seen.insert(*r)
+                    {
+                        out.push((p, AnnotLoc::Indirect(*r), a));
+                    }
+                }
+                Obj::Dict(a) if a.name(b"Subtype") != Some(b"Widget") => {
+                    out.push((p, AnnotLoc::Inline { page: p, index }, a.clone()));
+                }
+                _ => {}
             }
         }
     }
@@ -3351,7 +3370,8 @@ fn remove_hidden_text(d: &mut EditDoc, terms: &[String], found: &[Hidden]) -> Re
             d.set(r, Obj::Dict(item));
         }
     }
-    for (_, r, mut a) in annot_items(d) {
+    let mut inline_updates: std::collections::BTreeMap<usize, Vec<(usize, Dict)>> = std::collections::BTreeMap::new();
+    for (_, loc, mut a) in annot_items(d) {
         let mut changed = false;
         for k in ANNOT_TEXT {
             if let Some(t) = annot_text(d, &a, k).filter(|t| holds(t, terms)) {
@@ -3384,8 +3404,21 @@ fn remove_hidden_text(d: &mut EditDoc, terms: &[String], found: &[Hidden]) -> Re
             a.remove(b"AP");
         }
         if changed {
-            d.set(r, Obj::Dict(a));
+            match loc {
+                AnnotLoc::Indirect(r) => d.set(r, Obj::Dict(a)),
+                AnnotLoc::Inline { page, index } => inline_updates.entry(page).or_default().push((index, a)),
+            }
         }
+    }
+    for (page, updates) in inline_updates {
+        let Ok(pr) = d.page(page) else { continue };
+        let (holder, mut list) = super::annots::annots_on(d, pr);
+        for (index, dict) in updates {
+            if let Some(slot) = list.get_mut(index) {
+                *slot = Obj::Dict(dict);
+            }
+        }
+        super::annots::set_annots_on(d, pr, holder, list)?;
     }
     for p in 0..d.page_count() {
         let Ok(pr) = d.page(p) else { continue };
@@ -4010,14 +4043,28 @@ pub fn text_under(doc: &reader_core::Document, areas: &[(usize, Vec<[f64; 4]>)])
 /// clips: taken out whole (a name can't be blotted safely), so `--remove-hidden` leaves neither.
 fn remove_hidden_media(d: &mut EditDoc, terms: &[String]) -> Result<()> {
     let mut rm = std::collections::HashSet::new();
-    for (_, r, a) in annot_items(d) {
+    let mut rm_inline: std::collections::BTreeMap<usize, std::collections::HashSet<usize>> = std::collections::BTreeMap::new();
+    for (_, loc, a) in annot_items(d) {
         let subtype = a.name(b"Subtype").unwrap_or(b"");
         if reader_core::media::is_media_subtype(&String::from_utf8_lossy(subtype)) {
             let (names, _) = media_clip(d, &a);
             if names.iter().any(|n| holds(n, terms)) {
-                rm.insert(r);
+                match loc {
+                    AnnotLoc::Indirect(r) => {
+                        rm.insert(r);
+                    }
+                    AnnotLoc::Inline { page, index } => {
+                        rm_inline.entry(page).or_default().insert(index);
+                    }
+                }
             }
         }
+    }
+    for (page, drop_indices) in rm_inline {
+        let Ok(pr) = d.page(page) else { continue };
+        let (holder, list) = super::annots::annots_on(d, pr);
+        let kept: Vec<Obj> = list.into_iter().enumerate().filter(|(i, _)| !drop_indices.contains(i)).map(|(_, o)| o).collect();
+        super::annots::set_annots_on(d, pr, holder, kept)?;
     }
     if !rm.is_empty() {
         purge_annots(d, &mut rm);

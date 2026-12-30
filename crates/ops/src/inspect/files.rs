@@ -54,7 +54,8 @@ impl Inspector {
         }
         for (i, p) in self.pdf.pages().iter().enumerate() {
             let Some(annots) = p.raw().get::<Array<'_>>(b"Annots") else { continue };
-            for a in annots.iter::<Dict<'_>>() {
+            for m in annots.raw_iter() {
+                let Some(Object::Dict(a)) = self.get(m) else { continue };
                 if name(&a, b"Subtype").as_deref() != Some("FileAttachment") {
                     continue;
                 }

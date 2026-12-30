@@ -134,7 +134,8 @@ impl Inspector {
         let mut seen = HashSet::new();
         self.walk_resources(p.resources(), 0, &mut seen, f);
         if let Some(annots) = p.raw().get::<Array<'_>>(b"Annots") {
-            for a in annots.iter::<Dict<'_>>() {
+            for m in annots.raw_iter() {
+                let Some(Object::Dict(a)) = self.get(m) else { continue };
                 if let Some(oc) = a.get::<Dict<'_>>(b"OC") {
                     f(Res::Oc(oc));
                 }

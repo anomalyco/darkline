@@ -106,11 +106,8 @@ pub fn resize(d: &mut EditDoc, pages: &[usize], size: [f64; 2], fit: Fit) -> Res
         {
             pd.set("Resources", r);
         }
-        let annots = d.dget(&pd, b"Annots").and_then(|a| a.as_array().cloned()).unwrap_or_default();
         d.set(pr, Obj::Dict(pd));
-        for a in annots {
-            move_annot(d, &a, &m);
-        }
+        move_page_annots(d, pr, &m)?;
     }
     Ok(())
 }
@@ -182,11 +179,8 @@ pub fn expand_pages(d: &mut EditDoc, pages: &[usize], add: [f64; 4], centre: boo
         {
             pd.set("Resources", r);
         }
-        let annots = d.dget(&pd, b"Annots").and_then(|a| a.as_array().cloned()).unwrap_or_default();
         d.set(pr, Obj::Dict(pd));
-        for a in annots {
-            move_annot(d, &a, &t);
-        }
+        move_page_annots(d, pr, &t)?;
     }
     Ok(())
 }
@@ -197,10 +191,28 @@ fn real_s(v: f64) -> String {
     String::from_utf8(b).unwrap_or_else(|_| "0".into())
 }
 
-/// An annotation moved and scaled with its page's content (`m` keeps axes: scale and shift).
-pub(super) fn move_annot(d: &mut EditDoc, a: &Obj, m: &Affine) {
-    let Some(r) = a.as_ref() else { return };
-    let Some(mut ad) = d.get_dict(r) else { return };
+/// Move and scale every annotation on `pr` — both indirect objects and direct dictionaries
+/// written inline in `/Annots`.
+fn move_page_annots(d: &mut EditDoc, pr: crate::pdf::Ref, m: &Affine) -> Result<()> {
+    let (holder, mut list) = super::annots::annots_on(d, pr);
+    let mut inline_changed = false;
+    for entry in &mut list {
+        match entry {
+            Obj::Ref(_) => move_annot(d, entry, m),
+            Obj::Dict(ad) => {
+                transform_annot_dict(d, ad, m);
+                inline_changed = true;
+            }
+            _ => {}
+        }
+    }
+    if inline_changed {
+        super::annots::set_annots_on(d, pr, holder, list)?;
+    }
+    Ok(())
+}
+
+fn transform_annot_dict(d: &EditDoc, ad: &mut crate::pdf::Dict, m: &Affine) {
     let c = m.as_coeffs();
     let (s, tx, ty) = (c[0], c[4], c[5]);
     let pts = |d: &EditDoc, o: &Obj| -> Option<Obj> {
@@ -222,6 +234,13 @@ pub(super) fn move_annot(d: &mut EditDoc, a: &Obj, m: &Affine) {
     if let Some(rd) = ad.get(b"RD").map(|o| d.resolve(o)).and_then(|o| o.as_array().cloned()) {
         ad.set("RD", Obj::Array(rd.iter().filter_map(|x| d.resolve(x).as_f64()).map(|x| real(s * x)).collect()));
     }
+}
+
+/// An annotation moved and scaled with its page's content (`m` keeps axes: scale and shift).
+pub(super) fn move_annot(d: &mut EditDoc, a: &Obj, m: &Affine) {
+    let Some(r) = a.as_ref() else { return };
+    let Some(mut ad) = d.get_dict(r) else { return };
+    transform_annot_dict(d, &mut ad, m);
     d.set(r, Obj::Dict(ad));
 }
 

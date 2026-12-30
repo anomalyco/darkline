@@ -612,16 +612,17 @@ fn authored_media_links_report_and_edit() {
     assert!(listed.iter().any(|l| l.kind == "sound"), "{listed:?}");
     assert!(listed.iter().any(|l| l.kind == "rendition"), "{listed:?}");
     let sound_view = listed.iter().find(|l| l.kind == "sound").unwrap();
-    let sound_ref = sound_view.annot;
+    let sound_ref = sound_view.annot.unwrap();
     let mut spec = links::spec_of(&d, 0, sound_ref).unwrap();
     assert!(matches!(spec.target, LinkTarget::SoundRef { .. }), "{spec:?}");
     spec.rect = [12.0, 302.0, 82.0, 322.0];
     spec.border_width = 2.0;
     links::edit(&mut d, 0, sound_ref, &spec).unwrap();
     let rend_view = listed.iter().find(|l| l.kind == "rendition").unwrap();
-    let mut rspec = links::spec_of(&d, 0, rend_view.annot).unwrap();
+    let rend_ref = rend_view.annot.unwrap();
+    let mut rspec = links::spec_of(&d, 0, rend_ref).unwrap();
     rspec.border_width = 1.5;
-    links::edit(&mut d, 0, rend_view.annot, &rspec).unwrap();
+    links::edit(&mut d, 0, rend_ref, &rspec).unwrap();
     let mut out2 = Vec::new();
     d.save_to(&mut out2, &SaveOptions { mode: edit::SaveMode::Rewrite, ..Default::default() }).unwrap();
 

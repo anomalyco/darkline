@@ -73,7 +73,8 @@ impl Inspector {
             self.relax(i);
             let Some(p) = self.pdf.pages().get(i) else { continue };
             let Some(annots) = p.raw().get::<Array<'_>>(b"Annots") else { continue };
-            for d in annots.iter::<Dict<'_>>() {
+            for m in annots.raw_iter() {
+                let Some(Object::Dict(d)) = self.get(m) else { continue };
                 let subtype = name(&d, b"Subtype").unwrap_or_else(|| "Unknown".into());
                 if subtype == "Popup" {
                     continue;

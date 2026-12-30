@@ -150,6 +150,12 @@ pub(crate) struct HostState {
     pub eval_bytes: usize,
     /// The names the VM has as globals, as evaluated code needs them (`dispatch::eval_globals`).
     pub eval_globals: Option<Rc<std::collections::BTreeSet<String>>>,
+    /// The document object's own and inherited API names (`__docMembers`), never bound as globals.
+    pub doc_members: std::collections::HashSet<String>,
+    /// The document's live global names when `link_cache` entries were compiled.
+    pub link_globals: std::collections::BTreeSet<String>,
+    /// Compiled standalone scripts (`dispatch::run_source`) for the current `link_globals` set.
+    pub link_cache: std::collections::HashMap<String, Root>,
 }
 
 pub(crate) type Key = (u8, u32, u8);
@@ -213,6 +219,9 @@ impl JsSession {
                 eval_cache: std::collections::HashMap::new(),
                 eval_bytes: 0,
                 eval_globals: None,
+                doc_members: std::collections::HashSet::new(),
+                link_globals: std::collections::BTreeSet::new(),
+                link_cache: std::collections::HashMap::new(),
             })),
             bundle: None,
             module: None,
@@ -1244,6 +1253,7 @@ impl JsSession {
         let live = self.live.as_mut().ok_or("the VM is not running")?;
         let members = live.enter_with(&limits::open(), doc_members).unwrap_or_default();
         let bundle = bundle::build(runtime, &actions, &members);
+        self.state.borrow_mut().doc_members = members;
         if !bundle.removed.is_empty() {
             self.diagnostics.extend(bundle.removed.iter().cloned());
         }
