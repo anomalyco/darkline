@@ -6,7 +6,8 @@
 //! clipboard still holds its words. A picked text box is typed in again with a double-click or Return. The box is drawn
 //! as typed the way the saved file will draw it (`annots::text_box_preview_with_font`: its font,
 //! size and colour, at the zoom), over the page drawn without it where it was; a text field
-//! under it, its own text unseen, takes the keys and is what screen readers read. Esc or a click
+//! over it, its own text unseen, takes the keys and presses and is what screen readers read. Esc
+//! or a click
 //! elsewhere keeps it as one edit, the box picked; a box left empty goes. Text with a character
 //! no font has can't be kept: the box stays open with what was typed, outlined in the danger
 //! colour with the error under it, checked as it's typed, until it's fixed or Esc closes it as
@@ -19,7 +20,7 @@ use reader_ops::edit::{FontSpec, Op};
 use reader_ops::edit::annots::{self, Markup, Shape, TextBoxPreview};
 use reader_ops::pdf::Ref;
 use rune::shape::Shape as Drawn;
-use rune::{Color, Cursor, Drag, El, Phase, TextEdit, Tx, canvas, el, text_input};
+use rune::{Color, El, TextEdit, Tx, canvas, el, text_input};
 use rune_kit::Kit;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -627,21 +628,6 @@ pub fn restyle(s: &mut App, size: Option<f64>, color: Option<[f64; 3]>, font: Op
     true
 }
 
-
-/// A press or drag on the box being typed in: the caret, or a selection, where the glyphs are.
-fn drag(s: &mut App, d: &Drag, origin: [f32; 2], z: f32) {
-    // Left open by a click elsewhere (its text can't be kept): a press on it takes the keys again.
-    if d.phase == Phase::Down && !s.edit.tb.text.focused {
-        s.edit.tb.focus = true;
-    }
-    let Some(sh) = s.edit.tb.shown.borrow().as_ref().map(|c| c.1.clone()) else { return };
-    let pt = [((origin[0] + d.x) / z) as f64, ((origin[1] + d.y) / z) as f64];
-    let t = &mut s.edit.tb.text;
-    let byte = byte_of(&t.text, char_at(&sh.preview, pt));
-    let anchor = if d.phase == Phase::Down { byte } else { t.anchor };
-    t.set_selection(anchor, byte);
-}
-
 /// Where the menu of the box being typed in opens from the keyboard: under its left end, in the
 /// window.
 pub fn menu_point(s: &App) -> Option<(f32, f32)> {
@@ -723,8 +709,8 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, e: El) -> El {
     }
     let (w, h) = (fx1 - fx0 + 4.0, fy1 - fy0 + 4.0);
     let origin = [fx0 - 2.0, fy0 - 2.0];
-    // Where the field's characters are drawn, for the input method's candidate window and what
-    // screen readers report (the field's own layout, in another font, isn't what's drawn).
+    // Where the field's characters are drawn, for its presses, the input method's candidate window
+    // and what screen readers report (the field's own layout, in another font, isn't what's drawn).
     let total = text.chars().count();
     let geometry: Vec<rune::TextGeometryLine> = p
         .lines
@@ -740,8 +726,19 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, e: El) -> El {
             rune::TextGeometryLine { range: byte_of(&text, l.start)..byte_of(&text, end), rect, carets }
         })
         .collect();
-    // Takes the keys (Return a new line, as a word processor's), its own text unseen; what screen
-    // readers read and edit.
+    // Text that can't be kept: the error under the box, until it's fixed or the box closes.
+    let note = err.map(|words| super::text_edit::bar(k, super::text_edit::Tone::Error).key("text-box-note").absolute(origin[0], origin[1] + h + 6.0).child(crate::chrome::inline_error("text-box-error", words, k)));
+    e = e.child(
+        el().key("text-box-frame")
+            .absolute(origin[0], origin[1])
+            .size(w, h)
+            .radius(2.0)
+            .border(1.5, if note.is_some() { k.c.danger.border } else { k.c.border_focus })
+            .child(canvas(shape).absolute(0.0, 0.0).size(w, h)),
+    );
+    // Over the frame, taking the presses (a double-click a word, a triple-click a paragraph, where
+    // the glyphs are drawn: `text_geometry`) and the keys (Return a new line, as a word
+    // processor's), its own text unseen; what screen readers read and edit.
     let clear = Color { a: 0.0, ..paper.c.text_base };
     let style = rune::TextStyle { size: (o.size as f32 * z).max(6.0), line_height: 0.0, ..k.ty.ui };
     let input = text_input(t, style)
@@ -754,6 +751,13 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, e: El) -> El {
         .color(clear)
         .caret(clear, clear)
         .text_geometry(geometry)
+        // Dragging selected words out and dropping text in both locate offsets by the field's own
+        // hidden layout rather than the drawn glyphs: a drag from a selection selects anew, and
+        // external text drops are declined.
+        .drag_selection(false)
+        .accepts_text_drop(false)
+        // Its colour, font and size, in its menu (no strip over it).
+        .on_secondary_press(|s: &mut App, p: rune::PointerPress, _tx: &mut Tx| super::markup::typing_menu(s, crate::own_menu::At::from(p)))
         .on_edit(|s: &mut App| &mut s.edit.tb.text)
         .on_input_key(|s: &mut App, ev: &rune::KeyEvent, _tx: &mut Tx| up_down(s, ev))
         .on_submit(|s: &mut App, _tx: &mut Tx| s.edit.tb.text.insert("\n"))
@@ -765,25 +769,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, e: El) -> El {
                 commit(s);
             }
         });
-    e = e.child(input);
-    // Text that can't be kept: the error under the box, until it's fixed or the box closes.
-    let note = err.map(|words| super::text_edit::bar(k, super::text_edit::Tone::Error).key("text-box-note").absolute(origin[0], origin[1] + h + 6.0).child(crate::chrome::inline_error("text-box-error", words, k)));
-    // Over the field, so a press lands where the glyphs are drawn rather than where the field
-    // would have put them; the field keeps the keys.
-    e.child(
-        el().key("text-box-frame")
-            .absolute(origin[0], origin[1])
-            .size(w, h)
-            .radius(2.0)
-            .border(1.5, if note.is_some() { k.c.danger.border } else { k.c.border_focus })
-            .cursor(Cursor::Text)
-            .child(canvas(shape).absolute(0.0, 0.0).size(w, h))
-            .preserve_focus_on_press(true)
-            .on_drag(move |s: &mut App, d: &mut Drag, _tx: &mut Tx| drag(s, d, origin, z))
-            // Its colour, font and size, in its menu (no strip over it).
-            .on_secondary_press(|s: &mut App, p: rune::PointerPress, _tx: &mut Tx| super::markup::typing_menu(s, crate::own_menu::At::from(p))),
-    )
-    .children(note)
+    e.child(input).children(note)
 }
 
 /// Up and Down in the box: the caret to the line above or below, nearest where it is across, by
@@ -833,6 +819,7 @@ mod tests {
     use crate::edit::markup;
     use crate::own_menu::At;
     use reader_ops::edit::StandardFont;
+    use rune::Cursor;
 
     fn blank() -> App {
         let mut s = crate::app::init_headless();
@@ -1398,5 +1385,60 @@ mod tests {
         step(&mut rt);
         assert!(!typing(&rt.state));
         assert_eq!(saved(&rt.state), ("Live".into(), 18.0, Some(FontSpec::Standard(StandardFont::TimesBold))));
+    }
+
+    /// #1131: a double-click in an open text box takes the word under it, where it's drawn.
+    #[test]
+    fn a_double_click_in_an_open_text_box_selects_the_word() {
+        let mut rt = rune::Runtime::new(blank(), crate::view, (900.0, 700.0), rune::Env::new(false, 1.0));
+        let step = |rt: &mut rune::Runtime<App>| {
+            rt.frame(0.0);
+            rt.update(|s, tx| { let _ = crate::app::poll(s, 0.0, tx); });
+            rt.frame(0.0);
+        };
+        step(&mut rt);
+        rt.update(|s, _| {
+            place(s, 0, [40.0, 180.0], None);
+            s.edit.tb.text.insert("Hello wide world\nsecond line");
+        });
+        step(&mut rt);
+        // The window point in the middle of character `c`, as drawn.
+        let at = |rt: &rune::Runtime<App>, c: usize| {
+            let s = &rt.state;
+            let shown = s.edit.tb.shown.borrow().as_ref().unwrap().1.clone();
+            let l = shown.preview.lines.iter().find(|l| c < l.end).unwrap();
+            let (x, y) = ((l.carets[c - l.start] + l.carets[c - l.start + 1]) / 2.0, (l.top + l.bottom) / 2.0);
+            let v = &s.tab().unwrap().view;
+            (s.canvas_at[0] + v.layout.lefts[0] + x as f32 * v.layout.zoom - v.scroll[0], s.canvas_at[1] + v.layout.tops[0] + y as f32 * v.layout.zoom - v.scroll[1])
+        };
+        for (c, word) in [(7, "wide"), (13, "world"), (19, "second")] {
+            let (x, y) = at(&rt, c);
+            // No frame between the presses: a slow one would end the double-click's run.
+            for _ in 0..2 {
+                rt.pointer_down(x, y);
+                rt.pointer_up(x, y);
+            }
+            step(&mut rt);
+            assert!(typing(&rt.state) && rt.state.edit.tb.text.focused);
+            assert_eq!(rt.state.edit.tb.text.selected().trim_end(), word);
+        }
+        // Right-clicking over the selected word opens the box's menu without collapsing selection.
+        let (rx, ry) = at(&rt, 19);
+        rt.secondary_down(rx, ry);
+        rt.secondary_up(rx, ry);
+        step(&mut rt);
+        assert!(typing(&rt.state));
+        assert!(rt.state.own_menu.is_some());
+        assert_eq!(rt.state.edit.tb.text.selected().trim_end(), "second");
+        rt.update(|s, _| crate::own_menu::close(s));
+        step(&mut rt);
+
+        // External text drops are declined so dropped text never lands at the hidden layout's offset.
+        let before = rt.state.edit.tb.text.text.clone();
+        let (dx, dy) = at(&rt, 7);
+        rt.drag_text(Some((dx, dy)));
+        rt.drop_text("X", Some((dx, dy)));
+        step(&mut rt);
+        assert_eq!(rt.state.edit.tb.text.text, before);
     }
 }
