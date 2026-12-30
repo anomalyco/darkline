@@ -75,28 +75,45 @@ fn append_stamp_dss(
 
 /// Append an archive document timestamp as its own incremental revision. Returns the update, the
 /// timestamp token and the `/Contents` capacity its field reserved.
-fn add_document_timestamp(doc: &mut EditDoc, server: &reader_sign::TimestampServer) -> Result<(Vec<u8>, Vec<u8>, usize)> {
+fn add_document_timestamp(doc: &mut EditDoc, server: &reader_sign::TimestampServer, field: Option<&str>) -> Result<(Vec<u8>, Vec<u8>, usize)> {
     let (root, mut catalog) = catalog_of(doc)?;
     let (af, mut form) = sub_dict(doc, &catalog, b"AcroForm");
-    let Some(Obj::Array(mut fields)) = doc.dget(&form, b"Fields") else {
-        return Err(invalid("missing signature fields"));
+    if form.has(b"XFA") {
+        return Err(invalid("timestamping an XFA form is unsupported"));
+    }
+    let mut fields = match doc.dget(&form, b"Fields") {
+        None => vec![],
+        Some(Obj::Array(v)) => v,
+        _ => return Err(invalid("invalid AcroForm field array")),
     };
     let names = forms::fields(doc);
-    let mut n = 1;
-    while names.iter().any(|f| f.name == format!("DocTimeStamp{n}")) {
-        n += 1;
-    }
+    let name = match field {
+        Some(name) => {
+            if names.iter().any(|f| f.name == name) {
+                return Err(invalid("a field with that name already exists"));
+            }
+            name.to_string()
+        }
+        None => {
+            let mut n = 1;
+            while names.iter().any(|f| f.name == format!("DocTimeStamp{n}")) {
+                n += 1;
+            }
+            format!("DocTimeStamp{n}")
+        }
+    };
     let value = doc.add(Obj::Null);
     // A signature field without a widget makes standard viewers synthesize
     // a malformed annotation. Use the same invisible widget as an approval.
     let widget = super::widget(doc, 0, [0.0; 4])?;
     let mut field = doc.get_dict(widget).ok_or_else(|| invalid("missing timestamp widget"))?;
     field.set("FT", Obj::name(b"Sig"));
-    field.set("T", Obj::Str(encode_text(&format!("DocTimeStamp{n}"))));
+    field.set("T", Obj::Str(encode_text(&name)));
     field.set("V", value);
     doc.set(widget, Obj::Dict(field));
     fields.push(Obj::Ref(widget));
     form.set("Fields", Obj::Array(fields));
+    form.set("SigFlags", Obj::Int(3));
     super::put_sub(doc, &mut catalog, b"AcroForm", af, form);
     if af.is_none() {
         doc.set(root, Obj::Dict(catalog));
@@ -131,7 +148,7 @@ pub(super) fn extend(bytes: Vec<u8>, options: &Options<'_>, evidence: &LongTerm,
     let mut stamp = None;
     let bytes = if evidence.archive {
         append(bytes, password, |doc| {
-            let (update, token, capacity) = add_document_timestamp(doc, server)?;
+            let (update, token, capacity) = add_document_timestamp(doc, server, None)?;
             stamp = Some((token, capacity));
             Ok(update)
         })?
@@ -186,13 +203,14 @@ pub(super) fn extend(bytes: Vec<u8>, options: &Options<'_>, evidence: &LongTerm,
 pub(super) fn document_timestamp(
     mut doc: EditDoc,
     server: &reader_sign::TimestampServer,
+    field: Option<&str>,
     mut crls: Vec<Vec<u8>>,
     mut ocsps: Vec<Vec<u8>>,
     fetch: bool,
 ) -> Result<(Vec<u8>, Vec<String>, usize, usize)> {
     let base = doc.sources[0].data().to_vec();
     let password = doc.sources[0].password().map(str::to_owned);
-    let (update, token, capacity) = add_document_timestamp(&mut doc, server)?;
+    let (update, token, capacity) = add_document_timestamp(&mut doc, server, field)?;
     drop(doc);
     let mut bytes = base;
     bytes.extend_from_slice(&update);

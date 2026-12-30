@@ -230,9 +230,9 @@ pub struct SignArgs {
     timestamp_root: Option<PathBuf>,
     /// Append a document timestamp to an already-signed PDF without signing it again. Needs
     /// --tsa; --crl, --ocsp and --fetch-revocation add the authority's revocation to /DSS.
-    #[arg(long, requires = "timestamp", conflicts_with_all = ["listing", "pkcs7", "certify", "reason", "location", "contact", "field", "rect", "typed", "image", "strokes", "show_details", "rsa_pss", "certificate"])]
+    #[arg(long, requires = "timestamp", conflicts_with_all = ["listing", "pkcs7", "certify", "reason", "location", "contact", "rect", "typed", "image", "strokes", "show_details", "rsa_pss", "certificate"])]
     doc_timestamp: bool,
-    /// Fill a named empty signature field. Otherwise create a new field.
+    /// Fill a named empty signature field, or name the new field for --doc-timestamp.
     #[arg(long, conflicts_with = "listing")]
     field: Option<String>,
     /// Page for a new visible signature, from 1 (default 1).
@@ -900,7 +900,7 @@ fn document_timestamp(a: &SignArgs, g: &Global) -> Result<(), Fail> {
     if !crls.is_empty() || !ocsps.is_empty() {
         certificate::check_evidence(&crls, &ocsps).map_err(|e| Fail::usage(e.to_string()))?;
     }
-    let stamped = certificate::document_timestamp_copy(doc, Path::new(output), &server, crls, ocsps, a.fetch_revocation).map_err(Fail::from)?;
+    let stamped = certificate::document_timestamp_copy(doc, Path::new(output), &server, a.field.as_deref(), crls, ocsps, a.fetch_revocation).map_err(Fail::from)?;
     let mut report = WriteReport::new("sign", vec![input.into()], false);
     report.warnings = stamped.notes;
     let mut details = serde_json::json!({"doc_timestamp": true});

@@ -658,6 +658,7 @@ pub fn document_timestamp_copy(
     doc: EditDoc,
     path: &Path,
     server: &TimestampServer,
+    field: Option<&str>,
     crls: Vec<Vec<u8>>,
     ocsps: Vec<Vec<u8>>,
     fetch: bool,
@@ -667,7 +668,7 @@ pub fn document_timestamp_copy(
     }
     let (tmp, mut file) = durable::create_beside(path, "stamp").map_err(io)?;
     let result = (|| {
-        let (bytes, notes, crls, ocsps) = validation::document_timestamp(doc, server, crls, ocsps, fetch)?;
+        let (bytes, notes, crls, ocsps) = validation::document_timestamp(doc, server, field, crls, ocsps, fetch)?;
         file.write_all(&bytes).and_then(|_| durable::sync_file(&file)).map_err(io)?;
         drop(file);
         durable::publish_new(&tmp, path).map_err(io)?;
