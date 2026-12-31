@@ -1,6 +1,6 @@
 [package]
 name = "reader-desktop"
-version = "1.9.15"
+version = "1.9.16"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
