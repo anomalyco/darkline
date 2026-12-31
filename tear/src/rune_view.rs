@@ -61,7 +61,7 @@ fn make_pdf(pages: &[(f64, f64, &str)]) -> Vec<u8> {
 }
 
 fn fixture_bytes(kind: u8) -> (Vec<u8>, usize, usize) {
-    match kind % 2 {
+    match kind % 3 {
         0 => {
             // 6 pages; "Alpha" appears on pages 0, 2, 4 (3 matches).
             let pages = [
@@ -74,12 +74,21 @@ fn fixture_bytes(kind: u8) -> (Vec<u8>, usize, usize) {
             ];
             (make_pdf(&pages), 6, 3)
         }
-        _ => {
+        1 => {
             // 3 pages; "Alpha" appears on page 1 (1 match).
             let pages = [
                 (500.0, 700.0, "Intro Page One"),
                 (500.0, 700.0, "Alpha Middle Page Two"),
                 (500.0, 700.0, "Closing Page Three"),
+            ];
+            (make_pdf(&pages), 3, 1)
+        }
+        _ => {
+            // 3 book-sized pages (378x576 pt): exceeds 400% zoom on a 2560x1440 monitor.
+            let pages = [
+                (378.0, 576.0, "Book Cover One"),
+                (378.0, 576.0, "Alpha Book Chapter Two"),
+                (378.0, 576.0, "Book Closing Three"),
             ];
             (make_pdf(&pages), 3, 1)
         }
@@ -194,6 +203,7 @@ struct Snap {
     zoom: f32,
     fit: String,
     per_row: u8,
+    fit_row_w: f32,
     scroll: [f32; 2],
     layout_size: [f32; 2],
     bounds: [f32; 4],
@@ -229,6 +239,7 @@ fn snapshot(rt: &Runtime<HostApp>, win_size: [f32; 2]) -> Snap {
         zoom: p.zoom(),
         fit: p.fit().as_str().into(),
         per_row: p.arrange().per_row,
+        fit_row_w: 0.0,
         scroll: p.scroll(),
         layout_size: [p.layout().width, p.layout().height],
         bounds: b,
@@ -295,12 +306,16 @@ fn spawn_worker(plant_bug: bool) -> Worker {
                 }
             };
             while let Ok(action) = arx.recv() {
+                let mut fit_row_w = 0.0_f32;
                 match action {
                     Action::Open { fixture } => {
                         let (bytes, _, _) = fixture_bytes(fixture);
                         rt.state.pdf.open_bytes(&bytes, None).expect("open valid fixture");
                         rt.state.pdf.wait_idle(Duration::from_secs(2));
                         step_frames(&mut rt);
+                        if rt.state.pdf.document().is_some() && rt.state.pdf.fit() == Fit::Width && !rt.state.pdf.arrange().grid() {
+                            fit_row_w = reader_rune_view::layout::row_size(&rt.state.pdf.layout().sizes, rt.state.pdf.arrange(), 0).w;
+                        }
                     }
                     Action::Clear => {
                         rt.state.pdf.clear();
@@ -333,12 +348,22 @@ fn spawn_worker(plant_bug: bool) -> Worker {
                         step_frames(&mut rt);
                     }
                     Action::SetFit { page } => {
+                        if rt.state.pdf.document().is_some() {
+                            let arr = if rt.state.pdf.arrange().grid() { Arrange::default() } else { rt.state.pdf.arrange() };
+                            let cur = rt.state.pdf.current_page();
+                            fit_row_w = reader_rune_view::layout::row_size(&rt.state.pdf.layout().sizes, arr, cur).w;
+                        }
                         rt.state.pdf.set_fit(if page { Fit::Page } else { Fit::Width });
                         rt.state.pdf.wait_idle(Duration::from_secs(2));
                         step_frames(&mut rt);
                     }
                     Action::SetArrange { per_row } => {
-                        rt.state.pdf.set_arrange(Arrange { per_row, cover: false, r2l: false });
+                        let arr = Arrange { per_row, cover: false, r2l: false };
+                        if rt.state.pdf.document().is_some() && rt.state.pdf.fit() == Fit::Width && !arr.grid() {
+                            let cur = rt.state.pdf.current_page();
+                            fit_row_w = reader_rune_view::layout::row_size(&rt.state.pdf.layout().sizes, arr, cur).w;
+                        }
+                        rt.state.pdf.set_arrange(arr);
                         rt.state.pdf.wait_idle(Duration::from_secs(2));
                         step_frames(&mut rt);
                     }
@@ -390,7 +415,21 @@ fn spawn_worker(plant_bug: bool) -> Worker {
                         rt.state.header_h = header_h;
                         rt.state.sidebar_w = sidebar_w;
                         let saved_bounds = rt.state.pdf.bounds();
+                        let new_vw = (win_w - sidebar_w).max(0.0);
+                        let new_vh = (win_h - header_h).max(0.0);
+                        let size_changed = (new_vw - saved_bounds[2]).abs() > 0.5 || (new_vh - saved_bounds[3]).abs() > 0.5;
+                        if size_changed && rt.state.pdf.document().is_some() && rt.state.pdf.fit() == Fit::Width && !rt.state.pdf.arrange().grid() {
+                            let l = rt.state.pdf.layout();
+                            let scroll_y = rt.state.pdf.scroll()[1];
+                            let top_row = l.row_of(l.page_at(scroll_y));
+                            let row_h = (l.row_bottoms[top_row.start] - l.row_tops[top_row.start]).max(0.0);
+                            let probe = scroll_y + (new_vh * 0.3).min(row_h * 0.5);
+                            let cur = l.row_of(l.page_at(probe)).start;
+                            fit_row_w = reader_rune_view::layout::row_size(&l.sizes, rt.state.pdf.arrange(), cur).w;
+                        }
+                        rt.invalidate();
                         rt.set_viewport((win_w, win_h), 1.0);
+                        rt.settle_all();
                         step_frames(&mut rt);
                         if rt.state.plant_bug {
                             // Planted bug: revert widget bounds so resize fails to update sub-rect!
@@ -433,7 +472,9 @@ fn spawn_worker(plant_bug: bool) -> Worker {
                         step_frames(&mut rt);
                     }
                 }
-                if stx.send(snapshot(&rt, win_size)).is_err() {
+                let mut snap = snapshot(&rt, win_size);
+                snap.fit_row_w = fit_row_w;
+                if stx.send(snap).is_err() {
                     break;
                 }
             }
@@ -503,7 +544,7 @@ impl Test for RuneViewTest {
             return Vec::new();
         }
         if m.fixture.is_none() {
-            return vec![Choice::exact(Action::Open { fixture: (w.seed % 2) as u8 })];
+            return vec![Choice::exact(Action::Open { fixture: (w.seed % 3) as u8 })];
         }
         let n = m.expected_pages.max(1);
         let mut c = vec![
@@ -528,10 +569,11 @@ impl Test for RuneViewTest {
             Choice::exact(Action::ClearSearch).weight(2),
             Choice::exact(Action::ResizeSubRect { win_w: 1120.0, win_h: 820.0, header_h: 48.0, sidebar_w: 220.0 }).weight(4),
             Choice::exact(Action::ResizeSubRect { win_w: 760.0, win_h: 540.0, header_h: 32.0, sidebar_w: 100.0 }).weight(4),
+            Choice::exact(Action::ResizeSubRect { win_w: 2780.0, win_h: 1488.0, header_h: 48.0, sidebar_w: 220.0 }).weight(4),
             Choice::exact(Action::SwapTheme { theme_id: ((m.step as u8) + 1) % 3 }).weight(3),
             Choice::exact(Action::FocusIsolationCheck).weight(4),
             Choice::exact(Action::ContextMenuAtCenter).weight(2),
-            Choice::exact(Action::Open { fixture: (m.fixture.unwrap_or(0) + 1) % 2 }).weight(2),
+            Choice::exact(Action::Open { fixture: (m.fixture.unwrap_or(0) + 1) % 3 }).weight(2),
             Choice::exact(Action::Clear).weight(1),
         ];
         if m.last.can_back {
@@ -651,6 +693,19 @@ impl Test for RuneViewTest {
 
         // 3. Universal camera invariants whenever a document is open.
         if snap.has_doc {
+            if snap.fit == "width" && snap.per_row <= 2 && snap.fit_row_w > 0.0 {
+                let cols = if snap.per_row == 2 { 2.0_f32 } else { 1.0_f32 };
+                let avail_w = snap.bounds[2] - (cols + 1.0) * reader_rune_view::GAP;
+                let zw = avail_w / (cols * snap.fit_row_w);
+                let want_z = zw.clamp(reader_rune_view::MIN_ZOOM, reader_rune_view::MAX_ZOOM);
+                let tol = 0.05_f32.max(want_z * 0.01);
+                if (snap.zoom - want_z).abs() > tol {
+                    return Err(Failure::assert(
+                        "fit-width-zoom",
+                        format!("Fit::Width zoom {:.4} != expected {:.4} (bounds_w={:.1}, row_w={:.1})", snap.zoom, want_z, snap.bounds[2], snap.fit_row_w),
+                    ));
+                }
+            }
             if snap.current_page >= snap.page_count {
                 return Err(Failure::assert("page-bounds", format!("current_page {} >= page_count {}", snap.current_page, snap.page_count)));
             }

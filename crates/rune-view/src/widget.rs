@@ -646,18 +646,24 @@ impl PdfView {
             return;
         }
         let vp = self.effective_viewport();
-        if self.view.layout.arrange.grid() {
-            self.view.layout.arrange = Arrange::default();
-        }
-        if let Some(z) = self.view.fit_zoom(fit, vp) {
-            let page = self.view.current_page(vp);
+        let leaving_grid = self.view.layout.arrange.grid();
+        let page = self.view.current_page(vp);
+        let arrange = if leaving_grid { Arrange::default() } else { self.view.layout.arrange };
+        if let Some(z) = self.view.fit_zoom_in(arrange, fit, vp) {
+            if leaving_grid {
+                self.view.layout.arrange = arrange;
+                self.view.current = None;
+            }
             self.view.zoom_to(z, [vp[0] * 0.5, 0.0], vp, self.scale);
             self.view.centre_across(vp);
-            if fit == Fit::Page {
+            if fit == Fit::Page || leaving_grid {
                 self.view.go_to(page, None, vp, self.scale);
             } else {
                 self.view.apply_scroll(vp, self.scale);
             }
+        } else if leaving_grid {
+            let fallback_z = self.view.fit_zoom_in(arrange, Fit::Width, vp).unwrap_or(self.view.layout.zoom);
+            self.view.rearrange(arrange, fallback_z, [vp[0] * 0.5, vp[1] * 0.5], Some(page), None, true, vp, self.scale);
         }
         self.sync();
         self.emit_camera_changes();
@@ -1657,5 +1663,41 @@ mod tests {
         assert_eq!(pdf.bounds(), [4.0, 8.0, 256.0, 600.0]);
         assert!(pdf.set_bounds([4.0, 8.0, 257.0, 600.0]));
         assert_eq!(pdf.viewport(), [257.0, 600.0]);
+    }
+
+    #[test]
+    fn set_fit_leaving_grid_fits_selected_page_and_clears_grid_current() {
+        let mut pdf_bytes = b"%PDF-1.4\n".to_vec();
+        let mut offs = vec![0usize];
+        let mut push = |body: &[u8]| {
+            offs.push(pdf_bytes.len());
+            pdf_bytes.extend_from_slice(body);
+        };
+        push(b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+        push(b"2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 >> endobj\n");
+        push(b"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >> endobj\n");
+        push(b"4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >> endobj\n");
+        push(b"5 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 792 612] >> endobj\n");
+        push(b"6 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >> endobj\n");
+        let xref = pdf_bytes.len();
+        pdf_bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offs.len()).as_bytes());
+        for o in &offs[1..] {
+            pdf_bytes.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        pdf_bytes.extend_from_slice(format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offs.len()).as_bytes());
+
+        let mut pdf = PdfView::new();
+        pdf.set_bounds([0.0, 0.0, 2560.0, 1440.0]);
+        pdf.open_bytes(&pdf_bytes, None).expect("open valid pdf");
+        pdf.set_arrange(Arrange { per_row: 4, cover: false, r2l: false });
+        pdf.go_to_page(2);
+        assert_eq!(pdf.current_page(), 2);
+
+        pdf.set_fit(Fit::Width);
+        assert_eq!(pdf.arrange(), Arrange::default());
+        assert_eq!(pdf.view.current, None);
+        assert_eq!(pdf.current_page(), 2);
+        let want = (2560.0 - 2.0 * crate::layout::GAP) / 792.0;
+        assert!((pdf.zoom() - want).abs() < 0.02, "got zoom {}, want {want}", pdf.zoom());
     }
 }

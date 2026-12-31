@@ -408,14 +408,14 @@ pub struct VisKey {
     pub cell: (i32, i32),
 }
 
-/// The zoom a fit mode gives page `page` arranged as `a` (none in the grid, whose zoom is its
-/// own): that page, or its row in a spread, fills the view rather than the document's widest
-/// page, so one oversized page leaves the rest at their fit, and a page cropped small fits as a
-/// close-up.
 pub fn sanitize_ui_scale(scale: f32) -> f32 {
     if scale.is_finite() && scale > 0.0 { scale.clamp(0.25, 5.0) } else { 1.0 }
 }
 
+/// The zoom a fit mode gives page `page` arranged as `a` (none in the grid, whose zoom is its
+/// own): that page, or its row in a spread, fills the view rather than the document's widest
+/// page, so one oversized page leaves the rest at their fit, and a page cropped small fits as a
+/// close-up.
 pub fn fit_zoom_of_scaled(sizes: &[Size], page: usize, a: Arrange, fit: Fit, viewport: [f32; 2], ui_scale: f32) -> Option<f32> {
     let k = sanitize_ui_scale(ui_scale);
     let m = row_size(sizes, a, page);
@@ -426,7 +426,7 @@ pub fn fit_zoom_of_scaled(sizes: &[Size], page: usize, a: Arrange, fit: Fit, vie
     let zw = (viewport[0] - (cols + 1.0) * GAP) / (cols * m.w);
     let zh = (viewport[1] - 2.0 * GAP) / m.h.max(1.0);
     let zoom = match fit {
-        Fit::Width => zw.min(zh.max(4.0 / k)),
+        Fit::Width => zw,
         Fit::Page => zw.min(zh),
         Fit::None => return None,
     };
@@ -2177,5 +2177,103 @@ mod tests {
         assert!(!v.step_coast(3.0 * FRAME, VP, 1.0, false));
         assert!(!v.coasting());
         assert_eq!(v.scroll, at);
+    }
+
+    /// #1142: Fit::Width fills wide and high-resolution viewports without an artificial 400% cap,
+    /// works with two-up spreads, rotated pages, and ui_scale != 1.0, and still clamps safely to
+    /// [MIN_ZOOM / k, MAX_ZOOM / k].
+    #[test]
+    fn fit_width_fills_wide_and_high_res_viewports_past_400_percent() {
+        let single = Arrange::default();
+        let spread = Arrange { per_row: 2, cover: false, r2l: false };
+
+        // 27" Studio Display (2560x1440): book pages and US Letter must fill the viewport width.
+        let studio = [2560.0_f32, 1440.0];
+        for (label, page) in [
+            ("book 378x576", Size::new(378.0, 576.0)),
+            ("book 396x612", Size::new(396.0, 612.0)),
+            ("letter 612x792", Size::new(612.0, 792.0)),
+        ] {
+            let z = fit_zoom_of(&[page], 0, single, Fit::Width, studio).expect(label);
+            let want = (studio[0] - 2.0 * GAP) / page.w;
+            assert!(z > 4.0, "{label}: zoom {z} was artificially capped at <= 4.0");
+            assert!((z - want).abs() < 1e-4, "{label}: got {z}, want {want}");
+            assert!((page.w * z - (studio[0] - 2.0 * GAP)).abs() < 0.5, "{label}: rendered width mismatch");
+        }
+
+        // Ultrawide (3440x1440): US Letter single-up and two-up book spread both exceed 400%.
+        let ultrawide = [3440.0_f32, 1440.0];
+        let letter = Size::new(612.0, 792.0);
+        let z_single = fit_zoom_of(&[letter], 0, single, Fit::Width, ultrawide).unwrap();
+        assert!((z_single - (ultrawide[0] - 2.0 * GAP) / letter.w).abs() < 1e-4);
+        assert!(z_single > 5.5, "ultrawide letter zoom {z_single}");
+
+        let book = [Size::new(396.0, 612.0); 2];
+        let z_spread = fit_zoom_of(&book, 0, spread, Fit::Width, ultrawide).unwrap();
+        let want_spread = (ultrawide[0] - 3.0 * GAP) / (2.0 * 396.0);
+        assert!(z_spread > 4.2, "ultrawide spread zoom {z_spread}");
+        assert!((z_spread - want_spread).abs() < 1e-4);
+
+        // Rotated page (landscape 585x380 vs portrait 380x585) uses the rotated width.
+        let rot = Size::new(585.0, 380.0);
+        let z_rot = fit_zoom_of(&[rot], 0, single, Fit::Width, studio).unwrap();
+        assert!((z_rot - (studio[0] - 2.0 * GAP) / rot.w).abs() < 1e-4);
+
+        // System text scaling (ui_scale != 1.0): logical viewport is phys / k, user_zoom = z * k.
+        for k in [1.5_f32, 2.0_f32] {
+            let vp = [studio[0] / k, studio[1] / k];
+            let z = fit_zoom_of_scaled(&[Size::new(396.0, 612.0)], 0, single, Fit::Width, vp, k).unwrap();
+            let want = (vp[0] - 2.0 * GAP) / 396.0;
+            assert!((z - want).abs() < 1e-4, "ui_scale {k}: got {z}, want {want}");
+            assert!(z * k > 4.0, "ui_scale {k}: user_zoom {} was capped at <= 4.0", z * k);
+        }
+
+        // Narrow strip and huge page remain safely clamped to [MIN_ZOOM / k, MAX_ZOOM / k].
+        let strip = [Size::new(10.0, 1000.0)];
+        assert_eq!(fit_zoom_of(&strip, 0, single, Fit::Width, studio), Some(MAX_ZOOM));
+        assert_eq!(fit_zoom_of_scaled(&strip, 0, single, Fit::Width, [studio[0] / 2.0, studio[1] / 2.0], 2.0), Some(MAX_ZOOM / 2.0));
+
+        let huge = [Size::new(50_000.0, 50_000.0)];
+        assert_eq!(fit_zoom_of(&huge, 0, single, Fit::Width, studio), Some(MIN_ZOOM));
+        assert_eq!(fit_zoom_of_scaled(&huge, 0, single, Fit::Width, [studio[0] / 2.0, studio[1] / 2.0], 2.0), Some(MIN_ZOOM / 2.0));
+    }
+
+    /// #1142: High-zoom Fit::Width on a 2560x1440 @ 2x Retina viewport (5120x2880 px) and a
+    /// narrow strip clamped to MAX_ZOOM keep CPU tile planning bounded and panic-free.
+    #[test]
+    fn high_zoom_fit_width_tile_plan_stays_bounded_on_5k_retina() {
+        let make_pdf = |w: f32, h: f32| -> Vec<u8> {
+            let mut pdf = b"%PDF-1.4\n".to_vec();
+            let mut offs = vec![0usize];
+            let mut push = |body: &[u8]| {
+                offs.push(pdf.len());
+                pdf.extend_from_slice(body);
+            };
+            push(b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n");
+            push(b"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n");
+            push(format!("3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] >> endobj\n").as_bytes());
+            let xref = pdf.len();
+            pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offs.len()).as_bytes());
+            for o in &offs[1..] {
+                pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+            }
+            pdf.extend_from_slice(format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", offs.len()).as_bytes());
+            pdf
+        };
+
+        let vp = [2560.0_f32, 1440.0];
+        let scale = 2.0_f32;
+        for (label, size, expect_zoom_gt) in [
+            ("book 396x612", Size::new(396.0, 612.0), 6.0_f32),
+            ("narrow strip 10x1000", Size::new(10.0, 1000.0), 15.9_f32),
+        ] {
+            let doc = Document::from_bytes(make_pdf(size.w, size.h), None).expect(label);
+            let (layout, scroll) = initial_view(std::sync::Arc::new(vec![size]), Fit::Width, None, Arrange::default(), vp, scale);
+            assert!(layout.zoom > expect_zoom_gt, "{label}: zoom {} <= {expect_zoom_gt}", layout.zoom);
+            let plan = reader_view_core::tiles::plan(&doc, &layout, scroll, vp, scale);
+            assert!(!plan.tiles.is_empty(), "{label}: expected visible tiles");
+            assert!(plan.tiles.len() <= 128, "{label}: visible tile count exploded to {}", plan.tiles.len());
+            assert!(plan.jobs.len() <= 256, "{label}: total planned jobs exploded to {}", plan.jobs.len());
+        }
     }
 }
