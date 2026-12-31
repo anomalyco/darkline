@@ -19514,7 +19514,7 @@
       }
     },
     "mobile-file-name" : {
-      "comment" : "Both apps, the label of a file's name field (Save as PDF after a scan, Rename).",
+      "comment" : "All apps, the label of a file's name field (Save as PDF after a scan, Rename).",
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
@@ -29570,7 +29570,7 @@
       }
     },
     "mobile-name-characters" : {
-      "comment" : "Both apps, under a file's name field: characters a file name can't have; $chars lists the ones typed.",
+      "comment" : "All apps, under a file's name field: characters a file name can't have; $chars lists the ones typed.",
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
@@ -29666,7 +29666,7 @@
       }
     },
     "mobile-name-empty" : {
-      "comment" : "Both apps, under a file's name field when it's empty.",
+      "comment" : "All apps, under a file's name field when it's empty.",
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
@@ -29762,7 +29762,7 @@
       }
     },
     "mobile-name-taken" : {
-      "comment" : "Both apps, under a file's name field when another file there has that name; $name is that file's name.",
+      "comment" : "All apps, under a file's name field when another file there has that name; $name is that file's name.",
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {

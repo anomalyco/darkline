@@ -260,7 +260,12 @@ pub fn decorate(s: &App, e: El, id: u64, vertical: bool, k: &Kit) -> El {
     if s.tab_groups.is_empty() { return e; }
     let mut e = target(e, Target::Tab(id));
     if vertical && s.rail.over == Some(Target::Tab(id)) { e = e.border(1.0, k.c.border_focus).radius(k.radius.md); }
-    e.claims_drag_axis(!vertical).drag_threshold(5.0).on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {
+    e.claims_drag_axis(!vertical).drag_threshold(5.0).on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| drag_tab(s, id, d, tx))
+}
+
+/// Shared drag handler for reordering/grouping/tearing out a tab while tab groups exist.
+pub(crate) fn drag_tab(s: &mut App, id: u64, d: &mut Drag, tx: &mut Tx) {
+    {
         if d.phase == Phase::Down { return; }
         let [x,y] = d.window_point();
         let hit = |key| s.rail.rows.get(&key).is_some_and(|&[l,t,w,h]| x >= l && x < l+w && y >= t && y < t+h);
@@ -287,5 +292,5 @@ pub fn decorate(s: &App, e: El, id: u64, vertical: bool, k: &Kit) -> El {
             }
         }
         tx.instant();
-    })
+    }
 }

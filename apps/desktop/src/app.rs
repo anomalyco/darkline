@@ -427,6 +427,8 @@ pub struct App {
     /// Presenting the active tab's document (src/present.rs): the session, its cached pages and
     /// the machine's timing.
     pub present: crate::present::PresentState,
+    /// The open Rename file dialog (src/rename.rs), boxed to keep `App` small on the stack.
+    pub rename: Option<Box<crate::rename::State>>,
     /// A link to another document waiting for its question (outside the folder) or its file
     /// (a sandboxed name): src/nav.rs.
     pub pending_gotor: Option<crate::nav::PendingGoToR>,
@@ -690,6 +692,7 @@ fn restored(headless: bool) -> App {
         zoom_since: None,
         media: Default::default(),
         present: Default::default(),
+        rename: None,
         pending_gotor: None,
         pending_gotor_pick_dest: None,
         gotor_notice: None,
@@ -2168,6 +2171,15 @@ impl App {
         }
     }
 
+    /// Keep the screen-reader identity tracker aligned with an in-place rename so `announce`
+    /// does not repeat a document-opened announcement after `rename` announces the new name.
+    #[cfg(feature = "fs")]
+    pub(crate) fn note_renamed(&mut self, tab_id: u64, from: &std::path::Path, to: &std::path::Path) {
+        if self.announced.tab_id == Some(tab_id) && self.announced.path.as_deref() == Some(from) {
+            self.announced.path = Some(to.to_path_buf());
+        }
+    }
+
     pub fn close_tab(&mut self, i: usize) {
         if i >= self.tabs.len() || crate::edit::ask_before_closing(self, i) {
             return;
@@ -2196,6 +2208,7 @@ impl App {
             self.start.task = tab.task.take();
         }
         crate::edit::replace_pages::on_tab_closed(self, closed_id);
+        crate::rename::on_tab_closed(self, closed_id);
         tab.search.stop();
         if tab.edit.untitled {
             crate::edit::image_pages::forget(&tab.path);

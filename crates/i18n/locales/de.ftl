@@ -3977,3 +3977,11 @@ book-align-justified = Blocksatz
 book-hyphenate = Silbentrennung
 book-keep-styles = Buchstile beibehalten
 link-preview-go-to-note = Zur Notiz gehen
+
+rename-file = Umbenennen …
+rename-file-title = Datei umbenennen
+rename-file-reserved = „{ $name }“ ist ein reservierter Dateiname. Wähle einen anderen Namen.
+rename-file-trailing = Ein Dateiname kann nicht mit einem Leerzeichen oder einem Punkt enden.
+rename-file-denied = Diese Datei konnte nicht umbenannt werden. Prüfe die Ordnerberechtigungen oder speichere stattdessen eine Kopie.
+rename-file-failed = Diese Datei konnte nicht umbenannt werden. Versuche einen anderen Namen oder speichere stattdessen eine Kopie.
+rename-file-done = Umbenannt in { $name }

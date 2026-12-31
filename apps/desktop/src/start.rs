@@ -53,6 +53,9 @@ pub struct Start {
     maker_hover: bool,
     /// The tool waiting for a PDF (task.rs).
     pub task: Option<&'static Task>,
+    /// Canonicalized path of the built-in sample copy once opened (avoids per-frame disk I/O).
+    #[cfg(feature = "fs")]
+    sample_path: Option<std::path::PathBuf>,
 }
 
 /// The start screen, `top` over it (a split's chooser: the open tabs and This Document).
@@ -560,6 +563,33 @@ fn paper() -> [f64; 2] {
     }
 }
 
+/// Whether `path` is the built-in sample copy stored in the app's data directory (no disk I/O).
+#[cfg(feature = "fs")]
+pub(crate) fn is_sample_path(s: &App, path: &std::path::Path) -> bool {
+    if s.start.sample_path.as_deref() == Some(path) {
+        return true;
+    }
+    let dir = s.dirs.as_ref().map(|d| d.data().to_path_buf()).unwrap_or_else(std::env::temp_dir).join("sample");
+    let sample = dir.join(SAMPLE_NAME);
+    if path == sample {
+        return true;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let strip = |p: &std::path::Path| p.strip_prefix("/private").or_else(|_| p.strip_prefix("/")).unwrap_or(p);
+        if strip(path) == strip(&sample) {
+            return true;
+        }
+    }
+    #[cfg(windows)]
+    if let (Some(a), Some(b)) = (path.to_str(), sample.to_str()) {
+        let a = a.strip_prefix(r"\\?\").unwrap_or(a);
+        let b = b.strip_prefix(r"\\?\").unwrap_or(b);
+        return a.eq_ignore_ascii_case(b);
+    }
+    false
+}
+
 /// Try the sample: the phones' two-page sample, copied once into the app's data where it stays
 /// as left (as the phones keep theirs), and opened; in the browser, held by the page.
 pub fn open_sample(s: &mut App) {
@@ -572,6 +602,7 @@ pub fn open_sample(s: &mut App) {
             s.edit.error = Some(t::cant_open(SAMPLE_NAME));
             return;
         }
+        s.start.sample_path = std::fs::canonicalize(&path).ok();
         path
     };
     #[cfg(not(feature = "fs"))]

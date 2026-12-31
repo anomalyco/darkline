@@ -2060,13 +2060,13 @@ mobile-scan-deleted = Scan deleted
 mobile-rename = Rename…
 # Both apps, the title and button of the prompt for a file's new name.
 mobile-rename-title = Rename
-# Both apps, the label of a file's name field (Save as PDF after a scan, Rename).
+# All apps, the label of a file's name field (Save as PDF after a scan, Rename).
 mobile-file-name = Name
-# Both apps, under a file's name field when it's empty.
+# All apps, under a file's name field when it's empty.
 mobile-name-empty = Enter a name.
-# Both apps, under a file's name field: characters a file name can't have; $chars lists the ones typed.
+# All apps, under a file's name field: characters a file name can't have; $chars lists the ones typed.
 mobile-name-characters = A name can’t have { $chars } in it.
-# Both apps, under a file's name field when another file there has that name; $name is that file's name.
+# All apps, under a file's name field when another file there has that name; $name is that file's name.
 mobile-name-taken = There’s already a file named “{ $name }”.
 # Both apps, the title when a new scan is saved under a name its folder already has; $name is the file name.
 mobile-name-taken-title = “{ $name }” already exists
@@ -5997,3 +5997,12 @@ book-hyphenate = Hyphenate words
 book-keep-styles = Keep book styles
 # Link preview: a button that goes to the note the link points to.
 link-preview-go-to-note = Go to note
+
+# Desktop: renaming an open file in place on disk.
+rename-file = Rename…
+rename-file-title = Rename file
+rename-file-reserved = “{ $name }” is a reserved file name. Choose another name.
+rename-file-trailing = A file name can’t end with a space or a period.
+rename-file-denied = Couldn’t rename this file. Check folder permissions, or save a copy instead.
+rename-file-failed = Couldn’t rename this file. Try another name, or save a copy instead.
+rename-file-done = Renamed to { $name }

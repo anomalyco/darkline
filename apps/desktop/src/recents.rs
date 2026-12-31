@@ -95,6 +95,45 @@ pub fn remove(s: &mut App, path: &Path) {
     s.mark_dirty();
 }
 
+/// Move a renamed file's recent entry in place, keeping its page count and dropping any stale
+/// path-hashed thumbnail (it is regenerated under the new path when the tab next closes).
+#[cfg(feature = "fs")]
+pub fn rename(s: &mut App, from: &Path, to: &Path) {
+    if from == to {
+        return;
+    }
+    let mut changed = false;
+    if let Some(pos) = s.recent.iter().position(|p| p == from) {
+        s.recent[pos] = to.to_path_buf();
+        let mut seen = false;
+        s.recent.retain(|p| {
+            if p == to {
+                if seen { return false; }
+                seen = true;
+            }
+            true
+        });
+        changed = true;
+    }
+    if let Some(mut meta) = s.recents.meta.remove(from) {
+        if let Some(name) = meta.thumb.take()
+            && !s.recents.meta.values().any(|m| m.thumb.as_deref() == Some(name.as_str()))
+        {
+            s.recents.shown.remove(&name);
+        }
+        s.recents.meta.insert(to.to_path_buf(), meta);
+        changed = true;
+    }
+    if changed {
+        let dir = folder(s);
+        if dir.is_some() {
+            let keep = s.recent.iter().map(|p| path_key(p)).collect();
+            s.recents.send(dir, Job::Sweep(keep));
+        }
+        s.mark_dirty();
+    }
+}
+
 /// What the start screen knows of a recent file without reading it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Meta {

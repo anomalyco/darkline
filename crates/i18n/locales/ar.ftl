@@ -4371,3 +4371,11 @@ book-align-justified = ضبط
 book-hyphenate = فصل الكلمات بشرطات
 book-keep-styles = الإبقاء على أنماط الكتاب
 link-preview-go-to-note = الانتقال إلى الملاحظة
+
+rename-file = إعادة تسمية…
+rename-file-title = إعادة تسمية الملف
+rename-file-reserved = «{ $name }» اسم ملف محجوز. اختر اسمًا آخر.
+rename-file-trailing = لا يمكن أن ينتهي اسم الملف بمسافة أو نقطة.
+rename-file-denied = تعذّرت إعادة تسمية هذا الملف. تحقق من أذونات المجلد، أو احفظ نسخة بدلًا من ذلك.
+rename-file-failed = تعذّرت إعادة تسمية هذا الملف. جرّب اسمًا آخر، أو احفظ نسخة بدلًا من ذلك.
+rename-file-done = أُعيدت التسمية إلى { $name }

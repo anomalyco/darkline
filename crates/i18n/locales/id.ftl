@@ -3753,3 +3753,11 @@ book-align-justified = Rata kiri-kanan
 book-hyphenate = Tambahkan tanda hubung pada kata
 book-keep-styles = Pertahankan gaya buku
 link-preview-go-to-note = Pergi ke catatan
+
+rename-file = Ganti nama…
+rename-file-title = Ganti nama file
+rename-file-reserved = “{ $name }” adalah nama file yang dicadangkan. Pilih nama lain.
+rename-file-trailing = Nama file tidak boleh diakhiri dengan spasi atau titik.
+rename-file-denied = Tidak dapat mengganti nama file ini. Periksa izin folder, atau simpan salinan sebagai gantinya.
+rename-file-failed = Tidak dapat mengganti nama file ini. Coba nama lain, atau simpan salinan sebagai gantinya.
+rename-file-done = Diganti nama menjadi { $name }

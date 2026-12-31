@@ -213,15 +213,15 @@ enum Strings {
     static var rename: String { NSLocalizedString("mobile-rename", comment: "") }
     /// Both apps, the title and button of the prompt for a file's new name.
     static var renameTitle: String { NSLocalizedString("mobile-rename-title", comment: "") }
-    /// Both apps, the label of a file's name field (Save as PDF after a scan, Rename).
+    /// All apps, the label of a file's name field (Save as PDF after a scan, Rename).
     static var fileName: String { NSLocalizedString("mobile-file-name", comment: "") }
-    /// Both apps, under a file's name field when it's empty.
+    /// All apps, under a file's name field when it's empty.
     static var nameEmpty: String { NSLocalizedString("mobile-name-empty", comment: "") }
-    /// Both apps, under a file's name field: characters a file name can't have; $chars lists the ones typed.
+    /// All apps, under a file's name field: characters a file name can't have; $chars lists the ones typed.
     static func nameCharacters(_ chars: String) -> String {
         String(format: NSLocalizedString("mobile-name-characters", comment: ""), locale: locale, chars)
     }
-    /// Both apps, under a file's name field when another file there has that name; $name is that file's name.
+    /// All apps, under a file's name field when another file there has that name; $name is that file's name.
     static func nameTaken(_ name: String) -> String {
         String(format: NSLocalizedString("mobile-name-taken", comment: ""), locale: locale, name)
     }

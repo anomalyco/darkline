@@ -4193,3 +4193,11 @@ book-align-justified = По ширине
 book-hyphenate = Переносить слова
 book-keep-styles = Сохранять стили книги
 link-preview-go-to-note = Перейти к примечанию
+
+rename-file = Переименовать…
+rename-file-title = Переименовать файл
+rename-file-reserved = «{ $name }» — зарезервированное имя файла. Выберите другое имя.
+rename-file-trailing = Имя файла не может заканчиваться пробелом или точкой.
+rename-file-denied = Не удалось переименовать этот файл. Проверьте права доступа к папке или сохраните копию.
+rename-file-failed = Не удалось переименовать этот файл. Попробуйте другое имя или сохраните копию.
+rename-file-done = Переименовано в { $name }

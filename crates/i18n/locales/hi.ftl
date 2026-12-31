@@ -3964,3 +3964,11 @@ book-align-justified = दोनों ओर संरेखित
 book-hyphenate = शब्दों में हाइफ़न लगाएँ
 book-keep-styles = पुस्तक की शैलियाँ रखें
 link-preview-go-to-note = नोट पर जाएँ
+
+rename-file = नाम बदलें…
+rename-file-title = फ़ाइल का नाम बदलें
+rename-file-reserved = “{ $name }” एक आरक्षित फ़ाइल नाम है। कोई दूसरा नाम चुनें।
+rename-file-trailing = फ़ाइल का नाम स्पेस या पूर्ण विराम पर ख़त्म नहीं हो सकता।
+rename-file-denied = इस फ़ाइल का नाम नहीं बदला जा सका। फ़ोल्डर की अनुमतियाँ जाँचें, या इसके बजाय प्रति सहेजें।
+rename-file-failed = इस फ़ाइल का नाम नहीं बदला जा सका। कोई दूसरा नाम आज़माएँ, या इसके बजाय प्रति सहेजें।
+rename-file-done = { $name } में नाम बदला गया

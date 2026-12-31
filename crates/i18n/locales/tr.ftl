@@ -3957,3 +3957,11 @@ book-align-justified = İki yana yaslı
 book-hyphenate = Sözcükleri hecele
 book-keep-styles = Kitap stillerini koru
 link-preview-go-to-note = Nota git
+
+rename-file = Yeniden adlandır…
+rename-file-title = Dosyayı yeniden adlandır
+rename-file-reserved = “{ $name }” ayrılmış bir dosya adıdır. Başka bir ad seçin.
+rename-file-trailing = Bir dosya adı boşluk veya nokta ile bitemez.
+rename-file-denied = Bu dosya yeniden adlandırılamadı. Klasör izinlerini kontrol edin veya bunun yerine bir kopyasını kaydedin.
+rename-file-failed = Bu dosya yeniden adlandırılamadı. Başka bir ad deneyin veya bunun yerine bir kopyasını kaydedin.
+rename-file-done = { $name } olarak yeniden adlandırıldı

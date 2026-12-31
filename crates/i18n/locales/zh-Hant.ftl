@@ -3898,3 +3898,11 @@ book-align-justified = 左右對齊
 book-hyphenate = 單字斷字
 book-keep-styles = 保留書籍樣式
 link-preview-go-to-note = 前往註記
+
+rename-file = 重新命名…
+rename-file-title = 重新命名檔案
+rename-file-reserved = 「{ $name }」是保留的檔案名稱。請選擇其他名稱。
+rename-file-trailing = 檔案名稱不能以空格或句點結尾。
+rename-file-denied = 無法重新命名此檔案。請檢查資料夾權限，或改為儲存副本。
+rename-file-failed = 無法重新命名此檔案。請嘗試其他名稱，或改為儲存副本。
+rename-file-done = 已重新命名為 { $name }

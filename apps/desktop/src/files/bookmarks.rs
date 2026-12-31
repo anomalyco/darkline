@@ -725,6 +725,41 @@ impl<B: Backend> Coordinator<B> {
         }
     }
 
+    /// Record a security-scoped bookmark for `to` after renaming `from` in place, reusing `from`'s
+    /// active scoped handle when `to` does not have one yet. Returns `true` when `to` is now
+    /// covered (inside the app/container or persisted in the store), so the caller may safely
+    /// forget `from` once its old guards drop.
+    #[cfg_attr(not(all(target_os = "macos", feature = "mas")), allow(dead_code))]
+    fn remember_renamed(&self, from: &Path, to: &Path) -> bool {
+        if to.as_os_str().is_empty() {
+            return false;
+        }
+        let abs_to = normalize_lexical(to);
+        let Ok(meta) = std::fs::metadata(&abs_to) else { return false };
+        if self.backend.inside_app_or_container(&abs_to) {
+            return true;
+        }
+        let abs_from = normalize_lexical(from);
+        let active = self.find_active_scope(&abs_to).or_else(|| self.find_active_scope(&abs_from));
+        let Some(data) = self.backend.create_bookmark(&abs_to, meta.is_dir(), active.as_ref().map(|scope| &scope.handle)) else {
+            tracing::warn!("can't create bookmark for renamed {}", abs_to.display());
+            return false;
+        };
+        let hex = encode_hex(&data);
+        let active_keys = self.active_key_set();
+        let changed = self.with_store(|state| {
+            let changed = state.store.insert(&abs_to, hex, &active_keys);
+            if changed {
+                state.dirty = true;
+            }
+            changed
+        });
+        if changed {
+            self.persist_latest();
+        }
+        true
+    }
+
     fn forget(&self, path: &Path) {
         if path.as_os_str().is_empty() {
             return;
@@ -1024,6 +1059,16 @@ pub fn remember(path: &Path) {
 
 #[cfg(not(all(target_os = "macos", feature = "mas")))]
 pub fn remember(_path: &Path) {}
+
+#[cfg(all(target_os = "macos", feature = "mas"))]
+pub fn remember_renamed(from: &Path, to: &Path) -> bool {
+    coordinator().remember_renamed(from, to)
+}
+
+#[cfg(not(all(target_os = "macos", feature = "mas")))]
+pub fn remember_renamed(_from: &Path, _to: &Path) -> bool {
+    true
+}
 
 #[cfg(all(target_os = "macos", feature = "mas"))]
 pub fn forget(path: &Path) {

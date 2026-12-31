@@ -3788,3 +3788,11 @@ book-align-justified = 両端揃え
 book-hyphenate = 単語をハイフンで区切る
 book-keep-styles = 書籍のスタイルを保持
 link-preview-go-to-note = ノートへ移動
+
+rename-file = 名前を変更…
+rename-file-title = ファイルの名前を変更
+rename-file-reserved = 「{ $name }」は予約されたファイル名です。別の名前を選んでください。
+rename-file-trailing = ファイル名の末尾にスペースやピリオドは使用できません。
+rename-file-denied = このファイルの名前を変更できませんでした。フォルダの権限を確認するか、代わりにコピーを保存してください。
+rename-file-failed = このファイルの名前を変更できませんでした。別の名前を試すか、代わりにコピーを保存してください。
+rename-file-done = { $name } に名前を変更しました

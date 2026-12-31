@@ -3754,3 +3754,11 @@ book-align-justified = 양쪽 맞춤
 book-hyphenate = 하이픈으로 단어 나누기
 book-keep-styles = 책 스타일 유지
 link-preview-go-to-note = 메모로 이동
+
+rename-file = 이름 변경…
+rename-file-title = 파일 이름 변경
+rename-file-reserved = “{ $name }”은(는) 예약된 파일 이름입니다. 다른 이름을 선택하십시오.
+rename-file-trailing = 파일 이름은 공백이나 마침표로 끝날 수 없습니다.
+rename-file-denied = 이 파일의 이름을 변경할 수 없습니다. 폴더 권한을 확인하거나 대신 복사본을 저장하십시오.
+rename-file-failed = 이 파일의 이름을 변경할 수 없습니다. 다른 이름을 시도하거나 대신 복사본을 저장하십시오.
+rename-file-done = 이름이 { $name }(으)로 변경되었습니다

@@ -4040,3 +4040,11 @@ book-align-justified = Giustificato
 book-hyphenate = Dividi le parole con trattini
 book-keep-styles = Mantieni gli stili del libro
 link-preview-go-to-note = Vai alla nota
+
+rename-file = Rinomina…
+rename-file-title = Rinomina file
+rename-file-reserved = “{ $name }” è un nome di file riservato. Scegli un altro nome.
+rename-file-trailing = Un nome di file non può terminare con uno spazio o un punto.
+rename-file-denied = Non è stato possibile rinominare questo file. Controlla le autorizzazioni della cartella o salva una copia.
+rename-file-failed = Non è stato possibile rinominare questo file. Prova un altro nome o salva una copia.
+rename-file-done = Rinominato in { $name }

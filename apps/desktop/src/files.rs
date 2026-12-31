@@ -237,7 +237,7 @@ pub mod watch;
 #[cfg(feature = "fs")]
 mod disk;
 #[cfg(feature = "fs")]
-pub use bookmarks::{ScopeGuard, acquire as acquire_scope, forget as forget_scope, prune as prune_scopes, remember as remember_scope, resolve_and_acquire as resolve_scope, save_if_dirty as flush_scopes};
+pub use bookmarks::{ScopeGuard, acquire as acquire_scope, forget as forget_scope, prune as prune_scopes, remember as remember_scope, remember_renamed as remember_renamed_scope, resolve_and_acquire as resolve_scope, save_if_dirty as flush_scopes};
 #[cfg(feature = "fs")]
 pub use disk::*;
 

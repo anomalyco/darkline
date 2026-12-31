@@ -183,13 +183,13 @@
     <string name="rename">Rename…</string>
     <!-- Both apps, the title and button of the prompt for a file's new name. -->
     <string name="rename_title">Rename</string>
-    <!-- Both apps, the label of a file's name field (Save as PDF after a scan, Rename). -->
+    <!-- All apps, the label of a file's name field (Save as PDF after a scan, Rename). -->
     <string name="file_name">Name</string>
-    <!-- Both apps, under a file's name field when it's empty. -->
+    <!-- All apps, under a file's name field when it's empty. -->
     <string name="name_empty">Enter a name.</string>
-    <!-- Both apps, under a file's name field: characters a file name can't have; $chars lists the ones typed. -->
+    <!-- All apps, under a file's name field: characters a file name can't have; $chars lists the ones typed. -->
     <string name="name_characters">A name can’t have %1$s in it.</string>
-    <!-- Both apps, under a file's name field when another file there has that name; $name is that file's name. -->
+    <!-- All apps, under a file's name field when another file there has that name; $name is that file's name. -->
     <string name="name_taken">There’s already a file named “%1$s”.</string>
     <!-- Both apps, the title when a new scan is saved under a name its folder already has; $name is the file name. -->
     <string name="name_taken_title">“%1$s” already exists</string>

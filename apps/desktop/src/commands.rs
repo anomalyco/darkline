@@ -50,6 +50,8 @@ enum Needs {
     NativeOcr,
     /// The browser's Google Drive files (src/drive).
     Drive,
+    /// A local filesystem (not the browser's in-memory files).
+    Fs,
 }
 
 impl Needs {
@@ -63,6 +65,7 @@ impl Needs {
             Needs::Ocr => cfg!(any(feature = "ocr-native", target_arch = "wasm32")),
             Needs::NativeOcr => cfg!(feature = "ocr-native"),
             Needs::Drive => cfg!(target_arch = "wasm32"),
+            Needs::Fs => cfg!(feature = "fs"),
         }
     }
 }
@@ -969,6 +972,9 @@ fn table() -> Vec<Command> {
         // In All commands while Drive is connected: forgets its kept sign-in.
         plain("", msg::DRIVE_DISCONNECT, drive_disconnect).listed().when(drive_connected).needs(Needs::Drive),
         item("File", msg::SAVE_AS, save_as_keys(cfg!(target_arch = "wasm32")), save_as).edit_doc(),
+        // Renaming moves the file in place on disk; the browser holds opened files in page memory
+        // without a filesystem path to rename (see docs/plans.md).
+        plain("File", msg::RENAME_FILE, crate::rename::open_command).id_("rename-file").when(crate::rename::can_rename).doc().needs(Needs::Fs),
         plain("File", msg::SAVE_REPAIRED_COPY, crate::repair::save_copy_dialog).when(|s| crate::repair::is_repaired(s) && has_editable_document(s)).doc(),
         // Text recognition: the page in view whole when it draws an image (desktop), every
         // scanned page in the document, and saving a copy with the invisible text layer embedded
