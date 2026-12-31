@@ -9,7 +9,9 @@
 //! the paper's tray and colour from the PrintTicket; we apply the pages, the layout and Comments
 //! and Markups, our one option among the dialog's settings.
 
-use super::super::windows_outcome::{Completion, ModernRun, Outcome, decide};
+use super::super::windows_outcome::{
+    Completion, ModernRun, Outcome, WaitSnapshot, WaitStop, decide, poll_wait, supports_modern_dialog,
+};
 use super::super::{Job, Layout, prepare, trace};
 use reader_core::{CancelToken, Document, PixelRect, RenderRequest};
 use reader_i18n::t;
@@ -17,7 +19,7 @@ use reader_ops::edit::EditDoc;
 use reader_ops::print::spool::windows::MAX_DPI;
 use reader_ops::print::{LOW_QUALITY_DPI, PrintOptions, PrintPermission, Sheet};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::Foundation::{IPropertyValue, PropertyValue, TypedEventHandler};
 use windows::Graphics::Printing::OptionDetails::{PrintTaskOptionChangedEventArgs, PrintTaskOptionDetails};
 use windows::Graphics::Printing::{
@@ -44,7 +46,9 @@ use windows::Win32::System::WinRT::Printing::{
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Shell::SHCreateMemStream;
-use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT, TranslateMessage};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, GWL_STYLE, GetWindowLongW, IsWindow, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT, TranslateMessage, WS_DISABLED,
+};
 use windows::core::{HSTRING, IInspectable, Interface, Ref, implement};
 use windows_future::{AsyncStatus, IAsyncOperation};
 
@@ -62,8 +66,73 @@ fn threads() -> u16 {
 /// "Current page" prints it.
 const JOB_PAGE_APPLICATION_DEFINED: u32 = u32::MAX;
 /// Maximum wait after `ShowPrintUIForWindowAsync` succeeds before giving up if Windows never even
-/// raises `PrintTaskRequested` (once raised, the dialog can stay open indefinitely).
+/// raises `PrintTaskRequested`.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+/// Maximum wait after `PrintTaskRequested` before giving up if Windows never connects to our
+/// document source (`GetPreviewPageCollection` or `MakeDocument`). Once connected, the dialog can
+/// stay open indefinitely.
+const SOURCE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Grace period after the owner window is re-enabled while still waiting for Windows to connect
+/// to our document source, so a normal `PrintTask::Completed` event can arrive before treating a
+/// stalled panel as dismissed.
+const DISMISS_GRACE: Duration = Duration::from_millis(500);
+
+#[repr(C)]
+struct RtlOsVersionInfoW {
+    dw_os_version_info_size: u32,
+    dw_major_version: u32,
+    dw_minor_version: u32,
+    dw_build_number: u32,
+    dw_platform_id: u32,
+    sz_csd_version: [u16; 128],
+}
+
+/// Real Windows `(major, minor, build)` from `ntdll!RtlGetVersion`, unaffected by manifest
+/// compatibility shims that cap `GetVersionExW` at 6.2.
+#[allow(unsafe_code)]
+fn windows_version() -> Option<(u32, u32, u32)> {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+
+    const NTDLL: [u16; 10] = [
+        b'n' as u16, b't' as u16, b'd' as u16, b'l' as u16, b'l' as u16,
+        b'.' as u16, b'd' as u16, b'l' as u16, b'l' as u16, 0,
+    ];
+    type RtlGetVersionFn = unsafe extern "system" fn(*mut RtlOsVersionInfoW) -> i32;
+
+    // SAFETY: `NTDLL` is NUL-terminated UTF-16; `ntdll.dll` is mapped in every Windows process.
+    let module = unsafe { GetModuleHandleW(NTDLL.as_ptr()) };
+    if module.is_null() {
+        return None;
+    }
+    // SAFETY: `module` is a valid loaded module handle and `"RtlGetVersion"` is NUL-terminated.
+    let proc = unsafe { GetProcAddress(module, c"RtlGetVersion".as_ptr().cast()) }?;
+    // SAFETY: `ntdll!RtlGetVersion` has signature `NTSTATUS (WINAPI *)(PRTL_OSVERSIONINFOW)`.
+    let rtl_get_version: RtlGetVersionFn = unsafe { std::mem::transmute(proc) };
+    let mut info = RtlOsVersionInfoW {
+        dw_os_version_info_size: size_of::<RtlOsVersionInfoW>() as u32,
+        dw_major_version: 0,
+        dw_minor_version: 0,
+        dw_build_number: 0,
+        dw_platform_id: 0,
+        sz_csd_version: [0; 128],
+    };
+    // SAFETY: `info` is valid for writes and `dw_os_version_info_size` equals its exact byte size.
+    let status = unsafe { rtl_get_version(&mut info) };
+    (status == 0).then_some((info.dw_major_version, info.dw_minor_version, info.dw_build_number))
+}
+
+#[allow(unsafe_code)]
+fn owner_alive(hwnd: HWND) -> bool {
+    // SAFETY: `IsWindow` safely validates any HWND.
+    unsafe { IsWindow(Some(hwnd)) }.as_bool()
+}
+
+#[allow(unsafe_code)]
+fn owner_disabled(hwnd: HWND) -> bool {
+    // SAFETY: `GetWindowLongW` safely reads the window style flags for `hwnd` (returns 0 if invalid).
+    let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as u32;
+    (style & WS_DISABLED.0) != 0
+}
 
 /// How the dialog went.
 pub enum Shown {
@@ -90,6 +159,10 @@ struct Plan {
 struct Signal {
     /// `PrintTaskRequested` was invoked by Windows.
     requested: bool,
+    /// When `PrintTaskRequested` fired, for bounding `SOURCE_CONNECT_TIMEOUT`.
+    requested_at: Option<Instant>,
+    /// Windows connected to our document source (`GetPreviewPageCollection` or `MakeDocument`).
+    source_connected: bool,
     /// `CreatePrintTask` and `task.Completed` succeeded.
     task_registered: bool,
     /// Setup error in `PrintTaskRequested` before `task.Completed` was registered.
@@ -138,7 +211,10 @@ struct DocumentGuard(Arc<Shared>);
 
 impl DocumentGuard {
     fn enter(shared: &Arc<Shared>) -> Self {
-        shared.signal.lock().unwrap().document_active += 1;
+        let mut sig = shared.signal.lock().unwrap();
+        sig.document_active += 1;
+        sig.source_connected = true;
+        drop(sig);
         Self(shared.clone())
     }
 }
@@ -168,37 +244,124 @@ fn map_completion(c: PrintTaskCompletion) -> Completion {
     }
 }
 
-fn finish(shared: &Shared, show_error: Option<String>) -> Shown {
+fn finish(
+    shared: &Shared,
+    hwnd: HWND,
+    wait_start: Instant,
+    owner_was_disabled: &mut bool,
+    show_error: Option<String>,
+    mut stop: WaitStop,
+) -> Shown {
+    // Atomically decide "re-wait vs. close" under `shared.state` (never holding `state` and
+    // `signal` together). If a live panel raced into `GetPreviewPageCollection` or `MakeDocument`
+    // as `wait_for_task` exited on a timeout/dismissal, mark `source_connected` and resume waiting
+    // for `PrintTask::Completed` rather than tearing down an active print job.
+    let (job, was_submitted) = loop {
+        let mut st = shared.state.lock().unwrap();
+        if show_error.is_none() && stop != WaitStop::Done && (st.submitted || st.preview.is_some()) {
+            drop(st);
+            shared.signal.lock().unwrap().source_connected = true;
+            stop = wait_for_task(shared, hwnd, wait_start, owner_was_disabled);
+            continue;
+        }
+        let was_submitted = st.submitted;
+        let job = st.job.take();
+        let preview = st.preview.take();
+        let device = st.device.take();
+        drop(st);
+        // Drop COM handles outside both mutexes so `IUnknown::Release` never runs under a lock.
+        drop((preview, device));
+        break (job, was_submitted);
+    };
+    if was_submitted {
+        // `st.job` is now `None`, so no second `MakeDocument` can start; wait for any in-flight
+        // `MakeDocument` to finish writing `st.failed` before deciding the outcome.
+        pump(|| shared.signal.lock().unwrap().document_active == 0);
+    }
     let (setup_error, completion) = {
         let mut sig = shared.signal.lock().unwrap();
         (sig.setup_error.take(), sig.completion.take())
     };
-    // Take COM handles and any dropped Job out before releasing the mutex so `IUnknown::Release`
-    // and `Job::drop` never run while `shared.state` is locked.
-    let (shown, _preview, _device, _dropped_job) = {
+    let (preview_error, spool_error) = {
         let mut st = shared.state.lock().unwrap();
-        let preview = st.preview.take();
-        let device = st.device.take();
-        let submitted = st.submitted;
-        let run = ModernRun {
-            show_error,
-            setup_error,
-            preview_error: st.preview_error.take(),
-            submitted,
-            spool_error: st.failed.take(),
-            completion,
-        };
-        trace(&format!("print task {completion:?} (submitted: {submitted})"));
-        match decide(run) {
-            Outcome::Ok => (Shown::Done(Ok(())), preview, device, st.job.take()),
-            Outcome::FallbackToClassic(why) => match st.job.take() {
-                Some(job) => (Shown::Unavailable(Box::new(job), why), preview, device, None),
-                None => (Shown::Done(Err(why)), preview, device, None),
-            },
-            Outcome::Error(err) => (Shown::Done(Err(err)), preview, device, st.job.take()),
-        }
+        (st.preview_error.take(), st.failed.take())
     };
-    shown
+    let run = ModernRun {
+        show_error,
+        setup_error,
+        preview_error,
+        submitted: was_submitted,
+        spool_error,
+        completion,
+        source_timed_out: stop == WaitStop::SourceConnectTimeout,
+        stalled_dismissed: stop == WaitStop::StalledDismissed,
+    };
+    trace(&format!("print task {completion:?} (submitted: {was_submitted}, stop: {stop:?})"));
+    match decide(run) {
+        Outcome::Ok => Shown::Done(Ok(())),
+        Outcome::FallbackToClassic(why) => match job {
+            Some(job) => Shown::Unavailable(Box::new(job), why),
+            None => Shown::Done(Err(why)),
+        },
+        Outcome::Error(err) => Shown::Done(Err(err)),
+    }
+}
+
+/// Pump STA messages until the print task completes, fails setup, times out before connecting
+/// to our document source (when no modal panel is holding `owner` disabled), or is dismissed
+/// while stalled without delivering `Completed`.
+fn wait_for_task(shared: &Shared, hwnd: HWND, wait_start: Instant, owner_was_disabled: &mut bool) -> WaitStop {
+    let mut owner_reenabled_at: Option<Instant> = None;
+    let mut stop = WaitStop::Continue;
+    pump(|| {
+        let (document_active, requested, requested_at, source_connected, has_completion, has_setup_error) = {
+            let sig = shared.signal.lock().unwrap();
+            (
+                sig.document_active,
+                sig.requested,
+                sig.requested_at,
+                sig.source_connected,
+                sig.completion.is_some(),
+                sig.setup_error.is_some(),
+            )
+        };
+        let now = Instant::now();
+        let request_timed_out = !requested && now.saturating_duration_since(wait_start) >= REQUEST_TIMEOUT;
+        let (panel_active, stalled_dismissed) = if requested && !source_connected {
+            if !owner_alive(hwnd) {
+                (false, true)
+            } else if owner_disabled(hwnd) {
+                *owner_was_disabled = true;
+                owner_reenabled_at = None;
+                (true, false)
+            } else if *owner_was_disabled {
+                let since = *owner_reenabled_at.get_or_insert(now);
+                let dismissed = now.saturating_duration_since(since) >= DISMISS_GRACE;
+                (!dismissed, dismissed)
+            } else {
+                (false, false)
+            }
+        } else {
+            (false, false)
+        };
+        let source_timed_out = requested
+            && !source_connected
+            && !panel_active
+            && requested_at.is_some_and(|t| now.saturating_duration_since(t.max(wait_start)) >= SOURCE_CONNECT_TIMEOUT);
+        stop = poll_wait(WaitSnapshot {
+            document_active,
+            requested,
+            source_connected,
+            has_completion,
+            has_setup_error,
+            request_timed_out,
+            panel_active,
+            source_timed_out,
+            stalled_dismissed,
+        });
+        stop != WaitStop::Continue
+    });
+    stop
 }
 
 /// The dialog over `owner`, and the job it asks for.
@@ -206,6 +369,27 @@ fn finish(shared: &Shared, show_error: Option<String>) -> Shown {
 pub fn show(job: Job, owner: isize) -> Shown {
     if owner == 0 {
         return Shown::Unavailable(Box::new(job), "no window".into());
+    }
+    match windows_version() {
+        Some((major, minor, build)) if !supports_modern_dialog(major, minor, build) => {
+            return Shown::Unavailable(
+                Box::new(job),
+                format!("modern print dialog requires Windows 11 (found {major}.{minor}.{build})"),
+            );
+        }
+        None => {
+            return Shown::Unavailable(Box::new(job), "could not determine Windows version".into());
+        }
+        Some(_) => {}
+    }
+    match PrintManager::IsSupported() {
+        Ok(true) => {}
+        Ok(false) => {
+            return Shown::Unavailable(Box::new(job), "PrintManager::IsSupported returned false".into());
+        }
+        Err(e) => {
+            return Shown::Unavailable(Box::new(job), format!("PrintManager::IsSupported: {}", e.message()));
+        }
     }
     let hwnd = HWND(owner as *mut _);
     let interop = match windows::core::factory::<PrintManager, IPrintManagerInterop>() {
@@ -241,53 +425,48 @@ pub fn show(job: Job, owner: isize) -> Shown {
         Err(e) => return Shown::Unavailable(Box::new(shared.state.lock().unwrap().job.take().unwrap()), e.message()),
     };
     let t0 = rune::time::now();
+    let mut owner_was_disabled = false;
     // SAFETY: as GetForWindow.
     let op = unsafe { interop.ShowPrintUIForWindowAsync::<IAsyncOperation<bool>>(hwnd) };
     let shown = op.map_err(|e| e.message()).and_then(|op| {
-        pump(|| !matches!(op.Status(), Ok(AsyncStatus::Started)));
+        pump(|| {
+            if owner_disabled(hwnd) {
+                owner_was_disabled = true;
+            }
+            !matches!(op.Status(), Ok(AsyncStatus::Started))
+        });
         match op.Status() {
             Ok(AsyncStatus::Completed) if op.GetResults().unwrap_or(false) => Ok(()),
             s => Err(format!("ShowPrintUIForWindowAsync: {s:?}, {}", op.ErrorCode().map_or(String::new(), |e| e.message()))),
         }
     });
+    let wait_start = Instant::now();
     if let Err(why) = shown {
         let _ = manager.RemovePrintTaskRequested(token);
-        // Wait for any in-flight MakeDocument to record its result before taking state.
-        pump(|| shared.signal.lock().unwrap().document_active == 0);
-        return finish(&shared, Some(why));
+        return finish(&shared, hwnd, wait_start, &mut owner_was_disabled, Some(why), WaitStop::Done);
     }
     trace(&format!("print dialog shown in {:.0} ms", t0.elapsed().as_secs_f64() * 1000.0));
     // The dialog is modeless and the job spools after it closes: pump until the task finishes,
-    // task setup fails, or PrintTaskRequested never arrives within REQUEST_TIMEOUT. Only lock
-    // `shared.signal` here so the STA message pump never stalls on worker rendering/spooling.
-    let wait_start = rune::time::now();
-    pump(|| {
-        let sig = shared.signal.lock().unwrap();
-        if sig.document_active > 0 {
-            return false;
-        }
-        sig.completion.is_some() || sig.setup_error.is_some() || (!sig.requested && wait_start.elapsed() >= REQUEST_TIMEOUT)
-    });
+    // setup fails, or the host stalls before connecting to our document source. Only lock
+    // `shared.signal` inside the loop so the STA pump never stalls on worker rendering/spooling.
+    let mut stop = wait_for_task(&shared, hwnd, wait_start, &mut owner_was_disabled);
     let _ = manager.RemovePrintTaskRequested(token);
-    // If PrintTaskRequested raced right before RemovePrintTaskRequested, wait for its completion
-    // rather than abandoning a live print task.
-    let in_flight = {
+    // If PrintTaskRequested raced right before RemovePrintTaskRequested (after REQUEST_TIMEOUT),
+    // wait with the same bounded rules rather than abandoning a live print task or hanging.
+    let raced_in_flight = stop == WaitStop::Done && {
         let sig = shared.signal.lock().unwrap();
         sig.requested && sig.setup_error.is_none() && sig.completion.is_none()
     };
-    if in_flight {
-        pump(|| {
-            let sig = shared.signal.lock().unwrap();
-            sig.document_active == 0 && (sig.completion.is_some() || sig.setup_error.is_some())
-        });
+    if raced_in_flight {
+        stop = wait_for_task(&shared, hwnd, wait_start, &mut owner_was_disabled);
     }
-    finish(&shared, None)
+    finish(&shared, hwnd, wait_start, &mut owner_was_disabled, None, stop)
 }
 
 /// This thread's messages (the dialog's calls to us arrive as messages) until `done`; completion
 /// events come from pool threads without one, so it looks every 50 ms too.
 #[allow(unsafe_code)]
-fn pump(done: impl Fn() -> bool) {
+fn pump(mut done: impl FnMut() -> bool) {
     let mut msg = MSG::default();
     while !done() {
         // SAFETY: waits on no handles, only for this thread's messages; then dispatches them.
@@ -320,6 +499,7 @@ fn requested_inner(shared: &Arc<Shared>, args: Ref<PrintTaskRequestedEventArgs>)
             return Err(E_FAIL.into());
         }
         sig.requested = true;
+        sig.requested_at = Some(Instant::now());
     }
     let args = args.ok()?;
     // This panel opens on All, unlike the classic dialog's Selection. Seed `st.layout` without
@@ -335,6 +515,9 @@ fn requested_inner(shared: &Arc<Shared>, args: Ref<PrintTaskRequestedEventArgs>)
     };
     let s = shared.clone();
     let source = PrintTaskSourceRequestedHandler::new(move |a| {
+        if s.state.lock().unwrap().job.is_none() {
+            return Err(E_FAIL.into());
+        }
         let source: IPrintDocumentSource = Source(s.clone()).into();
         a.ok()?.SetSource(&source)
     });
@@ -485,6 +668,7 @@ impl IPrintDocumentPageSource_Impl for Source_Impl {
         if !accepted {
             return Err(E_FAIL.into());
         }
+        self.0.signal.lock().unwrap().source_connected = true;
         Ok(Collection(self.0.clone()).into())
     }
 
@@ -792,5 +976,20 @@ fn png(wic: &IWICImagingFactory, rgba: &[u8], w: u32, h: u32, grey: bool) -> win
         encoder.Commit()?;
         stream.Seek(0, STREAM_SEEK_SET, None)?;
         Ok(stream)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_version_and_print_manager_support_probe() {
+        let (major, minor, build) = windows_version().expect("ntdll!RtlGetVersion should succeed on Windows");
+        assert!(major >= 10 && build > 0, "unexpected Windows version: {major}.{minor}.{build}");
+        assert_eq!(supports_modern_dialog(major, minor, build), major > 10 || build >= 22000);
+        // Exercise the WinRT capability probe without assuming a desktop shell is present
+        // (headless Server / LTSC runners may return Ok(false) or an activation error).
+        let _ = PrintManager::IsSupported();
     }
 }

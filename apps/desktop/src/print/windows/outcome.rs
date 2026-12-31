@@ -1,7 +1,22 @@
 //! Outcome decision for the Windows modern print dialog (`IPrintManagerInterop`).
 //!
-//! Kept free of WinRT types so the fallback state machine compiles and runs in tests on every
-//! platform.
+//! Kept free of WinRT types so the version gate, wait loop, and fallback state machine compile
+//! and run in tests on every platform.
+
+/// Minimum Windows build where unpackaged Win32 apps reliably host the modern WinRT print dialog
+/// (`IPrintManagerInterop`): Windows 11 21H2 (build 22000).
+///
+/// On Windows 10 builds (including LTSC 19044 and domain-joined 19045 systems),
+/// `ShowPrintUIForWindowAsync` can open the panel and invoke `PrintTaskRequested`, then stall
+/// indefinitely on "Connecting..." without ever connecting the document source or firing
+/// `PrintTask::Completed`.
+pub const MIN_MODERN_BUILD: u32 = 22000;
+
+/// Whether the real Windows version `(major, minor, build)` supports the modern
+/// `IPrintManagerInterop` print dialog for an unpackaged desktop app.
+pub fn supports_modern_dialog(major: u32, _minor: u32, build: u32) -> bool {
+    major > 10 || (major == 10 && build >= MIN_MODERN_BUILD)
+}
 
 /// Platform-neutral mirror of `windows::Graphics::Printing::PrintTaskCompletion`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -10,6 +25,61 @@ pub enum Completion {
     Canceled,
     Failed,
     Submitted,
+}
+
+/// Why `modern::show`'s message pump stopped waiting for the print task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaitStop {
+    /// Keep pumping messages.
+    Continue,
+    /// Task completed normally, failed setup, or timed out before `PrintTaskRequested`.
+    Done,
+    /// `PrintTaskRequested` fired, but Windows never connected to the document source
+    /// (`GetPreviewPageCollection` or `MakeDocument`) within the connect timeout.
+    SourceConnectTimeout,
+    /// The stalled panel (before document source connection) was dismissed by the user (the
+    /// owner window was re-enabled or closed) and Windows never delivered `PrintTask::Completed`.
+    StalledDismissed,
+}
+
+/// Snapshot of lifecycle signals polled by `modern::show`'s STA message pump.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WaitSnapshot {
+    pub document_active: usize,
+    pub requested: bool,
+    pub source_connected: bool,
+    pub has_completion: bool,
+    pub has_setup_error: bool,
+    pub request_timed_out: bool,
+    /// True while a modal modern print panel is currently disabling the owner window, or within
+    /// the post-dismissal grace window waiting for `PrintTask::Completed`. Suppresses
+    /// `source_timed_out` so we never open a duplicate classic dialog over a live modern panel or
+    /// right after the user cancels one.
+    pub panel_active: bool,
+    pub source_timed_out: bool,
+    pub stalled_dismissed: bool,
+}
+
+/// Decide whether `modern::show`'s STA message pump should keep waiting or exit.
+pub fn poll_wait(s: WaitSnapshot) -> WaitStop {
+    if s.document_active > 0 {
+        return WaitStop::Continue;
+    }
+    if s.has_completion || s.has_setup_error {
+        return WaitStop::Done;
+    }
+    if !s.requested {
+        return if s.request_timed_out { WaitStop::Done } else { WaitStop::Continue };
+    }
+    if !s.source_connected {
+        if s.stalled_dismissed {
+            return WaitStop::StalledDismissed;
+        }
+        if s.source_timed_out && !s.panel_active {
+            return WaitStop::SourceConnectTimeout;
+        }
+    }
+    WaitStop::Continue
 }
 
 /// Signals observed while running `modern::show`.
@@ -29,6 +99,12 @@ pub struct ModernRun {
     pub spool_error: Option<String>,
     /// Final `PrintTaskCompletedEventArgs::Completion`, if received.
     pub completion: Option<Completion>,
+    /// True when `PrintTaskRequested` fired, but Windows never connected to the document source
+    /// within the connect timeout.
+    pub source_timed_out: bool,
+    /// True when a stalled panel (before document source connection) was dismissed by the user
+    /// without Windows ever firing `PrintTask::Completed`.
+    pub stalled_dismissed: bool,
 }
 
 /// What `modern::show` returns to `windows::run`.
@@ -93,6 +169,14 @@ pub fn decide(run: ModernRun) -> Outcome {
         // dismissed without pressing Print or Cancel (for example focus loss or closing the host).
         // Never reopen a modal classic dialog after the user dismissed the modern one.
         Some(Completion::Canceled | Completion::Abandoned | Completion::Submitted) => Outcome::Ok,
+        None if run.stalled_dismissed => Outcome::Ok,
+        None if run.source_timed_out => {
+            let why = match run.preview_error {
+                Some(preview) => format!("modern print dialog timed out waiting for document source ({preview})"),
+                None => "modern print dialog timed out waiting for document source".into(),
+            };
+            Outcome::FallbackToClassic(why)
+        }
         None => Outcome::FallbackToClassic("PrintTaskRequested was not invoked".into()),
     }
 }
