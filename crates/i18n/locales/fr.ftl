@@ -4045,3 +4045,13 @@ cert-cloud-ca-custom = Certificat d’AC personnalisé
 cert-cloud-digest = Le PDF reste ici. Seule son empreinte est envoyée pour signature.
 cert-cloud-unverified = Non vérifié
 cert-options = Options
+
+vim-navigation = Navigation Vim
+vim-half-down = Descendre d’un demi-écran
+vim-half-up = Monter d’un demi-écran
+vim-find-backward = Rechercher vers le haut
+vim-reset-zoom = Réinitialiser le zoom
+vim-set-mark = Placer un repère rapide
+vim-go-to-mark = Aller au repère rapide
+vim-count = Les chiffres de 1 à 9 commencent un compteur.
+vim-conflict = { $keys } est en conflit avec { $command } dans { $scope }.

@@ -947,6 +947,7 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
         notes.extend(crate::edit::stamping::hint(app));
     }
     notes.extend(crate::edit::text_edit::hint(app));
+    notes.extend(app.vim.machine.pending_label());
     notes.extend(crate::nav::pill(app));
     notes.extend(crate::compare::pill(app));
     notes.extend(crate::edit::forms::pill(app));
@@ -983,6 +984,7 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     over.extend(crate::repair::notice(app, k).or_else(|| crate::edit::signed_notice(app, k)).or_else(|| crate::js::notice(app, k)).or_else(|| crate::chrome::fullscreen_notice(app, k)).or_else(|| crate::chrome::readonly_notice(app, k)));
     over.extend(agent);
     over.extend(crate::link_preview::overlay(app, k, side));
+    over.extend(crate::vim::labels(app, k));
     if side.is_none() {
         over.extend(crate::split::drop_tint(app, k));
     }
@@ -1018,7 +1020,7 @@ fn live_scroll(s: &mut App, tx: &mut rune::Tx) {
 /// The wheel over a pane: ⌘ zooms, else it scrolls.
 fn wheel(s: &mut App, e: WheelEvent, tx: &mut rune::Tx) -> bool {
     s.alt_tap = None;
-    let dismissed = crate::link_preview::dismiss(s);
+    let dismissed = crate::link_preview::dismiss(s) | s.vim.cancel();
     if e.mods.cmd {
                 s.pinch(-e.dy / 200.0, [e.x, e.y]);
                 tx.wake_after(std::time::Duration::from_millis(60));
@@ -1054,7 +1056,7 @@ fn wheel(s: &mut App, e: WheelEvent, tx: &mut rune::Tx) -> bool {
 }
 
 fn magnify(s: &mut App, e: MagnifyEvent, tx: &mut rune::Tx) -> bool {
-    let dismissed = crate::link_preview::dismiss(s);
+    let dismissed = crate::link_preview::dismiss(s) | s.vim.cancel();
     s.pinch(e.delta, [e.x, e.y]);
     if e.phase == GesturePhase::Ended && !e.wheel {
         s.commit_pinch();

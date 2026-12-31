@@ -111,6 +111,11 @@ pub struct Tab {
     /// first time a layout needs them.
     pub hints: Option<(bool, bool)>,
     pub search: Search,
+    /// Direction of / or ? in this tab, retained for n and N after the bar closes.
+    pub(crate) vim_search: Option<bool>,
+    /// / or ? hasn't been accepted yet. Esc discards this direction without changing n/N.
+    pub(crate) vim_prompt: Option<bool>,
+    pub(crate) marks: std::collections::HashMap<char, crate::nav::Spot>,
     pub outline: Vec<OutlineRow>,
     /// Whether the document's outline has been read (empty before this means still loading, not
     /// confirmed absent).
@@ -150,6 +155,41 @@ pub struct Tab {
 }
 
 impl Tab {
+    pub(crate) fn commit_vim_search(&mut self) -> bool {
+        let Some(forward) = self.vim_prompt.take() else { return false };
+        self.vim_search = Some(forward);
+        true
+    }
+
+    /// Repeat from the current page if the reader moved away from the last match.
+    pub(crate) fn resume_search(&mut self, viewport: [f32; 2]) {
+        let at_hit = if self.reading.on { self.reading.at_hit() } else { self.hit_in_view(viewport) };
+        if !at_hit {
+            self.search.current = None;
+        }
+    }
+
+    /// Whether the search's current match is on screen in the page view.
+    pub(crate) fn hit_in_view(&self, viewport: [f32; 2]) -> bool {
+        let Some((page, index)) = self.search.current else { return false };
+        let layout = &self.view.layout;
+        if page >= layout.len() {
+            return false;
+        }
+        let bounds = layout.page_rect(page);
+        let z = layout.zoom;
+        let [x, y] = self.view.scroll;
+        let screen = reader_core::Rect::from_xywh((x - bounds.x0) / z, (y - bounds.y0) / z, viewport[0] / z, viewport[1] / z);
+        self.search.hits_on(page).get(index).is_some_and(|hit| hit.rects.iter().any(|r| screen.intersects(r)))
+    }
+
+    pub(crate) fn search_page(&self, viewport: [f32; 2]) -> usize {
+        if self.vim_search.is_some() && self.reading.on && let Some(at) = crate::reading::position(&self.reading) {
+            return at.page;
+        }
+        self.view.current_page(viewport)
+    }
+
     pub fn new(id: u64, path: PathBuf) -> Self {
         Self::new_themed(id, path, default_page_theme(false))
     }
@@ -173,6 +213,9 @@ impl Tab {
             readonly_dismissed: false,
             hints: None,
             search: Search::default(),
+            vim_search: None,
+            vim_prompt: None,
+            marks: Default::default(),
             outline: Vec::new(),
             outline_loaded: false,
             ov: Default::default(),

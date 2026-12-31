@@ -3867,3 +3867,13 @@ cert-cloud-ca-custom = 自訂 CA 憑證
 cert-cloud-digest = PDF 保留在此裝置上，僅傳送雜湊值以供簽署。
 cert-cloud-unverified = 未驗證
 cert-options = 選項
+
+vim-navigation = Vim 導覽
+vim-half-down = 向下捲動半個畫面
+vim-half-up = 向上捲動半個畫面
+vim-find-backward = 往前尋找
+vim-reset-zoom = 重設縮放
+vim-set-mark = 設定快速標記
+vim-go-to-mark = 前往快速標記
+vim-count = 數字 1–9 用於輸入次數。
+vim-conflict = { $keys } 與「{ $scope }」中的「{ $command }」衝突。

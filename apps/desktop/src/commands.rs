@@ -67,6 +67,13 @@ impl Needs {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Action {
+    Run(fn(&mut App, &mut Tx)),
+    Counted(fn(&mut App, &mut Tx, Option<u32>)),
+    Mark(fn(&mut App, char)),
+}
+
 /// One command, or a separator in a menu (no action).
 pub struct Command {
     /// The menu it's in ("" for none: its keys, the palette and Settings reach it).
@@ -81,7 +88,7 @@ pub struct Command {
     /// Chords the system runs it by itself (macOS's app menu ⌘Q, Windows' Alt+F4): shown in the
     /// palette, the ≡ menu and Settings, read-only there, never heard by the keymap.
     system: Keys,
-    action: Option<fn(&mut App, &mut Tx)>,
+    action: Option<Action>,
     /// Commands in lower layers it stands in for while its layer is open (the thumbnails' ⌘A for
     /// Select all): the conflict test lets them share a key.
     instead_of: &'static [&'static str],
@@ -134,6 +141,10 @@ fn dynamic_item(menu: &'static str, title: Title, keys: Keys, action: fn(&mut Ap
 }
 
 fn plain(menu: &'static str, title: Msg, action: fn(&mut App, &mut Tx)) -> Command {
+    command(menu, title, Action::Run(action))
+}
+
+fn command(menu: &'static str, title: Msg, action: Action) -> Command {
     Command {
         menu,
         title: Title::Msg(title),
@@ -164,6 +175,10 @@ fn plain(menu: &'static str, title: Msg, action: fn(&mut App, &mut Tx)) -> Comma
 /// A command in no menu: its keys in `layer`, and Settings.
 fn key(layer: Layer, title: Msg, keys: Keys, action: fn(&mut App, &mut Tx)) -> Command {
     Command { layer, ..item("", title, keys, action) }
+}
+
+fn motion(id: &'static str, title: Msg, keys: &'static str, action: Action) -> Command {
+    Command { id, layer: Layer::Normal, keys: same(keys), ..command("", title, action) }
 }
 
 fn separator(menu: &'static str) -> Command {
@@ -518,7 +533,13 @@ impl Command {
         self.after
     }
     pub fn action(&self) -> Option<fn(&mut App, &mut Tx)> {
-        self.action
+        match self.action {
+            Some(Action::Run(action)) => Some(action),
+            _ => None,
+        }
+    }
+    pub(crate) fn captures_mark(&self) -> bool {
+        matches!(self.action, Some(Action::Mark(_)))
     }
     pub fn is_app_menu(&self) -> bool {
         self.app_menu
@@ -549,6 +570,9 @@ impl Command {
         self.enabled.is_none_or(|f| f(s))
     }
     pub fn run(&self, s: &mut App, tx: &mut Tx) {
+        self.run_with(s, tx, None, None);
+    }
+    pub(crate) fn run_with(&self, s: &mut App, tx: &mut Tx, count: Option<u32>, mark: Option<char>) {
         if let Some(action) = self.action
             && self.is_enabled(s)
         {
@@ -557,7 +581,15 @@ impl Command {
             if self.tool.is_some() && !self.over_reading {
                 crate::reading::leave(s);
             }
-            action(s, tx);
+            match action {
+                Action::Run(run) => run(s, tx),
+                Action::Counted(run) => run(s, tx, count),
+                Action::Mark(run) => {
+                    if let Some(key) = mark {
+                        run(s, key);
+                    }
+                }
+            }
         }
     }
     fn after_standard(self) -> Self {
@@ -670,7 +702,9 @@ fn whats_new_title() -> &'static str {
 
 /// The command with id `id`.
 pub fn by_id(id: &str) -> Option<&'static Command> {
-    all().iter().find(|c| c.action.is_some() && c.id == id)
+    // Every Vim motion looks its command up by id.
+    static IDS: OnceLock<std::collections::HashMap<&str, &Command>> = OnceLock::new();
+    IDS.get_or_init(|| all().iter().filter(|c| c.is_command()).map(|c| (c.id, c)).collect()).get(id).copied()
 }
 
 /// The command standing for a tool id.
@@ -693,23 +727,76 @@ pub fn open_dialog(tx: &mut Tx) {
 }
 
 pub fn open_search(s: &mut App, tx: &mut Tx) {
+    find(s, tx, None);
+}
+
+fn find(s: &mut App, tx: &mut Tx, direction: Option<bool>) {
     if crate::overlay::active(s) || s.tab().is_none_or(|t| t.doc.is_none()) {
         return;
     }
     s.search_open = true;
-    if let Some(q) = s.tab().map(|t| t.search.query.clone()) {
+    if let Some(tab) = s.tab_mut() {
+        tab.vim_prompt = direction;
+        if direction.is_none() {
+            tab.vim_search = None;
+        }
+        let q = tab.search.next.as_ref().map_or(&tab.search, |(next, _)| next).query.clone();
         s.search_edit = rune::TextEdit::new(q);
+        if direction.is_some() {
+            s.search_edit.set_selection(0, s.search_edit.text.len());
+        }
     }
     tx.focus("search", false);
 }
 
 pub fn close_search(s: &mut App) {
-    s.search_open = false;
-    crate::edit::replace::dismiss(s);
+    hide_search(s);
     if let Some(tab) = s.tab_mut() {
+        tab.vim_search = None;
         tab.search.stop();
         tab.search = Default::default();
     }
+}
+
+fn hide_search(s: &mut App) {
+    s.search_open = false;
+    crate::edit::replace::dismiss(s);
+    if let Some(tab) = s.tab_mut() {
+        tab.vim_prompt = None;
+    }
+}
+
+/// Typing already finds the first match. Return repeats only an untouched Vim query.
+pub(crate) fn finish_find(s: &mut App, tx: &mut Tx, accept: bool) {
+    if s.vim.enabled && s.tab().is_some_and(|t| t.vim_prompt.is_some() || t.vim_search.is_some()) {
+        let repeat = accept && s.tab_mut().is_some_and(crate::tab::Tab::commit_vim_search);
+        hide_search(s);
+        if repeat {
+            repeat_find(s, false);
+        }
+    } else if accept {
+        return s.next_hit(true);
+    } else {
+        close_search(s);
+    }
+    if s.vim.enabled { tx.focus("document", false); }
+}
+
+fn repeat_find(s: &mut App, reverse: bool) {
+    let viewport = s.viewport;
+    let Some(tab) = s.tab_mut() else { return };
+    let forward = tab.vim_search.unwrap_or(true) != reverse;
+    // While a new query is pending, the displayed matches belong to the old one.
+    if let Some((next, _)) = &tab.search.next {
+        // The worker streams pages in search order. Restart it for the new direction.
+        if next.back == forward {
+            let query = next.query.clone();
+            s.search_in_direction(s.active, query, !forward);
+        }
+        return;
+    }
+    tab.resume_search(viewport);
+    s.next_hit(forward);
 }
 
 fn active_revision(s: &App) -> Option<u64> {
@@ -744,16 +831,33 @@ pub fn open_goto(s: &mut App, tx: &mut Tx) {
 }
 
 /// The go-to-page field's Return: the page typed, and the field closes.
-fn goto_typed(s: &mut App) {
+fn goto_typed(s: &mut App, tx: &mut Tx) {
     if let Ok(p) = s.goto_edit.text.trim().parse::<usize>()
         && p >= 1
     {
-        // While reading, the column's page (its first block), as the phones go; it stayed on the
-        // page it was at, the pages moving out of sight.
-        let reading = crate::reading::active(s);
-        crate::nav::jump(s, move |s| if reading { crate::reading::go(s, p - 1, None) } else { s.go_to_page(p - 1, None) });
+        jump_to(s, p - 1);
     }
+    close_goto(s, tx);
+}
+
+pub(crate) fn close_goto(s: &mut App, tx: &mut Tx) {
     s.goto_open = false;
+    if s.vim.enabled {
+        tx.focus("document", false);
+    }
+}
+
+fn jump_to(s: &mut App, page: usize) {
+    crate::nav::jump(s, |s| if crate::reading::active(s) { crate::reading::go(s, page, None) } else { s.go_to_page(page, None) });
+}
+
+fn vim_end(s: &mut App, count: Option<u32>, last: bool) {
+    if let Some(n) = count {
+        let max = s.tab().map_or(0, |t| t.view.layout.len().saturating_sub(1));
+        jump_to(s, (n as usize).saturating_sub(1).min(max));
+    } else {
+        crate::nav::jump(s, |s| end(s, last));
+    }
 }
 
 fn step_tab(s: &mut App, forward: bool) {
@@ -891,18 +995,28 @@ fn on_pages(s: &App) -> bool {
 /// A line's scroll by the arrows.
 const LINE: f32 = 48.0;
 
+fn lines(count: Option<u32>) -> f32 {
+    LINE * count.unwrap_or(1) as f32
+}
+
 /// Up or Down: a line, gliding as a wheel's notch does with `arrow-key-navigation` on (the
 /// approved exception recorded in `DESIGN.md`; reuse `App::notch`, so Reduce Motion or
 /// `smooth-scroll = false` lands it at once).
-fn line(s: &mut App, tx: &mut Tx, down: bool) {
-    let dy = if down { LINE } else { -LINE };
-    if !crate::app::arrow_key_navigation() {
-        s.scroll_by(0.0, dy);
-        return;
+fn line(s: &mut App, tx: &mut Tx, dy: f32) {
+    if crate::reading::active(s) || !crate::app::arrow_key_navigation() {
+        return pan(s, tx, 0.0, dy);
     }
     s.notch(0.0, dy, tx.clock());
     if s.tab().is_some_and(|t| t.view.notching()) {
         tx.wake_after(std::time::Duration::ZERO);
+    }
+}
+
+fn pan(s: &mut App, tx: &mut Tx, dx: f32, dy: f32) {
+    if crate::reading::active(s) {
+        tx.scroll_by_f64("reading", Some(dx.into()), Some(dy.into()));
+    } else {
+        s.scroll_by(dx, dy);
     }
 }
 
@@ -1050,6 +1164,7 @@ fn table() -> Vec<Command> {
         // Reading mode (Page | Text): the same id, reading-mode, on every platform. Off macOS
         // Ctrl+H, as on Android's hardware keyboards (Ctrl+Alt is AltGr).
         item("View", msg::READING_MODE, per("mod+alt+r", "ctrl+h", "ctrl+h"), |s, _| crate::nav::jump(s, crate::reading::toggle)).when(has_document).doc(),
+        plain("View", msg::VIM_NAVIGATION, crate::vim::toggle).id_("vim-navigation"),
         item("View", msg::USE_DARK_PAGES, per("mod+shift+d", "shift+alt+d", "shift+alt+d"), |s, tx| {
             tx.instant();
             s.set_dark_pages(s.active, !s.dark_pages());
@@ -1279,8 +1394,8 @@ fn table() -> Vec<Command> {
         // The page view: arrows by a line, Page Up and Down and Space by a screen (Space pans
         // while held, so it pages when let go), Home and End to the ends; ⌘↑ and ⌘↓ on macOS
         // (Safari, Finder).
-        key(Document, msg::SCROLL_UP, same("up"), |s, tx| line(s, tx, false)).when(on_pages),
-        key(Document, msg::SCROLL_DOWN, same("down"), |s, tx| line(s, tx, true)).when(on_pages),
+        key(Document, msg::SCROLL_UP, same("up"), |s, tx| line(s, tx, -LINE)).when(on_pages),
+        key(Document, msg::SCROLL_DOWN, same("down"), |s, tx| line(s, tx, LINE)).when(on_pages),
         key(Document, msg::SCROLL_LEFT, same("left"), |s, tx| across(s, tx, false)).when(on_pages),
         key(Document, msg::SCROLL_RIGHT, same("right"), |s, tx| across(s, tx, true)).when(on_pages),
         key(Document, msg::PREVIOUS_SCREEN, same("pageup, shift+space"), |s, tx| screen(s, tx, false)),
@@ -1292,6 +1407,35 @@ fn table() -> Vec<Command> {
         key(Document, msg::LAST_PAGE, per("end, mod+down", "end, ctrl+end", "end, ctrl+end"), |s, _| end(s, true)),
         key(Document, msg::PREVIOUS_PAGE, per("alt+up", "ctrl+pageup", "ctrl+pageup"), |s, _| by_page(s, false)),
         key(Document, msg::NEXT_PAGE, per("alt+down", "ctrl+pagedown", "ctrl+pagedown"), |s, _| by_page(s, true)),
+        // Vim motions work only in the content, including Ctrl+D, Ctrl+F and Ctrl+O off macOS.
+        motion("vim-left", msg::SCROLL_LEFT, "h", Action::Counted(|s, tx, n| pan(s, tx, -lines(n), 0.0))),
+        motion("vim-down", msg::SCROLL_DOWN, "j", Action::Counted(|s, tx, n| line(s, tx, lines(n)))),
+        motion("vim-up", msg::SCROLL_UP, "k", Action::Counted(|s, tx, n| line(s, tx, -lines(n)))),
+        motion("vim-right", msg::SCROLL_RIGHT, "l", Action::Counted(|s, tx, n| pan(s, tx, lines(n), 0.0))),
+        motion("vim-half-down", msg::VIM_HALF_DOWN, "ctrl+d", Action::Run(|s, tx| pan(s, tx, 0.0, s.viewport[1] * 0.5))).instead(&["bookmark"]),
+        motion("vim-half-up", msg::VIM_HALF_UP, "ctrl+u", Action::Run(|s, tx| pan(s, tx, 0.0, -s.viewport[1] * 0.5))),
+        motion("vim-screen-down", msg::NEXT_SCREEN, "ctrl+f", Action::Run(|s, tx| screen(s, tx, true))).instead(&["find"]),
+        motion("vim-screen-up", msg::PREVIOUS_SCREEN, "ctrl+b", Action::Run(|s, tx| screen(s, tx, false))),
+        motion("vim-next-page", msg::NEXT_PAGE, "shift+j", Action::Run(|s, _| by_page(s, true))),
+        motion("vim-previous-page", msg::PREVIOUS_PAGE, "shift+k", Action::Run(|s, _| by_page(s, false))),
+        motion("vim-first-page", msg::FIRST_PAGE, "g g", Action::Counted(|s, _, n| vim_end(s, n, false))),
+        motion("vim-last-page", msg::LAST_PAGE, "shift+g", Action::Counted(|s, _, n| vim_end(s, n, true))),
+        motion("vim-back", msg::BACK, "ctrl+o", Action::Run(|s, _| crate::nav::back(s))).instead(&["open"]),
+        motion("vim-forward", msg::FORWARD, "ctrl+i", Action::Run(|s, _| crate::nav::forward(s))),
+        motion("vim-find", msg::FIND_MENU, "slash", Action::Run(|s, tx| find(s, tx, Some(true)))),
+        motion("vim-find-backward", msg::VIM_FIND_BACKWARD, "shift+slash", Action::Run(|s, tx| find(s, tx, Some(false)))),
+        motion("vim-next-match", msg::NEXT_MATCH, "n", Action::Run(|s, _| repeat_find(s, false))),
+        motion("vim-previous-match", msg::PREVIOUS_MATCH, "shift+n", Action::Run(|s, _| repeat_find(s, true))),
+        motion("vim-zoom-in", msg::ZOOM_IN, "z i", Action::Run(|s, _| s.zoom_step(true))),
+        motion("vim-zoom-out", msg::ZOOM_OUT, "z o", Action::Run(|s, _| s.zoom_step(false))),
+        motion("vim-reset-zoom", msg::VIM_RESET_ZOOM, "z 0", Action::Run(|s, _| {
+            if crate::reading::active(s) { crate::reading::reset_size(s) } else { s.set_zoom(1.0, None) }
+        })),
+        motion("vim-fit-width", msg::FIT_WIDTH, "s", Action::Run(|s, _| s.fit(Fit::Width))).when(on_pages),
+        motion("vim-fit-page", msg::FIT_PAGE, "a", Action::Run(|s, _| s.fit(Fit::Page))).when(on_pages),
+        motion("vim-links", msg::OPEN_LINK, "f", Action::Run(crate::vim::links)).when(|s| on_pages(s) && !s.overlay.active),
+        motion("vim-set-mark", msg::VIM_SET_MARK, "m", Action::Mark(crate::vim::set_mark)),
+        motion("vim-go-to-mark", msg::VIM_GO_TO_MARK, "'", Action::Mark(crate::vim::go_to_mark)),
         // The selection's page commands in no menu bar menu (the pages' menus have them).
         key(PagesSelected, msg::PAGES_INTERLEAVE, Keys::NONE, |s, _| crate::edit::interleave::interleave(s, crate::edit::interleave::Order::Interleave)).when(|s| two_selected(s) && has_editable_document(s)).listed().id_("interleave"),
         key(PagesSelected, msg::PAGES_INTERLEAVE_REVERSED, Keys::NONE, |s, _| crate::edit::interleave::interleave(s, crate::edit::interleave::Order::BacksReversed)).when(|s| two_selected(s) && has_editable_document(s)).listed().id_("interleave-reversed"),
@@ -1419,9 +1563,9 @@ fn table() -> Vec<Command> {
         // macOS's "stop" over Stop agents while scanning; elsewhere Esc stops.
         key(Scan, msg::STOP_SCANNING, per("mod+period", "", ""), |s, _| crate::scan::stop(s)).when(crate::scan::scanning).instead(&["stop-the-agent"]).id_("stop-scanning").listed().needs(Needs::Scanner),
         // Fields that belong to something.
-        key(Find, msg::NEXT_MATCH, same("enter"), |s, _| s.next_hit(true)).id_("find-bar-next"),
+        key(Find, msg::NEXT_MATCH, same("enter"), |s, tx| finish_find(s, tx, true)).id_("find-bar-next"),
         key(Find, msg::PREVIOUS_MATCH, same("shift+enter"), |s, _| s.next_hit(false)).id_("find-bar-previous"),
-        key(GoTo, msg::OPEN_THE_PAGE, same("enter"), |s, _| goto_typed(s)).id_("go-to-typed-page"),
+        key(GoTo, msg::OPEN_THE_PAGE, same("enter"), goto_typed).id_("go-to-typed-page"),
         key(OutlineFilter, msg::FIRST_MATCH, same("enter"), |s, _| crate::outline::filter_jump(s)).id_("outline-filter-jump"),
         key(TextEdit, msg::FINISH_EDITING, same("mod+enter"), |s, tx| {
             crate::edit::elements::finish(s);

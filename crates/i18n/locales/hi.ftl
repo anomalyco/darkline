@@ -3932,3 +3932,13 @@ cert-cloud-ca-custom = कस्टम CA प्रमाणपत्र
 cert-cloud-digest = PDF इसी डिवाइस पर रहती है। हस्ताक्षर के लिए केवल इसका हैश भेजा जाता है।
 cert-cloud-unverified = असत्यापित
 cert-options = विकल्प
+
+vim-navigation = Vim नेविगेशन
+vim-half-down = आधी स्क्रीन नीचे स्क्रॉल करें
+vim-half-up = आधी स्क्रीन ऊपर स्क्रॉल करें
+vim-find-backward = पीछे खोजें
+vim-reset-zoom = ज़ूम रीसेट करें
+vim-set-mark = त्वरित निशान लगाएँ
+vim-go-to-mark = त्वरित निशान पर जाएँ
+vim-count = 1–9 अंक गिनती शुरू करते हैं।
+vim-conflict = { $keys } का { $scope } में { $command } से टकराव है।

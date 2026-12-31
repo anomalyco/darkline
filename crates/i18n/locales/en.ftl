@@ -5931,3 +5931,13 @@ cert-cloud-ca-custom = Custom CA certificate
 cert-cloud-digest = Your PDF stays on this device. Only its hash is sent for signing.
 cert-cloud-unverified = Unverified
 cert-options = Options
+
+vim-navigation = Vim navigation
+vim-half-down = Scroll down half a screen
+vim-half-up = Scroll up half a screen
+vim-find-backward = Find backward
+vim-reset-zoom = Reset zoom
+vim-set-mark = Set quickmark
+vim-go-to-mark = Go to quickmark
+vim-count = Digits 1–9 start a count.
+vim-conflict = { $keys } conflicts with { $command } in { $scope }.

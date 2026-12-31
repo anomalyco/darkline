@@ -3723,3 +3723,13 @@ cert-use-status = 인증서 상태
 
 cert-unlock-again = 새 설정을 사용하려면 인증서 잠금을 다시 해제하세요.
 cert-none-found = 개인 키가 있는 인증서를 찾을 수 없습니다. 다른 파일 또는 토큰을 선택하세요.
+
+vim-navigation = Vim 탐색
+vim-half-down = 반 화면 아래로 스크롤
+vim-half-up = 반 화면 위로 스크롤
+vim-find-backward = 뒤로 찾기
+vim-reset-zoom = 확대/축소 재설정
+vim-set-mark = 빠른 표시 설정
+vim-go-to-mark = 빠른 표시로 이동
+vim-count = 숫자 1–9로 횟수 입력을 시작합니다.
+vim-conflict = { $keys } 단축키가 { $scope }의 { $command } 명령과 충돌합니다.

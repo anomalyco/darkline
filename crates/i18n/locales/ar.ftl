@@ -4335,3 +4335,13 @@ cert-cloud-ca-custom = شهادة مرجع مصدّق مخصّصة
 cert-cloud-digest = يبقى ملف PDF على هذا الجهاز. تُرسل بصمته فقط للتوقيع.
 cert-cloud-unverified = غير متحقق منها
 cert-options = الخيارات
+
+vim-navigation = التنقل بأسلوب Vim
+vim-half-down = مرّر نصف شاشة لأسفل
+vim-half-up = مرّر نصف شاشة لأعلى
+vim-find-backward = ابحث للخلف
+vim-reset-zoom = أعد ضبط التكبير
+vim-set-mark = ضع علامة سريعة
+vim-go-to-mark = انتقل إلى علامة سريعة
+vim-count = تبدأ الأرقام من 1 إلى 9 إدخال عدد التكرارات.
+vim-conflict = يتعارض { $keys } مع { $command } في { $scope }.

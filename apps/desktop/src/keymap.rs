@@ -24,7 +24,8 @@
 //! A command's chords are the person's (the settings file's `[shortcuts]`, `config.rs`) over its
 //! platform's default, in Rune's `Keybind` syntax: "mod" is ⌘ on macOS and Ctrl elsewhere, and
 //! "a, b" gives alternatives, the first the one menus show. Menus, the ≡ menu, the palette,
-//! tooltips and Settings all ask here (`label`), so they always agree.
+//! tooltips and Settings all ask here (`label`), so they always agree. In Vim navigation the
+//! alternatives are Rune `KeySequence`s: "g g" takes two presses, "g g, g h" offers two ways.
 //!
 //! Off macOS the defaults avoid Ctrl+Alt chords (AltGr on Windows, which types characters on most
 //! non-US layouts; Ubuntu's terminal is Ctrl+Alt+T), Ctrl+R and Ctrl+L (Reload; full screen in
@@ -35,7 +36,7 @@
 use crate::app::App;
 use crate::commands::{self, Command};
 use reader_i18n::{Msg, msg, t};
-use rune::{Chord, ChordKey, ChordMod, Key, KeyEvent, KeyPlatform, Keybind, Shortcut, Tx};
+use rune::{Chord, ChordKey, ChordMod, Key, KeyEvent, KeyPlatform, Keybind, KeyBinding, KeyBindings, Keymap, KeySequence, Shortcut, Tx};
 use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
 
@@ -89,12 +90,13 @@ pub enum Scope {
     Presentation,
     /// A video or sound playing.
     Media,
+    Normal,
     Document,
     Global,
 }
 
 impl Scope {
-    pub const ALL: [Scope; 12] = [Scope::Global, Scope::Document, Scope::Media, Scope::Presentation, Scope::Selection, Scope::Tool, Scope::Reading, Scope::ImageViewer, Scope::Scene3D, Scope::Field, Scope::Menu, Scope::Modal];
+    pub const ALL: [Scope; 13] = [Scope::Global, Scope::Document, Scope::Normal, Scope::Media, Scope::Presentation, Scope::Selection, Scope::Tool, Scope::Reading, Scope::ImageViewer, Scope::Scene3D, Scope::Field, Scope::Menu, Scope::Modal];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -108,6 +110,7 @@ impl Scope {
             Scope::Reading => t::reading_mode(),
             Scope::Media => t::scope_media(),
             Scope::Presentation => t::scope_presentation(),
+            Scope::Normal => t::vim_navigation(),
             Scope::Document => t::scope_document(),
             Scope::Global => t::scope_global(),
         }
@@ -115,7 +118,7 @@ impl Scope {
 }
 
 /// One thing that can be open, with the commands whose keys work while it is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Layer {
     /// Settings ▸ Keyboard shortcuts takes the next chord as it is.
     Recording,
@@ -161,6 +164,8 @@ pub enum Layer {
     Media,
     /// The page grid's arrows and Return, over the document's.
     Grid,
+    /// Vim navigation in page and reading views only.
+    Normal,
     Document,
     Global,
 }
@@ -171,11 +176,11 @@ pub enum Layer {
 /// conflict in Settings. Pages selected and a text selection sit under the tools, so ⌫ with a
 /// redaction tool takes back its mark rather than deleting the pages selected in the sidebar
 /// (the thumbnails with the keyboard on them come first).
-const ORDER: [Layer; 34] = {
+const ORDER: [Layer; 35] = {
     use Layer::*;
     [
         Recording, Popup, Palette, ImageViewer, Dialog, ShortcutList, Settings, Presentation, Customize, Scene3D, Find, GoTo, OutlineFilter, TextEdit, FormField, OutlinePreview, Cell, Picked, Thumbnails, Outline, Snapshot, Crop, Sign, Markup, SplitChooser, Scan,
-        PagesSelected, TextSelection, ReadingNote, Reading, Media, Grid, Document, Global,
+        PagesSelected, TextSelection, ReadingNote, Reading, Media, Grid, Normal, Document, Global,
     ]
 };
 
@@ -203,6 +208,7 @@ impl Layer {
             ReadingNote | Reading => Scope::Reading,
             Media => Scope::Media,
             Presentation => Scope::Presentation,
+            Normal => Scope::Normal,
             Grid | Document => Scope::Document,
             Global => Scope::Global,
         }
@@ -231,6 +237,7 @@ impl Layer {
             TextSelection => &["document"],
             // Before the window's controls, which Tab would go to.
             Cell => &["document"],
+            Normal => &["document", "reading"],
             Reading | ReadingNote => &["reading"],
             Media => &crate::media::REGIONS,
             _ => &[],
@@ -315,6 +322,7 @@ impl Layer {
             Media => crate::media::keys_open(s, tx),
             Presentation => crate::present::is_active(s),
             Grid => crate::arrange::grid(s),
+            Normal => s.vim.enabled && tab.is_some_and(|t| t.doc.is_some()) && self.reaches(s, tx),
             Document => tab.is_some_and(|t| t.doc.is_some()),
             Global => true,
         }
@@ -334,8 +342,8 @@ impl Layer {
             // bar), what's there closes instead.
             Scene3D if !crate::scene3d::escape(s, tx) => return Esc::Next,
             Scene3D => {}
-            Find => commands::close_search(s),
-            GoTo => s.goto_open = false,
+            Find => commands::finish_find(s, tx, false),
+            GoTo => commands::close_goto(s, tx),
             OutlineFilter => crate::outline::filter_close(s, tx),
             // A text box keeps what was typed (and stays picked: Esc again lets go of it), or closes
             // as it was when what was typed can't be kept; a line of the page's goes back to what
@@ -408,7 +416,7 @@ impl Layer {
             Document if crate::overlay::active(s) => crate::overlay::close(s),
             // Several outline rows picked: back to the one highlighted, as file managers do.
             Outline if crate::outline::unpick(s) => {}
-            Recording | ShortcutList | Cell | Thumbnails | Outline | Media | Grid | Document | Global => return Esc::Next,
+            Normal | Recording | ShortcutList | Cell | Thumbnails | Outline | Media | Grid | Document | Global => return Esc::Next,
         }
         Esc::Done
     }
@@ -426,6 +434,8 @@ impl Layer {
     fn focus_in(self, s: &App, tx: &Tx) -> bool {
         match self {
             Layer::FormField => crate::edit::forms::keyboard_on(s, tx),
+            // Controls inside the document (including form widgets) keep their keys too.
+            Layer::Normal => tx.focused().is_some_and(|key| self.regions().contains(&key)),
             _ => self.regions().iter().any(|r| tx.focus_within(r)),
         }
     }
@@ -442,7 +452,11 @@ impl Layer {
 
 /// What's open now, top first.
 pub fn stack(s: &App, tx: &Tx) -> Vec<Layer> {
-    ORDER.into_iter().filter(|l| l.open(s, tx)).collect()
+    let mut stack: Vec<_> = ORDER.into_iter().filter(|l| l.open(s, tx)).collect();
+    if s.vim.enabled && stack.iter().any(|&l| Layer::Normal.exclusive(l) && !(l == Layer::Grid && crate::reading::active(s))) {
+        stack.retain(|&l| l != Layer::Normal);
+    }
+    stack
 }
 
 /// A dialog, menu, the palette or Settings is up: the document's own work waits for it.
@@ -461,7 +475,7 @@ pub(crate) fn covers_page(s: &App, tx: &Tx) -> bool {
 // ---- Dispatch ----
 
 /// No ⌘, Ctrl, Alt or logo key held.
-fn plain(ev: &KeyEvent) -> bool {
+pub(crate) fn plain(ev: &KeyEvent) -> bool {
     let m = ev.mods;
     !(m.cmd || m.ctrl || m.alt || m.logo)
 }
@@ -509,12 +523,19 @@ fn run(s: &mut App, ev: &KeyEvent, tx: &mut Tx, phase: Phase) -> bool {
         return false;
     }
     let stack = stack(s, tx);
+    if s.vim.pending() && (!stack.contains(&Layer::Normal) || (plain(ev) && matches!(ev.key, Key::Tab | Key::Function(6)))) {
+        s.vim.cancel();
+    }
     if phase == Phase::First && stack.first() == Some(&Layer::Recording) {
         return crate::settings::record(s, ev, tx);
     }
     if phase == Phase::First && ev.key == Key::Escape && plain(ev) && !ev.mods.shift {
         // Esc closes one thing a press; held, it doesn't go on closing what's under it.
         if tx.key_repeat() {
+            return true;
+        }
+        if s.vim.cancel() {
+            s.keyed = true;
             return true;
         }
         // A link's preview is over everything on the pages.
@@ -540,8 +561,9 @@ fn run(s: &mut App, ev: &KeyEvent, tx: &mut Tx, phase: Phase) -> bool {
     let bare = plain(ev) && !matches!(ev.key, Key::Function(_));
     // Under a layer that blocks, only what works everywhere.
     let reach = stack.iter().position(|l| l.blocks()).map_or(stack.len(), |i| i + 1);
-    let found = stack.iter().enumerate().find_map(|(i, &layer)| {
-        let page = !layer.has_part();
+    for (i, &layer) in stack.iter().enumerate() {
+        // Normal checks focus when opening but waits for controls to pass bare keys.
+        let page = layer == Layer::Normal || !layer.has_part();
         let hears = match phase {
             // Closing the library restores focus to its trigger. Give the placement shortcut
             // first refusal there, or Return opens the library again.
@@ -552,15 +574,34 @@ fn run(s: &mut App, ev: &KeyEvent, tx: &mut Tx, phase: Phase) -> bool {
             Phase::After => page && bare,
         };
         if !hears {
-            return None;
+            continue;
         }
-        pick(commands::all().iter().filter(|c| c.layer() == layer && (i < reach || c.always())), |c| hit(&chords(c.id()), ev, |ch| ch.matches_tx(ev, tx)).filter(|_| c.is_enabled(s)))
-    });
-    let Some(c) = found else { return false };
+        if layer == Layer::Normal {
+            if !crate::vim::dispatch(s, tx, ev) { continue }
+            s.keyed = true;
+            return true;
+        }
+        let found = with_state(|st| {
+            let candidates = st.layers.get(&layer)?.iter().copied().filter(|c| i < reach || c.always());
+            pick(candidates, |c| {
+                let keys = st.current[c.id()].iter().map(|seq| &seq.chords()[0]);
+                hit(keys, ev, |ch| ch.matches_tx(ev, tx)).filter(|_| c.is_enabled(s))
+            })
+        });
+        if let Some(c) = found {
+            s.vim.cancel();
+            run_command(s, tx, ev, c);
+            return true;
+        }
+    }
+    false
+}
+
+fn run_command(s: &mut App, tx: &mut Tx, ev: &KeyEvent, c: &'static Command) {
     s.keyed = true;
     // Holding Return to choose a signature or stamp must not also place it.
     if c.layer() == Layer::Sign && tx.key_repeat() {
-        return true;
+        return;
     }
     if c.on_release() {
         // Run when it's let go, unless it was used meanwhile (Space held to pan: `s.space`).
@@ -569,15 +610,14 @@ fn run(s: &mut App, ev: &KeyEvent, tx: &mut Tx, phase: Phase) -> bool {
     } else {
         c.run(s, tx);
     }
-    true
 }
 
 /// Whether `ev` is one of `chords` (`is`): `Some(true)` by one that holds Shift as `ev` does,
 /// `Some(false)` only by one Rune matches past the Shift that types its character ("mod+equal"
 /// hears German Ctrl+Shift+0, which types "=").
-fn hit(chords: &[Chord], ev: &KeyEvent, is: impl Fn(&Chord) -> bool) -> Option<bool> {
+fn hit<'a>(chords: impl IntoIterator<Item = &'a Chord>, ev: &KeyEvent, is: impl Fn(&Chord) -> bool) -> Option<bool> {
     let mut found = None;
-    for ch in chords.iter().filter(|ch| is(ch)) {
+    for ch in chords.into_iter().filter(|ch| is(ch)) {
         if ch.has(ChordMod::Shift) == ev.mods.shift {
             return Some(true);
         }
@@ -636,7 +676,10 @@ pub fn defaults(c: &Command, p: KeyPlatform) -> Vec<Chord> {
 struct State {
     overrides: HashMap<String, String>,
     /// Each command's chords now, by id: the overrides over the defaults.
-    current: HashMap<&'static str, Vec<Chord>>,
+    current: HashMap<&'static str, Vec<KeySequence>>,
+    /// The commands that have keys, in registry order, for ordinary dispatch.
+    layers: HashMap<Layer, Vec<&'static Command>>,
+    normal: Keymap,
 }
 
 const PLATFORMS: [&str; 3] = ["macos", "windows", "linux"];
@@ -654,11 +697,22 @@ fn read() -> State {
     let mut overrides: HashMap<String, String> = crate::config::entries("shortcuts").into_iter().filter(|(id, _)| !PLATFORMS.contains(&id.as_str())).collect();
     overrides.extend(crate::config::entries(&table()));
     let p = KeyPlatform::current();
-    let current = commands::all()
-        .iter()
-        .map(|c| (c.id(), overrides.get(c.id()).and_then(|k| parse(k)).unwrap_or_else(|| defaults(c, p))))
-        .collect();
-    State { overrides, current }
+    let mut current = HashMap::new();
+    let mut layers = HashMap::<_, Vec<_>>::new();
+    let mut normal = Keymap::new().timeout_policy(rune::ChordTimeoutPolicy::uniform(f64::INFINITY));
+    for c in commands::all().iter().filter(|c| c.is_command()) {
+        let keys = overrides.get(c.id()).and_then(|k| parse_bindings(c, k)).unwrap_or_else(|| default_bindings(c, p));
+        if c.layer() == Layer::Normal {
+            for seq in &keys {
+                let binding = KeyBinding::new(seq.clone(), c.id());
+                normal.push(if c.captures_mark() { binding.capture(rune::CaptureClass::AsciiAlnum) } else { binding });
+            }
+        } else if !keys.is_empty() {
+            layers.entry(c.layer()).or_default().push(c);
+        }
+        current.insert(c.id(), keys);
+    }
+    State { overrides, current, layers, normal }
 }
 
 fn state() -> &'static RwLock<State> {
@@ -680,6 +734,10 @@ fn with_state<R>(f: impl FnOnce(&State) -> R) -> R {
         Ok(st) => f(&st),
         Err(e) => f(&e.into_inner()),
     }
+}
+
+pub(crate) fn with_normal<R>(f: impl FnOnce(&Keymap) -> R) -> R {
+    with_state(|st| f(&st.normal))
 }
 
 #[cfg(test)]
@@ -710,9 +768,30 @@ pub fn reread() {
     crate::menu::refresh();
 }
 
-/// Command `id`'s chords now, the one menus show first.
-pub fn chords(id: &str) -> Vec<Chord> {
+/// Leading digits belong to the count. After the first stroke they're ordinary keys (z 0).
+pub fn count_digit(chord: &Chord) -> bool {
+    matches!(chord.key(), ChordKey::Char('1'..='9')) && chord.mods_on(KeyPlatform::current()).is_empty()
+}
+
+fn parse_bindings(c: &Command, spec: &str) -> Option<Vec<KeySequence>> {
+    if c.layer() != Layer::Normal {
+        return Some(parse(spec)?.into_iter().map(KeySequence::single).collect());
+    }
+    let keys = KeyBindings::parse(spec).ok()?.into_sequences();
+    keys.iter().all(|k| k.len() <= rune::MAX_PENDING_STROKES && !count_digit(&k.chords()[0]) && !k.chords().iter().any(|ch| fixed(ch, Layer::Normal))).then_some(keys)
+}
+
+pub fn default_bindings(c: &Command, p: KeyPlatform) -> Vec<KeySequence> {
+    parse_bindings(c, c.default_keys().on(p)).unwrap_or_default()
+}
+
+pub fn bindings(id: &str) -> Vec<KeySequence> {
     with_state(|s| s.current.get(id).cloned()).unwrap_or_default()
+}
+
+/// Single chords for ordinary dispatch and native menu equivalents.
+pub fn chords(id: &str) -> Vec<Chord> {
+    with_state(|s| s.current.get(id).into_iter().flatten().filter(|k| k.len() == 1).map(|k| k.chords()[0]).collect())
 }
 
 /// `chord` as the menu bar and global shortcuts take it.
@@ -782,22 +861,33 @@ pub fn spoken(chord: &Chord) -> String {
 
 /// The chords command `id` shows: its own, else the ones the system runs it by
 /// (`Command::system_keys`: Quit's ⌘Q on macOS), which the keymap never hears.
-pub fn shown(id: &str) -> Vec<Chord> {
-    let own = chords(id);
+pub fn shown(id: &str) -> Vec<KeySequence> {
+    let own = bindings(id);
     if !own.is_empty() {
         return own;
     }
-    commands::by_id(id).and_then(|c| parse(c.system_keys().on(KeyPlatform::current()))).unwrap_or_default()
+    commands::by_id(id).and_then(|c| parse_bindings(c, c.system_keys().on(KeyPlatform::current()))).unwrap_or_default()
 }
 
 /// Whether command `id`'s chords are the system's here, shown but not changed.
 pub fn system_owned(id: &str) -> bool {
-    chords(id).is_empty() && !shown(id).is_empty()
+    with_state(|s| s.current.get(id).is_none_or(Vec::is_empty)) && !shown(id).is_empty()
 }
 
-/// Command `id`'s first chord as a menu or tooltip writes it, or "" without one.
+pub fn sequence_label(seq: &KeySequence) -> String {
+    match seq.chords() {
+        [one] => caps(one),
+        many => many.iter().map(caps).collect::<Vec<_>>().join(" "),
+    }
+}
+
+pub fn sequence_spoken(seq: &KeySequence) -> String {
+    seq.chords().iter().map(spoken).collect::<Vec<_>>().join(" ")
+}
+
+/// Command `id`'s first binding as a menu or tooltip writes it, or "" without one.
 pub fn label(id: &str) -> String {
-    shown(id).first().map(caps).unwrap_or_default()
+    with_state(|s| s.current.get(id)?.first().map(sequence_label)).unwrap_or_else(|| shown(id).first().map(sequence_label).unwrap_or_default())
 }
 
 /// Whether `id` has the person's chords rather than its default.
@@ -813,11 +903,15 @@ pub fn any_changed() -> bool {
 /// bar. Its default again removes the override (or, where `[shortcuts]` changes it for every
 /// platform, writes the default for this one).
 pub fn set(id: &str, to: &[Chord]) {
+    set_bindings(id, &to.iter().copied().map(KeySequence::single).collect::<Vec<_>>());
+}
+
+pub fn set_bindings(id: &str, to: &[KeySequence]) {
     let p = KeyPlatform::current();
     let Some(c) = commands::by_id(id) else { return };
     let shared = crate::config::entries("shortcuts").into_iter().any(|(k, _)| k == id);
-    let write = |chords: &[Chord]| if chords.is_empty() { "none".to_string() } else { chords.iter().map(Chord::to_string).collect::<Vec<_>>().join(", ") };
-    let spec = match to == defaults(c, p).as_slice() {
+    let write = |chords: &[KeySequence]| if chords.is_empty() { "none".to_string() } else { chords.iter().map(KeySequence::to_string).collect::<Vec<_>>().join(", ") };
+    let spec = match to == default_bindings(c, p).as_slice() {
         true if !shared => None,
         _ => Some(write(to)),
     };
@@ -845,13 +939,25 @@ pub fn problems() -> Vec<String> {
                 continue;
             }
             let key = format!("{table}.{id}");
-            if commands::by_id(&id).is_none() {
+            let Some(c) = commands::by_id(&id) else {
                 out.push(t::settings_file_not_command(&key));
-            } else if parse(&k).is_none() {
+                continue;
+            };
+            if parse_bindings(c, &k).is_none() {
                 out.push(t::settings_file_not_shortcut(&key, &k));
             }
         }
     }
+    // A hand-edited sequence can shadow another command, even when both parse.
+    with_normal(|keys| {
+        for conflict in keys.detect_conflicts() {
+            let a = &keys.bindings()[conflict.first];
+            let b = &keys.bindings()[conflict.second];
+            if let (Some(first), Some(second)) = (a.action(), b.action()) {
+                out.push(t::vim_conflict(format!("{first} ({})", sequence_label(a.sequence())), second, t::vim_navigation()));
+            }
+        }
+    });
     out
 }
 
@@ -1133,8 +1239,16 @@ pub fn clash(a: &Command, b: &Command, chord: &Chord, p: KeyPlatform) -> bool {
     if hi.layer() == lo.layer() {
         return true;
     }
-    if hi.instead_of().contains(&lo.id()) || hi.layer().exclusive(lo.layer()) {
+    if hi.layer().exclusive(lo.layer()) {
         return false;
+    }
+    // Vim shadows the platform defaults (e.g. Ctrl+F off macOS). A remap to
+    // another chord, such as macOS's ⌘F, still needs a conflict notice.
+    if hi.instead_of().contains(&lo.id()) {
+        let owns = |c| defaults(c, p).iter().any(|k| k.same_keys(chord, p));
+        if hi.layer() != Layer::Normal || (owns(hi) && owns(lo)) {
+            return false;
+        }
     }
     let blocked = ORDER[at(hi)..at(lo)].iter().any(|l| l.blocks()) && !lo.always();
     if blocked {
@@ -1156,6 +1270,10 @@ impl Layer {
     fn exclusive(self, other: Layer) -> bool {
         use Layer::*;
         let pair = |a, b| (self == a && other == b) || (self == b && other == a);
+        if self == Normal || other == Normal {
+            let layer = if self == Normal { other } else { self };
+            return !matches!(layer, Normal | Global | Document | Reading | TextSelection | PagesSelected);
+        }
         // One sidebar list has focus at a time.
         pair(Thumbnails, Outline)
             // Crop and a markup tool, the split chooser and the scan row each leave the others.
@@ -1186,14 +1304,22 @@ fn reserved_for(chord: &Chord, c: &Command, p: KeyPlatform) -> Option<&'static s
 }
 
 pub fn taken(chord: &Chord, except: &Command) -> Option<Taken> {
+    taken_sequence(&KeySequence::single(*chord), except)
+}
+
+pub fn taken_sequence(seq: &KeySequence, except: &Command) -> Option<Taken> {
     let p = KeyPlatform::current();
-    if let Some(who) = reserved_for(chord, except, p) {
-        return Some(Taken::System(who));
+    for chord in seq.chords() {
+        if let Some(who) = reserved_for(chord, except, p) {
+            return Some(Taken::System(who));
+        }
+        if fixed(chord, except.layer()) {
+            return Some(Taken::Fixed);
+        }
     }
-    if fixed(chord, except.layer()) {
-        return Some(Taken::Fixed);
-    }
-    commands::all().iter().filter(|c| c.id() != except.id()).find(|c| chords(c.id()).iter().any(|k| k.same_keys(chord, p)) && clash(c, except, chord, p)).map(Taken::Command)
+    with_state(|s| commands::all().iter().filter(|c| c.id() != except.id()).find(|c| {
+        s.current.get(c.id()).is_some_and(|keys| keys.iter().any(|k| k.clashes_with(seq, p))) && clash(c, except, &seq.chords()[0], p)
+    }).map(Taken::Command))
 }
 
 /// The US characters a shifted digit or symbol types, for a press reported by what it typed.

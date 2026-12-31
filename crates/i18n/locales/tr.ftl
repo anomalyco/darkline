@@ -3925,3 +3925,13 @@ cert-cloud-ca-custom = Özel CA sertifikası
 cert-cloud-digest = PDF bu cihazda kalır. İmzalama için yalnızca özeti gönderilir.
 cert-cloud-unverified = Doğrulanmadı
 cert-options = Seçenekler
+
+vim-navigation = Vim ile gezinme
+vim-half-down = Yarım ekran aşağı kaydır
+vim-half-up = Yarım ekran yukarı kaydır
+vim-find-backward = Geri ara
+vim-reset-zoom = Yakınlaştırmayı sıfırla
+vim-set-mark = Hızlı işaret koy
+vim-go-to-mark = Hızlı işarete git
+vim-count = 1–9 rakamları tekrar sayısını başlatır.
+vim-conflict = { $keys }, { $scope } içindeki { $command } ile çakışıyor.

@@ -57,6 +57,7 @@ pub struct Settings {
     search: TextEdit,
     /// The command whose new chord is being typed.
     recording: Option<&'static str>,
+    strokes: Vec<rune::Chord>,
     /// Under that command: why a chord was refused, or whose it is (to swap).
     notice: Option<Notice>,
     /// Under the settings file: why an import or export failed.
@@ -76,7 +77,7 @@ struct Notice {
     id: &'static str,
     text: String,
     /// The other command holding the chord, and the chord.
-    swap: Option<(&'static str, rune::Chord)>,
+    swap: Option<(&'static str, rune::KeySequence)>,
 }
 
 impl Settings {

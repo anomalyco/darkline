@@ -16,7 +16,19 @@ use rune::{PointerButton, PointerEvent, Tx};
 impl Tab {
     /// The view now.
     pub fn spot(&self) -> Option<Spot> {
-        self.view.spot()
+        let mut spot = self.view.spot()?;
+        let layout = &self.view.layout;
+        let [x, y] = self.view.scroll;
+        // Go to Page aligns the gap above a row with the viewport. Anchor that gap
+        // to the row below so a jump in Reading mode lands on the same page.
+        if !layout.arrange.grid() && y >= layout.row_bottoms[spot.page] - 0.5 / layout.scale {
+            let next = layout.row_of(spot.page).end;
+            if next < layout.len() {
+                spot.page = next;
+                spot.at = [(x - layout.lefts[next]) / layout.zoom, (y - layout.tops[next]) / layout.zoom];
+            }
+        }
+        Some(spot)
     }
 
     /// Back to view `to`: its zoom (a fit worked out again for the window now), then where it was.
@@ -81,16 +93,37 @@ fn trace(on: bool, what: &str, spot: Option<Spot>) {
     }
 }
 
+/// The hidden pages stay still under Reading mode. Use the visible paragraph (or the
+/// pending destination while its window loads) for jumps made from the column.
+pub(crate) fn position(s: &App) -> Option<Spot> {
+    let tab = s.tab()?;
+    let mut spot = tab.spot()?;
+    if s.vim.enabled && tab.reading.on && let Some(at) = crate::reading::position(&tab.reading) {
+        spot.page = at.page;
+        spot.at[1] = at.top;
+    }
+    Some(spot)
+}
+
 /// A jump (`go` moves the view): where the view was is kept to go back to, if it moved.
 pub fn jump(s: &mut App, go: impl FnOnce(&mut App)) {
-    let here = s.tab().and_then(Tab::spot);
+    let here = position(s);
+    let reading = crate::reading::active(s);
+    let pages = if reading { s.tab().and_then(Tab::spot) } else { None };
     go(s);
-    let on = s.trace;
+    let (on, vim) = (s.trace, s.vim.enabled);
+    // On leaving the column, only record travel away from its opening paragraph.
+    // A blank margin can put that paragraph several screens below the page top.
+    let switched = crate::reading::active(s) != reading;
+    if switched && s.tab().is_none_or(|t| !reading || t.reading.jumped || t.reading.at_entry()) {
+        return;
+    }
+    let here = if switched { pages } else { here };
+    let (Some(here), Some(now)) = (here, position(s)) else { return };
     let Some(tab) = s.tab_mut() else { return };
-    if let (Some(here), Some(now)) = (here, tab.spot())
-        && !here.near(&now)
-    {
+    if !here.near(&now) {
         tab.view.nav.history.push(here);
+        tab.reading.jumped |= vim && tab.reading.on;
         trace(on, "from", Some(here));
     }
 }
@@ -107,14 +140,26 @@ pub fn searched(tab: &mut Tab, here: Option<Spot>, on: bool) {
 fn go(s: &mut App, forward: bool) {
     crate::link_preview::dismiss(s);
     s.goto_open = false;
-    let (viewport, scale, on) = (s.viewport, s.scale, s.trace);
+    let Some(here) = position(s) else { return };
     let Some(tab) = s.tab_mut() else { return };
-    let Some(here) = tab.spot() else { return };
     let to = if forward { tab.view.nav.history.forward(here) } else { tab.view.nav.history.back(here) };
     let Some(to) = to else { return };
-    trace(on, "leaving", Some(here));
+    trace(s.trace, "leaving", Some(here));
+    restore(s, to);
+    trace(s.trace, if forward { "forward to" } else { "back to" }, position(s));
+}
+
+pub(crate) fn restore(s: &mut App, to: Spot) {
+    if s.vim.enabled && crate::reading::active(s) {
+        crate::reading::go(s, to.page, Some(to.at[1]));
+        if let Some(tab) = s.tab_mut() {
+            tab.reading.jumped = true;
+        }
+        return;
+    }
+    let (viewport, scale) = (s.viewport, s.scale);
+    let Some(tab) = s.tab_mut() else { return };
     tab.show(to, viewport, scale);
-    trace(on, if forward { "forward to" } else { "back to" }, tab.spot());
     crate::edit::bookmarks::clear_selection(s);
     crate::split::moved(s);
     crate::tiles::jumped(s);

@@ -76,6 +76,10 @@ brew install darkline-cli
 
 ### Reading, Navigation & Rich Media (%SITE_URL%/features/)
 - Fast native GPU and CPU tile rendering (`READER_GPU=0` forces CPU tiles), multi-document tabs, bookmarks/outline tree, named destinations, custom page labels, Optional Content Groups (PDF layers), presentation transitions, and print-ready layout previews.
+- On desktop and web, turn on View > Vim navigation. To change a key, record a sequence in Settings > Keyboard shortcuts and press Enter to save it. In settings.toml, set keys under [shortcuts]. Put spaces between strokes and commas between alternatives, for example `vim-first-page = "g g, g h"`.
+- Press h, j, k or l to scroll left, down, up or right, and 3j to scroll down three lines. Ctrl+D and Ctrl+U scroll half a screen down and up. Ctrl+F and Ctrl+B scroll a full screen down and up. J and K go to the next and previous page. gg goes to the first page, G to the last, and 12G to page 12. Ctrl+O and Ctrl+I go back and forward. In the document, these keys override other shortcuts, such as Ctrl+F for Find on Windows and Linux.
+- Press / to search forward or ? to search backward, and Esc to return to the document. n repeats the search and N reverses it.
+- Press zi to zoom in, zo to zoom out and z0 to reset the zoom. s fits the width and a fits the page. On the page, f labels the visible links, and typing a label opens its link. Press m and a letter or digit to mark a position, and ' and the same key to return to it. Marks last until the tab closes.
 - Reflowed Read Mode reconstructing headings, paragraphs, lists, tables, figures, and footnotes (`reader.flow/1`).
 - Literal, regex, and structured pattern search (`email`, `phone`, `iban`, `card`, `date`, `url`) in one file or across folders (`darkline grep`).
 - Interactive ISO 32000 3D annotations supporting ECMA-363 U3D and ISO 14739-1 PRC (PDF 2.0) decoded lazily, plus embedded audio, video, and file attachments.

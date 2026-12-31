@@ -1829,6 +1829,9 @@ pub fn find_bar(s: &App, k: &Kit) -> Option<El> {
         .on_edit(|s: &mut App| &mut s.search_edit)
         .on_input_change(|s: &mut App, _tx: &mut Tx| {
             let q = s.search_edit.text.clone();
+            if let Some(tab) = s.tab_mut() {
+                tab.commit_vim_search();
+            }
             crate::edit::replace::dismiss(s);
             s.start_search(q);
         });

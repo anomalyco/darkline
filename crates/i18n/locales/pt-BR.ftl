@@ -4009,3 +4009,13 @@ cert-use-status = Status do certificado
 
 cert-unlock-again = Desbloqueie o certificado novamente para usar a nova configuração.
 cert-none-found = Nenhum certificado com chave privada foi encontrado. Escolha outro arquivo ou token.
+
+vim-navigation = Navegação do Vim
+vim-half-down = Rolar meia tela para baixo
+vim-half-up = Rolar meia tela para cima
+vim-find-backward = Buscar para trás
+vim-reset-zoom = Redefinir zoom
+vim-set-mark = Definir marca rápida
+vim-go-to-mark = Ir para marca rápida
+vim-count = Os dígitos de 1 a 9 iniciam uma contagem.
+vim-conflict = { $keys } entra em conflito com { $command } em { $scope }.
