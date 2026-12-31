@@ -3623,3 +3623,73 @@ fn xlsx_does_not_join_headerless_table_into_next_page_headed_table() {
     assert!(s2.contains("state=\"frozen\""), "sheet 2 has a header: {s2}");
     assert!(!c1[&(1, "B".into())].0, "sheet 1 B1 must be numeric");
 }
+
+/// Two ruled tables with footnotes and a title between them (#1173): both keep their rows, each
+/// group's heading is over all of its years, and the notes stay in the text.
+#[test]
+fn footnotes_between_ruled_tables_keep_both_tables_rows() {
+    let col_right = [245.0_f32, 305.0, 365.0, 425.0, 485.0, 545.0];
+    let table = |c: &mut String, top: f32, body: [(&str, [&str; 6]); 2]| {
+        for k in 0..7 {
+            let y = top - 12.0 * k as f32;
+            *c += &format!("40 {y} m 560 {y} l S\n");
+        }
+        for (x, head) in [(305.0, "Associated"), (425.0, "Joint"), (545.0, "Total")] {
+            text_right_size(c, 7.5, x, top - 9.0, head);
+        }
+        for (x, year) in col_right.iter().zip(["2024", "2023"].into_iter().cycle()) {
+            text_right_size(c, 7.5, *x, top - 21.0, year);
+        }
+        text_at_size(c, 7.5, 44.0, top - 33.0, "In millions");
+        // The fourth band is an empty spacer.
+        for (k, (label, values)) in body.into_iter().enumerate() {
+            let y = top - 57.0 - 12.0 * k as f32;
+            text_at_size(c, 7.5, 44.0, y, label);
+            for (x, v) in col_right.iter().zip(values) {
+                text_right_size(c, 7.5, *x, y, v);
+            }
+        }
+    };
+    let first = [
+        ("Carrying amount", ["12,322", "12,378", "464", "726", "12,786", "13,104"]),
+        ("Gains/losses", ["1,653", "2,271", "-515", "-142", "1,138", "2,129"]),
+    ];
+    let second = [
+        ("Market price", ["9,099", "8,401", "31", "49", "9,130", "8,450"]),
+        ("Dividends", ["711", "797", "73", "57", "784", "854"]),
+    ];
+    let mut c = String::new();
+    table(&mut c, 740.0, first);
+    for (y, mark, note) in [(655.0, "1", "Including investor-level adjustments."), (647.0, "2", "Impairments of 526 million are included.")] {
+        text_at_size(&mut c, 5.5, 44.0, y, mark);
+        text_at_size(&mut c, 5.5, 51.0, y, note);
+    }
+    text_at_size(&mut c, 5.5, 51.0, 639.0, "The first segment accounts for 485 million.");
+    text_at_size(&mut c, 7.5, 44.0, 600.0, "Key figures on associated companies");
+    table(&mut c, 591.0, second);
+
+    let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+    let cancel = CancelToken::new();
+    let pass = Pass::sample(&doc, &cancel).unwrap();
+    let f = flow(&doc, &[0], &pass, &cancel).unwrap();
+    let tables: Vec<&Vec<Vec<String>>> = f.blocks.iter().filter_map(|b| match &b.block {
+        Block::Table { rows, .. } => Some(rows),
+        _ => None,
+    }).collect();
+    assert_eq!(tables.len(), 2, "{tables:?}");
+    for (rows, body) in tables.iter().zip([first, second]) {
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert_eq!(rows[0][1..], ["Associated 2024", "Associated 2023", "Joint 2024", "Joint 2023", "Total 2024", "Total 2023"]);
+        for (row, (label, values)) in rows[1..].iter().zip(body) {
+            assert_eq!(row[0], label);
+            assert_eq!(row[1..], values);
+        }
+    }
+    let text: String = f.blocks.iter().filter_map(|b| match &b.block {
+        Block::Para(s) | Block::Heading { text: s, .. } => Some(plain(s) + "\n"),
+        _ => None,
+    }).collect();
+    for kept in ["investor-level adjustments", "Impairments of 526 million", "485 million", "Key figures on associated"] {
+        assert!(text.contains(kept), "{kept:?} not in the text: {text}");
+    }
+}
