@@ -33,7 +33,7 @@ env:
 jobs:
   build:
     if: &site-branch github.repository == 'anomalyco/darkline' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/production')
-    runs-on: blacksmith-32vcpu-ubuntu-2404
+    runs-on: blacksmith-8vcpu-ubuntu-2404
     # Every run compiles the whole app for wasm from scratch and links it with fat LTO. It restores
     # no cache: on Blacksmith runners actions/cache is shared by every branch of the repository, so
     # a restored entry could be any branch's build or tools (security finding #1842). This job has
