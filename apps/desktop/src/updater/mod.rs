@@ -110,6 +110,33 @@ enum Method {
     DownloadOnly(Why),
 }
 
+/// What `platform::install` did at quit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Applied {
+    /// Replaced the install on disk before returning (macOS, Linux).
+    #[cfg_attr(windows, allow(dead_code))]
+    Installed { relaunched: bool },
+    /// Spawned the setup process to replace the install once this process exits (Windows).
+    /// Setup's own log records whether the install succeeded.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    HandedOff { relaunched: bool, setup_log: PathBuf },
+}
+
+impl Applied {
+    fn relaunched(&self) -> bool {
+        match self {
+            Self::Installed { relaunched } | Self::HandedOff { relaunched, .. } => *relaunched,
+        }
+    }
+
+    fn event_message(&self) -> &'static str {
+        match self {
+            Self::Installed { .. } => "installed the update at quit",
+            Self::HandedOff { .. } => "handed off the update to setup at quit",
+        }
+    }
+}
+
 struct Shared {
     core: Mutex<Core>,
     signal: Condvar,
@@ -298,10 +325,29 @@ pub fn on_quit(relaunch: bool) -> bool {
         tracing::info!(version = gone.version, channel = gone.channel, "the staged update's channel isn't followed any more: not installed");
         platform::discard(&gone.staged);
     }
+    apply_at_quit(&mut core, install, relaunch, platform::install)
+}
+
+fn apply_at_quit(core: &mut Core, install: bool, relaunch: bool, run: impl FnOnce(&platform::Staged, bool) -> Result<Applied, String>) -> bool {
     match core.quit(install) {
-        Some(update) => match platform::install(&update.staged, relaunch) {
-            Ok(relaunched) => {
-                tracing::info!(version = update.version, relaunch, relaunched, "installed the update at quit");
+        Some(update) => match run(&update.staged, relaunch) {
+            Ok(applied) => {
+                let relaunched = applied.relaunched();
+                match &applied {
+                    Applied::Installed { .. } => {
+                        tracing::info!(version = update.version, relaunch, relaunched, "{}", applied.event_message());
+                    }
+                    Applied::HandedOff { setup_log, .. } => {
+                        tracing::info!(
+                            version = update.version,
+                            relaunch,
+                            relaunch_scheduled = relaunched,
+                            setup_log = %setup_log.display(),
+                            "{}",
+                            applied.event_message(),
+                        );
+                    }
+                }
                 relaunched
             }
             Err(e) => {
@@ -916,5 +962,94 @@ mod tests {
             plan(switch_dec, None, "dev", None, true, false, None),
             Ok(Plan::Phase(Phase::Available(Available::Switch { channel, version, .. }))) if channel == "dev" && version == "0.0.0-dev-326"
         ));
+    }
+
+    #[test]
+    fn quit_logging_distinguishes_installed_from_setup_handoff() {
+        use std::sync::{Arc, Mutex};
+        use tracing::field::{Field, Visit};
+        use tracing::{Event, Metadata, Subscriber, span};
+
+        #[derive(Default)]
+        struct Capture(Arc<Mutex<Vec<String>>>);
+
+        struct Line(String);
+        impl Visit for Line {
+            fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+                if !self.0.is_empty() {
+                    self.0.push(' ');
+                }
+                if field.name() == "message" {
+                    self.0.push_str(&format!("{value:?}"));
+                } else {
+                    self.0.push_str(&format!("{}={value:?}", field.name()));
+                }
+            }
+        }
+
+        impl Subscriber for Capture {
+            fn enabled(&self, _: &Metadata<'_>) -> bool { true }
+            fn new_span(&self, _: &span::Attributes<'_>) -> span::Id { span::Id::from_u64(1) }
+            fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+            fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+            fn event(&self, event: &Event<'_>) {
+                let mut line = Line(String::new());
+                event.record(&mut line);
+                self.0.lock().unwrap().push(line.0);
+            }
+            fn enter(&self, _: &span::Id) {}
+            fn exit(&self, _: &span::Id) {}
+        }
+
+        let staged_core = || {
+            let mut c = core(Phase::Staged);
+            c.staged = Some(StagedUpdate {
+                staged: platform::Staged::dummy(),
+                sha256: "a".repeat(64),
+                version: "1.9.16".into(),
+                sequence: 2,
+                channel: "stable".into(),
+            });
+            c
+        };
+
+        // 1. Synchronous replace (macOS / Linux): logs completed install at quit.
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let mut c = staged_core();
+        let relaunched = tracing::subscriber::with_default(Capture(events.clone()), || {
+            apply_at_quit(&mut c, true, true, |_, r| Ok(Applied::Installed { relaunched: r }))
+        });
+        assert!(relaunched);
+        let logged = events.lock().unwrap();
+        assert_eq!(logged.len(), 1);
+        assert!(logged[0].contains("installed the update at quit"), "got: {}", logged[0]);
+        assert!(logged[0].contains("version=\"1.9.16\""));
+        assert!(logged[0].contains("relaunched=true"));
+
+        // 2. Asynchronous setup handoff (Windows): logs handoff + setup.log path, never "installed".
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let mut c = staged_core();
+        let log_path = PathBuf::from(r"C:\Temp\updates\setup.log");
+        let relaunched = tracing::subscriber::with_default(Capture(events.clone()), || {
+            apply_at_quit(&mut c, true, true, |_, r| Ok(Applied::HandedOff { relaunched: r, setup_log: log_path.clone() }))
+        });
+        assert!(relaunched);
+        let logged = events.lock().unwrap();
+        assert_eq!(logged.len(), 1);
+        assert!(logged[0].contains("handed off the update to setup at quit"), "got: {}", logged[0]);
+        assert!(!logged[0].contains("installed"), "handoff log must not claim install succeeded: {}", logged[0]);
+        assert!(logged[0].contains("relaunch_scheduled=true"), "got: {}", logged[0]);
+        assert!(logged[0].contains("setup.log"), "got: {}", logged[0]);
+
+        // 3. Spawn/install failure: returns false and logs warning.
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let mut c = staged_core();
+        let relaunched = tracing::subscriber::with_default(Capture(events.clone()), || {
+            apply_at_quit(&mut c, true, true, |_, _| Err("access denied".into()))
+        });
+        assert!(!relaunched);
+        let logged = events.lock().unwrap();
+        assert_eq!(logged.len(), 1);
+        assert!(logged[0].contains("can't install the update at quit: access denied"), "got: {}", logged[0]);
     }
 }
