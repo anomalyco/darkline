@@ -3876,3 +3876,473 @@ fn multi_level_group_headings_head_all_their_columns() {
         ["2024 Amt ($)", "2024 Amt (%)", "2023 Amt ($)", "2023 Amt (%)", "2022 Amt ($)", "2022 Amt (%)"]
     );
 }
+/// Multi-section tables whose subtotal dividers are drawn as separate per-column horizontal
+/// segments (with a narrow inter-column break) and whose closing grand total has a right-aligned
+/// double underline must keep every numeric column with its row labels in JSON and XLSX (#1204).
+#[test]
+fn segmented_subtotal_rules_keep_rightmost_columns_and_grand_total() {
+    let cancel = CancelToken::new();
+
+    // Case 1: 2 numeric columns with unruled opening section, segmented subtotal rules
+    // (3.8 pt break between col 1 and col 2), detached currency signs, a long wrapped label,
+    // an interior double underline, and a closing partial double-underlined grand total.
+    let mut c = String::from("0.96 w\n");
+    // Column header underline over numeric columns only (segmented with 3.8 pt gap).
+    c += "420 671 m 489.4 671 l S\n493.2 671 m 563 671 l S\n";
+    text_at_size(&mut c, 8.0, 436.0, 680.0, "Period A");
+    text_at_size(&mut c, 8.0, 510.0, 680.0, "Period B");
+    text_at_size(&mut c, 9.0, 53.0, 654.0, "Section One:");
+
+    let top_rows = [
+        ("Item alpha", Some("$"), "12,400", Some("$"), "15,100"),
+        ("Item beta", None, "8,250", None, "9,400"),
+        ("Item gamma", None, "4,100", None, "3,200"),
+        ("Item delta", None, "2,250", None, "1,300"),
+    ];
+    let mut y = 638.0_f32;
+    for (label, s1, v1, s2, v2) in top_rows {
+        text_at_size(&mut c, 9.0, 71.0, y, label);
+        if let Some(s) = s1 {
+            text_at_size(&mut c, 9.0, 422.0, y, s);
+        }
+        text_right_size(&mut c, 9.0, 488.0, y, v1);
+        if let Some(s) = s2 {
+            text_at_size(&mut c, 9.0, 495.0, y, s);
+        }
+        text_right_size(&mut c, 9.0, 562.0, y, v2);
+        y -= 14.0;
+    }
+
+    let segmented_rule = |out: &mut String, ry: f32| {
+        // Label cell border touches col 1 border at 420.0; col 2 starts after a 3.8 pt break.
+        *out += &format!("50 {ry:.1} m 420 {ry:.1} l S\n420 {ry:.1} m 489.4 {ry:.1} l S\n493.2 {ry:.1} m 563 {ry:.1} l S\n");
+    };
+    let trailing_double_rule = |out: &mut String, ry: f32| {
+        for off in [0.0_f32, 2.2] {
+            let yy = ry - off;
+            *out += &format!("420 {yy:.1} m 489.4 {yy:.1} l S\n493.2 {yy:.1} m 563 {yy:.1} l S\n");
+        }
+    };
+
+    // Subtotal 1 rule and row.
+    segmented_rule(&mut c, y + 10.0);
+    text_at_size(&mut c, 9.0, 89.0, y, "Subtotal one");
+    text_right_size(&mut c, 9.0, 488.0, y, "27,000");
+    text_right_size(&mut c, 9.0, 562.0, y, "29,000");
+    y -= 26.0;
+
+    // Section two rows + subtotal + interior total with double underline.
+    text_at_size(&mut c, 9.0, 53.0, y, "Section Two:");
+    y -= 14.0;
+    for (label, v1, v2) in [
+        ("Long term component A", "14,500", "16,200"),
+        ("Long term component B", "5,500", "4,800"),
+    ] {
+        text_at_size(&mut c, 9.0, 71.0, y, label);
+        text_right_size(&mut c, 9.0, 488.0, y, v1);
+        text_right_size(&mut c, 9.0, 562.0, y, v2);
+        y -= 14.0;
+    }
+    segmented_rule(&mut c, y + 10.0);
+    text_at_size(&mut c, 9.0, 89.0, y, "Subtotal two");
+    text_right_size(&mut c, 9.0, 488.0, y, "20,000");
+    text_right_size(&mut c, 9.0, 562.0, y, "21,000");
+    y -= 14.0;
+    segmented_rule(&mut c, y + 10.0);
+    text_at_size(&mut c, 9.0, 107.0, y, "Combined total");
+    text_at_size(&mut c, 9.0, 422.0, y, "$");
+    text_right_size(&mut c, 9.0, 488.0, y, "47,000");
+    text_at_size(&mut c, 9.0, 495.0, y, "$");
+    text_right_size(&mut c, 9.0, 562.0, y, "50,000");
+    trailing_double_rule(&mut c, y - 3.5);
+    y -= 28.0;
+
+    // Section three: long label reaching near col 1, negative amounts, subtotal, and grand total.
+    text_at_size(&mut c, 9.0, 53.0, y, "Section Three:");
+    y -= 14.0;
+    text_at_size(&mut c, 9.0, 71.0, y, "Authorized shares issued and outstanding, net of treasury units");
+    text_right_size(&mut c, 9.0, 488.0, y, "31,200");
+    text_right_size(&mut c, 9.0, 562.0, y, "34,100");
+    y -= 14.0;
+    text_at_size(&mut c, 9.0, 71.0, y, "Accumulated adjustment");
+    text_right_size(&mut c, 9.0, 488.0, y, "(1,200)");
+    text_right_size(&mut c, 9.0, 562.0, y, "(2,100)");
+    y -= 14.0;
+    segmented_rule(&mut c, y + 10.0);
+    text_at_size(&mut c, 9.0, 89.0, y, "Subtotal three");
+    text_right_size(&mut c, 9.0, 488.0, y, "30,000");
+    text_right_size(&mut c, 9.0, 562.0, y, "32,000");
+    y -= 14.0;
+    segmented_rule(&mut c, y + 10.0);
+    text_at_size(&mut c, 9.0, 107.0, y, "Grand total");
+    text_at_size(&mut c, 9.0, 422.0, y, "$");
+    text_right_size(&mut c, 9.0, 488.0, y, "77,000");
+    text_at_size(&mut c, 9.0, 495.0, y, "$");
+    text_right_size(&mut c, 9.0, 562.0, y, "82,000");
+    trailing_double_rule(&mut c, y - 3.5);
+
+    let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+    let pass = Pass::sample(&doc, &cancel).unwrap();
+    let f = flow(&doc, &[0], &pass, &cancel).unwrap();
+
+    let table_rows: Vec<Vec<String>> = f
+        .blocks
+        .iter()
+        .filter_map(|b| match &b.block {
+            Block::Table { rows, .. } => Some(rows.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let non_table_text: String = f
+        .blocks
+        .iter()
+        .filter_map(|b| match &b.block {
+            Block::Para(s) | Block::Heading { text: s, .. } => Some(plain(s) + "\n"),
+            _ => None,
+        })
+        .collect();
+
+    let expected_numeric_rows: [(&str, f64, f64); 12] = [
+        ("Item alpha", 12400.0, 15100.0),
+        ("Item beta", 8250.0, 9400.0),
+        ("Item gamma", 4100.0, 3200.0),
+        ("Item delta", 2250.0, 1300.0),
+        ("Subtotal one", 27000.0, 29000.0),
+        ("Long term component A", 14500.0, 16200.0),
+        ("Long term component B", 5500.0, 4800.0),
+        ("Subtotal two", 20000.0, 21000.0),
+        ("Combined total", 47000.0, 50000.0),
+        ("Authorized shares issued and outstanding, net of treasury units", 31200.0, 34100.0),
+        ("Accumulated adjustment", -1200.0, -2100.0),
+        ("Subtotal three", 30000.0, 32000.0),
+    ];
+
+    for (label, _, _) in &expected_numeric_rows {
+        let found = table_rows.iter().find(|r| r.first().is_some_and(|c0| c0 == label));
+        let row = found.unwrap_or_else(|| panic!("missing table row {label:?} in {table_rows:#?}"));
+        assert_eq!(row.len(), 3, "row {label:?} dropped column: {row:?}");
+        assert!(!row[1].ends_with('$'), "detached currency leaked onto col 1: {row:?}");
+        assert!(!row[2].is_empty(), "row {label:?} missing rightmost column: {row:?}");
+    }
+    let grand = table_rows
+        .iter()
+        .find(|r| r.first().is_some_and(|c0| c0 == "Grand total"))
+        .unwrap_or_else(|| panic!("missing closing grand total row in {table_rows:#?}"));
+    assert_eq!(grand, &["Grand total", "$ 77,000", "$ 82,000"]);
+    for stray in ["29,000", "16,200", "21,000", "50,000", "34,100", "(2,100)", "32,000", "82,000"] {
+        assert!(
+            !non_table_text.contains(stray),
+            "rightmost value {stray:?} leaked into paragraphs:\n{non_table_text}"
+        );
+    }
+
+    #[cfg(feature = "json")]
+    {
+        let jv = f.to_json();
+        let j_rows: Vec<&Vec<serde_json::Value>> = jv["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|b| b["kind"] == "table")
+            .flat_map(|b| b["rows"].as_array().unwrap().iter().map(|r| r.as_array().unwrap()))
+            .collect();
+        let grand_j = j_rows
+            .iter()
+            .find(|r| r.first().and_then(|v| v.as_str()) == Some("Grand total"))
+            .expect("grand total missing in JSON");
+        assert_eq!(grand_j.len(), 3);
+        assert_eq!(grand_j[1].as_str(), Some("$ 77,000"));
+        assert_eq!(grand_j[2].as_str(), Some("$ 82,000"));
+    }
+
+    #[cfg(feature = "xlsx")]
+    {
+        let mut xlsx = Vec::new();
+        let report = export(
+            &doc,
+            &[0],
+            &Options { format: Format::Xlsx, sheets: Sheets::Table, ..Default::default() },
+            None,
+            &cancel,
+            &mut xlsx,
+        )
+        .unwrap();
+        assert!(!report.tables.is_empty());
+        let mut got_xlsx: std::collections::HashMap<String, (f64, f64)> = Default::default();
+        for sidx in 1..=report.tables.len() {
+            let (_, _, cells) = xlsx_sheet_cells(&xlsx, sidx);
+            let max_row = cells.keys().map(|(r, _)| *r).max().unwrap_or(0);
+            for r in 1..=max_row {
+                if let Some((true, label)) = cells.get(&(r, "A".to_string()))
+                    && let Some((false, b_str)) = cells.get(&(r, "B".to_string()))
+                    && let Some((false, c_str)) = cells.get(&(r, "C".to_string()))
+                    && let (Ok(bv), Ok(cv)) = (b_str.parse::<f64>(), c_str.parse::<f64>())
+                {
+                    got_xlsx.insert(label.clone(), (bv, cv));
+                }
+            }
+        }
+        for (label, want_b, want_c) in expected_numeric_rows.into_iter().chain([("Grand total", 77000.0, 82000.0)]) {
+            let (gb, gc) = got_xlsx
+                .get(label)
+                .copied()
+                .unwrap_or_else(|| panic!("XLSX missing numeric row {label:?}; got {got_xlsx:#?}"));
+            assert!((gb - want_b).abs() < 1e-6, "XLSX {label} col B = {gb}, want {want_b}");
+            assert!((gc - want_c).abs() < 1e-6, "XLSX {label} col C = {gc}, want {want_c}");
+        }
+    }
+
+    let geoms = page_tables(&doc, 0, &cancel).unwrap();
+    assert!(!geoms.is_empty());
+    for g in &geoms {
+        assert_eq!(g.xs.len(), 4, "expected 3 columns (4 x-edges): {g:?}");
+        assert!(g.xs.windows(2).all(|w| w[0] < w[1]), "non-monotonic xs: {g:?}");
+        assert!(g.ys.windows(2).all(|w| w[0] < w[1]), "non-monotonic ys: {g:?}");
+    }
+
+    // Case 2: 4 numeric columns with 3.6 pt inter-column rule breaks and a 1.3 pt y-jitter on the
+    // rightmost column's rule segment (proving y-band coalescing recovers all 4 numeric columns).
+    let mut c4 = String::from("0.96 w\n");
+    let edges = [362.0_f32, 429.0, 496.0, 563.0];
+    let rule4 = |out: &mut String, ry: f32, jitter_last: f32| {
+        *out += &format!(
+            "50 {ry:.1} m 301.0 {ry:.1} l S\n\
+             301.0 {ry:.1} m 363.4 {ry:.1} l S\n\
+             368.0 {ry:.1} m 430.4 {ry:.1} l S\n\
+             435.0 {ry:.1} m 497.4 {ry:.1} l S\n\
+             502.0 {rl:.1} m 564.4 {rl:.1} l S\n",
+            rl = ry + jitter_last
+        );
+    };
+    let mut y4 = 700.0_f32;
+    rule4(&mut c4, y4 + 10.0, 1.3);
+    for (idx, (label, vals)) in [
+        ("Total revenue", ["95,359", "90,753", "219,659", "210,328"]),
+        ("Cost alpha", ["44,030", "42,424", "103,477", "100,864"]),
+        ("Cost beta", ["6,462", "6,058", "13,040", "12,338"]),
+        ("Total cost", ["50,492", "48,482", "116,517", "113,202"]),
+        ("Gross margin", ["44,867", "42,271", "103,142", "97,126"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if idx == 3 || idx == 4 {
+            rule4(&mut c4, y4 + 10.0, 0.0);
+        }
+        text_at_size(&mut c4, 9.0, 60.0, y4, label);
+        for (edge, v) in edges.iter().zip(vals) {
+            text_right_size(&mut c4, 9.0, *edge, y4, v);
+        }
+        y4 -= 15.0;
+    }
+    // Closing double underline over only the 4 numeric columns.
+    for off in [0.0_f32, 2.2] {
+        let yy = y4 + 10.0 - off;
+        c4 += &format!(
+            "301.0 {yy:.1} m 363.4 {yy:.1} l S\n\
+             368.0 {yy:.1} m 430.4 {yy:.1} l S\n\
+             435.0 {yy:.1} m 497.4 {yy:.1} l S\n\
+             502.0 {yy:.1} m 564.4 {yy:.1} l S\n"
+        );
+    }
+    let doc4 = Document::from_bytes(page_pdf(&c4), None).unwrap();
+    let pass4 = Pass::sample(&doc4, &cancel).unwrap();
+    let f4 = flow(&doc4, &[0], &pass4, &cancel).unwrap();
+    let tables4: Vec<Vec<Vec<String>>> = f4
+        .blocks
+        .iter()
+        .filter_map(|b| match &b.block {
+            Block::Table { rows, .. } => Some(rows.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tables4.len(), 1, "expected 1 unified 5-column table: {tables4:#?}");
+    assert_eq!(tables4[0].len(), 5, "{:#?}", tables4[0]);
+    assert_eq!(tables4[0][0], ["Total revenue", "95,359", "90,753", "219,659", "210,328"]);
+    assert_eq!(tables4[0][4], ["Gross margin", "44,867", "42,271", "103,142", "97,126"]);
+}
+
+/// Side-by-side horizontal-ruled tables separated by a real column gutter or a vertical divider
+/// must stay separate tables and never coalesce into one wider table.
+#[test]
+fn side_by_side_hybrid_tables_do_not_merge_across_gutter_or_divider() {
+    let cancel = CancelToken::new();
+    let build = |gap: f32, vertical_divider: bool| -> Vec<Vec<Vec<String>>> {
+        let mut c = String::from("0.8 w\n");
+        let left_x0 = 40.0_f32;
+        let left_x1 = 250.0_f32;
+        let right_x0 = left_x1 + gap;
+        let right_x1 = right_x0 + 210.0;
+        for ry in [735.0_f32, 717.0, 665.0] {
+            c += &format!("{left_x0} {ry} m {left_x1} {ry} l S\n");
+            c += &format!("{right_x0} {ry} m {right_x1} {ry} l S\n");
+        }
+        if vertical_divider {
+            let vx = left_x1 + gap / 2.0;
+            c += &format!("{vx:.1} 660 m {vx:.1} 740 l S\n");
+        }
+        for (i, (la, lv, ra, rv)) in [
+            ("Region", "Sales", "Channel", "Orders"),
+            ("North", "150", "Online", "23"),
+            ("South", "120", "Store", "12"),
+            ("East", "110", "Direct", "19"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y = 722.0 - i as f32 * 16.0;
+            text_at_size(&mut c, 9.0, left_x0 + 4.0, y, la);
+            text_right_size(&mut c, 9.0, left_x1 - 4.0, y, lv);
+            text_at_size(&mut c, 9.0, right_x0 + 4.0, y, ra);
+            text_right_size(&mut c, 9.0, right_x1 - 4.0, y, rv);
+        }
+        let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+        let pass = Pass::sample(&doc, &cancel).unwrap();
+        let f = flow(&doc, &[0], &pass, &cancel).unwrap();
+        f.blocks
+            .iter()
+            .filter_map(|b| match &b.block {
+                Block::Table { rows, .. } => Some(rows.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // Undivided side-by-side tables with their own labels stay separate even at a 5 pt gap.
+    for gap in [5.0_f32, 12.0, 24.0] {
+        let gutter_tables = build(gap, false);
+        assert_eq!(gutter_tables.len(), 2, "{gap} pt gutter merged tables: {gutter_tables:#?}");
+        assert!(gutter_tables.iter().all(|t| t.len() == 4 && t[0].len() == 2), "{gutter_tables:#?}");
+    }
+
+    // Even a narrow 8 pt gap with a vertical divider stays two independent 2-column tables.
+    let divided_tables = build(8.0, true);
+    assert_eq!(divided_tables.len(), 2, "vertical divider merged tables: {divided_tables:#?}");
+    assert!(divided_tables.iter().all(|t| t.len() == 4 && t[0].len() == 2), "{divided_tables:#?}");
+}
+/// Regression guards from independent review:
+/// 1. A 2-rule table extended with a closing partial total underline keeps its body row separate
+///    from its header row (never collapses data into `header_rows`).
+/// 2. Postfix currency units (`100 € | 200 €`) stay with their own values in both cell text and
+///    column edit geometry (`xs`), while tight detached leading currency signs attach to the right.
+/// 3. A blank gap (> 4 pt) below a table's bottom rule does not swallow a following right-aligned
+///    numeric table.
+#[test]
+fn segmented_rule_edge_cases_preserve_headers_postfix_currency_and_following_tables() {
+    let cancel = CancelToken::new();
+
+    // 1. Two full-width rules + partial closing underline below Total must NOT merge Revenue into header.
+    let mut c1 = String::from("0.8 w\n");
+    c1 += "50 692 m 560 692 l S\n50 647 m 560 647 l S\n420 622 m 560 622 l S\n";
+    for (y, l, a, b) in [
+        (677.0, "Category", "2024", "2023"),
+        (662.0, "Revenue", "100", "200"),
+        (632.0, "Total", "100", "200"),
+    ] {
+        text_at_size(&mut c1, 10.0, 56.0, y, l);
+        text_right_size(&mut c1, 10.0, 480.0, y, a);
+        text_right_size(&mut c1, 10.0, 554.0, y, b);
+    }
+    let doc1 = Document::from_bytes(page_pdf(&c1), None).unwrap();
+    let pass1 = Pass::sample(&doc1, &cancel).unwrap();
+    let f1 = flow(&doc1, &[0], &pass1, &cancel).unwrap();
+    let t1: Vec<Vec<Vec<String>>> = f1
+        .blocks
+        .iter()
+        .filter_map(|b| match &b.block {
+            Block::Table { rows, .. } => Some(rows.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(t1.len(), 1, "{t1:#?}");
+    assert_eq!(t1[0].len(), 3, "2-rule + closing underline collapsed body into header: {t1:#?}");
+    assert_eq!(t1[0][0], ["Category", "2024", "2023"]);
+    assert_eq!(t1[0][1], ["Revenue", "100", "200"]);
+    assert_eq!(t1[0][2], ["Total", "100", "200"]);
+
+    // 2. Postfix currency (`100 € | 200 €`) stays postfix in both cell text and `xs`.
+    let mut c2 = String::from("0.8 w\n");
+    for ry in [710.0, 690.0, 600.0] {
+        c2 += &format!("40 {ry} m 460 {ry} l S\n");
+    }
+    text_at_size(&mut c2, 10.0, 46.0, 696.0, "Item");
+    text_at_size(&mut c2, 10.0, 225.0, 696.0, "Col A");
+    text_at_size(&mut c2, 10.0, 325.0, 696.0, "Col B");
+    for (idx, (label, a, b, euro)) in [
+        ("Row 1", "100", "200", false),
+        ("Row 2", "110", "210", false),
+        ("Row 3", "120", "220", false),
+        ("Row 4", "130", "230", false),
+        ("Total", "460", "860", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let y = 674.0 - idx as f32 * 16.0;
+        text_at_size(&mut c2, 10.0, 46.0, y, label);
+        text_at_size(&mut c2, 10.0, 225.0, y, a);
+        if euro {
+            text_at_size(&mut c2, 10.0, 244.0, y, "$");
+        }
+        text_at_size(&mut c2, 10.0, 325.0, y, b);
+        if euro {
+            text_at_size(&mut c2, 10.0, 344.0, y, "$");
+        }
+    }
+    let doc2 = Document::from_bytes(page_pdf(&c2), None).unwrap();
+    let pass2 = Pass::sample(&doc2, &cancel).unwrap();
+    let f2 = flow(&doc2, &[0], &pass2, &cancel).unwrap();
+    let t2: Vec<Vec<Vec<String>>> = f2
+        .blocks
+        .iter()
+        .filter_map(|b| match &b.block {
+            Block::Table { rows, .. } => Some(rows.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(t2.len(), 1, "{t2:#?}");
+    assert_eq!(t2[0].last().unwrap(), &["Total", "460 $", "860 $"]);
+    let g2 = page_tables(&doc2, 0, &cancel).unwrap();
+    assert_eq!(g2.len(), 1);
+    assert!(g2[0].xs[2] > 250.0, "postfix $ sliced into col 2 geometry: {:?}", g2[0].xs);
+
+    // 3. Blank gap > 4 pt below a full-width table must not swallow a following right-aligned table.
+    let mut c3 = String::from("0.8 w\n");
+    for ry in [700.0, 680.0, 600.0] {
+        c3 += &format!("50 {ry} m 560 {ry} l S\n");
+    }
+    for (y, l, a, b) in [
+        (686.0, "Item", "Q1", "Q2"),
+        (664.0, "Alpha", "10", "20"),
+        (648.0, "Beta", "30", "40"),
+        (632.0, "Gamma", "50", "60"),
+        (612.0, "Total", "90", "120"),
+    ] {
+        text_at_size(&mut c3, 10.0, 56.0, y, l);
+        text_right_size(&mut c3, 10.0, 460.0, y, a);
+        text_right_size(&mut c3, 10.0, 550.0, y, b);
+    }
+    // Following narrower right-aligned table starting 14 pt below Table 1's bottom rule.
+    for ry in [586.0, 568.0, 530.0] {
+        c3 += &format!("350 {ry} m 560 {ry} l S\n");
+    }
+    for (y, a, b) in [(574.0, "150", "23"), (554.0, "160", "24"), (538.0, "170", "25")] {
+        text_right_size(&mut c3, 10.0, 450.0, y, a);
+        text_right_size(&mut c3, 10.0, 550.0, y, b);
+    }
+    let doc3 = Document::from_bytes(page_pdf(&c3), None).unwrap();
+    let pass3 = Pass::sample(&doc3, &cancel).unwrap();
+    let f3 = flow(&doc3, &[0], &pass3, &cancel).unwrap();
+    let t3: Vec<Vec<Vec<String>>> = f3
+        .blocks
+        .iter()
+        .filter_map(|b| match &b.block {
+            Block::Table { rows, .. } => Some(rows.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(t3.len(), 2, "table 1 swallowed following right-aligned table: {t3:#?}");
+    assert_eq!(t3[0].len(), 5, "{:#?}", t3[0]);
+    assert_eq!(t3[1].len(), 3, "{:#?}", t3[1]);
+}
