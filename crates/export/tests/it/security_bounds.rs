@@ -198,3 +198,62 @@ fn t14_004_layout_text_clamps_extreme_column_padding() {
     export(&doc, &[0], &Options { format: Format::Text, text_mode: TextMode::Layout, ..Default::default() }, None, &cancel, &mut buf).unwrap();
     assert!(buf.len() < 16_384, "export(TextMode::Layout) padded to {} bytes", buf.len());
 }
+
+fn ruled_hybrid_doc(rows: usize) -> Document {
+    let pitch = 14.0_f32;
+    let mut rules = Vec::with_capacity(rows + 1);
+    let mut glyphs = Vec::with_capacity(rows * 4);
+    for r in 0..=rows {
+        let y = 20.0 + pitch * r as f32;
+        rules.push(Rect::new(40.0, y, 520.0, y + 0.5));
+        if r < rows {
+            let gy = y + 2.0;
+            let label = if r == 0 { "Item".to_string() } else { format!("Row{r}") };
+            let c1 = if r == 0 { "2024".to_string() } else { format!("{}", r * 10 + 1) };
+            let c2 = if r == 0 { "2023".to_string() } else { format!("{}", r * 10 + 2) };
+            let c3 = if r == 0 { "Total".to_string() } else { format!("{}", r * 20 + 3) };
+            glyphs.push(glyph(&label, 44.0, gy, 96.0, gy + 8.0, 8.0));
+            glyphs.push(glyph(&c1, 220.0, gy, 250.0, gy + 8.0, 8.0));
+            glyphs.push(glyph(&c2, 340.0, gy, 370.0, gy + 8.0, 8.0));
+            glyphs.push(glyph(&c3, 460.0, gy, 495.0, gy + 8.0, 8.0));
+        }
+    }
+    let content = PageContent { glyphs, rules, ..Default::default() };
+    Document::from_backend(Box::new(SyntheticBackend {
+        pages: 1,
+        size: Size { w: 612.0, h: 40.0 + pitch * (rows + 1) as f32 },
+        content,
+    }))
+}
+
+/// Evenly spaced multi-rule hybrid tables must scale linearly in scan_ops rather than rescanning
+/// all prior rows at every rule, and must honor cancellation.
+#[test]
+fn t14_005_hybrid_many_rules_stay_linear_and_honor_cancel() {
+    let run = |rows: usize| {
+        let doc = ruled_hybrid_doc(rows);
+        let cancel = CancelToken::new();
+        let pass = Pass::sample(&doc, &cancel).unwrap();
+        let f = flow(&doc, &[0], &pass, &cancel).unwrap();
+        (doc, pass, f)
+    };
+    let (_, pass_s, f_s) = run(100);
+    let (doc_l, pass_l, f_l) = run(400);
+    let ops_s = pass_s.scan_ops() + f_s.scan_ops();
+    let ops_l = pass_l.scan_ops() + f_l.scan_ops();
+    assert!(ops_s > 0, "expected non-zero scan ops");
+    assert!(
+        ops_l <= ops_s * 6,
+        "4x ruled hybrid rows (100 -> 400) scaled {:.2}x ({ops_s} -> {ops_l}); expected linear ~4x, not quadratic ~16x",
+        ops_l as f64 / ops_s as f64
+    );
+    let table_rows = f_l.blocks.iter().find_map(|b| match &b.block {
+        reader_export::Block::Table { rows, method: reader_export::TableMethod::Hybrid, .. } => Some(rows.len()),
+        _ => None,
+    });
+    assert_eq!(table_rows, Some(400), "all 400 hybrid rows must be preserved");
+
+    let cancelled = CancelToken::new();
+    cancelled.cancel();
+    assert_eq!(flow(&doc_l, &[0], &pass_l, &cancelled).unwrap_err().kind, reader_core::ErrorKind::Cancelled);
+}

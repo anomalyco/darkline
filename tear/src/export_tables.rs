@@ -36,6 +36,9 @@ const BUG_TIGHT_CURRENCY: &str = "detached-currency-shifted";
 /// Planted via `--bug-name`: forces `header_rows = 1` on headerless numeric tables so row 0
 /// opening balances are treated as header text and skipped by numeric sums.
 const BUG_HEADERLESS_HEADER: &str = "headerless-row0-forced-header";
+/// Planted via `--bug-name`: sets footnotes between rollforward tables at full table font size so
+/// the rule-run footnote break does not trigger and the two tables merge/drop rows.
+const BUG_ROLLFORWARD_FOOTNOTES: &str = "rollforward-footnotes-merged";
 /// Row labels: words, as a ledger's are (a column of amounts beside one isn't a ledger of its own).
 const LABELS: [&str; 12] = ["North", "South", "East", "West", "Online", "Store", "Retail", "Export", "Import", "Direct", "Partner", "Mail"];
 const HEADS: [[&str; 2]; 2] = [["Region", "Sales"], ["Channel", "Orders"]];
@@ -157,6 +160,7 @@ pub enum Page {
         cols: u8,
         rows_a: u8,
         rows_b: u8,
+        footnotes: bool,
     },
 }
 
@@ -439,7 +443,7 @@ fn rollforward_pair_rows(page: usize, second: bool, cols: u8, body_rows: u8) -> 
     for c in 0..nc {
         let yr = if c % 2 == 0 { "2024" } else { "2023" };
         let grp = c / 2 + 1;
-        if c % 2 == 1 {
+        if nc >= 4 || c % 2 == 1 {
             head.push(format!("Group {grp} {yr}"));
         } else {
             head.push(yr.to_string());
@@ -575,6 +579,7 @@ fn document(pages: &[Page], bug: Option<&str>) -> Vec<u8> {
     let cover_border = bug == Some(BUG_BORDER);
     let merge_tight = bug == Some(BUG_TIGHT_MERGE);
     let shift_currency = bug == Some(BUG_TIGHT_CURRENCY);
+    let merge_rf_footnotes = bug == Some(BUG_ROLLFORWARD_FOOTNOTES);
     let n = pages.len();
     let mut objs = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string()];
     let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 4 + 2 * i)).collect();
@@ -837,7 +842,7 @@ fn document(pages: &[Page], bug: Option<&str>) -> Vec<u8> {
                 }
                 last = None;
             }
-            Page::RollforwardPair { cols, rows_a, rows_b } => {
+            Page::RollforwardPair { cols, rows_a, rows_b, footnotes } => {
                 let nc = cols as usize;
                 let x0 = 40.0_f32;
                 let x_first = 200.0_f32;
@@ -884,7 +889,18 @@ fn document(pages: &[Page], bug: Option<&str>) -> Vec<u8> {
                 let da = headerless_rows(p, cols, rows_a);
                 let db = headerless_rows(p + 11, cols, rows_b);
                 let bot_a = draw_rf(&mut c, 744.0, &format!("Allowance rollforward schedule {}", p + 1), &da);
-                let bot_b = draw_rf(&mut c, bot_a - 30.0, &rollforward_title_b(p), &db);
+                let start_b = if footnotes {
+                    let fsz = if merge_rf_footnotes { 7.5_f32 } else { 5.5_f32 };
+                    text_at_f(&mut c, fsz, x0 + 4.0, bot_a - 10.0, "1");
+                    text_at_f(&mut c, fsz, x0 + 11.0, bot_a - 10.0, "Including investor-level adjustments.");
+                    text_at_f(&mut c, fsz, x0 + 4.0, bot_a - 18.0, "2");
+                    text_at_f(&mut c, fsz, x0 + 11.0, bot_a - 18.0, "Impairments of 526 million are included.");
+                    text_at_f(&mut c, fsz, x0 + 11.0, bot_a - 26.0, "The first segment accounts for 485 million.");
+                    bot_a - 58.0
+                } else {
+                    bot_a - 30.0
+                };
+                let bot_b = draw_rf(&mut c, start_b, &rollforward_title_b(p), &db);
                 text_at_f(&mut c, 7.0, x0 + 4.0, bot_b - 16.0, &format!("Note: Figures on page {} are in reporting currency.", p + 1));
                 last = None;
             }
@@ -958,7 +974,7 @@ fn want_md(pages: &[Page]) -> Vec<Vec<Vec<String>>> {
                 out.push(headerless_rows(p, cols, count));
                 last_sec = None;
             }
-            Page::RollforwardPair { cols, rows_a, rows_b } => {
+            Page::RollforwardPair { cols, rows_a, rows_b, .. } => {
                 out.push(rollforward_pair_rows(p, false, cols, rows_a));
                 out.push(rollforward_pair_rows(p, true, cols, rows_b));
                 last_sec = None;
@@ -1220,7 +1236,7 @@ impl Host for ExportHost {
 
     fn act(&self, t: &mut Trial, pages: Vec<Page>, ctx: &HostCtx) -> Result<Exported, Failure> {
         let bug = ctx.bug.as_deref();
-        let md_bug = bug.filter(|b| matches!(*b, BUG | BUG_WEIGHT | BUG_BORDER | BUG_TIGHT_MERGE | BUG_TIGHT_CURRENCY));
+        let md_bug = bug.filter(|b| matches!(*b, BUG | BUG_WEIGHT | BUG_BORDER | BUG_TIGHT_MERGE | BUG_TIGHT_CURRENCY | BUG_ROLLFORWARD_FOOTNOTES));
         let path = t.dir.join("doc.pdf");
         common::ok("write", std::fs::write(&path, document(&pages, md_bug)))?;
         let doc = common::ok("open", Document::open(&path))?;
@@ -1476,6 +1492,7 @@ impl Test for ExportTables {
                         ("cols", g::frequency(vec![(1, g::constant(2u8)), (1, g::constant(4u8))])),
                         ("rows_a", g::int(3, 5)),
                         ("rows_b", g::int(3, 4)),
+                        ("footnotes", g::boolean()),
                     ]),
                 )]),
             )
@@ -1611,13 +1628,29 @@ impl Test for ExportTables {
                     sheet_cursor += 1;
                     last_join = None;
                 }
-                Page::RollforwardPair { cols, rows_a, rows_b } => {
+                Page::RollforwardPair { cols, rows_a, rows_b, footnotes } => {
                     let title_b = rollforward_title_b(p);
                     if !has_standalone_line(&got.auto_md, &title_b) {
                         return Err(Failure::assert(
                             "rollforward-title-kept",
                             format!("page {}: title {title_b:?} missing outside tables:\n{}", p + 1, got.auto_md),
                         ));
+                    }
+                    if footnotes {
+                        let non_table: String = got
+                            .auto_md
+                            .lines()
+                            .filter(|l| !l.trim_start().starts_with('|'))
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        for kept in ["investor-level adjustments", "Impairments of 526 million", "485 million"] {
+                            if !non_table.contains(kept) {
+                                return Err(Failure::assert(
+                                    "rollforward-footnotes-kept",
+                                    format!("page {}: footnote {kept:?} missing outside tables:\n{}", p + 1, got.auto_md),
+                                ));
+                            }
+                        }
                     }
                     for (sub, count) in [(0usize, rows_a as usize), (1usize, rows_b as usize)] {
                         let hr = got.header_rows.get(table_cursor + sub).copied();
