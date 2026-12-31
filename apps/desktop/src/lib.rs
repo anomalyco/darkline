@@ -320,7 +320,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     chrome::gotor_dialog(s, k, &mut layer);
     synctex::dialog(s, k, &mut layer);
     about::dialog(s, k, &mut layer);
-    whats_new::dialog(s, k, &mut layer);
+    whats_new::dialog(s, k, &mut layer, cx.window_width());
     // Connect OpenCode, as it goes (agents/connect.rs).
     agents::connect::dialog(s, k, cx.is_reduced_motion(), &mut layer);
     #[cfg(all(feature = "agents", not(feature = "mas")))]

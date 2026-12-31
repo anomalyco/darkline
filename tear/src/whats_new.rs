@@ -1,5 +1,6 @@
 //! Drive the same launch, menu and notice actions through both Rune windows. The planted
-//! regression offers an update on first install; the shortest counterexample is one launch.
+//! regression shows only the newest release after an upgrade; the shortest counterexample is
+//! Upgrade followed by See or Menu.
 use crate::common;
 use reader_desktop::{app::App, releases, rune::{Env, Key, KeyEvent, Mods, Runtime, rune_json::Value}};
 use reader_mobile_view::MobileView;
@@ -8,7 +9,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 
 const HOST: &str = "whats-new";
-const BUG: &str = "notice-on-first-install";
+const BUG: &str = "latest-release-only";
 const WINDOW: (f32, f32) = (1180., 860.);
 const PHONE: (f32, f32) = (390., 844.);
 
@@ -22,6 +23,7 @@ struct Model {
     launched: bool,
     notice: bool,
     open: bool,
+    multi: bool,
 }
 
 struct Suite;
@@ -64,6 +66,11 @@ impl Test for Suite {
         w.state.launched = true;
         w.state.notice = matches!(action, Upgrade);
         w.state.open = matches!(action, Menu | See);
+        if matches!(action, First | Restart) {
+            w.state.multi = false;
+        } else if matches!(action, Upgrade) {
+            w.state.multi = true;
+        }
         w.send(HOST, (action, *w.state));
         Ok(())
     }
@@ -149,11 +156,49 @@ fn notes() -> Result<(), String> {
         return Err("empty release, heading or bullet".into());
     }
     for malformed in ["", "0.0.0-dev-17", "v", "1..2", "9999999999999999999999999.1.0", "# title\n- orphan", "# title\n## empty"] {
-        if Some(releases::for_version(malformed)) != releases::all().last() || releases::parse(malformed, malformed).is_some() {
+        if Some(releases::for_version(malformed)) != releases::all().first() || releases::parse(malformed, malformed).is_some() {
             return Err(format!("invalid fallback or parser accepted {malformed:?}"));
         }
     }
     Ok(())
+}
+
+/// Read the headings in document order, including versions below the fold.
+fn headings<'a>(node: &'a Value, out: &mut Vec<&'a str>) {
+    if node.get("role").and_then(Value::as_str) == Some("heading")
+        && let Some(name) = node.get("name").and_then(Value::as_str)
+    {
+        out.push(name);
+    }
+    if let Some(children) = node.get("children").and_then(Value::as_array) {
+        for child in children {
+            headings(child, out);
+        }
+    }
+}
+
+fn verify_notes<S: 'static>(rt: &Runtime<S>, expected: &[releases::Release<'_>]) -> Result<(), String> {
+    let mut wanted = vec!["What’s new".to_owned()];
+    let mut text = vec!["Close"];
+    for release in expected {
+        if expected.len() > 1 {
+            wanted.push(format!("v{}", release.version));
+        }
+        for section in &release.sections {
+            wanted.push(section.title.to_owned());
+            text.extend_from_slice(&section.bullets);
+        }
+    }
+    let tree = rt.accessibility_json();
+    let mut actual = Vec::new();
+    headings(&tree, &mut actual);
+    if actual != wanted {
+        return Err(format!("release headings {actual:?}, expected {wanted:?}"));
+    }
+    if let [release] = expected {
+        expect(rt, &[&format!("What’s new in v{}", release.version), &format!("v{}", release.version)])?;
+    }
+    expect(rt, &text)
 }
 
 fn step<S: 'static>(
@@ -161,15 +206,20 @@ fn step<S: 'static>(
     news: fn(&mut S) -> &mut releases::WhatsNew, mobile: bool,
 ) -> Result<(), String> {
     use Action::*;
-    let release = releases::current();
-    let version = release.version;
-    let title = format!("What’s new in v{version}");
+    let version = releases::current().version;
+    let all = releases::all();
+    let start = all.iter().position(|r| r.version == version).ok_or("missing current release")?;
+    let history = &all[start..];
+    let jump = 6;
     let click = |rt: &mut Runtime<S>, key: &str| rt.try_click(key).map_err(|e| format!("{key}: {e}"));
     match action {
         First | Restart | Upgrade => {
             notes()?;
             if matches!(action, First) { *seen = None; }
-            if matches!(action, Upgrade) { *seen = Some("0.9.0".into()); }
+            if matches!(action, Upgrade) {
+                // Reproduce the old latest-only result while still driving the real launch and UI.
+                *seen = Some(history[if bug { 1 } else { jump }].version.to_owned());
+            }
             *news(&mut rt.state) = if mobile {
                 releases::launch(seen)
             } else {
@@ -181,11 +231,11 @@ fn step<S: 'static>(
                 *seen = reader_desktop::config::state().get(KEY);
                 state
             };
-            if bug && matches!(action, First) { news(&mut rt.state).notice = true; }
         }
         Menu => {
             click(rt, if mobile { "mobile-settings" } else { "app-menu" })?;
             paint(rt);
+            let title = format!("What’s new in v{version}");
             expect(rt, &[&title])?;
             if mobile {
                 click(rt, "whats-new")?;
@@ -214,13 +264,7 @@ fn step<S: 'static>(
         expect(rt, &[&format!("You’re now using v{version}"), "See what’s new", "Close"])?;
     }
     if model.open {
-        let pill = format!("v{version}");
-        let mut wanted = vec![title.as_str(), "What’s new", &pill, "Close"];
-        for section in &release.sections {
-            wanted.push(section.title);
-            wanted.extend_from_slice(&section.bullets);
-        }
-        expect(rt, &wanted)?;
+        verify_notes(rt, &history[..if model.multi { jump } else { 1 }])?;
     }
     Ok(())
 }

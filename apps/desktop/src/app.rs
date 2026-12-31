@@ -1186,8 +1186,12 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         s.released = true;
         if !s.headless {
             // A menu command can already have opened the dialog while the first page loaded.
-            s.whats_new.notice = crate::whats_new::launch().notice && !s.whats_new.open;
-            changed |= s.whats_new.notice;
+            let mut news = crate::whats_new::launch();
+            if s.whats_new.open {
+                news.show();
+            }
+            changed |= news.notice || news.open;
+            s.whats_new = news;
         }
         crate::default_app::settle(s);
         // After the first page is up: whatever agents connection the person switched on.

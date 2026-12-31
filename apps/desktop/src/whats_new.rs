@@ -4,7 +4,7 @@
 use crate::app::App;
 use crate::chrome::Countdown;
 use reader_i18n::t;
-use reader_view_core::releases::{self, Release, Section};
+use reader_view_core::releases::{self, Release, Section, WhatsNew};
 use rune::time::Instant;
 use rune::{El, ScrollSpec, TextStyle, Transition, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar, Toast};
@@ -23,9 +23,9 @@ const TOAST_RADIUS: f32 = 8.0;
 pub fn launch() -> releases::WhatsNew {
     let mut state = crate::config::state();
     let mut seen = state.get::<String>(LAST_SEEN);
-    let first = seen.is_none();
+    let changed = seen.as_deref() != Some(releases::current().version);
     let news = releases::launch(&mut seen);
-    if (first || news.notice) && let Err(e) = state.set(LAST_SEEN, &seen) {
+    if changed && let Err(e) = state.set(LAST_SEEN, &seen) {
         tracing::warn!("can't keep the last seen version: {e:?}");
     }
     news
@@ -83,8 +83,7 @@ fn tick_at(s: &mut App, now: Instant, occluded: bool) -> (bool, Option<Duration>
     (false, Some(until - now))
 }
 
-fn version_pill(k: &Kit, version: &str) -> El {
-    let badge = format!("v{version}");
+fn version_pill(k: &Kit, badge: String) -> El {
     let c = &k.c;
     row()
         .key("whats-new-version")
@@ -114,17 +113,15 @@ fn mark(k: &Kit, size: f32) -> El {
         .child(rune::icon(&ic::OUTLINE_LIST_CHANGELOG, size * 0.5).color(c.icon_accent))
 }
 
-fn header(k: &Kit, release: &Release<'_>, close_button: El) -> El {
+fn header(k: &Kit, news: &WhatsNew, close_button: El, compact: bool) -> El {
     let c = &k.c;
-    let version = release.version;
     row()
         .w_full()
         .gap(12.0)
         .items_center()
         .px(20.0)
-        .pt(20.0)
-        .pb(18.0)
-        .child(mark(k, 38.0))
+        .py(if compact { 10.0 } else { 19.0 })
+        .children((!compact).then(|| mark(k, 38.0)))
         // The title and pill share one line where they fit; a longer translation wraps whole
         // instead of cutting either short.
         .child(
@@ -136,58 +133,90 @@ fn header(k: &Kit, release: &Release<'_>, close_button: El) -> El {
                 .gap(10.0)
                 .center_y()
                 .flex_wrap()
-                .child(text(t::whats_new()).font(crate::about::display(k, 23.0)).color(c.text_strong).role("heading").level(1))
-                .child(version_pill(k, version)),
+                .child(text(t::whats_new()).font(crate::about::display(k, if compact { 18.0 } else { 23.0 })).wrap_anywhere().min_w(0.0).color(c.text_strong).role("heading").level(1))
+                .child(version_pill(k, news.badge())),
         )
         .child(close_button)
 }
 
-fn section(k: &Kit, index: usize, section: &Section<'_>) -> El {
+fn section(k: &Kit, key: &str, section: &Section<'_>, multiple: bool) -> El {
     let c = &k.c;
     let accent = c.bg_accent;
     let title_font = TextStyle { size: 14.0, weight: 650.0, tracking: -0.18, ..k.ty.ui_medium }.lh(18.0);
-    col()
-        .key(format!("whats-new-section-{index}"))
-        .w_full()
-        .gap(8.0)
-        .padding(14.0)
-        .radius(10.0)
-        .fill(c.layer_02)
-        .child(text(section.title.to_string()).font(title_font).color(c.text_strong).wrap().w_full().role("heading").level(2))
+    let group = col().key(format!("whats-new-section-{key}")).w_full().gap(8.0);
+    let group = if multiple { group } else { group.padding(14.0).radius(10.0).fill(c.layer_02) };
+    group
+        .child(text(section.title.to_string()).font(title_font).color(c.text_strong).wrap_anywhere().w_full().role("heading").level(if multiple { 3 } else { 2 }))
         .children(section.bullets.iter().enumerate().map(|(i, bullet)| {
             row()
-                .key(format!("whats-new-bullet-{index}-{i}"))
+                .key(format!("whats-new-bullet-{key}-{i}"))
                 .w_full()
                 .gap(10.0)
                 .items_start()
                 // 4 pt against the 20 pt first line: (20 − 4) / 2 = 8.
                 .child(el().size(4.0, 4.0).radius(2.0).fill(accent).mt(8.0).shrink())
-                .child(text((*bullet).to_string()).font(k.ty.ui.lh(20.0)).color(c.text_base).wrap().grow(1.0).shrink().min_w(0.0))
+                .child(text((*bullet).to_string()).font(k.ty.ui.lh(20.0)).color(c.text_base).wrap_anywhere().grow(1.0).shrink().min_w(0.0))
         }))
 }
 
-fn body(k: &Kit, release: &Release<'_>) -> El {
-    let sections = release.sections.iter().enumerate().map(|(i, item)| section(k, i, item));
+fn release_notes(k: &Kit, release: &Release<'_>, multiple: bool) -> El {
+    let version = release.version;
+    let mut notes = col().key(format!("whats-new-release-{version}")).dir(rune::Direction::Ltr).w_full().gap(12.0);
+    if multiple {
+        let font = TextStyle { size: 16.0, weight: 650.0, ..k.ty.ui_medium }.features(crate::chrome::TNUM);
+        notes = notes.child(
+            row().w_full().items_center().gap(12.0)
+                .child(text(release.badge()).font(font).color(k.c.text_accent).role("heading").level(2))
+                .child(el().h(1.0).grow(1.0).fill(k.c.border_muted).a11y_hidden()),
+        );
+    }
+    notes.children(release.sections.iter().enumerate().map(|(i, item)| section(k, &format!("{version}-{i}"), item, multiple)))
+}
+
+fn body(k: &Kit, news: &WhatsNew) -> El {
+    let releases = news.releases();
+    let mut content = col().w_full().gap(24.0).px(20.0).py(16.0)
+        .children(releases.iter().map(|r| release_notes(k, r, releases.len() > 1)));
+    if news.has_more() {
+        let more = Button::new(t::show_all())
+            .icon(&ic::CHEVRON_DOWN)
+            .variant(ButtonVariant::Ghost)
+            .on_press(|s: &mut App, tx: &mut Tx| {
+                s.whats_new.show_all();
+                tx.focus("whats-new-scroll", tx.by_keys());
+            })
+            .build(k)
+            .key("whats-new-more");
+        content = content.child(row().w_full().center().child(more));
+    }
     col()
         .key("whats-new-scroll")
         .w_full()
-        .grow(1.0)
+        .shrink()
         .min_h(0.0)
         .scroll(ScrollSpec::default())
-        .child(col().w_full().gap(12.0).px(20.0).py(16.0).children(sections))
+        .key_scroll(rune::KeyScroll::new().page_overlap(40.0))
+        .scroll_edge_fade(16.0)
+        .scroll_margin(16.0)
+        .focusable(true)
+        .autofocus()
+        .role("document")
+        .label(t::whats_new())
+        .child(content)
         .scroll_bar(k)
 }
 
-pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
+pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>, width: f32) {
     if !s.whats_new.open {
         return;
     }
-    let release = releases::current();
+    let news = &s.whats_new;
+    let multiple = news.releases().len() > 1;
     let c = &k.c;
     let close_button = IconButton::new(k.glyph.close)
         .variant(IconButtonVariant::Ghost)
         .control_size(ControlSize::Regular)
-        .label(t::close())
+        .help(t::close())
         .on_press(close)
         .build(k)
         .key("close-whats-new")
@@ -195,15 +224,15 @@ pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let card = col()
         .key("whats-new-dialog")
         .role("dialog")
-        .label(t::whats_new_in(release.version))
-        .w_full().max_w(490.0).h_full().max_h(450.0)
+        .label(if multiple { t::whats_new().to_owned() } else { t::whats_new_in(releases::current().version) })
+        .w_full().max_w(490.0).shrink().max_h(if multiple { 600.0 } else { 450.0 })
         .radius(14.0)
         .clip_rounded(14.0)
         .fill(c.layer_01)
         .border(1.0, c.border_muted)
-        .child(header(k, release, close_button))
+        .child(header(k, news, close_button, width < 420.0))
         .child(el().w_full().h(1.0).fill(c.border_muted))
-        .child(body(k, release))
+        .child(body(k, news))
         .modal(true, close);
     layer.push(el().key("whats-new-scrim").absolute(0.0, 0.0).w_full().h_full().fill(c.scrim).a11y_hidden());
     layer.push(col().key("whats-new-layer").absolute(0.0, 0.0).w_full().h_full().padding(16.0).center().child(k.elevate(card, &k.elevation.overlay)));
@@ -260,6 +289,72 @@ mod tests {
         for _ in 0..2 {
             rt.frame(1.0 / 60.0);
         }
+    }
+
+    #[test]
+    fn skipped_releases_are_readable_in_order_and_keyboard_scrolls_the_dialog() {
+        use rune::{Key, KeyEvent, Mods};
+
+        crate::init_headless_process();
+        for (size, dark, scale, theme) in [
+            ((1180., 860.), false, 1., crate::theme_color::DEFAULT),
+            ((480., 360.), true, 1.5, 0),
+            ((600., 480.), false, 1.5, 0),
+            ((1180., 860.), true, 1., crate::theme_color::DEFAULT),
+        ] {
+            crate::theme_color::with_test(theme, || {
+                let mut rt = crate::build_headless_app(size).headless_runtime(size, Env::new(dark, 1.));
+                rt.set_system_text_scale(scale);
+                rt.set_system_increased_contrast(theme == 0);
+                rt.state.whats_new = releases::launch(&mut Some("1.9.12".into()));
+                rt.update(open);
+                pump(&mut rt);
+                rt.settle_all();
+                let issues = rt.a11y_audit();
+                assert!(issues.is_empty(), "{issues:?}");
+                let rect = |key: &str| rt.presented(key).unwrap_or_else(|| panic!("missing {key}")).0;
+                let [x, y, w, h] = rect("whats-new-dialog");
+                assert!(x >= 0. && y >= 0. && x + w <= size.0 && y + h <= size.1);
+                let [sx, sy, sw, sh] = rect("whats-new-scroll");
+                let [cx, cy, cw, ch] = rect("close-whats-new");
+                let [tx, ty, tw, th] = rect("whats-new-title");
+                assert!(cx + cw <= tx || tx + tw <= cx);
+                assert!(ty + th <= sy && cy + ch <= sy && sh > 40.);
+                let mut bottom = sy;
+                for patch in (13..=18).rev() {
+                    let [rx, ry, rw, rh] = rect(&format!("whats-new-release-1.9.{patch}"));
+                    assert!(rx >= sx && rx + rw <= sx + sw && ry >= bottom && rh > 0.);
+                    bottom = ry + rh;
+                }
+                assert!(rt.presented("whats-new-release-1.9.12").is_none());
+                let key = |key| KeyEvent { key, mods: Mods::default() };
+                rt.key(key(Key::PageDown));
+                pump(&mut rt);
+                assert!(rt.scroll_offset_f64("whats-new-scroll").unwrap().1 > 0.);
+                rt.key(key(Key::End));
+                pump(&mut rt);
+                assert_eq!(rt.scroll_at_bottom("whats-new-scroll"), Some(true));
+                rt.key(key(Key::Escape));
+                pump(&mut rt);
+                assert!(!rt.state.whats_new.open);
+            });
+        }
+    }
+
+    #[test]
+    fn manual_history_expands_from_the_current_release() {
+        let mut rt = headless((1180., 860.));
+        rt.update(open);
+        pump(&mut rt);
+        assert_eq!(rt.state.whats_new.releases().len(), 1);
+        for key in [rune::Key::Tab, rune::Key::Enter] {
+            rt.key(rune::KeyEvent { key, mods: rune::Mods::default() });
+            pump(&mut rt);
+        }
+        assert_eq!(rt.presented_focus_key(), Some("whats-new-scroll"));
+        assert!(!rt.state.whats_new.has_more());
+        assert!(rt.find("whats-new-more").is_none());
+        assert!(rt.scroll_max_f64("whats-new-scroll").unwrap().1 > 0.);
     }
 
     #[test]
