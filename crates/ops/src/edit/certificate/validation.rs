@@ -216,6 +216,7 @@ pub(super) fn document_timestamp(
     mut ocsps: Vec<Vec<u8>>,
     fetch: bool,
 ) -> Result<Stamped> {
+    super::check_pending(&doc)?;
     let mut crls = crls.iter().map(|raw| reader_sign::crl_der(raw).map_err(|e| invalid(e.to_string()))).collect::<Result<Vec<_>>>()?;
     let base = doc.sources[0].data().to_vec();
     let password = doc.sources[0].password().map(str::to_owned);
@@ -223,6 +224,16 @@ pub(super) fn document_timestamp(
     drop(doc);
     let mut bytes = base;
     bytes.extend_from_slice(&update);
+    {
+        // Check the timestamp before its own /DSS revision is appended, so the signed bytes end
+        // with the stamp it names.
+        let buffer = Arc::new(Bytes::Owned(bytes.clone()));
+        let doc = crate::edit::open(buffer, password.as_deref(), None)?;
+        let reports = super::verify(&doc, &Trust::for_signing(Some(server)))?;
+        if !reports.iter().any(|r| r.field == field && r.valid() && r.later_revision == Some(false) && r.verification.timestamp == "valid") {
+            return Err(invalid("could not verify the document timestamp"));
+        }
+    }
     let certs = reader_sign::document_timestamp_certs(&token);
     let mut notes = Vec::new();
     if fetch {
