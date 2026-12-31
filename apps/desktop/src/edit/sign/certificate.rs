@@ -323,14 +323,20 @@ fn begin(s: &mut App, target: Option<String>) {
     }
     library(s);
     // A card is the likely key for a person with the eID middleware, so it is offered first.
+    #[cfg(not(feature = "mas"))]
     let card = certificate::eid_module();
+    #[cfg(feature = "mas")]
+    let card: Option<std::path::PathBuf> = None;
     if let Some((id, revision)) = s.tab().map(|t| (t.id, t.edit.rev())) {
         let mut state = State::default();
         state.tab = Some(id);
         state.revision = revision;
         state.show_details = target.is_some();
         state.target = target;
-        state.source = if card.is_some() { Provider::Card } else { Provider::File };
+        #[cfg(not(feature = "mas"))]
+        {
+            state.source = if card.is_some() { Provider::Card } else { Provider::File };
+        }
         state.file = card;
         state.cloud.init(s.dirs.as_ref());
         s.edit.sg.cert = state;
@@ -1466,7 +1472,9 @@ fn pick_source(s: &mut App, i: usize, tx: &mut Tx) {
             st.local_name.anchor = 0;
         }
         tx.focus_when_shown("cert-local-name", false);
-    } else if st.source == Provider::Card {
+    }
+    #[cfg(not(feature = "mas"))]
+    if st.source == Provider::Card {
         st.file = certificate::eid_module();
     }
 }
