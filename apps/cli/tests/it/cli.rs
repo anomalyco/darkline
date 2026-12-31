@@ -1192,3 +1192,114 @@ fn ocr_auto_skips_engine_for_native_text_pages() {
     assert_eq!(ocr_reply["result"]["isError"], false, "{ocr_reply}");
     assert_eq!(ocr_reply["result"]["structuredContent"]["recognised"], serde_json::json!([]));
 }
+
+#[test]
+fn visual_diff_inferred_page_pairing() {
+    let d = tmp("diff-page-pairing");
+    let make_pdf = |pages: &[&[u8]]| -> Vec<u8> {
+        // Object 1: Catalog, 2: Pages, 3: first page, 4: first stream, ...
+        let mut objs: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            Vec::new(),
+        ];
+        let mut kids = Vec::new();
+        for body in pages {
+            let page_id = objs.len() + 1;
+            let stm_id = page_id + 1;
+            kids.push(format!("{page_id} 0 R"));
+            objs.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents {stm_id} 0 R >>").into_bytes());
+            objs.push(stream_obj("", body));
+        }
+        objs[1] = format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), pages.len()).into_bytes();
+        pdf_bytes(&objs)
+    };
+
+    let p1 = b"0.2 0.4 0.8 rg 20 20 80 80 re f";
+    let p2 = b"0.8 0.2 0.2 rg 100 100 80 80 re f";
+    let two = d.join("two.pdf");
+    let one = d.join("one.pdf");
+    std::fs::write(&two, make_pdf(&[p1, p2])).unwrap();
+    std::fs::write(&one, make_pdf(&[p1])).unwrap();
+
+    // 1. Non-monotonic inferred pairing (`--pages 2,1`, A=2, B=1): keep the missing B slot
+    //    at index 0 instead of shifting B page 1 into A page 2's pair.
+    let img_pat = d.join("d{page}.png");
+    let o = run(&["diff", "--json", "--schema", "1", "--dpi", "36", "--pages", "2,1", "-o", s(&img_pat), s(&two), s(&one)]);
+    assert_eq!(o.status.code(), Some(1), "{}", String::from_utf8_lossy(&o.stderr));
+    let doc: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(doc["identical"], false);
+    let pages = doc["pages"].as_array().unwrap();
+    assert_eq!(pages.len(), 2, "{doc}");
+    assert_eq!(pages[0]["page_a"], 2);
+    assert!(pages[0].get("page_b").is_none(), "{doc}");
+    assert_eq!(pages[0]["changed"], true);
+    assert_eq!(pages[0]["size_differs"], true);
+    assert_eq!(pages[0]["image"], s(&d.join("d2.png")));
+    assert_eq!(pages[1]["page_a"], 1);
+    assert_eq!(pages[1]["page_b"], 1);
+    assert_eq!(pages[1]["changed"], false);
+    assert!(pages[1].get("image").is_none(), "{doc}");
+    assert!(d.join("d2.png").exists());
+    assert!(!d.join("d1.png").exists());
+
+    // Human-readable output reports page 2 as only in A and does not cross-pair page 2 / 1.
+    let h = run(&["diff", "--dpi", "36", "--pages", "2,1", s(&two), s(&one)]);
+    assert_eq!(h.status.code(), Some(1), "{}", String::from_utf8_lossy(&h.stderr));
+    let hout = String::from_utf8_lossy(&h.stdout);
+    assert!(hout.contains("page 2 (only in A)"), "{hout}");
+    assert!(!hout.contains("page 2 / 1"), "{hout}");
+    assert!(!hout.contains("page 1 (only in A)"), "{hout}");
+
+    // Reverse range `--pages 2-1` follows the same inferred pairing.
+    let rev = run(&["diff", "--json", "--schema", "1", "--dpi", "36", "--pages", "2-1", s(&two), s(&one)]);
+    assert_eq!(rev.status.code(), Some(1), "{}", String::from_utf8_lossy(&rev.stderr));
+    let rev_doc: serde_json::Value = serde_json::from_slice(&rev.stdout).unwrap();
+    let rev_pages = rev_doc["pages"].as_array().unwrap();
+    assert_eq!(rev_pages.len(), 2, "{rev_doc}");
+    assert_eq!(rev_pages[0]["page_a"], 2);
+    assert!(rev_pages[0].get("page_b").is_none(), "{rev_doc}");
+    assert_eq!(rev_pages[1]["page_a"], 1);
+    assert_eq!(rev_pages[1]["page_b"], 1);
+    assert_eq!(rev_pages[1]["changed"], false);
+
+    // 2. Ascending range (`--pages 1-2`, A=2, B=1): (1,1) then (2, missing).
+    let asc = run(&["diff", "--json", "--schema", "1", "--dpi", "36", "--pages", "1-2", s(&two), s(&one)]);
+    assert_eq!(asc.status.code(), Some(1), "{}", String::from_utf8_lossy(&asc.stderr));
+    let asc_doc: serde_json::Value = serde_json::from_slice(&asc.stdout).unwrap();
+    let asc_pages = asc_doc["pages"].as_array().unwrap();
+    assert_eq!(asc_pages.len(), 2, "{asc_doc}");
+    assert_eq!(asc_pages[0]["page_a"], 1);
+    assert_eq!(asc_pages[0]["page_b"], 1);
+    assert_eq!(asc_pages[0]["changed"], false);
+    assert_eq!(asc_pages[1]["page_a"], 2);
+    assert!(asc_pages[1].get("page_b").is_none(), "{asc_doc}");
+    assert_eq!(asc_pages[1]["changed"], true);
+
+    // 3. Explicit `--pages-b 1` still pairs positionally: (2,1) then (1, missing).
+    let exp = run(&["diff", "--json", "--schema", "1", "--dpi", "36", "--pages", "2,1", "--pages-b", "1", s(&two), s(&one)]);
+    assert_eq!(exp.status.code(), Some(1), "{}", String::from_utf8_lossy(&exp.stderr));
+    let exp_doc: serde_json::Value = serde_json::from_slice(&exp.stdout).unwrap();
+    let exp_pages = exp_doc["pages"].as_array().unwrap();
+    assert_eq!(exp_pages.len(), 2, "{exp_doc}");
+    assert_eq!(exp_pages[0]["page_a"], 2);
+    assert_eq!(exp_pages[0]["page_b"], 1);
+    assert_eq!(exp_pages[0]["changed"], true);
+    assert_eq!(exp_pages[1]["page_a"], 1);
+    assert!(exp_pages[1].get("page_b").is_none(), "{exp_doc}");
+    assert_eq!(exp_pages[1]["changed"], true);
+
+    // 4. `--pages all` and empty `--pages ""` include trailing B pages when B is longer (A=1, B=2).
+    for spec in ["all", ""] {
+        let all = run(&["diff", "--json", "--schema", "1", "--dpi", "36", "--pages", spec, s(&one), s(&two)]);
+        assert_eq!(all.status.code(), Some(1), "spec={spec:?}: {}", String::from_utf8_lossy(&all.stderr));
+        let all_doc: serde_json::Value = serde_json::from_slice(&all.stdout).unwrap();
+        let all_pages = all_doc["pages"].as_array().unwrap();
+        assert_eq!(all_pages.len(), 2, "spec={spec:?}: {all_doc}");
+        assert_eq!(all_pages[0]["page_a"], 1);
+        assert_eq!(all_pages[0]["page_b"], 1);
+        assert_eq!(all_pages[0]["changed"], false);
+        assert!(all_pages[1].get("page_a").is_none(), "spec={spec:?}: {all_doc}");
+        assert_eq!(all_pages[1]["page_b"], 2);
+        assert_eq!(all_pages[1]["changed"], true);
+    }
+}
