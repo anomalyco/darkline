@@ -1230,6 +1230,82 @@ fn phrases(row: &[&Word]) -> Vec<(f32, f32)> {
     out
 }
 
+/// Whether `row` has the word-level shape of a footnote line (a mark followed by a single phrase
+/// containing letters), returning its words sorted left to right.
+fn note_shape<'a>(row: &[&'a Word]) -> Option<Vec<&'a Word>> {
+    if row.len() < 3 {
+        return None;
+    }
+    let mut ws = row.to_vec();
+    ws.sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
+    let mark = ws[0].text.trim_end_matches([')', '.']);
+    let marked = matches!(mark, "*" | "**" | "†" | "‡")
+        || (1..=2).contains(&mark.chars().count()) && mark.chars().all(|c| c.is_ascii_digit() || "⁰¹²³⁴⁵⁶⁷⁸⁹".contains(c));
+    if marked && phrases(&ws[1..]).len() == 1 && ws[1..].iter().any(|w| w.text.chars().any(char::is_alphabetic)) {
+        Some(ws)
+    } else {
+        None
+    }
+}
+
+/// Cheap pre-filter for `notes_below`: checks word-level note/single-phrase structure before
+/// scanning the table above for its median word height.
+fn notes_below_shape(rows: &[Vec<&Word>]) -> bool {
+    rows.first().is_some_and(|r| note_shape(r).is_some())
+        && rows[1..].iter().all(|r| phrases(r).len() == 1 || note_shape(r).is_some())
+}
+
+/// Whether the rows under a table's rule are its footnotes, and at most a title after them: lines
+/// of text, the first a note's (a mark, then words) in type smaller than the table's (`table_h`).
+fn notes_below(rows: &[Vec<&Word>], table_h: f32) -> bool {
+    if !table_h.is_finite() || table_h <= 0.0 {
+        return false;
+    }
+    let note = |row: &[&Word]| {
+        let Some(ws) = note_shape(row) else {
+            return false;
+        };
+        ws[1].bbox.x0 - ws[0].bbox.x1 < 1.5 * table_h && ws.iter().all(|w| w.bbox.height() < 0.9 * table_h)
+    };
+    rows.first().is_some_and(|r| note(r)) && rows[1..].iter().all(|r| phrases(r).len() == 1 || note(r))
+}
+
+/// The headings of a row of groups, one for each column after the first, when the labels under
+/// them repeat once a group ("2024 2023 2024 2023"): a heading set over one of its group's columns
+/// ("Joint ventures", flush right over 2023) heads the others too.
+fn group_heads(groups: &[&Word], labels: &[String], cols: &[(f32, f32)]) -> Option<Vec<String>> {
+    if cols.len() != labels.len() {
+        return None;
+    }
+    let heads: Vec<(f32, f32)> = phrases(groups).into_iter().filter(|p| col_of(cols, (p.0 + p.1) / 2.0) > 0).collect();
+    let labels = labels.get(1..)?;
+    if heads.len() < 2 || labels.len() % heads.len() != 0 {
+        return None;
+    }
+    let n = labels.len() / heads.len();
+    let repeat = labels.chunks(n).all(|g| g == &labels[..n]);
+    let distinct = (0..n).all(|i| !labels[i].is_empty() && !labels[..i].contains(&labels[i]));
+    if n < 2 || !repeat || !distinct {
+        return None;
+    }
+    let mut out = Vec::with_capacity(labels.len());
+    for (&(x0, x1), group) in heads.iter().zip(cols[1..].chunks(n)) {
+        // Within its group: past neither the column before it nor the one after.
+        let k = out.len() + 1;
+        if x0 <= cols[k - 1].1 || cols.get(k + n).is_some_and(|c| x1 >= c.0) || x1 <= group[0].0 || x0 >= group[n - 1].1 {
+            return None;
+        }
+        let mut ws: Vec<&Word> = groups.iter().copied().filter(|w| w.bbox.center().x >= x0 && w.bbox.center().x <= x1).collect();
+        let head = cell_text(&mut ws);
+        // The same text over each group is a label's own first line ("Interest rate" over "risk").
+        if head.is_empty() || out.contains(&head) {
+            return None;
+        }
+        out.extend(std::iter::repeat_n(head, n));
+    }
+    Some(out)
+}
+
 /// The column holding `x`, else the nearest.
 fn col_of(cols: &[(f32, f32)], x: f32) -> usize {
     let dist = |c: &(f32, f32)| if x < c.0 { c.0 - x } else if x > c.1 { x - c.1 } else { 0.0 };
@@ -1504,6 +1580,34 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
                     });
                 if caption_break {
                     break;
+                }
+                // A table's footnotes under its bottom rule, then the next table's title (or its top
+                // rule): their marks, set apart from the notes, read as figures in a column.
+                if run.len() >= 3 {
+                    let pitch = (free[*run.last().unwrap()].at - free[run[0]].at) / (run.len() - 1) as f32;
+                    if bottom - top > 2.0 * pitch && notes_below_shape(&between_rows) {
+                        let raw_table = index.y_range(words, free[run[0]].at, top);
+                        check_cancel_work(scan.cancel, scan.scan_ops, raw_table.len())?;
+                        let table_h = median(
+                            raw_table
+                                .iter()
+                                .filter_map(|&k| (!used[k]).then_some(&words[k]))
+                                .filter(|w| {
+                                    let c = w.bbox.center();
+                                    finite_rect(&w.bbox)
+                                        && c.y > free[run[0]].at
+                                        && c.y < top
+                                        && c.x > s.a - 2.0
+                                        && c.x < s.b + 2.0
+                                })
+                                .map(|w| w.bbox.height())
+                                .filter(|h| h.is_finite())
+                                .collect(),
+                        );
+                        if notes_below(&between_rows, table_h) {
+                            break;
+                        }
+                    }
                 }
                 if run.len() >= 3
                     && !between_rows.is_empty()
@@ -1887,6 +1991,13 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
             extent[k] = Some(extent[k].map_or((w.bbox.x0, w.bbox.x1), |(a, b)| (a.min(w.bbox.x0), b.max(w.bbox.x1))));
         }
         let starts: Vec<f32> = cols.iter().map(|c| c.0).collect();
+        if rows.len() > header_rows {
+            for r in 1..header_rows {
+                if let Some(heads) = group_heads(&rows[r - 1], &grid_rows[r], &cols) {
+                    grid_rows[r - 1].splice(1.., heads);
+                }
+            }
+        }
         let grid_rows = one_header(grid_rows, header_rows);
         let mut spans = if header_rows > 0 {
             header_spans(&grid_rows[0], &extent, &starts, 0.5 * size)
