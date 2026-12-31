@@ -712,7 +712,7 @@ impl IdentityArgs {
             ids.retain(|id| id.label.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(want)));
             if ids.is_empty() {
                 return Err(Fail::usage(format!("no certificate labelled {want:?} on the token"))
-                    .hint("run certs list with --beid --pkcs11 MODULE (or --label) to see the token's certificate labels"));
+                    .hint("run `certs list --beid` (or `--pkcs11 MODULE`) to see the token's certificate labels"));
             }
         }
         Ok((ids, ineligible, password, None))
@@ -747,12 +747,11 @@ impl IdentityArgs {
             let token = id.token.as_deref().unwrap_or_default();
             match id.label.as_deref() {
                 Some(label) => line(format!(
-                    "{}  {}  {}  {}  {}  {label}  {token}{suffix}",
+                    "{}  {}  {}  {}  {token}  {label}{suffix}",
                     id.fingerprint,
                     id.subject,
                     id.issuer,
                     id.expires,
-                    token,
                 ))?,
                 None => line(format!(
                     "{}  {}  {}  {}  {token}{suffix}",
