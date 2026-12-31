@@ -49,7 +49,9 @@ fn dss_update(doc: &mut EditDoc, certs: &[Vec<u8>], crls: &[Vec<u8>], ocsps: &[V
     index.set(key.as_bytes(), doc.add(Obj::Dict(entry)));
     super::put_sub(doc, &mut dss, b"VRI", vri_ref, index);
     super::put_sub(doc, &mut catalog, b"DSS", dss_ref, dss);
-    doc.set(root, Obj::Dict(catalog));
+    if dss_ref.is_none() {
+        doc.set(root, Obj::Dict(catalog));
+    }
     let mut update = vec![];
     doc.write_update(&mut update, doc.sources[0].data().len() as u64, &mut SaveReport::default(), None, doc.sources[0].trailer.encrypted)?;
     Ok(update)
