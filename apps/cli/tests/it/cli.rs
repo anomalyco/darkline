@@ -1124,3 +1124,66 @@ fn stream_trailing_space_and_unreadable_object_cli_end_to_end() {
     assert!(String::from_utf8_lossy(&merge_out.stderr).contains("4 0 R"), "{}", String::from_utf8_lossy(&merge_out.stderr));
     assert!(!bad_merge.exists(), "refused merge must not write output");
 }
+
+#[test]
+fn ocr_auto_skips_engine_for_native_text_pages() {
+    let d = tmp("ocr-auto-lazy");
+    let f = fixture(&d);
+    let f = s(&f);
+    let empty_models = d.join("no-models");
+    std::fs::create_dir_all(&empty_models).unwrap();
+    let models = s(&empty_models);
+
+    // Native-text pages have no ocr_regions: --ocr auto never loads an OCR engine, so it succeeds
+    // even without models and matches --ocr off across text, export, words, search and ocr.
+    assert_eq!(ok(&["text", f, "--ocr", "auto", "--models", models, "--engine", "paddle"]), ok(&["text", f]));
+    assert_eq!(ok(&["export", f, "--to", "md", "--ocr", "auto", "--models", models, "--engine", "paddle"]), ok(&["export", f, "--to", "md"]));
+    assert_eq!(ok(&["words", f, "--ocr", "auto", "--models", models, "--engine", "paddle"]), ok(&["words", f]));
+    assert_eq!(ok(&["search", f, "Hello", "--ocr", "auto", "--models", models, "--engine", "paddle"]), ok(&["search", f, "Hello"]));
+    let pages = json_lines(&["ocr", f, "--models", models, "--engine", "paddle"]);
+    assert_eq!(pages.len(), 3);
+    assert!(pages.iter().all(|p| p["word_count"] == 0 && p["engine"] == "" && p["regions"].as_array().unwrap().is_empty()));
+
+    // --ocr force still loads the engine and fails when the requested engine has no models.
+    let forced = run(&["text", f, "--ocr", "force", "--models", models, "--engine", "paddle"]);
+    assert_eq!(forced.status.code(), Some(6), "forced OCR must still require an engine: {}", String::from_utf8_lossy(&forced.stderr));
+
+    // A full-page scanned image (no text) has an ocr_region, so --ocr auto still loads the engine.
+    let scan = d.join("scan.pdf");
+    std::fs::write(
+        &scan,
+        pdf_bytes(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /XObject << /Im0 5 0 R >> >> >>".to_vec(),
+            stream_obj("", b"q 200 0 0 200 0 0 cm /Im0 Do Q"),
+            jpeg_image(64, 80, &grain(64, 1)),
+        ]),
+    )
+    .unwrap();
+    let scanned = run(&["text", s(&scan), "--ocr", "auto", "--models", models, "--engine", "paddle"]);
+    assert_eq!(scanned.status.code(), Some(6), "scanned page under --ocr auto must still require an engine: {}", String::from_utf8_lossy(&scanned.stderr));
+
+    // MCP document ocr with no explicit pages skips loading an engine on native-text PDFs.
+    let msgs = format!(
+        "{}\n{}\n{}\n",
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"document","arguments":{"file":f,"op":"ocr"}}})
+    );
+    let mut cmd = std::process::Command::new(bin());
+    cmd.args(["mcp", "--root", s(&d)])
+        .env("READER_OCR_MODELS", &empty_models)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    std::io::Write::write_all(child.stdin.as_mut().unwrap(), msgs.as_bytes()).unwrap();
+    drop(child.stdin.take());
+    let mcp_out = child.wait_with_output().unwrap();
+    assert!(mcp_out.status.success(), "{}", String::from_utf8_lossy(&mcp_out.stderr));
+    let replies: Vec<serde_json::Value> = String::from_utf8(mcp_out.stdout).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let ocr_reply = replies.iter().find(|r| r["id"] == 2).unwrap();
+    assert_eq!(ocr_reply["result"]["isError"], false, "{ocr_reply}");
+    assert_eq!(ocr_reply["result"]["structuredContent"]["recognised"], serde_json::json!([]));
+}
