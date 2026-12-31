@@ -929,7 +929,14 @@ impl Inspector {
             if let Some((x, y)) = point
                 && (x.is_some() || y.is_some())
             {
-                let q = apply(t, x.unwrap_or(mb.x0), y.unwrap_or(mb.y1));
+                let mut q = apply(t, x.unwrap_or(mb.x0), y.unwrap_or(mb.y1));
+                // Either corner can be the upper left one: some writers swap them, and so does a turned page.
+                if fit == "FitR"
+                    && let (Some(right), Some(bottom)) = (n(2), n(1))
+                {
+                    let end = apply(t, right, bottom);
+                    (q.x, q.y) = (q.x.min(end.x), q.y.min(end.y));
+                }
                 dest.x = x.map(|_| r2(q.x as f64));
                 dest.y = y.map(|_| r2(q.y as f64));
             }

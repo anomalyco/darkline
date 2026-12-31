@@ -480,7 +480,13 @@ impl<'a> Ctx<'a> {
         let top = match fit.as_deref() {
             Some(b"XYZ") => nums.get(1).copied().flatten().and_then(|y| self.top(page, None, y)),
             Some(b"FitH") | Some(b"FitBH") => nums.first().copied().flatten().and_then(|y| self.top(page, None, y)),
-            Some(b"FitR") => nums.get(3).copied().flatten().and_then(|y| self.top(page, nums.first().copied().flatten(), y)),
+            Some(b"FitR") => {
+                let n = |i: usize| nums.get(i).copied().flatten();
+                let top = n(3).and_then(|y| self.top(page, n(0), y));
+                // Either corner can be the upper one: some writers swap them, and so does a turned page.
+                let end = n(2).zip(n(1)).and_then(|(x, y)| self.top(page, Some(x), y));
+                top.map(|t| end.map_or(t, |e| t.min(e)))
+            }
             _ => None,
         };
         Some(LinkTarget::Page { page, top })
@@ -572,7 +578,8 @@ impl<'a> Ctx<'a> {
                 let top = match fit.as_deref() {
                     Some(b"XYZ") => nums.get(1).copied().flatten(),
                     Some(b"FitH") | Some(b"FitBH") => nums.first().copied().flatten(),
-                    Some(b"FitR") => nums.get(3).copied().flatten(),
+                    // Some writers give the rectangle's corners in the other order.
+                    Some(b"FitR") => nums.get(3).copied().flatten().map(|t| nums[1].map_or(t, |b| t.max(b))),
                     _ => None,
                 };
                 Some(RemoteDest::Explicit { page, top: top.map(|t| t as f32) })

@@ -555,9 +555,10 @@ fn remote_dest(dest: Object<'_>, depth: u8) -> Option<RemoteDest> {
                 Some("FitH") | Some("FitBH") => flex.next::<f32>(),
                 Some("FitR") => {
                     let _left = flex.next::<f32>();
-                    let _bottom = flex.next::<f32>();
+                    let bottom = flex.next::<f32>();
                     let _right = flex.next::<f32>();
-                    flex.next::<f32>()
+                    // Some writers give the rectangle's corners in the other order.
+                    flex.next::<f32>().map(|t| bottom.map_or(t, |b| t.max(b)))
                 }
                 _ => None,
             };
@@ -806,11 +807,16 @@ fn explicit(ctx: &Ctx<'_>, a: &Array<'_>) -> Dest {
             let tr = page.initial_transform(true).to_kurbo();
             let pt = tr * kurbo::Point::new(l.unwrap_or(0.0) as f64, t as f64);
             place.left = l.map(|_| pt.x as f32);
-            if let (Some(_), Some((right, bottom))) = (l, far) {
+            let mut top = pt.y;
+            if let Some((right, bottom)) = far {
                 let end = tr * kurbo::Point::new(right as f64, bottom as f64);
-                place.area = Some([pt.x.min(end.x), pt.y.min(end.y), pt.x.max(end.x), pt.y.max(end.y)].map(|v| v as f32));
+                // Either corner can be the upper one: some writers swap them, and so does a turned page.
+                top = top.min(end.y);
+                if l.is_some() {
+                    place.area = Some([pt.x.min(end.x), pt.y.min(end.y), pt.x.max(end.x), pt.y.max(end.y)].map(|v| v as f32));
+                }
             }
-            pt.y.max(0.0) as f32
+            top.max(0.0) as f32
         }),
         _ => None,
     };

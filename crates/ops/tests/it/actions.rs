@@ -431,3 +431,50 @@ fn actions_parse_scripts_and_encodings() {
         case();
     }
 }
+
+/// A `/FitR` whose corners are given in the other order goes to the same top as one in the usual
+/// order, however the page is turned: a click landed at the rectangle's foot (#1146).
+#[test]
+fn a_reversed_fit_rectangle_goes_to_its_top() {
+    // The rectangle (20, 40)-(120, 240) on a 200 x 300 page.
+    for (rotate, top) in [(0, 60.0f32), (90, 20.0), (180, 40.0), (270, 80.0)] {
+        for rect in ["20 40 120 240", "20 240 120 40", "120 40 20 240"] {
+            let at = format!("/Rotate {rotate}, /FitR {rect}");
+            let o: Vec<Option<Vec<u8>>> = [
+                "<< /Type /Catalog /Pages 2 0 R /Outlines 7 0 R >>".to_string(),
+                "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] >>".into(),
+                "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 9 0 R] >>".into(),
+                format!("<< /Type /Page /Parent 2 0 R /Rotate {rotate} >>"),
+                "<< /Type /Annot /Subtype /Link /Rect [10 10 50 50] /A 6 0 R >>".into(),
+                format!("<< /S /GoTo /D [4 0 R /FitR {rect}] >>"),
+                "<< /Type /Outlines /First 8 0 R /Last 8 0 R /Count 1 >>".into(),
+                format!("<< /Title (Area) /Parent 7 0 R /Dest [4 0 R /FitR {rect}] >>"),
+                "<< /Type /Annot /Subtype /Link /Rect [60 10 90 50] /A 10 0 R >>".into(),
+                format!("<< /S /GoToR /F (other.pdf) /D [1 /FitR {rect}] >>"),
+            ]
+            .into_iter()
+            .map(|b| Some(b.into_bytes()))
+            .collect();
+            let bytes = build(&o, None);
+            let page = reader_core::LinkTarget::Page { page: 1, top: Some(top) };
+            // Another file's page isn't known here, so its top stays in user space.
+            let remote = Some(reader_core::gotor::RemoteDest::Explicit { page: 1, top: Some(240.0) });
+
+            let doc = Document::from_bytes(bytes.clone(), None).unwrap();
+            let links = doc.links(0);
+            assert_eq!(links[0].target, page, "a click: {at}");
+            assert!(matches!(&links[1].target, reader_core::LinkTarget::GoToR { dest, .. } if *dest == remote), "a click into another file: {at}");
+            assert_eq!(doc.outline()[0].top, Some(top), "an outline item: {at}");
+
+            let ins = reader_ops::inspect::Inspector::open(Arc::new(Bytes::Owned(bytes.clone())), None).unwrap();
+            let dest = ins.links(0).unwrap().remove(0).action.dest.unwrap();
+            assert_eq!(dest.y, Some(top), "inspected: {at}");
+
+            let d = open(&bytes);
+            let run = |num| reader_ops::action::action_chain(&d, &d.get(Ref { src: 0, num, gn: 0 }).unwrap()).unwrap().action;
+            assert_eq!(run(6), DocumentAction::GoTo(page), "an action: {at}");
+            assert!(matches!(run(10), DocumentAction::GoToR { dest, .. } if dest == remote), "an action into another file: {at}");
+            assert_eq!(edit::outline::read(&d)[0].target.top(), Some(f64::from(top)), "an edited outline: {at}");
+        }
+    }
+}

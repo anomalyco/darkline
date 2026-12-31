@@ -229,8 +229,15 @@ fn dest_top(d: &EditDoc, page: Ref, e: &[Obj]) -> Option<f64> {
         Some(b"FitR") => (num(2), num(5)?),
         _ => return None,
     };
-    let p = PageGeom::of(d, page).to_page() * kurbo::Point::new(left.unwrap_or(0.0), top);
-    Some(round(p.y.max(0.0)))
+    let to_page = PageGeom::of(d, page).to_page();
+    let mut y = (to_page * kurbo::Point::new(left.unwrap_or(0.0), top)).y;
+    // Either corner can be the upper one: some writers swap them, and so does a turned page.
+    if e.get(1).and_then(|k| k.as_name()) == Some(b"FitR".as_slice())
+        && let (Some(bottom), Some(right)) = (num(3), num(4))
+    {
+        y = y.min((to_page * kurbo::Point::new(right, bottom)).y);
+    }
+    Some(round(y.max(0.0)))
 }
 
 fn round(v: f64) -> f64 {
