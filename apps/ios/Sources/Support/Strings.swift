@@ -91,13 +91,13 @@ enum Strings {
     static var settings: String { NSLocalizedString("mobile-settings", comment: "") }
     /// Both apps, a Settings group: the app as a whole.
     static var general: String { NSLocalizedString("mobile-general", comment: "") }
-    /// Both apps, a Settings row: light or dark, or as the system is.
+    /// All apps, a Settings row (on the desktop also the title of the Settings page it's on): light or dark, or as the system is.
     static var appearance: String { NSLocalizedString("mobile-appearance", comment: "") }
-    /// Both apps, that row's choice: as the system's light or dark setting.
+    /// All apps, that row's choice: as the system's light or dark setting. On the desktop also in the command palette, after “App appearance:”.
     static var appearanceSystem: String { NSLocalizedString("mobile-appearance-system", comment: "") }
-    /// Both apps, that row's choice: always light.
+    /// All apps, that row's choice: always light. On the desktop also in the command palette, after “App appearance:”.
     static var appearanceLight: String { NSLocalizedString("mobile-appearance-light", comment: "") }
-    /// Both apps, that row's choice: always dark.
+    /// All apps, that row's choice: always dark. On the desktop also in the command palette, after “App appearance:”.
     static var appearanceDark: String { NSLocalizedString("mobile-appearance-dark", comment: "") }
     /// Both apps, a Settings row under Appearance: the colour of primary buttons and switches.
     static var themeColour: String { NSLocalizedString("mobile-theme-colour", comment: "") }
@@ -203,7 +203,7 @@ enum Strings {
     }
     /// Android, when a recent document was opened less than a minute ago.
     static var justNow: String { NSLocalizedString("mobile-just-now", comment: "") }
-    /// Both apps, a recent document's menu item.
+    /// All apps, a recent document's menu item; on the desktop also the tooltip of the button on it on the start screen.
     static var removeRecent: String { NSLocalizedString("mobile-remove-recent", comment: "") }
     /// Android, the pill after a recent document was removed from the list (beside Undo).
     static var removedRecent: String { NSLocalizedString("mobile-removed-recent", comment: "") }
@@ -225,7 +225,7 @@ enum Strings {
     static func nameTaken(_ name: String) -> String {
         String(format: NSLocalizedString("mobile-name-taken", comment: ""), locale: locale, name)
     }
-    /// Both apps, the title when a new scan is saved under a name its folder already has; $name is the file name.
+    /// All apps, the folder already has a file with that name: the phones' title when a new scan is saved under it; the desktop's error when an exported file would replace one. $name is the file name.
     static func nameTakenTitle(_ name: String) -> String {
         String(format: NSLocalizedString("mobile-name-taken-title", comment: ""), locale: locale, name)
     }
@@ -303,7 +303,7 @@ enum Strings {
     static var previousMatch: String { NSLocalizedString("mobile-previous-match", comment: "") }
     /// Both apps, the button that goes to the next search hit (screen reader).
     static var nextMatch: String { NSLocalizedString("mobile-next-match", comment: "") }
-    /// Both apps, which search hit is shown, of how many ("3 of 12").
+    /// All apps, which search hit is shown, of how many ("3 of 12"); on the desktop a screen reader says it.
     static func matchCount(_ current: Int, _ count: Int) -> String {
         String(format: NSLocalizedString("mobile-match-count", comment: ""), locale: locale, current, count)
     }
@@ -367,7 +367,7 @@ enum Strings {
     static func pageOf(_ page: Int, _ count: Int) -> String {
         String(format: NSLocalizedString("mobile-page-of", comment: ""), locale: locale, page, count)
     }
-    /// Both apps, a page's name for a screen reader; iOS's page indicator ("Page 12 of 340").
+    /// All apps, a page's name for a screen reader; iOS's page indicator ("Page 12 of 340"); on the desktop also in the title over two compared versions of a signed document. $page is its number, or on the desktop the page's own label (“iv”).
     static func pageOfCount(_ page: Int, _ count: Int) -> String {
         String(format: NSLocalizedString("mobile-page-of-count", comment: ""), locale: locale, page, count)
     }
@@ -409,7 +409,7 @@ enum Strings {
     static var gone: String { NSLocalizedString("mobile-gone", comment: "") }
     /// Android, the name shown for a document whose file name isn't known.
     static var document: String { NSLocalizedString("mobile-document", comment: "") }
-    /// iOS, why a document can't be opened: it's protected by a password.
+    /// iOS and the desktop's browser version (its touch layout), why a document can't be opened: it's protected by a password.
     static var errorEncrypted: String { NSLocalizedString("mobile-error-encrypted", comment: "") }
     /// Both apps, why a document can't be opened: reading the file failed.
     static var errorIo: String { NSLocalizedString("mobile-error-io", comment: "") }
@@ -529,7 +529,7 @@ enum Strings {
     static var showSidebar: String { NSLocalizedString("mobile-show-sidebar", comment: "") }
     /// iOS (iPad), the same button while the sidebar shows: hides it.
     static var hideSidebar: String { NSLocalizedString("mobile-hide-sidebar", comment: "") }
-    /// iOS (iPad), the sidebar's edge, dragged to make it wider or narrower (VoiceOver's name for it).
+    /// iOS (iPad) and the desktop, the sidebar's edge, dragged to make it wider or narrower (a screen reader's name for it).
     static var resizeSidebar: String { NSLocalizedString("mobile-resize-sidebar", comment: "") }
     /// iOS (iPad), a recent document's menu item: opens it in a window of its own.
     static var openInNewWindow: String { NSLocalizedString("mobile-open-in-new-window", comment: "") }
@@ -567,7 +567,7 @@ enum Strings {
     static func inFolder(_ folder: String) -> String {
         String(format: NSLocalizedString("mobile-in-folder", comment: ""), locale: locale, folder)
     }
-    /// iOS, what a screen reader says when a search ends: how many matches it found.
+    /// iOS and the desktop, what a screen reader says when a search ends: how many matches it found.
     static func matchTotal(_ count: Int) -> String {
         String(format: NSLocalizedString("mobile-match-total", comment: ""), locale: locale, count)
     }
@@ -641,9 +641,9 @@ enum Strings {
     static var duplicatePages: String { NSLocalizedString("mobile-duplicate-pages", comment: "") }
     /// Both apps, reading mode, beside a page's number when the page has no text to read (a picture, a scan without text).
     static var pageNoText: String { NSLocalizedString("mobile-page-no-text", comment: "") }
-    /// Both apps, reading mode's Aa button and its panel's name (screen reader): the text's size, font and theme.
+    /// All apps, the Aa button and its panel's name: the text's size, font and theme. The phones: in reading mode (screen reader). The desktop: for a book such as an EPUB, the toolbar button's tooltip and an item in the View and More menus.
     static var textOptions: String { NSLocalizedString("mobile-text-options", comment: "") }
-    /// Both apps, reading mode's Aa panel: the slider that makes the text smaller or larger (screen reader).
+    /// All apps, reading mode's text size: the phones' slider in the Aa panel that makes the text smaller or larger (screen reader), and there also a text box's size; the desktop's View menu's submenu with bigger and smaller text.
     static var textSize: String { NSLocalizedString("mobile-text-size", comment: "") }
     /// Both apps, under reading mode's Aa panel: the text's size begins at the system's text size (Dynamic Type, font size), then follows the slider.
     static var sizeFromSystem: String { NSLocalizedString("mobile-size-from-system", comment: "") }
@@ -783,7 +783,7 @@ enum Strings {
     static func stampsCantUse(_ error: String) -> String {
         String(format: NSLocalizedString("mobile-stamps-cant-use", comment: ""), locale: locale, error)
     }
-    /// Both apps, deletes one of the person's own stamps (menu item, swipe).
+    /// All apps, deletes the selected stamp from the page (its menu); on the phones also one of the person's own stamps (menu item, swipe).
     static var stampsDelete: String { NSLocalizedString("mobile-stamps-delete", comment: "") }
     /// Both apps, a standard stamp's word, as stamps print it.
     static var stampApproved: String { NSLocalizedString("mobile-stamp-approved", comment: "") }
@@ -841,7 +841,7 @@ enum Strings {
     static func stampsCantFile(_ error: String) -> String {
         String(format: NSLocalizedString("mobile-stamps-cant-file", comment: ""), locale: locale, error)
     }
-    /// Both apps, a command in the reader's search when a page number is typed, and an outline entry's long-press menu: goes to that page; $page is its number.
+    /// All apps, goes to that page: the phones' command in the reader's search when a page number is typed, and an outline entry's long-press menu; the desktop's button under the preview of a link's destination. $page is its number, or on the desktop the page's own label (“iv”, “Ch-1”).
     static func goToPageNumber(_ page: Int) -> String {
         String(format: NSLocalizedString("mobile-go-to-page-number", comment: ""), locale: locale, page)
     }
@@ -973,7 +973,7 @@ enum Strings {
     static var torch: String { NSLocalizedString("mobile-torch", comment: "") }
     /// Android, the camera's shutter, as a screen reader names it.
     static var capturePage: String { NSLocalizedString("mobile-capture-page", comment: "") }
-    /// Android, the camera's switch that takes a page by itself once it's held steady (one short word), and the colour mode that picks text or colour by itself.
+    /// Android and the desktop (one short word). Android: the camera's switch that takes a page by itself once it's held steady, and the colour mode that picks text or colour by itself. The desktop: Print's orientation choice, beside Portrait and Landscape, that picks the paper's direction from the pages.
     static var auto: String { NSLocalizedString("mobile-auto", comment: "") }
     /// Android, that switch as a screen reader names it.
     static var autoCapture: String { NSLocalizedString("mobile-auto-capture", comment: "") }
@@ -1721,7 +1721,7 @@ enum Strings {
     static var settings3dAbout: String { NSLocalizedString("mobile-settings-3d-about", comment: "") }
     /// Both apps, a tablet reader's tab strip: as Android's keyboard shortcuts list heads its group, and as a screen reader names it on the iPad.
     static var tabs: String { NSLocalizedString("mobile-tabs", comment: "") }
-    /// Both apps, the + at the end of a tablet reader's tab strip: opens a document in a new tab (Ctrl+T, ⌘T in the iPad's View menu).
+    /// All apps, the + at the end of the tab strip (on the phones' side a tablet reader's, which opens a document in a new tab; Ctrl+T, ⌘T in the iPad's View menu); on the desktop also the File menu item, and the title of the new tab until a document opens in it.
     static var newTab: String { NSLocalizedString("mobile-new-tab", comment: "") }
     /// Both apps, a tablet reader's tab menu and the × on the active tab (Ctrl+W, ⌘W in the iPad's View menu).
     static var closeTab: String { NSLocalizedString("mobile-close-tab", comment: "") }
