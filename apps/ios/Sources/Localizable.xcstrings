@@ -7850,7 +7850,7 @@
       }
     },
     "mobile-appearance" : {
-      "comment" : "Both apps, a Settings row: light or dark, or as the system is.",
+      "comment" : "All apps, light or dark, or as the system is: the phones' Settings row; the desktop's Settings page and its choice.",
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
@@ -7946,7 +7946,7 @@
       }
     },
     "mobile-appearance-dark" : {
-      "comment" : "Both apps, that row's choice: always dark.",
+      "comment" : "All apps, that row's choice: always dark.",
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
@@ -8042,7 +8042,7 @@
       }
     },
     "mobile-appearance-light" : {
-      "comment" : "Both apps, that row's choice: always light.",
+      "comment" : "All apps, that row's choice: always light.",
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
@@ -8138,7 +8138,7 @@
       }
     },
     "mobile-appearance-system" : {
-      "comment" : "Both apps, that row's choice: as the system's light or dark setting.",
+      "comment" : "All apps, that row's choice: as the system's light or dark setting.",
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
@@ -9578,7 +9578,7 @@
       }
     },
     "mobile-auto" : {
-      "comment" : "Android, the camera's switch that takes a page by itself once it's held steady (one short word), and the colour mode that picks text or colour by itself.",
+      "comment" : "Android and the desktop, the camera's switch that takes a page by itself once it's held steady (one short word), and the colour mode that picks text or colour by itself; the desktop's Print orientation that follows each page's shape.",
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
@@ -16850,7 +16850,7 @@
       }
     },
     "mobile-error-encrypted" : {
-      "comment" : "iOS, why a document can't be opened: it's protected by a password.",
+      "comment" : "iOS and the browser's touch layout, why a document can't be opened: it's protected by a password.",
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
@@ -21338,7 +21338,7 @@
       }
     },
     "mobile-go-to-page-number" : {
-      "comment" : "Both apps, a command in the reader's search when a page number is typed, and an outline entry's long-press menu: goes to that page; $page is its number.",
+      "comment" : "All apps, goes to that page; $page is its number: the phones' command in the reader's search when a page number is typed, and an outline entry's long-press menu; the desktop's link preview button.",
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
@@ -26330,7 +26330,7 @@
       }
     },
     "mobile-match-count" : {
-      "comment" : "Both apps, which search hit is shown, of how many (\"3 of 12\").",
+      "comment" : "All apps, which search hit is shown, of how many (\"3 of 12\"); the desktop says it to a screen reader.",
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
@@ -26426,7 +26426,7 @@
       }
     },
     "mobile-match-total" : {
-      "comment" : "iOS, what a screen reader says when a search ends: how many matches it found.",
+      "comment" : "iOS and the desktop, what a screen reader says when a search ends: how many matches it found.",
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
@@ -29954,7 +29954,7 @@
       }
     },
     "mobile-name-taken-title" : {
-      "comment" : "Both apps, the title when a new scan is saved under a name its folder already has; $name is the file name.",
+      "comment" : "All apps, a name its folder already has; $name is the file name: the phones' title when a new scan is saved; the desktop's error when an export would replace a file.",
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
@@ -30146,7 +30146,7 @@
       }
     },
     "mobile-new-tab" : {
-      "comment" : "Both apps, the + at the end of a tablet reader's tab strip: opens a document in a new tab (Ctrl+T, ⌘T in the iPad's View menu).",
+      "comment" : "All apps, opens a document in a new tab: the + at the end of a tablet reader's tab strip (Ctrl+T, ⌘T in the iPad's View menu); the desktop's File menu item and the + at the end of its tab strip.",
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
@@ -35354,7 +35354,7 @@
       }
     },
     "mobile-page-of-count" : {
-      "comment" : "Both apps, a page's name for a screen reader; iOS's page indicator (\"Page 12 of 340\").",
+      "comment" : "All apps, a page's name for a screen reader; iOS's page indicator (\"Page 12 of 340\").",
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
@@ -41738,7 +41738,7 @@
       }
     },
     "mobile-remove-recent" : {
-      "comment" : "Both apps, a recent document's menu item.",
+      "comment" : "All apps, a recent document's menu item.",
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
@@ -46178,7 +46178,7 @@
       }
     },
     "mobile-resize-sidebar" : {
-      "comment" : "iOS (iPad), the sidebar's edge, dragged to make it wider or narrower (VoiceOver's name for it).",
+      "comment" : "iOS (iPad) and the desktop, the sidebar's edge, dragged to make it wider or narrower (a screen reader's name for it).",
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
@@ -67850,7 +67850,7 @@
       }
     },
     "mobile-stamps-delete" : {
-      "comment" : "Both apps, deletes one of the person's own stamps (menu item, swipe).",
+      "comment" : "All apps, deletes a stamp: one of the person's own on the phones (menu item, swipe); the selected one on the desktop (its menu).",
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
@@ -75578,7 +75578,7 @@
       }
     },
     "mobile-text-options" : {
-      "comment" : "Both apps, reading mode's Aa button and its panel's name (screen reader): the text's size, font and theme.",
+      "comment" : "All apps, reading mode's Aa button and its panel's name (screen reader): the text's size, font and theme.",
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
@@ -76058,7 +76058,7 @@
       }
     },
     "mobile-text-size" : {
-      "comment" : "Both apps, reading mode's Aa panel: the slider that makes the text smaller or larger (screen reader).",
+      "comment" : "All apps, reading mode's Aa panel: the slider that makes the text smaller or larger (screen reader); the desktop's View menu for larger and smaller text.",
       "extractionState" : "manual",
       "localizations" : {
         "ar" : {
