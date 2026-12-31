@@ -23,7 +23,7 @@ use std::process::{Command, Stdio};
 
 use reader_release::cli;
 
-use super::{Fetch, Method, Why, protocol::Target};
+use super::{Applied, Fetch, Method, Why, protocol::Target};
 use crate::brand::{BUNDLE_ID, NAME};
 
 /// Both targets are the same universal zip (`release-service.sh`).
@@ -252,7 +252,7 @@ fn swap(staged: &Staged) -> Result<(), String> {
 
 /// At quit: swaps in the update, then its CLI (a failure there leaves the CLI as it was), and with
 /// `relaunch` opens it once this process has gone.
-pub fn install(staged: &Staged, relaunch: bool) -> Result<bool, String> {
+pub fn install(staged: &Staged, relaunch: bool) -> Result<Applied, String> {
     if let Err(e) = swap(staged) {
         if let Some(c) = &staged.cli {
             cli::discard(c);
@@ -279,7 +279,7 @@ pub fn install(staged: &Staged, relaunch: bool) -> Result<bool, String> {
             .spawn()
             .map_err(|e| format!("can't open the updated app: {e}"))?;
     }
-    Ok(relaunch)
+    Ok(Applied::Installed { relaunched: relaunch })
 }
 
 #[cfg(test)]

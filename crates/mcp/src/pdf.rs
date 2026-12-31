@@ -2779,6 +2779,9 @@ impl Run<'_> {
                 if pages.len() > MAX_PAGES {
                     return Err(format!("ocr covers at most {MAX_PAGES} pages a call; give pages"));
                 }
+                if pages.is_empty() {
+                    return Ok(json!({"recognised": []}));
+                }
                 let langs: Vec<String> = self.a.get("languages").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).take(8).map(str::to_string).collect();
                 let engine = reader_core::OcrEngine::platform_default(None, langs, false).map_err(|e| format!("no text recognition here: {}", e.message))?;
                 let mut done = Vec::new();
