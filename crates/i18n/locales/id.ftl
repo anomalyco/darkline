@@ -3722,3 +3722,13 @@ cert-use-status = Status sertifikat
 
 cert-unlock-again = Buka kunci sertifikat lagi untuk menggunakan pengaturan baru.
 cert-none-found = Tidak ditemukan sertifikat dengan kunci privat. Pilih file atau token lain.
+
+vim-navigation = Navigasi Vim
+vim-half-down = Gulir turun setengah layar
+vim-half-up = Gulir naik setengah layar
+vim-find-backward = Cari mundur
+vim-reset-zoom = Atur ulang zoom
+vim-set-mark = Tetapkan penanda cepat
+vim-go-to-mark = Buka penanda cepat
+vim-count = Angka 1–9 mengawali jumlah pengulangan.
+vim-conflict = { $keys } bertentangan dengan { $command } di { $scope }.

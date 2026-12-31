@@ -77,6 +77,7 @@ fn shown(s: &App) -> u64 {
         c.is_enabled(s).hash(&mut h);
     }
     s.dark_pages().hash(&mut h);
+    s.vim.enabled.hash(&mut h);
     s.page_theme_override().hash(&mut h);
     crate::arrange::grid_shown(s).hash(&mut h);
     s.recent.hash(&mut h);
@@ -141,6 +142,7 @@ fn checked(id: &str, s: Option<&App>) -> Option<bool> {
     let preset = s.and_then(App::page_theme_override);
     Some(match id {
         "dark-pages" => s.is_some_and(App::dark_pages),
+        "vim-navigation" => s.is_some_and(|s| s.vim.enabled),
         "page-grid" => s.is_some_and(crate::arrange::grid_shown),
         "page-appearance-default" => s.is_some() && preset.is_none(),
         "page-appearance-original" => preset == Some(PagePreset::Original),

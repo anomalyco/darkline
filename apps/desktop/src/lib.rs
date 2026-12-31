@@ -132,6 +132,7 @@ pub mod tiles;
 pub mod toolbox;
 pub mod tools;
 pub mod viewer;
+mod vim;
 pub mod whats_new;
 #[cfg(test)]
 mod a11y_tests;
@@ -244,6 +245,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         .on_key_up(keymap::key_up)
         .on_any_press(|s: &mut App, _, p: rune::PointerEvent, _| {
             s.keyed = false;
+            s.vim.cancel();
             s.alt_tap = None;
             link_preview::pressed(s, [p.window_x, p.window_y]);
         })
@@ -378,13 +380,16 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
                     tx.live_only();
                 }
             } else {
+                s.vim.cancel();
                 s.clear_bars();
                 link_preview::dismiss(s);
             }
         })
         .on_wheel(|s: &mut App, _, tx: &mut Tx| {
             s.alt_tap = None;
-            tx.live_only();
+            if !s.vim.cancel() {
+                tx.live_only();
+            }
             false
         })
 }

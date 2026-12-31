@@ -191,8 +191,13 @@ pub struct Reading {
     /// column keeps the column, its loader meanwhile. The page view came back for a jump to pages
     /// not yet read: column, white page, loader, column (End in attention.pdf: 0.3 s of page 1).
     from_page: bool,
-    /// The search's current hit, already shown (page, index on it).
-    shown_hit: Option<(usize, usize)>,
+    /// First paragraph shown on switching from the page view.
+    entry: Option<String>,
+    pub(crate) hit: Hit,
+    /// Kept until the first off-screen match of a run.
+    pub(crate) search_from: Option<crate::nav::Spot>,
+    /// Back and Forward already have the places jumped from since Reading mode was turned on.
+    pub(crate) jumped: bool,
     /// Back on the page view: the paragraph's place there, for its mark.
     pub page_mark: Option<(usize, [f32; 4], Instant)>,
     /// Cmd+A over the column and the whole document's text for its copy.
@@ -203,16 +208,58 @@ pub struct Reading {
     copy_rows: copy::Rows,
 }
 
+/// Where the column is with the search's current match (`follow_hit`).
+#[derive(Default)]
+pub(crate) enum Hit {
+    /// Found on the page view, which the reader may have left since: the column stays where it is.
+    #[default]
+    Elsewhere,
+    /// The column goes to it once its window is in.
+    Wanted,
+    /// Scrolling to this row, a frame or two before it's in `visible`. None when no text of the
+    /// match's page is in the column.
+    Going(Option<String>),
+    /// The row has been in view. Once it isn't, the reader has moved away.
+    Seen(String),
+}
+
 impl Reading {
     /// Ready to show: something read, or waited long enough to show a loader instead.
     pub fn shows(&self) -> bool {
         self.on && ((!self.rows.is_empty() && !self.entering) || (self.entering && !self.from_page) || self.asked.is_some_and(|a| a.elapsed() >= HOLD))
     }
 
+    /// Whether the reader is still at the search's current match, so n goes on from it.
+    pub(crate) fn at_hit(&self) -> bool {
+        match &self.hit {
+            Hit::Elsewhere => false,
+            Hit::Wanted | Hit::Going(_) => true,
+            Hit::Seen(key) => self.in_view(key),
+        }
+    }
+
+    pub(crate) fn at_entry(&self) -> bool {
+        self.entry.as_ref().is_none_or(|key| self.in_view(key))
+    }
+
+    fn in_view(&self, key: &str) -> bool {
+        self.rows.get(self.visible.clone()).is_some_and(|rows| rows.iter().any(|r| r.key == key))
+    }
+
+    /// The rows in view changed.
+    fn now_visible(&mut self, rows: std::ops::Range<usize>) {
+        self.visible = rows;
+        if let Hit::Going(Some(key)) = &self.hit
+            && self.in_view(key)
+        {
+            self.hit = Hit::Seen(key.clone());
+        }
+    }
+
     fn reset(&mut self) {
         self.cancel.cancel();
         self.all.cancel();
-        *self = Reading { on: self.on, resume: self.resume, asked: self.asked, entering: self.entering, from_page: self.from_page, contents: self.contents.take(), contents_asked: self.contents_asked, outline: self.outline, ..Default::default() };
+        *self = Reading { on: self.on, resume: self.resume, asked: self.asked, entering: self.entering, from_page: self.from_page, contents: self.contents.take(), contents_asked: self.contents_asked, outline: self.outline, entry: self.entry.take(), hit: std::mem::take(&mut self.hit), search_from: self.search_from.take(), jumped: self.jumped, ..Default::default() };
     }
 
     /// More of the document to come below the loaded windows.
@@ -338,10 +385,16 @@ fn at(s: &mut App, Spot { page, top }: Spot) {
     }
     // Find and goto run on the page; the column has its own find (the same bar).
     s.goto_open = false;
-    let scale = s.scale;
+    let (scale, viewport) = (s.scale, s.viewport);
     let tab = s.tab_mut().expect("tab");
     let outline = !tab.outline.is_empty();
+    // A match in view on the pages stays in view in the column.
+    let hit = if tab.hit_in_view(viewport) { Hit::Wanted } else { Hit::Elsewhere };
     let r = &mut tab.reading;
+    r.entry = None;
+    r.hit = hit;
+    r.search_from = None;
+    r.jumped = false;
     r.outline = outline;
     r.on = true;
     r.entering = true;
@@ -406,6 +459,10 @@ pub fn kept_place(tab: &crate::tab::Tab) -> Option<(usize, f32)> {
 }
 
 /// Where the paragraph at the top of the column starts on the pages.
+pub(crate) fn position(r: &Reading) -> Option<Spot> {
+    r.want.or_else(|| top(r).map(|(page, rect)| Spot { page, top: rect.y0 }))
+}
+
 fn top(r: &Reading) -> Option<(usize, reader_core::Rect)> {
     r.rows.get(r.visible.start..)?.iter().filter(|row| !matches!(row.block.block, Block::Page { .. })).find_map(|row| start(&row.block))
 }
@@ -654,6 +711,9 @@ pub fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
                     // window's: no wait; the measures included the first time otherwise).
                     tracing::debug!("reading: shown {:.1} ms after the switch", r.asked.map_or(0.0, |a| a.elapsed().as_secs_f64() * 1000.0));
                     let at = r.rows.iter().position(|x| x.key == key).unwrap_or(0);
+                    if r.from_page {
+                        r.entry = Some(key.clone());
+                    }
                     r.held = r.rows.drain(..at).collect();
                     // To the top from wherever the viewport was the column's last time.
                     tx.scroll_key_to(key.clone(), 0.0);
@@ -739,12 +799,17 @@ fn nearest(rows: &[Row], spot: Spot) -> Option<String> {
     last
 }
 
-/// The page's spot for a link, a figure or Contents: lands there in the column.
+/// The page's spot for a link, a figure or Contents: lands there in the column. A mark or
+/// a Back entry can name a page that was deleted since. Past the end, go to the last page, as the
+/// page view does. No window holds a missing page, so the column would stay empty.
 pub fn go(s: &mut App, page: usize, top: Option<f32>) {
     s.goto_open = false;
     let scale = s.scale;
     let Some(tab) = s.tab_mut() else { return };
     let Some(doc) = tab.doc.clone() else { return };
+    let page = page.min(doc.page_count().saturating_sub(1));
+    tab.reading.hit = Hit::Elsewhere;
+    tab.reading.search_from = None;
     land(&mut tab.reading, &doc, Spot { page, top: top.unwrap_or(0.0) }, scale);
     s.mark_dirty();
 }
@@ -792,6 +857,10 @@ pub fn bigger(s: &mut App) {
 
 pub fn smaller(s: &mut App) {
     set_style(s, |st| st.step -= 1);
+}
+
+pub(crate) fn reset_size(s: &mut App) {
+    set_style(s, |st| st.step = 0);
 }
 
 pub fn set_sans(s: &mut App, sans: bool) {
@@ -876,29 +945,47 @@ pub fn active(s: &App) -> bool {
 // ---- Find ----
 
 /// The search's current hit in the column: the k-th match of its page among that page's rows,
-/// its window read first. True when the view changed.
+/// its window read first. The column leaves out running headers and footers, which the search
+/// still finds: for those, the top of their page. True when the view changed.
 fn follow_hit(s: &mut App, tx: &mut rune::Tx) -> bool {
     let scale = s.scale;
     let Some(tab) = s.tab_mut() else { return false };
     let r = &mut tab.reading;
-    if !r.on || tab.search.current == r.shown_hit {
+    if !r.on || !matches!(r.hit, Hit::Wanted) {
         return false;
     }
-    let Some((page, k)) = tab.search.current else {
-        r.shown_hit = None;
-        return false;
-    };
+    let Some((page, k)) = tab.search.current else { return false };
     let Some(doc) = tab.doc.clone() else { return false };
     if !(r.lo..r.hi).contains(&window_of(page)) {
         land(r, &doc, Spot { page, top: 0.0 }, scale);
         return true;
     }
-    if let Some((key, _)) = hit_row(r, &tab.search.query, page, k) {
-        tx.scroll_center_in("reading", format!("{key}/hit"));
-        r.shown_hit = Some((page, k));
-        return true;
+    // A switch still landing holds rows aside: the match may be in one of them.
+    if r.entering || !r.held.is_empty() {
+        return false;
     }
-    false
+    let row = if let Some((key, _)) = hit_row(r, &tab.search.query, page, k) {
+        tx.scroll_center_in("reading", format!("{key}/hit"));
+        Some(key)
+    } else {
+        let key = nearest(&r.rows, Spot { page, top: 0.0 });
+        if let Some(key) = &key {
+            tx.scroll_key_to(key.clone(), 0.0);
+        }
+        key
+    };
+    if let Some(from) = r.search_from
+        && (from.page != page || row.as_ref().is_some_and(|key| !r.in_view(key)))
+    {
+        tab.view.nav.history.push(from);
+        r.search_from = None;
+        r.jumped = true;
+    }
+    r.hit = match row {
+        Some(key) if r.in_view(&key) => Hit::Seen(key),
+        row => Hit::Going(row),
+    };
+    true
 }
 
 /// The row holding the k-th match on `page`, and the match's byte range in its text.
@@ -945,6 +1032,61 @@ pub fn matches(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Reading on to another page and leaving Reading mode is a jump: Back returns to the page it
+    /// was turned on at. Leaving it where it was turned on isn't one.
+    #[test]
+    fn leaving_reading_mode_elsewhere_can_go_back() {
+        const PAGES: usize = 12;
+        let text = format!("BT /F1 14 Tf 60 720 Td {} ET", "(A line of plain text for the column to hold.) Tj 0 -40 Td ".repeat(16));
+        let kids: String = (0..PAGES).map(|i| format!("{} 0 R ", i + 5)).collect();
+        let mut pdf = format!(
+            "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [{kids}] /Count {PAGES} >> endobj\n\
+             3 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n4 0 obj << /Length {} >> stream\n{text}\nendstream endobj\n",
+            text.len()
+        );
+        for i in 0..PAGES {
+            pdf += &format!("{} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 3 0 R >> >> >> endobj\n", i + 5);
+        }
+        pdf += "trailer << /Root 1 0 R >>\n%%EOF\n";
+        let doc = Document::from_bytes(pdf.into_bytes(), None).unwrap();
+
+        crate::init_headless_process();
+        let size = (1000.0, 800.0);
+        let mut rt = crate::build_headless_app(size).headless_runtime(size, rune::Env::new(false, 1.0));
+        rt.update(move |s, _| {
+            let mut tab = crate::tab::Tab::new(1, "reading.pdf".into());
+            tab.view.layout = crate::layout::Layout::new(Arc::new(doc.page_sizes_quick(&[]).0), 1.0, s.viewport, s.scale);
+            (tab.view.placed, tab.view.viewport) = (true, s.viewport);
+            tab.doc = Some(doc);
+            (s.tabs, s.active) = (vec![tab], 0);
+        });
+        let switch = |rt: &mut rune::Runtime<App>| rt.update(|s, _| crate::nav::jump(s, toggle));
+        // The column's windows are read on a worker.
+        let until = |rt: &mut rune::Runtime<App>, page: usize| {
+            let there = |s: &App| s.tab().is_some_and(|t| !t.reading.entering && t.reading.want.is_none() && t.reading.settling.is_none()) && current_page(s) == Some(page);
+            for _ in 0..3000 {
+                rt.frame(1.0 / 60.0);
+                if there(&rt.state) {
+                    return;
+                }
+                std::thread::yield_now();
+            }
+            panic!("the column never got to page {page}: {:?}", current_page(&rt.state));
+        };
+        switch(&mut rt);
+        until(&mut rt, 0);
+        switch(&mut rt);
+        assert!(!crate::nav::can_back(&rt.state), "left where it was turned on");
+        switch(&mut rt);
+        until(&mut rt, 0);
+        rt.update(|s, _| go(s, 7, None));
+        until(&mut rt, 7);
+        switch(&mut rt);
+        assert_eq!(rt.state.tab().unwrap().view.current_page(rt.state.viewport), 7);
+        rt.update(|s, _| crate::nav::back(s));
+        assert_eq!(rt.state.tab().unwrap().view.current_page(rt.state.viewport), 0, "Back goes to the page Reading mode was turned on at");
+    }
 
     #[test]
     fn serif_and_sans_resolve_distinct_families_without_system_fonts() {

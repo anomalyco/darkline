@@ -2,7 +2,7 @@
 
 A free, open source (MIT / Apache-2.0) PDF viewer, editor, CLI, and MCP server for macOS, Windows, Linux, and the web, by Anomaly. Edit, move, reflow and delete existing text, images and tables directly in the content stream on desktop and in the browser, mark up, fill and author forms, sign, permanently redact, run 100% offline OCR, measure calibrated drawings, compare and overlay revisions, replace pages while keeping markups, and export to Markdown, Word, and Excel. Everything Darkline does is also a `darkline` CLI command (92 commands) and available to agents through `darkline mcp`. No account, no uploads, no ads, and no built-in AI features.
 
-On desktop and web, use File > New to create a PDF and File > Export to save another format. Pages changes the document. View > Layout changes how pages appear.
+On desktop and web, use File > New to create a PDF and File > Export to save another format. Pages changes the document. View > Layout changes how pages appear. Turn on View > Vim navigation for keyboard motions such as `gg` for the first page and `12G` for page 12. Change the keys in Settings > Keyboard shortcuts.
 
 Highlight, Underline and Strike-through have separate toolbar buttons. Each remembers its own colour for the session.
 

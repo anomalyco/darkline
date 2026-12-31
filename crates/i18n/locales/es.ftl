@@ -3977,3 +3977,13 @@ cert-cloud-ca-custom = Certificado de CA personalizado
 cert-cloud-digest = El PDF queda en este dispositivo. Solo se envía su hash para firmar.
 cert-cloud-unverified = Sin verificar
 cert-options = Opciones
+
+vim-navigation = Navegación de Vim
+vim-half-down = Bajar media pantalla
+vim-half-up = Subir media pantalla
+vim-find-backward = Buscar hacia atrás
+vim-reset-zoom = Restablecer el zoom
+vim-set-mark = Establecer marca rápida
+vim-go-to-mark = Ir a marca rápida
+vim-count = Los dígitos del 1 al 9 inician un recuento.
+vim-conflict = { $keys } entra en conflicto con { $command } en { $scope }.

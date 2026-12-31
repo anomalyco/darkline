@@ -77,6 +77,7 @@ const KNOWN: &[(&str, Kind)] = &[
     ("smooth-scroll", Kind::Switch),
     // Off by default: on, Up and Down glide and Left and Right turn the page (app.rs, commands.rs).
     ("arrow-key-navigation", Kind::Switch),
+    ("vim-navigation", Kind::Switch),
     // Off by default: a file is written only when the person saves it, unless they switch this
     // on (src/edit/autosave.rs).
     ("auto-save", Kind::Switch),

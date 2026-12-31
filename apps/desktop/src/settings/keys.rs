@@ -9,7 +9,7 @@ use crate::app::App;
 use crate::commands::Command;
 use crate::keymap::{self, Layer, Scope, Taken};
 use reader_i18n::t;
-use rune::{El, Key, KeyEvent, Tx, col, el, row, text};
+use rune::{El, Key, KeyEvent, KeyPlatform, KeySequence, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Keybind, Kit, TextInput};
 
 use super::{Notice, Page};
@@ -29,10 +29,10 @@ fn set_by() -> &'static str {
 }
 
 /// Swap (a notice's default, Return): command `id` takes `sc` from `other`, which takes `id`'s.
-fn swap(s: &mut App, id: &'static str, other: &'static str, sc: rune::Chord) {
-    let mine = keymap::chords(id);
-    keymap::set(other, &mine);
-    keymap::set(id, &[sc]);
+fn swap(s: &mut App, id: &'static str, other: &'static str, sc: KeySequence) {
+    let mine = keymap::bindings(id);
+    keymap::set_bindings(other, &mine);
+    keymap::set_bindings(id, &[sc]);
     s.settings.notice = None;
 }
 
@@ -57,7 +57,10 @@ fn listed(s: &App) -> Vec<&'static Command> {
             q.is_empty()
                 || e.name_for(s).to_lowercase().contains(&q)
                 || e.layer().scope().name().to_lowercase().contains(&q)
-                || keymap::chords(e.id()).iter().any(|ch| keymap::caps(ch).to_lowercase().contains(&q) || keymap::spoken(ch).to_lowercase().contains(&q))
+                || keymap::bindings(e.id()).iter().any(|seq| {
+                    let caps = keymap::sequence_label(seq).to_lowercase();
+                    caps.contains(&q) || caps.replace(' ', "").contains(&q) || keymap::sequence_spoken(seq).to_lowercase().contains(&q)
+                })
         })
         .collect()
 }
@@ -120,10 +123,15 @@ pub(super) fn view(s: &App, k: &Kit) -> El {
         .build(k)
         .key("shortcuts-reset-all")
         .preserve_focus_on_press(true);
+    let vim = rune_kit::Switch::new(s.vim.enabled).label(t::vim_navigation()).hide_label()
+        .on_toggle_tx(crate::vim::toggle).build(crate::chrome::switch_kit(k.dark)).key("vim-navigation-switch");
+    let jump = keymap::label("vim-last-page");
+    let tip = if jump.is_empty() { t::vim_count().to_string() } else { format!("{} · {} (12{jump})", t::vim_count(), t::go_to_page_help()) };
     col()
         .key("set-shortcuts")
         .w_full()
         .gap(16.0)
+        .child(super::card(k, "vim-card", vec![super::setting(k, "vim-navigation", t::vim_navigation(), Some(&tip), Some(vim))]))
         .child(row().w_full().gap(8.0).center_y().child(search.grow(1.0)).children(keymap::any_changed().then_some(reset_all)))
         .child(super::card(k, "shortcuts-list-card", vec![list.pb(8.0)]))
 }
@@ -136,7 +144,8 @@ fn shortcut_row(s: &App, k: &Kit, e: &'static Command) -> El {
     let noticed = s.settings.notice.as_ref().is_some_and(|n| n.id == id);
     let current = keymap::shown(id);
     let shown: El = if recording {
-        text(t::shortcuts_type()).font(k.ty.small_medium).color(c.text_accent)
+        let keys = s.settings.strokes.iter().map(keymap::caps).collect::<Vec<_>>().join(" ");
+        text(if keys.is_empty() { t::shortcuts_type().to_string() } else { keys }).font(k.ty.small_medium).color(c.text_accent)
     } else if current.is_empty() {
         text(t::shortcuts_none()).font(k.ty.small).color(c.text_faint)
     } else {
@@ -147,11 +156,15 @@ fn shortcut_row(s: &App, k: &Kit, e: &'static Command) -> El {
             if i > 0 {
                 chips = chips.child(text(t::shortcuts_or()).font(k.ty.small).color(c.text_faint));
             }
-            chips = chips.child(Keybind::new(&keymap::keycaps(sc)).build(k).dir(rune::Direction::Ltr));
+            let caps = match sc.chords() {
+                [one] => keymap::keycaps(one),
+                many => many.iter().map(keymap::caps).collect(),
+            };
+            chips = chips.child(Keybind::new(&caps).build(k).dir(rune::Direction::Ltr));
         }
         chips
     };
-    let said = if current.is_empty() { t::shortcuts_none().to_string() } else { current.iter().map(keymap::spoken).collect::<Vec<_>>().join(&format!(" {} ", t::shortcuts_or())) };
+    let said = if current.is_empty() { t::shortcuts_none().to_string() } else { current.iter().map(keymap::sequence_spoken).collect::<Vec<_>>().join(&format!(" {} ", t::shortcuts_or())) };
     let name = e.name_for(s);
     let mut chord = row()
         .key(format!("sc-{id}"))
@@ -177,6 +190,7 @@ fn shortcut_row(s: &App, k: &Kit, e: &'static Command) -> El {
             // the tooltip would cover the hint, or Swap and Cancel.
             .help(if recording || noticed { "" } else { t::shortcuts_click_to_change() })
             .on_press(move |s: &mut App, tx: &mut Tx| {
+                s.settings.strokes.clear();
                 s.settings.recording = if s.settings.recording == Some(id) { None } else { Some(id) };
                 s.settings.notice = None;
                 tx.focus(format!("sc-{id}"), true);
@@ -189,7 +203,7 @@ fn shortcut_row(s: &App, k: &Kit, e: &'static Command) -> El {
             .help(t::shortcuts_reset_one())
             .on_press(move |s: &mut App| {
                 if let Some(e) = crate::commands::by_id(id) {
-                    keymap::set(id, &keymap::defaults(e, rune::KeyPlatform::current()));
+                    keymap::set_bindings(id, &keymap::default_bindings(e, KeyPlatform::current()));
                 }
                 s.settings.notice = None;
             })
@@ -201,20 +215,25 @@ fn shortcut_row(s: &App, k: &Kit, e: &'static Command) -> El {
         el().size(24.0, 24.0)
     };
     let line = row().key(format!("scrow-{id}")).w_full().h(36.0).gap(8.0).center_y().child(text(name).font(k.ty.ui).color(c.text_base).grow(1.0).shrink().min_w(0.0).truncate()).child(chord).child(reset);
+    let hint = || {
+        let clear = if KeyPlatform::current() == KeyPlatform::Mac { "⌫" } else { crate::i18n::keycap("Backspace") };
+        let hint = t::shortcuts_hint(crate::i18n::keycap("Esc"), clear);
+        if e.layer() == Layer::Normal { format!("{} ({}) · {hint}", t::save(), crate::i18n::keycap("Return")) } else { hint }
+    };
     // Always a column, so the chord keeps its place in the tree (and its focus) as a notice comes.
     match s.settings.notice.as_ref().filter(|n| n.id == id) {
         // While typing a chord, how to get out, under the row (a tooltip would cover the next).
         None if recording => col()
             .w_full()
             .child(line)
-            .child(text(t::shortcuts_hint(crate::i18n::keycap("Esc"), if rune::KeyPlatform::current() == rune::KeyPlatform::Mac { "⌫" } else { crate::i18n::keycap("Backspace") })).font(k.ty.small).color(c.text_faint).pb(6.0).key(format!("sc-hint-{id}"))),
+            .child(text(hint()).font(k.ty.small).color(c.text_faint).pb(6.0).key(format!("sc-hint-{id}"))),
         None => col().w_full().child(line),
         Some(n) => {
             let mut note = row().key(format!("sc-note-{id}")).role("alert").w_full().gap(8.0).pb(6.0).center_y().child(text(n.text.clone()).font(k.ty.small).color(c.text_muted).grow(1.0).wrap());
-            if let Some((other, sc)) = n.swap {
+            if let Some((other, sc)) = n.swap.clone() {
                 note = note
                     // Swap is the notice's default: Return (`swap_now`), Esc is Cancel.
-                    .child(Button::new(t::shortcuts_swap()).variant(ButtonVariant::Neutral).control_size(ControlSize::Small).shortcut("↩").on_press(move |s: &mut App| swap(s, id, other, sc)).build(k).key("sc-swap").hit_slop_xy(0.0, 2.0))
+                    .child(Button::new(t::shortcuts_swap()).variant(ButtonVariant::Neutral).control_size(ControlSize::Small).shortcut("↩").on_press(move |s: &mut App| swap(s, id, other, sc.clone())).build(k).key("sc-swap").hit_slop_xy(0.0, 2.0))
                     .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).control_size(ControlSize::Small).on_press(|s: &mut App| s.settings.notice = None).build(k).key("sc-cancel").hit_slop_xy(0.0, 2.0));
             }
             col().w_full().child(line).child(note)
@@ -223,20 +242,28 @@ fn shortcut_row(s: &App, k: &Kit, e: &'static Command) -> El {
 }
 
 /// Keys while a chord is being recorded (the keymap's Recording layer hands them all here): Esc
-/// cancels, ⌫ clears, anything else is the chord, taken unless the system, a key that moves
-/// around, or another command that can hear it at the same time has it.
+/// cancels, ⌫ clears. Vim motions collect strokes until Return; other commands take one.
 pub(super) fn record(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(id) = s.settings.recording else { return false };
     let Some(cmd) = crate::commands::by_id(id) else { return false };
     let bare = !(ev.mods.cmd || ev.mods.ctrl || ev.mods.alt || ev.mods.shift);
+    if tx.key_repeat() { return true }
     match ev.key {
+        Key::Enter if bare && !s.settings.strokes.is_empty() => {
+            finish(s, cmd);
+            return true;
+        }
         Key::Escape if bare => {
             s.settings.recording = None;
+            s.settings.notice = None;
             return true;
         }
         Key::Backspace | Key::Delete if bare => {
-            keymap::set(id, &[]);
-            s.settings.recording = None;
+            if ev.key == Key::Delete || s.settings.strokes.pop().is_none() {
+                keymap::set(id, &[]);
+                s.settings.recording = None;
+            }
+            s.settings.notice = None;
             return true;
         }
         Key::Modifier { .. } => return false,
@@ -255,23 +282,49 @@ pub(super) fn record(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Some(sc) if cmd.layer() == Layer::Global && !held && !matches!(sc.key(), rune::ChordKey::Function(_)) => {
             s.settings.notice = notice(if mac { t::shortcuts_add_mods_mac().into() } else { t::shortcuts_add_mods(crate::i18n::keycap("Ctrl"), crate::i18n::keycap("Alt")) }, None)
         }
-        Some(sc) => match keymap::taken(&sc, cmd) {
-            None => {
-                keymap::set(id, &[sc]);
-                s.settings.recording = None;
-                s.settings.notice = None;
-            }
-            Some(Taken::System(who)) => s.settings.notice = notice(t::shortcuts_taken_system(keymap::caps(&sc), who), None),
-            Some(Taken::Fixed) => s.settings.notice = notice(t::shortcuts_moves_around(keymap::caps(&sc)), None),
-            Some(Taken::Command(other)) => {
-                let who = other.name_for(s);
-                let text = t::shortcuts_taken_command(keymap::caps(&sc), who, other.layer().scope().name());
-                s.settings.recording = None;
-                s.settings.notice = notice(text, Some((other.id(), sc)));
-            }
-        },
+        Some(sc) if cmd.layer() == Layer::Normal && s.settings.strokes.is_empty() && keymap::count_digit(&sc) => s.settings.notice = notice(t::vim_count().into(), None),
+        Some(sc) if cmd.layer() == Layer::Normal => {
+            s.settings.strokes.push(sc);
+            s.settings.notice = None;
+            if s.settings.strokes.len() == rune::MAX_PENDING_STROKES { finish(s, cmd); }
+        }
+        Some(sc) => assign(s, cmd, KeySequence::single(sc)),
     }
     true
+}
+
+fn finish(s: &mut App, cmd: &Command) {
+    if let Ok(seq) = KeySequence::from_chords(std::mem::take(&mut s.settings.strokes)) {
+        assign(s, cmd, seq);
+    }
+}
+
+fn assign(s: &mut App, cmd: &Command, seq: KeySequence) {
+    let id = cmd.id();
+    let notice = |text: String, swap| Some(Notice { id, text, swap });
+    let keys = keymap::sequence_label(&seq);
+    match keymap::taken_sequence(&seq, cmd) {
+        None => {
+            keymap::set_bindings(id, &[seq]);
+            s.settings.recording = None;
+            s.settings.notice = None;
+        }
+        Some(Taken::System(who)) => s.settings.notice = notice(t::shortcuts_taken_system(keys, who), None),
+        Some(Taken::Fixed) => s.settings.notice = notice(t::shortcuts_moves_around(keys), None),
+        Some(Taken::Command(other)) => {
+            let who = other.name_for(s);
+            let scope = other.layer().scope().name();
+            // Swapping a prefix can make the sequences that start with it unreachable. A
+            // multi-key command can't move into a single-chord scope.
+            let same_kind = (cmd.layer() == Layer::Normal) == (other.layer() == Layer::Normal);
+            if same_kind && keymap::bindings(other.id()).iter().any(|k| k.same_keys(&seq, KeyPlatform::current())) {
+                s.settings.recording = None;
+                s.settings.notice = notice(t::shortcuts_taken_command(keys, who, scope), Some((other.id(), seq)));
+            } else {
+                s.settings.notice = notice(t::vim_conflict(keys, who, scope), None);
+            }
+        }
+    }
 }
 
 #[cfg(test)]

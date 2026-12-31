@@ -3757,3 +3757,13 @@ cert-cloud-ca-custom = カスタム CA 証明書
 cert-cloud-digest = PDF は端末に残り、署名にはハッシュのみが送信されます。
 cert-cloud-unverified = 未検証
 cert-options = オプション
+
+vim-navigation = Vim ナビゲーション
+vim-half-down = 半画面下にスクロール
+vim-half-up = 半画面上にスクロール
+vim-find-backward = 後方検索
+vim-reset-zoom = ズームをリセット
+vim-set-mark = クイックマークを設定
+vim-go-to-mark = クイックマークに移動
+vim-count = 数字の 1～9 は回数の入力に使います。
+vim-conflict = { $keys } は「{ $scope }」の「{ $command }」と競合します。

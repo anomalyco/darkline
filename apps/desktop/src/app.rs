@@ -412,6 +412,7 @@ pub struct App {
     /// the keys in action-queue order (`keymap::after`).
     pub alt_tap: Option<crate::keymap::AltTap>,
     pub alt_carry: crate::keymap::AltCarry,
+    pub(crate) vim: crate::vim::State,
     pub window_focused: bool,
     /// The renderer's byte budget now: `RENDER_BUDGET`, `RENDER_BUDGET_GPU` with the GPU, or in the grid what it shows (`tiles::sync`).
     pub render_budget: usize,
@@ -548,6 +549,7 @@ pub fn apply_config(s: &mut App, agents: [bool; 2]) {
     crate::tools::load(s);
     crate::edit::tool_palette::load(s);
     crate::keymap::reread();
+    s.vim = crate::vim::State::load();
     crate::synctex::reread(s);
     let [opencode, local] = agents_prefs();
     if opencode != agents[0] {
@@ -682,6 +684,7 @@ fn restored(headless: bool) -> App {
         aa_open: false,
         alt_tap: None,
         alt_carry: crate::keymap::AltCarry::None,
+        vim: crate::vim::State::load(),
         window_focused: true,
         render_budget: RENDER_BUDGET,
         sharp_scale: None,
@@ -2088,6 +2091,7 @@ impl App {
 
     pub fn activate(&mut self, i: usize) {
         if i < self.tabs.len() && i != self.active {
+            self.vim.cancel();
             crate::edit::markup::leave_tab(self);
             crate::link_preview::dismiss(self);
             // One of the split's tabs: the split, with its pane focused.
@@ -2805,9 +2809,14 @@ impl App {
     }
 
     pub fn start_search_in(&mut self, i: usize, query: String) {
+        let backward = self.tabs.get(i).is_some_and(|tab| tab.vim_search == Some(false));
+        self.search_in_direction(i, query, backward);
+    }
+
+    pub(crate) fn search_in_direction(&mut self, i: usize, query: String, backward: bool) {
         let (waker, trace, viewport) = (self.waker.clone(), self.trace, self.viewport);
         let Some(tab) = self.tabs.get_mut(i) else { return };
-        let from = tab.view.current_page(viewport);
+        let from = tab.search_page(viewport);
         tab.search.stop();
         let mut shown = std::mem::replace(&mut tab.search, crate::tab::Search::new(query.clone()));
         // What the old search showed runs again here, so its stale flag is cleared with it.
@@ -2826,6 +2835,7 @@ impl App {
         };
         let (tx, rx) = channel();
         let cancel = CancelToken::new();
+        tab.search.back = backward;
         tab.search.rx = Some(rx);
         tab.search.cancel = Some(cancel.clone());
         if trace {
@@ -2860,7 +2870,9 @@ impl App {
         // Matches on all cores, from the page on screen on, streamed in order.
         crate::background::spawn("search", move || {
                 reader_core::memtag::set(reader_core::memtag::Tag::Index);
-                let req = FindRequest { start: from, ..FindRequest::new(q) };
+                // Stream backwards for ?, so the first page delivered is the nearest one.
+                let pages = backward.then(|| (0..=from).rev().chain((from + 1..doc.page_count()).rev()).collect());
+                let req = FindRequest { start: from, pages, ..FindRequest::new(q) };
                 let (mut found, mut pages, mut first) = (0usize, 0usize, false);
                 let done = doc.find(&req, &cancel, |e| {
                     let msg = match e {
@@ -2944,9 +2956,9 @@ impl App {
                 SearchMsg::Done => tab.search.done = true,
             }
         }
-        // The first hit at or after the page on screen (the search starts there).
         if first_page && tab.search.current.is_none() {
-            self.next_hit(true);
+            let forward = !tab.search.back;
+            self.next_hit(forward);
         }
         true
     }
@@ -2955,14 +2967,20 @@ impl App {
     /// the worker hasn't yet, to scroll to it.
     pub fn next_hit(&mut self, forward: bool) {
         let (viewport, scale, trace) = (self.viewport, self.scale, self.trace);
+        let column = self.vim.enabled && crate::reading::active(self);
+        let here = crate::nav::position(self);
         let Some(tab) = self.tab_mut() else { return };
-        let here = tab.spot();
         let pages = &tab.search.pages;
         let (Some((&first, _)), Some((&last, &last_n))) = (pages.first_key_value(), pages.last_key_value()) else { return };
         let next = match tab.search.current {
-            None => {
-                let page = tab.view.current_page(viewport);
+            None if forward => {
+                let page = tab.search_page(viewport);
                 (pages.range(page..).next().map_or(first, |(p, _)| *p), 0)
+            }
+            None => {
+                let page = tab.search_page(viewport);
+                let (&p, &n) = pages.range(..=page).next_back().unwrap_or((&last, &last_n));
+                (p, n.saturating_sub(1))
             }
             Some((p, k)) if forward => match pages.get(&p) {
                 Some(&n) if k + 1 < n => (p, k + 1),
@@ -2973,8 +2991,18 @@ impl App {
                 _ => pages.range(..p).next_back().map_or((last, last_n.saturating_sub(1)), |(p, n)| (*p, n.saturating_sub(1))),
             },
         };
-        tab.search.current = Some(next);
+        let previous = tab.search.current.replace(next);
         tab.search.back = !forward;
+        // The column scrolls to the row itself. Moving the hidden pages as well
+        // would put their stale position in Back instead of the visible paragraph.
+        if column {
+            if previous.is_none() || !tab.reading.at_hit() {
+                tab.reading.search_from = here;
+            }
+            tab.reading.hit = crate::reading::Hit::Wanted;
+            return;
+        }
+        tab.reading.hit = if tab.reading.on { crate::reading::Hit::Wanted } else { crate::reading::Hit::Elsewhere };
         let (p, k) = next;
         if trace {
             eprintln!("trace: {:>7.1} ms jump to hit on page {}", process_ms(), p + 1);

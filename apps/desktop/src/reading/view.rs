@@ -174,7 +174,7 @@ pub fn column(app: &App, k: &Kit, dark: bool) -> El {
         .on_visible_rows(|s: &mut App, v| {
             let before = super::current_page(s);
             let Some(tab) = s.tab_mut() else { return false };
-            tab.reading.visible = v;
+            tab.reading.now_visible(v);
             // The toolbar's page number follows the top paragraph.
             let changed = super::current_page(s) != before;
             if changed {

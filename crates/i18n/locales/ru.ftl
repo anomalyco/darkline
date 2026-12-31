@@ -4159,3 +4159,13 @@ cert-cloud-ca-custom = Свой сертификат УЦ
 cert-cloud-digest = PDF остаётся на устройстве. Для подписи отправляется только хеш.
 cert-cloud-unverified = Не проверено
 cert-options = Параметры
+
+vim-navigation = Навигация Vim
+vim-half-down = Прокрутить на полэкрана вниз
+vim-half-up = Прокрутить на полэкрана вверх
+vim-find-backward = Искать назад
+vim-reset-zoom = Сбросить масштаб
+vim-set-mark = Поставить быструю метку
+vim-go-to-mark = Перейти к быстрой метке
+vim-count = Цифры 1–9 начинают ввод числа повторов.
+vim-conflict = { $keys } конфликтует с командой «{ $command }» в разделе «{ $scope }».
