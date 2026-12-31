@@ -162,3 +162,94 @@ fn a_removed_image_watermark_leaves_no_image_in_the_file() {
     assert_eq!(images(&clean), 0, "the removed watermark's image is still in the file");
     assert!(ok(&["text", s(&clean)]).contains("Body"));
 }
+
+/// Regression: `merge --outline files` deduplicated bookmark titles by filename stem instead of
+/// source index, shifting later titles onto the wrong sources when distinct input paths shared a
+/// stem. `split --outline files` and `pages --outline files` / `--outline none` also need aligned
+/// source titles and must honour the outline mode.
+#[test]
+fn merge_and_page_edits_keep_outline_titles_aligned_with_sources() {
+    let d = tmp("outline-source-titles");
+    let left_dir = d.join("left");
+    let right_dir = d.join("right");
+    std::fs::create_dir_all(&left_dir).unwrap();
+    std::fs::create_dir_all(&right_dir).unwrap();
+
+    let left_report = left_dir.join("report.pdf");
+    let right_report = right_dir.join("report.pdf");
+    let summary = d.join("summary.pdf");
+    let plain_one = page_pdf(&d, "BT /F1 14 Tf 72 700 Td (One) Tj ET");
+    std::fs::copy(&plain_one, &left_report).unwrap();
+    std::fs::copy(&plain_one, &right_report).unwrap();
+    std::fs::copy(&plain_one, &summary).unwrap();
+
+    let titles_and_pages = |pdf: &Path| -> Vec<(String, i64)> {
+        let out = json(&["outline", "get", s(pdf)]);
+        out["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| (e["title"].as_str().unwrap().to_string(), e["page"].as_i64().unwrap()))
+            .collect()
+    };
+
+    // 1. Distinct paths with identical stems keep one title per source in order.
+    let same_stem = d.join("same-stem.pdf");
+    ok(&["merge", s(&left_report), s(&right_report), s(&summary), "--outline", "files", "-o", s(&same_stem)]);
+    assert_eq!(
+        titles_and_pages(&same_stem),
+        vec![("report".into(), 1), ("report".into(), 2), ("summary".into(), 3)],
+    );
+
+    // 2. `--outline none` drops bookmarks; `--outline keep` preserves source bookmarks without wrapping.
+    let form_src = fixture(&d);
+    let form_copy = d.join("form.pdf");
+    std::fs::copy(&form_src, &form_copy).unwrap();
+    let keep_out = d.join("keep.pdf");
+    ok(&["merge", s(&form_copy), s(&summary), "--outline", "keep", "-o", s(&keep_out)]);
+    assert_eq!(titles_and_pages(&keep_out), vec![("Intro".into(), 1), ("Two".into(), 2)]);
+    let none_out = d.join("none.pdf");
+    ok(&["merge", s(&form_copy), s(&summary), "--outline", "none", "-o", s(&none_out)]);
+    assert!(titles_and_pages(&none_out).is_empty());
+
+    // 3. Repeated identical path without form fields shares one source and one bookmark.
+    let two_page = d.join("alpha.pdf");
+    ok(&["merge", s(&left_report), s(&right_report), "-o", s(&two_page)]);
+    let shared_out = d.join("shared.pdf");
+    let p1 = format!("{}:1", s(&two_page));
+    let p2 = format!("{}:2", s(&two_page));
+    ok(&["merge", &p1, s(&summary), &p2, "--outline", "files", "-o", s(&shared_out)]);
+    assert_eq!(titles_and_pages(&shared_out), vec![("alpha".into(), 1), ("summary".into(), 2)]);
+
+    // 4. Repeated identical path WITH form fields creates two separate sources and two bookmarks,
+    //    preserving each source's nested outline and keeping both forms fillable.
+    let form_dup = d.join("form-dup.pdf");
+    ok(&["merge", s(&form_copy), s(&form_copy), "--outline", "files", "-o", s(&form_dup)]);
+    let form_outline = json(&["outline", "get", s(&form_dup)]);
+    let entries = form_outline["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2, "{form_outline}");
+    assert_eq!(entries[0]["title"], "form");
+    assert_eq!(entries[0]["page"], 1);
+    assert_eq!(entries[0]["children"][0]["title"], "Intro");
+    assert_eq!(entries[1]["title"], "form");
+    assert_eq!(entries[1]["page"], 4);
+    assert_eq!(entries[1]["children"][0]["title"], "Intro");
+    let fields = json(&["forms", s(&form_dup)]);
+    assert_eq!(fields["fields"].as_array().unwrap().len(), 2, "both repeated forms stay fillable: {fields}");
+
+    // 5. `split --outline files` uses the input's stem instead of "Document 1".
+    let split_pat = d.join("part-{n}.pdf");
+    ok(&["split", s(&form_copy), "--every", "2", "--outline", "files", "-o", s(&split_pat)]);
+    assert_eq!(titles_and_pages(&d.join("part-1.pdf")), vec![("form".into(), 1)]);
+    assert_eq!(titles_and_pages(&d.join("part-2.pdf")), vec![("form".into(), 1)]);
+
+    // 6. `pages --insert-file --outline files` aligns titles with sources, and
+    //    `pages --insert-blank --outline none` honours `--outline none` instead of taking the
+    //    in-tree fast path that ignored `--outline`.
+    let pages_files = d.join("pages-files.pdf");
+    ok(&["pages", s(&form_copy), "--insert-file", s(&summary), "--outline", "files", "-o", s(&pages_files)]);
+    assert_eq!(titles_and_pages(&pages_files), vec![("form".into(), 1), ("summary".into(), 4)]);
+    let pages_none = d.join("pages-none.pdf");
+    ok(&["pages", s(&form_copy), "--insert-blank", "end", "--outline", "none", "-o", s(&pages_none)]);
+    assert!(titles_and_pages(&pages_none).is_empty());
+}

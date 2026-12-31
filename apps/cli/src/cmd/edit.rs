@@ -299,7 +299,7 @@ pub fn split(a: &SplitArgs, g: &Global) -> Result<(), Fail> {
         return Err(Fail::usage("several parts need {n} or {start} in -o"));
     }
     let width = parts.len().to_string().len();
-    let options = AssembleOptions { outline: outline_mode(a.outline, vec![]), ..Default::default() };
+    let options = AssembleOptions { outline: outline_mode(a.outline, vec![stem(&a.file)]), ..Default::default() };
     let outs: Vec<String> = parts
         .iter()
         .enumerate()
@@ -393,6 +393,7 @@ pub fn merge(a: &MergeArgs, g: &Global) -> Result<(), Fail> {
     // both forms stay fillable.
     let mut doc: Option<EditDoc> = None;
     let mut picks = Vec::new();
+    let mut titles_by_source = Vec::new();
     let mut shared: HashMap<String, usize> = HashMap::new();
     for (f, r) in specs.iter() {
         let reuse = shared.get(f).copied();
@@ -409,6 +410,7 @@ pub fn merge(a: &MergeArgs, g: &Global) -> Result<(), Fail> {
                     }
                     Some(d) => d.add_source(src),
                 };
+                titles_by_source.push(stem(f));
                 if !doc.as_ref().expect("opened").has_form_fields(si) {
                     shared.insert(f.clone(), si);
                 }
@@ -423,13 +425,7 @@ pub fn merge(a: &MergeArgs, g: &Global) -> Result<(), Fail> {
         picks.extend(pages.into_iter().map(|page| Pick { source: si, page, rotate: 0 }));
     }
     let mut doc = doc.ok_or_else(|| Fail::usage("no inputs"))?;
-    let mut by_source: Vec<String> = Vec::new();
-    for (f, _) in &specs {
-        if !shared.contains_key(f) || !by_source.contains(&stem(f)) {
-            by_source.push(stem(f));
-        }
-    }
-    let options = AssembleOptions { outline: outline_mode(a.outline, by_source), forms: !a.no_forms, attachments: !a.no_attachments, metadata_from: 0 };
+    let options = AssembleOptions { outline: outline_mode(a.outline, titles_by_source), forms: !a.no_forms, attachments: !a.no_attachments, metadata_from: 0 };
     let n = picks.len();
     doc.apply(Op::SetPages { picks, options }).map_err(Fail::from)?;
     let w = WriteOpts { dry_run: a.dry_run, ..Default::default() };
@@ -564,7 +560,7 @@ pub fn pages(a: &PagesArgs, g: &Global) -> Result<(), Fail> {
     let inserted = a.insert_blank.is_some() || a.insert_file.is_some() || !a.insert_images.is_empty();
     // Pages go into the document's own tree when the selection is untouched and one kind of
     // insert is asked for: an incremental save appends just them, and undo takes them back.
-    let plain = a.pages == "all" && a.delete.is_none() && !a.reverse && a.rotate.is_none();
+    let plain = a.pages == "all" && a.delete.is_none() && !a.reverse && a.rotate.is_none() && a.outline == OutlineArg::Keep;
     let single_insert = a.insert_blank.is_some() != !a.insert_images.is_empty();
     let mut in_tree = false;
     if plain && single_insert && a.insert_file.is_none() && doc.can_insert_pages_in_place() {
@@ -585,6 +581,7 @@ pub fn pages(a: &PagesArgs, g: &Global) -> Result<(), Fail> {
         }
     }
     if !in_tree {
+        let mut titles_by_source = vec![stem(&a.file)];
         if let Some(spec) = &a.insert_blank {
             let at = insert_at(Some(spec), picks.len())?;
             let count = a.blank_count.clamp(1, 100);
@@ -594,6 +591,7 @@ pub fn pages(a: &PagesArgs, g: &Global) -> Result<(), Fail> {
             };
             let bytes = edit::new_blank(count, size).map_err(Fail::from)?.to_bytes(&SaveOptions::default()).map_err(Fail::from)?;
             let source = add_source_bytes(&mut doc, bytes)?;
+            titles_by_source.push("blank".into());
             picks.splice(at..at, (0..count).map(|page| Pick { source, page, rotate: 0 }));
         }
         if let Some(path) = &a.insert_file {
@@ -611,6 +609,7 @@ pub fn pages(a: &PagesArgs, g: &Global) -> Result<(), Fail> {
             }
             let at = insert_at(a.before.as_deref(), picks.len())?;
             let source = doc.add_source(src);
+            titles_by_source.push(stem(path));
             picks.splice(at..at, pages.into_iter().map(|page| Pick { source, page, rotate: 0 }));
         }
         if !a.insert_images.is_empty() {
@@ -619,10 +618,11 @@ pub fn pages(a: &PagesArgs, g: &Global) -> Result<(), Fail> {
             let made = edit::images_to_pdf(&images.iter().map(|i| edit::ImageInput { name: i.name.clone(), bytes: i.bytes.as_ref().clone() }).collect::<Vec<_>>(), edit::PageSize::Natural).map_err(Fail::from)?;
             let bytes = made.to_bytes(&SaveOptions::default()).map_err(Fail::from)?;
             let source = add_source_bytes(&mut doc, bytes)?;
+            titles_by_source.push(if a.insert_images.len() == 1 { stem(&a.insert_images[0]) } else { "images".into() });
             let at = insert_at(a.before.as_deref(), picks.len())?;
             picks.splice(at..at, (0..count).map(|page| Pick { source, page, rotate: 0 }));
         }
-        let options = AssembleOptions { outline: outline_mode(a.outline, vec![]), ..Default::default() };
+        let options = AssembleOptions { outline: outline_mode(a.outline, titles_by_source), ..Default::default() };
         doc.apply(Op::SetPages { picks, options }).map_err(Fail::from)?;
     }
     let (out, in_place) = (a.write.target(&a.file, std::slice::from_ref(&a.file))?, a.write.in_place);
