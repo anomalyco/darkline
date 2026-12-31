@@ -83,6 +83,7 @@ brew install darkline-cli
 
 ### Reading, Tabs & Plugins (1.1 to 1.4)
 - Horizontal or vertical tabs (Settings, the command palette, or Ctrl/Cmd+Shift+V), with named, coloured, collapsible tab groups; Duplicate tab in the tab context menu opens the same file again in a separate tab; Split View side by side or stacked.
+- Rename… (desktop: tab context menu, File menu, or a double-click on the active tab's title) renames the open document's file in its folder without replacing another file; unsaved edits stay and the next Save writes to the new name.
 - File > New creates documents and File > Export writes other formats. Pages changes the pages themselves. View > Layout changes how they appear. Tools includes text recognition, signing, protection and inspection. All tools opens the panel of tools grouped by task from Tools or the toolbar menu.
 - App appearance: follow the system, or keep the app light or dark, on desktop, web, iOS and Android.
 - Page appearance: follow the app, or show pages as Original, Sepia, Sage, Dark or Custom. Custom sets paper and text hex colours, with six starter pairs and a low-contrast check. Override the page appearance for one tab, and choose whether dark pages keep or invert image colours. Prints and exports keep the original colours.

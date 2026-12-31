@@ -209,19 +209,19 @@ enum Strings {
     static var removedRecent: String { NSLocalizedString("mobile-removed-recent", comment: "") }
     /// Both apps, the pill after a scan was deleted in Home's Scans tab (beside Undo; the file goes once it closes).
     static var scanDeleted: String { NSLocalizedString("mobile-scan-deleted", comment: "") }
-    /// Both apps, the menu item (a recent's long press, the document's name in its bar) that renames the file.
+    /// All apps, the menu item that renames the file: the phones' (a recent's long press, the document's name in its bar); the desktop's tab menu and File menu.
     static var rename: String { NSLocalizedString("mobile-rename", comment: "") }
-    /// Both apps, the title and button of the prompt for a file's new name.
+    /// All apps, the title and button of the prompt for a file's new name.
     static var renameTitle: String { NSLocalizedString("mobile-rename-title", comment: "") }
-    /// Both apps, the label of a file's name field (Save as PDF after a scan, Rename).
+    /// All apps, the label of a file's name field (Save as PDF after a scan, Rename).
     static var fileName: String { NSLocalizedString("mobile-file-name", comment: "") }
-    /// Both apps, under a file's name field when it's empty.
+    /// All apps, under a file's name field when it's empty.
     static var nameEmpty: String { NSLocalizedString("mobile-name-empty", comment: "") }
-    /// Both apps, under a file's name field: characters a file name can't have; $chars lists the ones typed.
+    /// All apps, under a file's name field: characters a file name can't have; $chars lists the ones typed.
     static func nameCharacters(_ chars: String) -> String {
         String(format: NSLocalizedString("mobile-name-characters", comment: ""), locale: locale, chars)
     }
-    /// Both apps, under a file's name field when another file there has that name; $name is that file's name.
+    /// All apps, under a file's name field when another file there has that name; $name is that file's name.
     static func nameTaken(_ name: String) -> String {
         String(format: NSLocalizedString("mobile-name-taken", comment: ""), locale: locale, name)
     }
@@ -237,7 +237,7 @@ enum Strings {
     static var keepBoth: String { NSLocalizedString("mobile-keep-both", comment: "") }
     /// Both apps, the title when a file can't be renamed where it's stored (another app's, or storage that doesn't rename).
     static var cantRename: String { NSLocalizedString("mobile-cant-rename", comment: "") }
-    /// Both apps, that alert's text, beside Save a copy.
+    /// All apps, why the file can't be renamed: the phones' alert text, beside Save a copy; the desktop's Rename dialog, under the name.
     static var cantRenameAbout: String { NSLocalizedString("mobile-cant-rename-about", comment: "") }
     /// Both apps, the button a swipe on a recent document uncovers; tapped, it removes it from the list (the file stays).
     static var remove: String { NSLocalizedString("mobile-remove", comment: "") }

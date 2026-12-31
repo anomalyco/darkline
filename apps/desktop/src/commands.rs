@@ -969,6 +969,7 @@ fn table() -> Vec<Command> {
         // In All commands while Drive is connected: forgets its kept sign-in.
         plain("", msg::DRIVE_DISCONNECT, drive_disconnect).listed().when(drive_connected).needs(Needs::Drive),
         item("File", msg::SAVE_AS, save_as_keys(cfg!(target_arch = "wasm32")), save_as).edit_doc(),
+        plain("File", msg::MOBILE_RENAME, |s, _| crate::rename::start(s, s.active)).id_("rename-file").when(|s| crate::rename::renamable(s, s.active)).doc(),
         plain("File", msg::SAVE_REPAIRED_COPY, crate::repair::save_copy_dialog).when(|s| crate::repair::is_repaired(s) && has_editable_document(s)).doc(),
         // Text recognition: the page in view whole when it draws an image (desktop), every
         // scanned page in the document, and saving a copy with the invisible text layer embedded

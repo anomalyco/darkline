@@ -757,6 +757,26 @@ pub fn failed_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
+/// The file at `old` was renamed `new` (Rename…): its unsaved changes journaled under the new
+/// name before the old name's journal goes (the worker takes jobs in order).
+pub fn moved(s: &mut App, old: &Path, new: &Path) {
+    let Some(dir) = dir(s) else { return };
+    if let Some(ed) = s.tabs.iter().filter(|t| t.path == new && t.edit.dirty()).find_map(|t| t.edit.editor.as_ref().filter(|e| journal::allowed(&e.doc))) {
+        let job = Job::Write {
+            dir: dir.clone(),
+            doc: Box::new(ed.doc.clone()),
+            path: new.to_path_buf(),
+            appended: !ed.rebased,
+            replace: None,
+            watch: None,
+            #[cfg(feature = "scanner")]
+            ack: None,
+        };
+        send(s, job);
+    }
+    send(s, Job::Remove { dir, path: old.to_path_buf() });
+}
+
 /// Tab `i`'s changes were discarded (Don't Save): its journal goes.
 pub fn discard(s: &mut App, i: usize) {
     let Some(tab) = s.tabs.get(i) else { return };

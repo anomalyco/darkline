@@ -592,6 +592,7 @@ fn horizontal_tab_pill(
     agent_mark: Option<El>,
     top_inset: f32,
     lock_w: f32,
+    s: &App,
     k: &Kit,
 ) -> El {
     let c = &k.c;
@@ -710,7 +711,7 @@ fn horizontal_tab_pill(
                 .child(make_label().truncate_fade_width(0.0));
             row().key("title").grow(1.0).shrink().min_w(0.0).child(rest).child(hovered)
         };
-        pill = pill.child(title_el);
+        pill = pill.child(crate::rename::title(s, title_el, tab_id));
     }
 
     // Status mark + hover-revealed close button (`×`), matching `rune-kit`'s 20 pt trailing slot.
@@ -924,6 +925,7 @@ fn horizontal_strip(s: &App, k: &Kit, strip_w: Option<f32>, bar_h: f32, row_pad:
                     agent_mark,
                     top_inset,
                     lock_w,
+                    s,
                     k,
                 ))
             })
@@ -1011,7 +1013,7 @@ pub(crate) fn strip(s: &App, k: &Kit, strip_w: Option<f32>, vertical: bool, comp
                     if !compact {
                         let (left, right) = (32.0, 26.0);
                         let label = text(label.to_owned()).font(k.ty.ui_compact).color(if s.tab().is_some_and(|t| t.id == tab_id) { c.text_strong } else { c.text_base }).truncate_middle().w_full().a11y_hidden();
-                        e = e.child(row().pin(Some(left), Some(0.0), Some(right), Some(0.0)).center_y().child(label));
+                        e = e.child(crate::rename::title(s, row().pin(Some(left), Some(0.0), Some(right), Some(0.0)).center_y().child(label), tab_id));
                     }
                     e
                 } else { e };
@@ -1150,7 +1152,8 @@ fn tab_menu(s: &mut App, id: u64, p: PointerPress, _tx: &mut Tx) {
         .item_if(other, Item::new("split", t::open_in_split_view()).icon(&ic::SPLIT))
         .item_if(other, Item::new("compare", t::compare_with_current_tab()).icon(&ic::OUTLINE_PAIR))
         // A file on disk to show; the browser's are held in the page.
-        .item_if(cfg!(feature = "fs") && !s.tabs[i].start, Item::new("reveal", reveal).icon(&ic::FOLDER));
+        .item_if(cfg!(feature = "fs") && !s.tabs[i].start, Item::new("reveal", reveal).icon(&ic::FOLDER))
+        .item_if(crate::rename::renamable(s, i), Item::new("rename-file", t::mobile_rename()).icon(&ic::EDIT));
     #[cfg(all(feature = "agents", not(feature = "mas")))]
     let rows = if let Some(c) = crate::commands::by_id("ask-opencode").filter(|_| crate::agents::handoff::for_tab(&s.tabs[i])) {
         rows.group().item(Item::new(c.id(), c.title()).icon(&ic::MCP))
@@ -1198,6 +1201,10 @@ fn tab_menu(s: &mut App, id: u64, p: PointerPress, _tx: &mut Tx) {
             }
             ("reveal", Some(i)) => {
                 let _ = tx.reveal_path(&s.tabs[i].path);
+                Vec::new()
+            }
+            ("rename-file", Some(i)) => {
+                crate::rename::start(s, i);
                 Vec::new()
             }
             _ => Vec::new(),

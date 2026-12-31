@@ -202,6 +202,24 @@ pub fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
     r
 }
 
+/// Rename…: never over another file, though one made between the check and the rename could be.
+/// `to` may be `from` itself in other letter case (a case-insensitive disk): the same inode, as
+/// macOS's realpath keeps the case it's given.
+pub fn rename_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    let _scopes = (super::acquire_scope(from), super::acquire_scope(to));
+    #[cfg(unix)]
+    let same = || {
+        use std::os::unix::fs::MetadataExt;
+        matches!((from.symlink_metadata(), to.symlink_metadata()), (Ok(a), Ok(b)) if (a.dev(), a.ino()) == (b.dev(), b.ino()))
+    };
+    #[cfg(not(unix))]
+    let same = || super::same_file(from, to);
+    if to.symlink_metadata().is_ok() && !same() {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    std::fs::rename(from, to)
+}
+
 pub fn remove(path: &Path) {
     let _scope = super::acquire_scope(path);
     reader_ops::pdf::durable::remove_temp(path);

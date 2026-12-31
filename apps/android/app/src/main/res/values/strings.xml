@@ -179,17 +179,17 @@
     <string name="removed_recent">Removed from recents</string>
     <!-- Both apps, the pill after a scan was deleted in Home's Scans tab (beside Undo; the file goes once it closes). -->
     <string name="scan_deleted">Scan deleted</string>
-    <!-- Both apps, the menu item (a recent's long press, the document's name in its bar) that renames the file. -->
+    <!-- All apps, the menu item that renames the file: the phones' (a recent's long press, the document's name in its bar); the desktop's tab menu and File menu. -->
     <string name="rename">Rename…</string>
-    <!-- Both apps, the title and button of the prompt for a file's new name. -->
+    <!-- All apps, the title and button of the prompt for a file's new name. -->
     <string name="rename_title">Rename</string>
-    <!-- Both apps, the label of a file's name field (Save as PDF after a scan, Rename). -->
+    <!-- All apps, the label of a file's name field (Save as PDF after a scan, Rename). -->
     <string name="file_name">Name</string>
-    <!-- Both apps, under a file's name field when it's empty. -->
+    <!-- All apps, under a file's name field when it's empty. -->
     <string name="name_empty">Enter a name.</string>
-    <!-- Both apps, under a file's name field: characters a file name can't have; $chars lists the ones typed. -->
+    <!-- All apps, under a file's name field: characters a file name can't have; $chars lists the ones typed. -->
     <string name="name_characters">A name can’t have %1$s in it.</string>
-    <!-- Both apps, under a file's name field when another file there has that name; $name is that file's name. -->
+    <!-- All apps, under a file's name field when another file there has that name; $name is that file's name. -->
     <string name="name_taken">There’s already a file named “%1$s”.</string>
     <!-- Both apps, the title when a new scan is saved under a name its folder already has; $name is the file name. -->
     <string name="name_taken_title">“%1$s” already exists</string>
@@ -201,7 +201,7 @@
     <string name="keep_both">Keep both</string>
     <!-- Both apps, the title when a file can't be renamed where it's stored (another app's, or storage that doesn't rename). -->
     <string name="cant_rename">This file can’t be renamed</string>
-    <!-- Both apps, that alert's text, beside Save a copy. -->
+    <!-- All apps, why the file can't be renamed: the phones' alert text, beside Save a copy; the desktop's Rename dialog, under the name. -->
     <string name="cant_rename_about">Where it’s stored doesn’t let it be renamed. Save a copy under a new name instead.</string>
     <!-- Both apps, the button a swipe on a recent document uncovers; tapped, it removes it from the list (the file stays). -->
     <string name="remove">Remove</string>

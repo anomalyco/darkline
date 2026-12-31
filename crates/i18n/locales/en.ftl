@@ -2056,17 +2056,17 @@ mobile-remove-recent = Remove from recents
 mobile-removed-recent = Removed from recents
 # Both apps, the pill after a scan was deleted in Home's Scans tab (beside Undo; the file goes once it closes).
 mobile-scan-deleted = Scan deleted
-# Both apps, the menu item (a recent's long press, the document's name in its bar) that renames the file.
+# All apps, the menu item that renames the file: the phones' (a recent's long press, the document's name in its bar); the desktop's tab menu and File menu.
 mobile-rename = Rename…
-# Both apps, the title and button of the prompt for a file's new name.
+# All apps, the title and button of the prompt for a file's new name.
 mobile-rename-title = Rename
-# Both apps, the label of a file's name field (Save as PDF after a scan, Rename).
+# All apps, the label of a file's name field (Save as PDF after a scan, Rename).
 mobile-file-name = Name
-# Both apps, under a file's name field when it's empty.
+# All apps, under a file's name field when it's empty.
 mobile-name-empty = Enter a name.
-# Both apps, under a file's name field: characters a file name can't have; $chars lists the ones typed.
+# All apps, under a file's name field: characters a file name can't have; $chars lists the ones typed.
 mobile-name-characters = A name can’t have { $chars } in it.
-# Both apps, under a file's name field when another file there has that name; $name is that file's name.
+# All apps, under a file's name field when another file there has that name; $name is that file's name.
 mobile-name-taken = There’s already a file named “{ $name }”.
 # Both apps, the title when a new scan is saved under a name its folder already has; $name is the file name.
 mobile-name-taken-title = “{ $name }” already exists
@@ -2078,7 +2078,7 @@ mobile-replace = Replace
 mobile-keep-both = Keep both
 # Both apps, the title when a file can't be renamed where it's stored (another app's, or storage that doesn't rename).
 mobile-cant-rename = This file can’t be renamed
-# Both apps, that alert's text, beside Save a copy.
+# All apps, why the file can't be renamed: the phones' alert text, beside Save a copy; the desktop's Rename dialog, under the name.
 mobile-cant-rename-about = Where it’s stored doesn’t let it be renamed. Save a copy under a new name instead.
 # Both apps, the button a swipe on a recent document uncovers; tapped, it removes it from the list (the file stays).
 mobile-remove = Remove

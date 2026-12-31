@@ -267,6 +267,12 @@ pub fn write_in_folder(_dir: &Path, _name: &str, _bytes: &[u8]) -> std::result::
 /// Web has no system file manager to reveal a folder in.
 pub fn open_folder_in_shell(_dir: &Path) {}
 
+// The browser can't rename the person's file: an opened or dropped file is read and its handle
+// let go, and FileSystemFileHandle.move() for local files hasn't shipped (docs/plans.md).
+pub fn rename_file(_: &Path, _: &Path) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
 /// Whether saves of `path` have somewhere to go: a file the browser's save picker gave, or a
 /// Google Drive file the person may change (src/drive). A file that was opened has none (the
 /// browser lends it to read only), so its first Save asks where.

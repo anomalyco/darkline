@@ -260,6 +260,8 @@ pub struct App {
     pub goto_edit: TextEdit,
     /// The name typed in Save as (Drive)…, while it asks (the browser's Google Drive, src/drive).
     pub drive_name: Option<TextEdit>,
+    /// Rename…'s name for a tab's file, while it asks (rename.rs).
+    pub rename: Option<crate::rename::Edit>,
     pub session_dirty: Option<Instant>,
     /// Serializes session saves: an in-flight background save can't overwrite a newer quit save.
     pub session_save: Arc<(AtomicUsize, std::sync::Mutex<()>)>,
@@ -639,6 +641,7 @@ fn restored(headless: bool) -> App {
         goto_open: false,
         goto_edit: TextEdit::new(""),
         drive_name: None,
+        rename: None,
         session_dirty: None,
         session_save: Arc::new((AtomicUsize::new(0), std::sync::Mutex::new(()))),
         dirs: app_dirs(),
