@@ -2755,6 +2755,129 @@ mod tests {
         assert!(crate::nav::can_back(&rt.state));
     }
 
+    /// #1146: a link with reversed vertical `/FitR` coordinates (or targeting a rotated page)
+    /// previews and clicks to the exact same normalized top edge instead of scrolling to the
+    /// bottom edge of the page and showing the following page.
+    #[test]
+    fn issue_1146_reversed_and_rotated_fitr_links_land_at_normalized_top() {
+        let link = |i: usize, dest: &str| {
+            format!("<< /Type /Annot /Subtype /Link /Rect [50 {} 250 {}] /A << /S /GoTo /D {dest} >> >>", 540 - 60 * i, 580 - 60 * i)
+        };
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R 7 0 R] /Count 5 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 640] /Annots [8 0 R 9 0 R 10 0 R 11 0 R] >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 640] >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 640] >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 640] /Rotate 270 >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 640] >>".to_string(),
+            // 0: Link A — reversed vertical /FitR covering all of page 2 (exact #1146 case)
+            link(0, "[4 0 R /FitR 0 640 500 0]"),
+            // 1: Link B — control /FitR covering all of page 2
+            link(1, "[4 0 R /FitR 0 0 500 640]"),
+            // 2: Link C — normal /FitR on rotated 270 page 4
+            link(2, "[6 0 R /FitR 100 200 300 500]"),
+            // 3: Link D — reversed /FitR on rotated 270 page 4
+            link(3, "[6 0 R /FitR 300 500 100 200]"),
+        ];
+        let mut bytes = b"%PDF-1.4\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, object) in objects.iter().enumerate() {
+            offsets.push(bytes.len());
+            bytes.extend_from_slice(format!("{} 0 obj {object} endobj\n", i + 1).as_bytes());
+        }
+        let xref = bytes.len();
+        bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+        for offset in offsets {
+            bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        bytes.extend_from_slice(format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+
+        let doc = reader_core::Document::from_bytes(bytes, None).expect("open pdf");
+        let mut app = link_preview_app();
+        let tab = &mut app.tabs[0];
+        let sizes = std::sync::Arc::new(doc.page_sizes_quick(&[]).0);
+        tab.doc = Some(doc);
+        // 196% zoom on 800x600 viewport so each 640pt page is 1254pt tall (> viewport height).
+        tab.view.layout = crate::layout::Layout::new(sizes, 1.96, [800.0, 600.0], 1.0);
+        tab.view.apply_scroll([800.0, 600.0], 1.0);
+
+        let mut rt = pane_rt(app);
+        let link_center = |rt: &rune::Runtime<App>, i: usize| -> [f32; 2] {
+            let v = view(&rt.state);
+            let r = v.layout.page_rect(0);
+            let z = v.layout.zoom;
+            let page_y = 640.0 - (560.0 - 60.0 * i as f32);
+            [r.x0 + 150.0 * z - v.scroll[0], r.y0 + page_y * z - v.scroll[1]]
+        };
+
+        // Hover Link A: preview must target top of page 2 (y = 0).
+        let [ax, ay] = link_center(&rt, 0);
+        rt.pointer_move(ax, ay);
+        dwell_link_preview(&mut rt);
+        wait_link_preview(&mut rt);
+        let (_, preview_at, _) = rt.state.link_preview.seen().expect("preview for Link A");
+        assert!(preview_at[1].abs() < 1.0, "Link A preview must start at top of page 2, got {preview_at:?}");
+
+        // Click Link A: must land at top of page 2 (index 1), NOT scroll down to page 3!
+        rt.pointer_down(ax, ay);
+        rt.pointer_up(ax, ay);
+        rt.frame(0.0);
+        let page_after_a = view(&rt.state).current_page(rt.state.viewport);
+        let scroll_after_a = view(&rt.state).scroll[1];
+        let want_p2_top = (view(&rt.state).layout.page_rect(1).y0 - 24.0).max(0.0);
+        assert_eq!(page_after_a, 1, "Link A must land on page 2 (index 1), not page 3");
+        assert!(
+            (scroll_after_a - want_p2_top).abs() < 1.5,
+            "Link A scroll {scroll_after_a} != page 2 top {want_p2_top}"
+        );
+
+        // Return to page 1 and click control Link B: must land at the exact same scroll position.
+        rt.update(|s, _| s.go_to_page(0, None));
+        rt.frame(0.0);
+        let [bx, by] = link_center(&rt, 1);
+        rt.pointer_move(bx, by);
+        rt.pointer_down(bx, by);
+        rt.pointer_up(bx, by);
+        rt.frame(0.0);
+        assert_eq!(view(&rt.state).current_page(rt.state.viewport), 1);
+        let scroll_after_b = view(&rt.state).scroll[1];
+        assert!(
+            (scroll_after_a - scroll_after_b).abs() < 0.5,
+            "Link A scroll {scroll_after_a} must match control Link B scroll {scroll_after_b}"
+        );
+
+        // Return to page 1 and click Link C (normal /FitR on Rotate 270 page 4) vs Link D (reversed /FitR).
+        rt.update(|s, _| s.go_to_page(0, None));
+        rt.frame(0.0);
+        let [cx, cy] = link_center(&rt, 2);
+        rt.pointer_move(cx, cy);
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(0.0);
+        assert_eq!(view(&rt.state).current_page(rt.state.viewport), 3);
+        let scroll_after_c = view(&rt.state).scroll[1];
+        let want_p4_top = (view(&rt.state).layout.page_rect(3).y0 + 200.0 * view(&rt.state).layout.zoom - 24.0).max(0.0);
+        assert!(
+            (scroll_after_c - want_p4_top).abs() < 1.5,
+            "Rotate 270 normal /FitR must land at normalized top 200 (scroll {want_p4_top}), got {scroll_after_c}"
+        );
+
+        rt.update(|s, _| s.go_to_page(0, None));
+        rt.frame(0.0);
+        let [dx, dy] = link_center(&rt, 3);
+        rt.pointer_move(dx, dy);
+        rt.pointer_down(dx, dy);
+        rt.pointer_up(dx, dy);
+        rt.frame(0.0);
+        assert_eq!(view(&rt.state).current_page(rt.state.viewport), 3);
+        let scroll_after_d = view(&rt.state).scroll[1];
+        assert!(
+            (scroll_after_c - scroll_after_d).abs() < 0.5,
+            "Rotate 270 reversed /FitR scroll {scroll_after_d} must match normal /FitR scroll {scroll_after_c}"
+        );
+    }
+
     mod a11y_overlay_tests {
         use super::*;
         use rune::a11y::{Action, Node, NodeId, Role, TreeUpdate};

@@ -723,7 +723,7 @@ pub fn spec_of(d: &EditDoc, page: usize, annot: Ref) -> Result<LinkSpec> {
                 Some(Obj::Str(u)) => String::from_utf8_lossy(&u).into_owned(),
                 _ => String::new(),
             }),
-            b"GoTo" => dest_target(d, &g, &pages, d.dget(&act, b"D"))?,
+            b"GoTo" => dest_target(d, &pages, d.dget(&act, b"D"))?,
             b"GoToR" => {
                 let file = read_file_spec_name(d, d.dget(&act, b"F")).unwrap_or_default();
                 let (page, dest) = match d.dget(&act, b"D") {
@@ -762,7 +762,7 @@ pub fn spec_of(d: &EditDoc, page: usize, annot: Ref) -> Result<LinkSpec> {
             }
             _ => return Err(invalid("that link runs an action this editor doesn't change (a script or a form action)")),
         },
-        (_, Some(dest)) => dest_target(d, &g, &pages, Some(dest))?,
+        (_, Some(dest)) => dest_target(d, &pages, Some(dest))?,
         _ => LinkTarget::GoToNamed(String::new()),
     };
     let mut spec = LinkSpec::new(rect, target);
@@ -794,15 +794,16 @@ pub fn spec_of(d: &EditDoc, page: usize, annot: Ref) -> Result<LinkSpec> {
 }
 
 /// A `/Dest` value (or an explicit destination in an action) as a target.
-fn dest_target(d: &EditDoc, g: &PageGeom, pages: &[Ref], dest: Option<Obj>) -> Result<LinkTarget> {
+fn dest_target(d: &EditDoc, pages: &[Ref], dest: Option<Obj>) -> Result<LinkTarget> {
     let Some(dest) = dest else { return Ok(LinkTarget::GoToNamed(String::new())) };
     Ok(match dest {
         Obj::Array(a) => {
             let page = a.first().and_then(|x| x.as_ref()).and_then(|r| pages.iter().position(|p| *p == r)).ok_or_else(|| invalid("that link's destination isn't a page of this document"))?;
+            let tg = PageGeom::of(d, pages[page]);
             let name = a.get(1).and_then(|n| d.resolve(n).as_name().map(|n| n.to_vec()));
-            let num = |i: usize| a.get(i).and_then(|o| d.resolve(o).as_f64());
+            let num = |i: usize| a.get(i).and_then(|o| d.resolve(o).as_f64()).filter(|v| v.is_finite());
             let at = |x: f64, y: f64| {
-                let q = g.to_page() * Point::new(x, y);
+                let q = tg.to_page() * Point::new(x, y);
                 [q.x, q.y]
             };
             let fit = match name.as_deref() {
@@ -814,8 +815,9 @@ fn dest_target(d: &EditDoc, g: &PageGeom, pages: &[Ref], dest: Option<Obj>) -> R
                 Some(b"FitH" | b"FitBH") => DestFit::FitH { top: num(2).map(|y| at(0.0, y)[1]) },
                 Some(b"FitV" | b"FitBV") => DestFit::FitV { left: num(2).map(|x| at(x, 0.0)[0]) },
                 Some(b"FitR") => {
-                    let r = [num(2).unwrap_or(0.0), num(3).unwrap_or(0.0), num(4).unwrap_or(0.0), num(5).unwrap_or(0.0)];
-                    DestFit::FitR { rect: annots::page_rect(g, [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])]) }
+                    let v = tg.visible();
+                    let r = [num(2).unwrap_or(v[0]), num(3).unwrap_or(v[1]), num(4).unwrap_or(v[2]), num(5).unwrap_or(v[3])];
+                    DestFit::FitR { rect: annots::page_rect(&tg, [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])]) }
                 }
                 Some(b"FitB") => DestFit::FitB,
                 _ => DestFit::Fit,

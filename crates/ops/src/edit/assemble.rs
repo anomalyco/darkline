@@ -458,7 +458,13 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
         if first {
             out_of.insert(src_page, me);
         }
-        let annots = d.dget(&pd, b"Annots").and_then(|a| a.as_array().cloned()).unwrap_or_default();
+        let raw_annots = pd.get(b"Annots").cloned();
+        let annots_resolved = d.dget(&pd, b"Annots");
+        let keep_unreadable_annots_ref = raw_annots
+            .as_ref()
+            .and_then(Obj::as_ref)
+            .filter(|&r| annots_resolved.is_none() && d.is_unreadable_source_obj(r));
+        let annots = annots_resolved.and_then(|a| a.as_array().cloned()).unwrap_or_default();
         // A duplicate page copies its annotations to new objects; replies' /IRT and GoTo3DView /TA
         // references on those copies follow them. Widgets stay with the first copy.
         let mut dup_copies: HashMap<Ref, Ref> = HashMap::new();
@@ -474,7 +480,17 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
         }
         let mut list = Vec::new();
         for a in annots {
-            let Some(ad) = d.resolve(&a).as_dict().cloned() else { continue };
+            let Some(ad) = d.resolve(&a).as_dict().cloned() else {
+                // Keep an unreadable active-xref annotation reference so the writer refuses to
+                // silently drop it, matching direct page references.
+                if let Some(r) = a.as_ref()
+                    && d.get(r).is_none()
+                    && d.is_unreadable_source_obj(r)
+                {
+                    list.push(Obj::Ref(r));
+                }
+                continue;
+            };
             let is_link = ad.name(b"Subtype") == Some(b"Link");
             let target = c.target(p.source, &ad);
             if is_link && let Some(t) = &target {
@@ -601,7 +617,9 @@ pub fn plan(d: &EditDoc) -> Result<Plan> {
                 c.objs.insert(new, Obj::Dict(nd));
             }
         }
-        if list.is_empty() {
+        if let Some(r) = keep_unreadable_annots_ref {
+            pd.set("Annots", Obj::Ref(r));
+        } else if list.is_empty() {
             pd.remove(b"Annots");
         } else {
             pd.set("Annots", Obj::Array(list));

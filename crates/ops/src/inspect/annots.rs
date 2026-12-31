@@ -879,14 +879,14 @@ impl Inspector {
             Some(MaybeRef::NotRef(Object::Number(n))) => Some(n.as_f64().max(0.0) as usize).filter(|&i| i < self.page_count()),
             _ => None,
         };
-        let fit = match it.next() {
-            Some(MaybeRef::NotRef(Object::Name(n))) => String::from_utf8_lossy(&n).into_owned(),
+        let fit = match it.next().and_then(|m| self.get(m)) {
+            Some(Object::Name(n)) => String::from_utf8_lossy(&n).into_owned(),
             _ => "XYZ".into(),
         };
         let nums: Vec<Option<f64>> = it
             .take(4)
-            .map(|m| match m {
-                MaybeRef::NotRef(Object::Number(n)) => Some(n.as_f64()),
+            .map(|m| match self.get(m) {
+                Some(Object::Number(n)) => Some(n.as_f64()),
                 _ => None,
             })
             .collect();
@@ -902,11 +902,19 @@ impl Inspector {
         };
         let fit = match it.next() {
             Some(OwnedElem::Name(n)) => String::from_utf8_lossy(n).into_owned(),
+            Some(OwnedElem::Ref(r)) => match self.get(MaybeRef::Ref(*r)) {
+                Some(Object::Name(n)) => String::from_utf8_lossy(&n).into_owned(),
+                _ => "XYZ".into(),
+            },
             _ => "XYZ".into(),
         };
         let nums: Vec<Option<f64>> = it
             .map(|m| match m {
                 OwnedElem::Number(n) => Some(*n),
+                OwnedElem::Ref(r) => match self.get(MaybeRef::Ref(*r)) {
+                    Some(Object::Number(n)) => Some(n.as_f64()),
+                    _ => None,
+                },
                 _ => None,
             })
             .collect();
@@ -919,22 +927,27 @@ impl Inspector {
             let t = page_transform(p);
             let mb = p.crop_box();
             let n = |i: usize| nums.get(i).copied().flatten();
-            let point = match fit.as_str() {
-                "XYZ" => Some((n(0), n(1))),
-                "FitH" | "FitBH" => Some((None, n(0))),
-                "FitV" | "FitBV" => Some((n(0), None)),
-                "FitR" => Some((n(0), n(3))),
-                _ => None,
-            };
-            if let Some((x, y)) = point
-                && (x.is_some() || y.is_some())
-            {
-                let q = apply(t, x.unwrap_or(mb.x0), y.unwrap_or(mb.y1));
-                dest.x = x.map(|_| r2(q.x as f64));
-                dest.y = y.map(|_| r2(q.y as f64));
-            }
-            if fit == "XYZ" {
-                dest.zoom = n(2).filter(|z| *z > 0.0).map(r2);
+            if fit == "FitR" {
+                let (left, top) = super::fitr_bounds(t, n(0), n(1), n(2), n(3));
+                dest.x = left.map(r2).filter(|v| v.is_finite());
+                dest.y = top.map(|y| r2(y.max(0.0))).filter(|v| v.is_finite());
+            } else {
+                let point = match fit.as_str() {
+                    "XYZ" => Some((n(0), n(1))),
+                    "FitH" | "FitBH" => Some((None, n(0))),
+                    "FitV" | "FitBV" => Some((n(0), None)),
+                    _ => None,
+                };
+                if let Some((x, y)) = point
+                    && (x.is_some() || y.is_some())
+                {
+                    let q = apply(t, x.unwrap_or(mb.x0), y.unwrap_or(mb.y1));
+                    dest.x = x.map(|_| r2(q.x as f64));
+                    dest.y = y.map(|_| r2(q.y as f64));
+                }
+                if fit == "XYZ" {
+                    dest.zoom = n(2).filter(|z| *z > 0.0).map(r2);
+                }
             }
         }
         dest

@@ -363,7 +363,7 @@ impl XRef {
 
         let mut xref = Self(Inner::Some(Arc::new(SomeRepr {
             data: Arc::new(Data::new(data)),
-            map: Arc::new(RwLock::new(MapRepr { xref_map, repaired })),
+            map: Arc::new(RwLock::new(MapRepr { xref_map, original_xref_map: None, repaired })),
             noted: Arc::new(Noted { repaired: repaired.into(), ..Noted::default() }),
             decryptor: Arc::new(Decryptor::None),
             permissions: None,
@@ -474,6 +474,7 @@ impl XRef {
             data: Arc::new(Data::new(data)),
             map: Arc::new(RwLock::new(MapRepr {
                 xref_map: Entries::from_map(xref_map),
+                original_xref_map: None,
                 repaired: true,
             })),
             noted: Arc::new(Noted { repaired: true.into(), ..Noted::default() }),
@@ -752,6 +753,24 @@ impl XRef {
         self.trailer_data().root_ref
     }
 
+    /// Patched: whether `id` has an active entry in the cross-reference table (before or after
+    /// an in-memory rebuild) or edit overlay, as opposed to an undefined or free reference that
+    /// ISO 32000-1 treats as null.
+    pub fn has_entry(&self, id: ObjectIdentifier) -> bool {
+        let Inner::Some(repr) = &self.0 else {
+            return false;
+        };
+        if repr.overlay.as_ref().is_some_and(|o| o.map.contains_key(&id)) {
+            return true;
+        }
+        let locked = repr.map.get();
+        locked.xref_map.get(&id).is_some()
+            || locked
+                .original_xref_map
+                .as_ref()
+                .is_some_and(|orig| orig.get(&id).is_some())
+    }
+
     /// Whether the PDF has optional content groups.
     pub fn has_optional_content_groups(&self) -> bool {
         match &self.0 {
@@ -819,7 +838,8 @@ impl XRef {
         }
 
         if let Ok((xref_map, _)) = fallback_xref_map(r.data.get(), &r.password) {
-            locked.xref_map = Entries::from_map(xref_map);
+            let previous = core::mem::replace(&mut locked.xref_map, Entries::from_map(xref_map));
+            locked.original_xref_map = Some(previous);
         }
         locked.repaired = true;
         r.noted.repaired.store(true, core::sync::atomic::Ordering::Release);
@@ -1267,6 +1287,9 @@ impl Rows {
 #[derive(Debug)]
 struct MapRepr {
     xref_map: Entries,
+    /// Patched: pre-repair cross-reference table kept when `repair()` replaces `xref_map`,
+    /// so `has_entry` still distinguishes active-but-unreadable objects from undefined refs.
+    original_xref_map: Option<Entries>,
     repaired: bool,
 }
 

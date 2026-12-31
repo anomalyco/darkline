@@ -329,6 +329,12 @@ impl Source {
         self.pdf.xref().get::<Object<'_>>(Self::oid(num, gn)).map(|o| from_hayro(&o, self.index))
     }
 
+    /// Whether `(num, gn)` has an active entry in the cross-reference table (as opposed to an
+    /// undefined or free reference that ISO 32000-1 §7.3.10 treats as null).
+    pub fn has_entry(&self, num: u32, gn: u16) -> bool {
+        self.pdf.xref().has_entry(Self::oid(num, gn))
+    }
+
     /// The dictionary as the parser holds it (for reading it with hayro's own font loader).
     pub(crate) fn hayro_dict(&self, num: u32, gn: u16) -> Option<HDict<'_>> {
         self.pdf.xref().get::<HDict<'_>>(Self::oid(num, gn))
