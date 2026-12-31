@@ -115,6 +115,7 @@ import reader.app.ui.NeutralButton
 import reader.app.ui.ReaderTheme
 import reader.app.ui.ThemeColor
 import reader.app.ui.tabularDigits
+import reader.engine.Formats
 import reader.engine.PageAppearance
 import reader.engine.PageTheme
 
@@ -166,6 +167,8 @@ private data class Values(
     val scripts: Boolean,
     val media: Boolean,
     val models3d: Boolean,
+    val formats: List<Formats.Format>,
+    val disabledFormats: Set<String>,
     val haptics: Boolean,
     val cacheBytes: Long,
     val debugLogs: Boolean,
@@ -196,6 +199,8 @@ private fun read(context: Context): Values {
         scripts = app.getBoolean(Prefs.SCRIPTS, true),
         media = app.getBoolean(Prefs.MEDIA, true),
         models3d = app.getBoolean(Prefs.MODELS_3D, true),
+        formats = Formats.all(),
+        disabledFormats = FormatPrefs.disabled(context),
         haptics = feedback.getBoolean(Feedback.HAPTICS, true),
         cacheBytes = cacheSize(context),
         debugLogs = app.getBoolean(Prefs.DEBUG_LOGS, false),
@@ -305,6 +310,7 @@ private fun Header(text: String) {
 @Composable
 private fun GroupRows(g: Group, v: Values, change: (Values, (Context) -> Unit) -> Unit, onSub: (Sub) -> Unit, refresh: () -> Unit, revealCustomColours: Boolean, anyCustom: Boolean) {
     val context = LocalContext.current
+    val t = LocalTokens.current
     val app = stringResource(R.string.app_name)
     when (g) {
         Group.GENERAL -> {
@@ -336,6 +342,22 @@ private fun GroupRows(g: Group, v: Values, change: (Values, (Context) -> Unit) -
             }
             SwitchRow(stringResource(R.string.settings_3d), stringResource(R.string.settings_3d_about), v.models3d) { on ->
                 change(v.copy(models3d = on)) { c -> Prefs.prefs(c, Prefs.APP).edit { putBoolean(Prefs.MODELS_3D, on) } }
+            }
+            // Built-in document formats (on unless switched off), each a switch row; hidden when none is registered.
+            if (v.formats.isNotEmpty()) {
+                Header(stringResource(R.string.plugins_builtin_formats))
+                Text(
+                    stringResource(R.string.plugins_builtin_formats_about),
+                    Modifier.padding(start = 20.dp, end = 20.dp, bottom = 4.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = t.textMuted,
+                )
+                for (f in v.formats) {
+                    SwitchRow(f.name, stringResource(R.string.format_read_only_desc, f.name), f.code !in v.disabledFormats) { on ->
+                        val disabled = if (on) v.disabledFormats - f.code else v.disabledFormats + f.code
+                        change(v.copy(disabledFormats = disabled)) { c -> FormatPrefs.setEnabled(c, f.code, on) }
+                    }
+                }
             }
         }
         Group.READING -> {

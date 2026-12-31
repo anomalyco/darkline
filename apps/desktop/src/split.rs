@@ -323,6 +323,7 @@ pub fn focus(s: &mut App, side: usize) {
     // Find searches the focused document: one document keeps it open.
     if !same {
         s.search_open = false;
+        crate::search_sidebar::sync_input(s);
     }
     s.mark_dirty();
 }
@@ -351,6 +352,7 @@ pub fn activated(s: &mut App, i: usize) -> bool {
         s.goto_open = false;
         crate::edit::bookmarks::clear_selection(s);
         crate::edit::sync_panel(s);
+        crate::search_sidebar::sync_input(s);
         crate::tiles::let_go(s);
         arrange(s);
         s.mark_dirty();
@@ -474,6 +476,8 @@ pub fn adopt(s: &mut App, i: usize, focused: bool) {
     }
     if focused {
         swap(s);
+        s.search_open = false;
+        crate::search_sidebar::sync_input(s);
     }
     arrange(s);
     // Two documents start as the last such split was left.

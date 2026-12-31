@@ -1,6 +1,6 @@
 use super::*;
 use crate::{export::Format, organize::Action};
-use reader_core::PageAppearance;
+use reader_core::{PageAppearance, ReflowAlign, ReflowFont, ReflowOptions};
 use Sheet::*;
 
 // The shared set has chevrons down, left and right; this is its down chevron turned back up.
@@ -474,6 +474,9 @@ impl<H: Host> Ui<'_, H> {
         )
     }
     fn switch(&self, label: &str, on: bool, action: fn(&mut MobileView, bool)) -> El {
+        self.switch_with(label, on, action)
+    }
+    fn switch_with(&self, label: &str, on: bool, action: impl Fn(&mut MobileView, bool) + 'static) -> El {
         let mut k = self.k.clone();
         k.c.knob_on = k.c.submit_fg;
         k.c.text_faint = k.c.text_base;
@@ -489,6 +492,19 @@ impl<H: Host> Ui<'_, H> {
             .h(48.)
             .px(8.)
             .justify_between()
+    }
+    fn option_choice(&self, label: &str, selected: bool, action: impl Fn(&mut MobileView) + 'static) -> El {
+        let k = self.k;
+        let mut button = self.button(label, action).grow(1.).h(48.).px(6.).role("radio").checked(selected);
+        if selected {
+            button = button.radius(24.).fill(k.c.bg_icon_button_contrast);
+        }
+        button.child(
+            text(label.to_owned())
+                .font(k.ty.ui_medium)
+                .color(if selected { k.c.submit_fg } else { k.c.text_base })
+                .truncate(),
+        )
     }
     fn menu_rule(&self) -> El {
         el().w_full().py(8.).child(el().h(1.).w_full().fill(self.k.c.border_base))
@@ -535,6 +551,172 @@ impl<H: Host> Ui<'_, H> {
             .caret(k.c.text_base, k.selection())
             .on_edit(|h: &mut H| &mut h.mobile().group_input)
             .on_submit(|h: &mut H, _: &mut Tx| h.mobile().commit_group_rename())
+    }
+    fn book_text_options(&self, opts: &ReflowOptions) -> Vec<El> {
+        let s = self.s;
+        let k = self.k;
+        let mut items = Vec::new();
+        let label = |words: &str| {
+            text(words.to_owned())
+                .font(k.ty.small_medium)
+                .color(k.c.text_base)
+                .w_full()
+                .px(8.)
+                .pt(4.)
+        };
+        let size = opts.font_size_pt;
+        items.push(
+            row()
+                .w_full()
+                .center_y()
+                .gap(8.)
+                .role("group")
+                .label(t::mobile_text_size())
+                .child(
+                    self.glyph(t::reading_smaller(), &ic::MINUS, |s| {
+                        if let Some(opts) = s.book_options() {
+                            s.set_book_font_size(opts.font_size_pt - 1.0);
+                        }
+                    })
+                    .key("mobile-book-smaller"),
+                )
+                .child(
+                    text(t::reading_points(format!("{size:.0}")))
+                        .font(k.ty.ui_medium.features("'tnum' 1"))
+                        .color(k.c.text_base)
+                        .align(rune::Align::Center)
+                        .grow(1.),
+                )
+                .child(
+                    self.glyph(t::reading_bigger(), &ic::PLUS, |s| {
+                        if let Some(opts) = s.book_options() {
+                            s.set_book_font_size(opts.font_size_pt + 1.0);
+                        }
+                    })
+                    .key("mobile-book-bigger"),
+                ),
+        );
+        items.push(label(t::reading_face()));
+        items.push(
+            row()
+                .w_full()
+                .role("radiogroup")
+                .label(t::reading_face())
+                .gap(8.)
+                .child(
+                    self.option_choice(t::book_original(), opts.font == ReflowFont::Publisher, |s| {
+                        s.set_book_font(ReflowFont::Publisher)
+                    })
+                    .key("mobile-book-font-original"),
+                )
+                .child(
+                    self.option_choice(t::reading_serif(), opts.font == ReflowFont::Serif, |s| {
+                        s.set_book_font(ReflowFont::Serif)
+                    })
+                    .key("mobile-book-font-serif"),
+                )
+                .child(
+                    self.option_choice(t::reading_sans(), opts.font == ReflowFont::Sans, |s| {
+                        s.set_book_font(ReflowFont::Sans)
+                    })
+                    .key("mobile-book-font-sans"),
+                )
+                .child(
+                    self.option_choice(t::hf_font_mono(), opts.font == ReflowFont::Mono, |s| {
+                        s.set_book_font(ReflowFont::Mono)
+                    })
+                    .key("mobile-book-font-mono"),
+                ),
+        );
+        let spacing = |value: f32| (opts.line_height - value).abs() < 0.01;
+        items.push(label(t::book_line_spacing()));
+        items.push(
+            row()
+                .w_full()
+                .role("radiogroup")
+                .label(t::book_line_spacing())
+                .gap(8.)
+                .child(
+                    self.option_choice(t::book_spacing_compact(), spacing(1.25), |s| s.set_book_line_height(1.25))
+                        .key("mobile-book-spacing-compact"),
+                )
+                .child(
+                    self.option_choice(t::book_spacing_normal(), spacing(1.45), |s| s.set_book_line_height(1.45))
+                        .key("mobile-book-spacing-normal"),
+                )
+                .child(
+                    self.option_choice(t::book_spacing_relaxed(), spacing(1.7), |s| s.set_book_line_height(1.7))
+                        .key("mobile-book-spacing-relaxed"),
+                ),
+        );
+        let margins = |horizontal: f32, vertical: f32| {
+            (opts.margin_horizontal_pt - horizontal).abs() < 0.01
+                && (opts.margin_vertical_pt - vertical).abs() < 0.01
+        };
+        items.push(label(t::size_mode_margins()));
+        items.push(
+            row()
+                .w_full()
+                .role("radiogroup")
+                .label(t::size_mode_margins())
+                .gap(8.)
+                .child(
+                    self.option_choice(t::book_margins_narrow(), margins(24.0, 24.0), |s| s.set_book_margins(24.0, 24.0))
+                        .key("mobile-book-margins-narrow"),
+                )
+                .child(
+                    self.option_choice(t::book_margins_normal(), margins(48.0, 42.0), |s| s.set_book_margins(48.0, 42.0))
+                        .key("mobile-book-margins-normal"),
+                )
+                .child(
+                    self.option_choice(t::book_margins_wide(), margins(72.0, 54.0), |s| s.set_book_margins(72.0, 54.0))
+                        .key("mobile-book-margins-wide"),
+                ),
+        );
+        let start = if s.rtl() { t::book_align_right() } else { t::book_align_left() };
+        items.push(label(t::book_alignment()));
+        items.push(
+            row()
+                .w_full()
+                .role("radiogroup")
+                .label(t::book_alignment())
+                .gap(8.)
+                .child(
+                    self.option_choice(t::book_original(), opts.align == ReflowAlign::Publisher, |s| {
+                        s.set_book_align(ReflowAlign::Publisher)
+                    })
+                    .key("mobile-book-align-original"),
+                )
+                .child(
+                    self.option_choice(start, opts.align == ReflowAlign::Start, |s| s.set_book_align(ReflowAlign::Start))
+                        .key("mobile-book-align-start"),
+                )
+                .child(
+                    self.option_choice(t::book_align_justified(), opts.align == ReflowAlign::Justify, |s| {
+                        s.set_book_align(ReflowAlign::Justify)
+                    })
+                    .key("mobile-book-align-justified"),
+                ),
+        );
+        items.push(
+            self.switch_with(t::book_hyphenate(), opts.hyphenate, |s, on| s.set_book_hyphenate(on))
+                .key("mobile-book-hyphenate"),
+        );
+        items.push(
+            self.switch_with(t::book_keep_styles(), opts.publisher_styles, |s, on| s.set_book_publisher_styles(on))
+                .key("mobile-book-keep-styles"),
+        );
+        if !book_options_are_default(opts) {
+            items.push(
+                self.button(t::reset_to_default(), |s| s.reset_book_options())
+                    .key("mobile-book-reset")
+                    .w_full()
+                    .h(48.)
+                    .center()
+                    .child(text(t::reset_to_default()).font(k.ty.ui_medium).color(k.c.text_base)),
+            );
+        }
+        items
     }
     pub(super) fn field(&self, label: &str) -> El {
         let s = self.s;
@@ -650,7 +832,7 @@ impl<H: Host> Ui<'_, H> {
             Sign => t::mobile_signatures(),
             Outline => t::mobile_contents(),
             Bookmarks => t::menu_bookmarks(),
-            Read => t::reading_mode(),
+            Read => if s.is_reflowable() { t::mobile_text_options() } else { t::reading_mode() },
             Tools => t::web_markup_and_edit(),
             More => t::more_document(),
             Save => t::web_save_copy(),
@@ -725,49 +907,54 @@ impl<H: Host> Ui<'_, H> {
                 }
             }
             Read => {
-                let pick = |label: &str, selected: bool, serif: bool, action: fn(&mut MobileView)| {
-                    let mut f = k.ty.ui_medium;
-                    f.family = if serif { reader_view_core::SERIF } else { rune::Family::Sans };
-                    let mut b = self.button(label, action).grow(1.).px(12.);
-                    if selected {
-                        b = b.radius(24.).fill(k.c.bg_icon_button_contrast);
-                    }
-                    b.child(text(label.to_owned()).font(f).color(if selected { k.c.submit_fg } else { k.c.text_base }).truncate())
-                };
-                items.push(row().w_full().gap(8.).child(pick(t::mobile_serif(), s.serif, true, |s| s.serif = true)).child(pick(
-                    t::mobile_sans(),
-                    !s.serif,
-                    false,
-                    |s| s.serif = false,
-                )));
-                items.push(
-                    row()
-                        .w_full()
-                        .center_y()
-                        .child(self.glyph(t::reading_smaller(), &ic::MINUS, |s| s.font_size = (s.font_size - 2.).max(13.)))
-                        .child(
-                            text(format!("{} pt", s.font_size))
-                                .font(k.ty.ui.features("'tnum' 1"))
-                                .color(k.c.text_base)
-                                .align(rune::Align::Center)
-                                .grow(1.),
-                        )
-                        .child(self.glyph(t::reading_bigger(), &ic::PLUS, |s| s.font_size = (s.font_size + 2.).min(39.))),
-                );
-                let auto = pick(t::mobile_theme_auto(), s.paper == 3, false, |s| s.paper = 3);
-                let light = pick(t::mobile_appearance_light(), s.paper == 0, false, |s| s.paper = 0);
-                let sepia = pick(t::mobile_sepia(), s.paper == 1, false, |s| s.paper = 1);
-                let dark = pick(t::mobile_appearance_dark(), s.paper == 2, false, |s| s.paper = 2);
-                if width - 32. < 420. {
-                    items.push(row().w_full().gap(8.).child(auto).child(light));
-                    items.push(row().w_full().gap(8.).child(sepia).child(dark));
+                if s.is_reflowable() {
+                    let opts = s.book_options().unwrap_or_default();
+                    items.extend(self.book_text_options(&opts));
                 } else {
-                    items.push(row().w_full().gap(8.).child(auto).child(light).child(sepia).child(dark));
+                    let pick = |label: &str, selected: bool, serif: bool, action: fn(&mut MobileView)| {
+                        let mut f = k.ty.ui_medium;
+                        f.family = if serif { reader_view_core::SERIF } else { rune::Family::Sans };
+                        let mut b = self.button(label, action).grow(1.).px(12.);
+                        if selected {
+                            b = b.radius(24.).fill(k.c.bg_icon_button_contrast);
+                        }
+                        b.child(text(label.to_owned()).font(f).color(if selected { k.c.submit_fg } else { k.c.text_base }).truncate())
+                    };
+                    items.push(row().w_full().gap(8.).child(pick(t::mobile_serif(), s.serif, true, |s| s.serif = true)).child(pick(
+                        t::mobile_sans(),
+                        !s.serif,
+                        false,
+                        |s| s.serif = false,
+                    )));
+                    items.push(
+                        row()
+                            .w_full()
+                            .center_y()
+                            .child(self.glyph(t::reading_smaller(), &ic::MINUS, |s| s.font_size = (s.font_size - 2.).max(13.)))
+                            .child(
+                                text(format!("{} pt", s.font_size))
+                                    .font(k.ty.ui.features("'tnum' 1"))
+                                    .color(k.c.text_base)
+                                    .align(rune::Align::Center)
+                                    .grow(1.),
+                            )
+                            .child(self.glyph(t::reading_bigger(), &ic::PLUS, |s| s.font_size = (s.font_size + 2.).min(39.))),
+                    );
+                    let auto = pick(t::mobile_theme_auto(), s.paper == 3, false, |s| s.paper = 3);
+                    let light = pick(t::mobile_appearance_light(), s.paper == 0, false, |s| s.paper = 0);
+                    let sepia = pick(t::mobile_sepia(), s.paper == 1, false, |s| s.paper = 1);
+                    let dark = pick(t::mobile_appearance_dark(), s.paper == 2, false, |s| s.paper = 2);
+                    if width - 32. < 420. {
+                        items.push(row().w_full().gap(8.).child(auto).child(light));
+                        items.push(row().w_full().gap(8.).child(sepia).child(dark));
+                    } else {
+                        items.push(row().w_full().gap(8.).child(auto).child(light).child(sepia).child(dark));
+                    }
+                    items.push(self.item(t::web_return_to_pdf(), |s| {
+                        s.show(None);
+                        s.back();
+                    }));
                 }
-                items.push(self.item(t::web_return_to_pdf(), |s| {
-                    s.show(None);
-                    s.back();
-                }));
             }
             Colour => {
                 let names = [t::colour_yellow(), t::colour_green(), t::colour_blue(), t::colour_purple(), t::colour_red(), t::colour_black()];
@@ -822,7 +1009,11 @@ impl<H: Host> Ui<'_, H> {
                 if s.is_editable() {
                     items.push(self.menu_row(t::save(), &ic::DOWNLOAD, |s| s.show(Some(Save))));
                 }
-                items.push(self.menu_row(t::reading_mode(), &ic::OUTLINE_TEXT, |s| s.show(Some(Read))));
+                if s.is_reflowable() {
+                    items.push(self.menu_row(t::mobile_text_options(), &ic::OUTLINE_TEXT, |s| s.show(Some(Read))));
+                } else {
+                    items.push(self.menu_row(t::reading_mode(), &ic::OUTLINE_TEXT, |s| s.show(Some(Read))));
+                }
                 if !s.reading {
                     let current = match s.page_theme_override() {
                         None => t::page_appearance_use_default(),
@@ -947,6 +1138,39 @@ impl<H: Host> Ui<'_, H> {
                 );
                 if !s.recent_files().is_empty() {
                     items.push(self.item(t::web_clear_recents(), MobileView::clear_recents));
+                }
+                let formats = reader_core::FormatRegistry::global().all_meta();
+                if !formats.is_empty() {
+                    items.push(text(t::plugins_builtin_formats()).font(k.ty.ui_medium).color(k.c.text_muted).w_full().px(8.).py(8.));
+                    items.push(
+                        text(t::plugins_builtin_formats_about())
+                            .font(k.ty.small)
+                            .color(k.c.text_muted)
+                            .wrap()
+                            .w_full()
+                            .px(8.)
+                            .pb(4.),
+                    );
+                    for meta in formats {
+                        let id = meta.id;
+                        let (display, settings_id) = (meta.display_name, meta.settings_id);
+                        let on = reader_core::FormatRegistry::global().is_enabled(id);
+                        items.push(
+                            self.switch_with(display, on, move |_, enabled| {
+                                reader_core::FormatRegistry::global().set_enabled(id, enabled);
+                            })
+                            .key(format!("format-toggle-{settings_id}")),
+                        );
+                        items.push(
+                            text(t::format_read_only_desc(display))
+                                .font(k.ty.small)
+                                .color(k.c.text_muted)
+                                .wrap()
+                                .w_full()
+                                .px(8.)
+                                .pb(8.),
+                        );
+                    }
                 }
             }
             PageAppearance => {
@@ -1335,7 +1559,9 @@ impl<H: Host> Ui<'_, H> {
             Settings => max_height,
             Note | ConfirmRedaction => 370.,
             Read => {
-                if read_narrow {
+                if s.is_reflowable() {
+                    84. + items.len() as f32 * 56.
+                } else if read_narrow {
                     336.
                 } else {
                     290.

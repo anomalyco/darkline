@@ -2,7 +2,7 @@
 //!
 //! No filesystem access: callers get encoded bytes and write them through their own platform I/O.
 
-use reader_core::{CancelToken, Document, Error, ErrorKind, PixelRect, RenderRequest, Result};
+use reader_core::{CancelToken, Document, Error, ErrorKind, PixelRect, Rect, RenderRequest, Result};
 use reader_ops::inspect::{ExtractMode, Inspector, PixelData};
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
@@ -112,13 +112,7 @@ pub fn render_page_image(
     let scale = (dpi / 72.0).max(0.1);
     let mut req = RenderRequest::page(page, scale);
     if let Some([x0, y0, x1, y1]) = region {
-        let pr = PixelRect::new(
-            (x0 * scale).floor().max(0.0) as u32,
-            (y0 * scale).floor().max(0.0) as u32,
-            ((x1 - x0) * scale).ceil().max(1.0) as u32,
-            ((y1 - y0) * scale).ceil().max(1.0) as u32,
-        );
-        req = req.region(pr);
+        req = req.region(PixelRect::covering(Rect::new(x0, y0, x1, y1), scale));
     }
     let bm = doc.render_complete(&req, cancel)?;
     let bytes = encode_rgba(bm.width, bm.height, &bm.data, format, quality)?;

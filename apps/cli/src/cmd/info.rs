@@ -1,5 +1,5 @@
 use crate::Global;
-use crate::input::{Common, Input};
+use crate::input::{Common, Input, parse_pages};
 use crate::out::{Fail, line, par_map, print_json, r2, schema};
 use clap::Args;
 use reader_core::{CancelToken, OutlineItem, PageKind};
@@ -161,9 +161,11 @@ pub fn run(a: &InfoArgs, g: &Global) -> Result<(), Fail> {
 }
 
 fn one(a: &InfoArgs, g: &Global, input: &Input) -> Result<(), Fail> {
-    let doc = input.doc()?;
+    let base = input.doc()?;
+    let settled = crate::input::settle_ref(base)?;
+    let doc = settled.as_ref().unwrap_or(base);
     let is_pdf = doc.is_pdf();
-    let pages = a.common.pages(input)?;
+    let pages = parse_pages(&a.common.pages, doc.page_count(), false)?;
     let insp = if is_pdf {
         if a.sizes || a.colors {
             Some(input.inspector()?)
@@ -178,7 +180,10 @@ fn one(a: &InfoArgs, g: &Global, input: &Input) -> Result<(), Fail> {
     } else {
         None
     };
-    let rows = par_map(&pages, g.threads, |&p| -> Result<Page, Fail> {
+    // Per-page analysis lays out a chapter on the worker; keep EPUB to a few workers so a long
+    // book does not hold many chapter layouts and text pages in memory at once.
+    let workers = if !is_pdf && g.threads == 0 { 1 } else { g.threads };
+    let rows = par_map(&pages, workers, |&p| -> Result<Page, Fail> {
         let s = doc.page_size(p)?;
         let facts = insp.and_then(|i| i.page_facts(p).ok());
         let mut row = Page {

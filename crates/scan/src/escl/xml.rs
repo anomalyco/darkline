@@ -42,7 +42,8 @@ impl El {
                     stack.last_mut()?.text.push_str(&s);
                 }
                 Event::GeneralRef(g) => {
-                    let s = match g.as_ref() {
+                    let name: &[u8] = g.as_ref();
+                    let s = match name {
                         b"amp" => "&",
                         b"lt" => "<",
                         b"gt" => ">",

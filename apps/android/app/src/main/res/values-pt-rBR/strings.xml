@@ -3,6 +3,7 @@
 <resources>
     <string name="cancel">Cancelar</string>
     <string name="save">Salvar</string>
+    <string name="reset_to_default">Restaurar padrões</string>
     <string name="markup_delete_note">Apagar nota</string>
     <string name="markup_remove_highlight">Remover realce</string>
     <string name="markup_remove_underline">Remover sublinhado</string>
@@ -545,6 +546,12 @@
     <string name="tool_options">Opções de %1$s</string>
     <string name="insert_failed">Não foi possível adicionar páginas de “%1$s”</string>
     <string name="details">Detalhes</string>
+    <string name="reading_bigger">Texto maior</string>
+    <string name="reading_smaller">Texto menor</string>
+    <string name="reading_points">%1$s pt</string>
+    <string name="reading_serif">Com serifa</string>
+    <string name="reading_sans">Sem serifa</string>
+    <string name="reading_face">Fonte</string>
     <string name="export">Exportar</string>
     <string name="export_menu">Exportar…</string>
     <string name="export_word">Word</string>
@@ -766,6 +773,8 @@
     <string name="whats_new_in">Novidades na versão %1$s</string>
     <string name="now_using">Agora você está usando a versão %1$s</string>
     <string name="see_whats_new">Ver novidades</string>
+    <string name="size_mode_margins">Margens</string>
+    <string name="hf_font_mono">Monoespaçada</string>
     <string name="switch_vertical_tabs">Alternar para abas verticais</string>
     <string name="switch_horizontal_tabs">Alternar para abas horizontais</string>
     <string name="collapse_tab_rail">Recolher barra de abas vertical</string>
@@ -815,9 +824,12 @@
     <string name="open_drm_body">Este arquivo é protegido por gerenciamento de direitos digitais (DRM) e não pode ser aberto aqui. Abra uma cópia sem DRM.</string>
     <string name="open_format_disabled">O suporte a %1$s está desativado em Ajustes.</string>
     <string name="open_format_disabled_generic">Este formato de arquivo está desativado em Ajustes.</string>
+    <string name="open_format_enable">Ativar suporte a %1$s</string>
     <string name="open_damaged_format">Este arquivo %1$s está danificado ou incompleto e não pôde ser lido.</string>
     <string name="open_damaged_document">Este documento está danificado ou incompleto e não pôde ser lido.</string>
     <string name="plugins_builtin_formats">Formatos integrados</string>
+    <string name="plugins_builtin_formats_about">Os formatos de documento integrados abrem como somente leitura e podem ser convertidos para PDF.</string>
+    <string name="format_read_only_desc">Abrir e ler arquivos %1$s (somente leitura).</string>
     <string name="sig_panel_eutl">Confiável pela Lista Confiável da UE</string>
     <string name="sig_qual_label">Qualificação</string>
     <string name="sig_qual_badge_qes">QES</string>
@@ -868,4 +880,18 @@
     <string name="sig_eutl_failed_cached">Não foi possível atualizar a Lista Confiável da UE. Usando a cópia salva.</string>
     <string name="sig_eutl_try_again">Tentar de novo</string>
     <string name="sig_view">Ver assinaturas</string>
+    <string name="book_original">Original</string>
+    <string name="book_line_spacing">Espaçamento entre linhas</string>
+    <string name="book_spacing_compact">Compacto</string>
+    <string name="book_spacing_normal">Normal</string>
+    <string name="book_spacing_relaxed">Espaçoso</string>
+    <string name="book_margins_narrow">Estreitas</string>
+    <string name="book_margins_normal">Normais</string>
+    <string name="book_margins_wide">Largas</string>
+    <string name="book_alignment">Alinhamento</string>
+    <string name="book_align_left">Esquerda</string>
+    <string name="book_align_right">Direita</string>
+    <string name="book_align_justified">Justificado</string>
+    <string name="book_hyphenate">Dividir palavras com hífen</string>
+    <string name="book_keep_styles">Manter os estilos do livro</string>
 </resources>

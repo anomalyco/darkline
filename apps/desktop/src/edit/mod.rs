@@ -130,6 +130,8 @@ pub enum Panel {
     #[default]
     Pages,
     Outline,
+    /// The document's matches, listed with context snippets (search_sidebar.rs).
+    Search,
     /// A comparison's changes (compare.rs).
     Changes,
     /// The document's layers (layers.rs), listed only when it has some.
@@ -145,6 +147,7 @@ impl Panel {
     pub fn as_pref_str(self) -> &'static str {
         match self {
             Panel::Outline => "outline",
+            Panel::Search => "search",
             Panel::Layers => "layers",
             Panel::ToolPalette => "tool-palette",
             Panel::Pages | Panel::Changes | Panel::Plugins => "",
@@ -154,6 +157,7 @@ impl Panel {
     pub fn parse_pref(s: &str) -> Panel {
         match s {
             "outline" => Panel::Outline,
+            "search" => Panel::Search,
             "layers" => Panel::Layers,
             "tool-palette" => Panel::ToolPalette,
             _ => Panel::Pages,
@@ -430,6 +434,7 @@ pub fn sync_panel(s: &mut App) -> bool {
         Panel::ToolPalette if tool_palette::enabled(s) && crate::commands::has_editable_document(s) => Panel::ToolPalette,
         Panel::Layers if layered => Panel::Layers,
         Panel::Plugins if crate::plugins::has_panels(s) => Panel::Plugins,
+        Panel::Search => Panel::Search,
         Panel::Outline if outlined => Panel::Outline,
         _ => Panel::Pages,
     };
@@ -453,7 +458,11 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool, outline: Option<El>, width: f32) ->
         let comparing = crate::compare::active(s);
         let layered = crate::layers::available(s);
         let plugin_panels = crate::plugins::has_panels(s);
-        let mut panels: Vec<(Panel, &str, &'static rune::Icon, &str)> = vec![(Panel::Pages, t::pages(), &ic::FILE_DOCUMENT, "pages"), (Panel::Outline, t::outline(), &ic::BULLET_LIST, "outline")];
+        let mut panels: Vec<(Panel, &str, &'static rune::Icon, &str)> = vec![
+            (Panel::Pages, t::pages(), &ic::FILE_DOCUMENT, "pages"),
+            (Panel::Outline, t::outline(), &ic::BULLET_LIST, "outline"),
+            (Panel::Search, t::search_panel(), &ic::MAGNIFYING_GLASS, "search-sidebar"),
+        ];
         if layered {
             panels.push((Panel::Layers, t::layers(), &crate::layers::ICON, "layers"));
         }
@@ -472,6 +481,7 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool, outline: Option<El>, width: f32) ->
             Panel::Changes if comparing => Panel::Changes,
             Panel::Layers if layered => Panel::Layers,
             Panel::Plugins if plugin_panels => Panel::Plugins,
+            Panel::Search => Panel::Search,
             _ => Panel::Outline,
         };
         let picked = panels.iter().position(|p| p.0 == shown).unwrap_or(0);
@@ -486,6 +496,8 @@ pub fn sidebar(s: &App, k: &Kit, dark: bool, outline: Option<El>, width: f32) ->
                 let Some(&panel) = order.get(i.min(order.len().saturating_sub(1))) else { return };
                 if panel == Panel::Plugins {
                     crate::plugins::open_panel(s, tx);
+                } else if panel == Panel::Search {
+                    crate::search_sidebar::open(s, tx);
                 } else {
                     show_panel(s, panel);
                 }
@@ -965,6 +977,9 @@ pub(crate) fn show(s: &mut App, i: usize) {
     }
     if !query.trim().is_empty() {
         s.start_search_in(i, query);
+    }
+    if i == s.active {
+        s.search_sidebar.invalidate();
     }
     if rotated {
         crate::tiles::handoff(s);

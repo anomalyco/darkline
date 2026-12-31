@@ -295,13 +295,17 @@ pub fn run(a: &DiffArgs, g: &Global) -> Result<(), Fail> {
     }
     let (da, db) = (ia.doc()?, ib.doc()?);
     let pa = parse_pages(&a.pages, da.page_count(), false).map_err(|e| e.file(&a.a))?;
-    let pb = match &a.pages_b {
-        Some(s) => parse_pages(s, db.page_count(), false).map_err(|e| e.file(&a.b))?,
-        None if a.pages.trim().eq_ignore_ascii_case("all") => (0..db.page_count()).collect(),
-        None => pa.iter().copied().filter(|&p| p < db.page_count()).collect(),
+    let pb: Vec<Option<usize>> = match &a.pages_b {
+        Some(s) => parse_pages(s, db.page_count(), false)
+            .map_err(|e| e.file(&a.b))?
+            .into_iter()
+            .map(Some)
+            .collect(),
+        None if a.pages.trim().is_empty() || a.pages.trim().eq_ignore_ascii_case("all") => (0..db.page_count()).map(Some).collect(),
+        None => pa.iter().map(|&p| (p < db.page_count()).then_some(p)).collect(),
     };
     let n = pa.len().max(pb.len());
-    let pairs: Vec<(Option<usize>, Option<usize>)> = (0..n).map(|i| (pa.get(i).copied(), pb.get(i).copied())).collect();
+    let pairs: Vec<(Option<usize>, Option<usize>)> = (0..n).map(|i| (pa.get(i).copied(), pb.get(i).copied().flatten())).collect();
     let scale = a.dpi / 72.0;
     let results = par_map(&pairs, g.threads, |&(x, y)| -> Result<PageDiff, Fail> {
         let render = |d: &reader_core::Document, p: usize| crate::cmd::render::render_page(d, &RenderRequest::page(p, scale), &[], &[], false).map(|r| r.0);

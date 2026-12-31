@@ -26,7 +26,7 @@ fn setup(name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
 
 #[test]
 fn edit_verify_signatures_reports_unsigned_and_refuses_bad_eutl() {
-    assert_eq!(reader_abi_version(), 55);
+    assert_eq!(reader_abi_version(), 56);
     let (dir, file) = setup("edit-verify");
     let file_c = c(&file);
     unsafe {

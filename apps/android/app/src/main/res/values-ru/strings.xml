@@ -3,6 +3,7 @@
 <resources>
     <string name="cancel">Отмена</string>
     <string name="save">Сохранить</string>
+    <string name="reset_to_default">Вернуть по умолчанию</string>
     <string name="markup_delete_note">Удалить примечание</string>
     <string name="markup_remove_highlight">Убрать выделение</string>
     <string name="markup_remove_underline">Убрать подчёркивание</string>
@@ -566,6 +567,12 @@
     <string name="tool_options">Параметры: %1$s</string>
     <string name="insert_failed">Не удалось добавить страницы из «%1$s»</string>
     <string name="details">Подробности</string>
+    <string name="reading_bigger">Крупнее</string>
+    <string name="reading_smaller">Мельче</string>
+    <string name="reading_points">%1$s пт</string>
+    <string name="reading_serif">С засечками</string>
+    <string name="reading_sans">Без засечек</string>
+    <string name="reading_face">Шрифт</string>
     <string name="export">Экспорт</string>
     <string name="export_menu">Экспортировать…</string>
     <string name="export_word">Word</string>
@@ -788,6 +795,8 @@
     <string name="whats_new_in">Что нового в версии %1$s</string>
     <string name="now_using">Теперь вы используете версию %1$s</string>
     <string name="see_whats_new">Посмотреть, что нового</string>
+    <string name="size_mode_margins">Поля</string>
+    <string name="hf_font_mono">Моноширинный</string>
     <string name="switch_vertical_tabs">Переключиться на вертикальные вкладки</string>
     <string name="switch_horizontal_tabs">Переключиться на горизонтальные вкладки</string>
     <string name="collapse_tab_rail">Свернуть вертикальную панель вкладок</string>
@@ -837,9 +846,12 @@
     <string name="open_drm_body">Этот файл защищён управлением цифровыми правами (DRM), и его нельзя открыть здесь. Откройте вместо него копию без DRM.</string>
     <string name="open_format_disabled">Поддержка %1$s отключена в настройках.</string>
     <string name="open_format_disabled_generic">Этот формат файлов отключён в настройках.</string>
+    <string name="open_format_enable">Включить поддержку %1$s</string>
     <string name="open_damaged_format">Этот файл %1$s повреждён или неполон, и его не удалось прочитать.</string>
     <string name="open_damaged_document">Этот документ повреждён или неполон, и его не удалось прочитать.</string>
     <string name="plugins_builtin_formats">Встроенные форматы</string>
+    <string name="plugins_builtin_formats_about">Встроенные форматы документов открываются только для чтения, и их можно преобразовать в PDF.</string>
+    <string name="format_read_only_desc">Открывать и читать файлы %1$s (только для чтения).</string>
     <string name="sig_panel_eutl">Подтверждено через доверенный список ЕС</string>
     <string name="sig_qual_label">Квалификация</string>
     <string name="sig_qual_badge_qes">QES</string>
@@ -890,4 +902,18 @@
     <string name="sig_eutl_failed_cached">Не удалось обновить доверенный список ЕС. Используется сохранённая копия.</string>
     <string name="sig_eutl_try_again">Повторить</string>
     <string name="sig_view">Посмотреть подписи</string>
+    <string name="book_original">Оригинал</string>
+    <string name="book_line_spacing">Межстрочный интервал</string>
+    <string name="book_spacing_compact">Компактный</string>
+    <string name="book_spacing_normal">Обычный</string>
+    <string name="book_spacing_relaxed">Свободный</string>
+    <string name="book_margins_narrow">Узкие</string>
+    <string name="book_margins_normal">Обычные</string>
+    <string name="book_margins_wide">Широкие</string>
+    <string name="book_alignment">Выравнивание</string>
+    <string name="book_align_left">По левому краю</string>
+    <string name="book_align_right">По правому краю</string>
+    <string name="book_align_justified">По ширине</string>
+    <string name="book_hyphenate">Переносить слова</string>
+    <string name="book_keep_styles">Сохранять стили книги</string>
 </resources>

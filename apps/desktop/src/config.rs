@@ -86,6 +86,15 @@ const KNOWN: &[(&str, Kind)] = &[
     ("reading.size", Kind::Integer),
     ("reading.sans", Kind::Switch),
     ("reading.theme", Kind::Text),
+    // Reflowable books' reading appearance (src/book_style.rs): size in points, face, line
+    // spacing, margins, alignment, hyphenation and keeping the book's own styles.
+    ("book.size", Kind::Integer),
+    ("book.font", Kind::Text),
+    ("book.spacing", Kind::Text),
+    ("book.margins", Kind::Text),
+    ("book.align", Kind::Text),
+    ("book.hyphenate", Kind::Switch),
+    ("book.styles", Kind::Switch),
     ("tool-palette", Kind::Switch),
     ("toolbar.tools", Kind::List),
     ("toolbar.labels", Kind::Switch),

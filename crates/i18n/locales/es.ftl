@@ -40,6 +40,22 @@ find-no-matches = Sin coincidencias
 find-hit-page = página { $page }
 previous-match = Coincidencia anterior
 next-match = Coincidencia siguiente
+search-panel = Buscar
+search-results = Resultados de búsqueda
+search-document = Buscar en el documento
+search-searching = Buscando…
+search-matches-searching = { $count ->
+    [one] { $count } coincidencia…
+    [many] { $count } de coincidencias…
+   *[other] { $count } coincidencias…
+}
+search-sidebar-empty = Las coincidencias de este documento se muestran aquí. Escribe una palabra o frase arriba para buscar.
+search-no-matches-for = Sin coincidencias para «{ $query }».
+search-match-case = Coincidir mayúsculas y minúsculas
+search-whole-word = Coincidir palabra completa
+search-regex = Usar expresión regular
+search-result-row = { $page }, { $snippet }, coincidencia { $index }
+search-result-loading = { $page }, coincidencia { $index }
 replace-with = Reemplazar por
 replace-match = Reemplazar
 replace-all = Reemplazar todo
@@ -3977,3 +3993,28 @@ cert-cloud-ca-custom = Certificado de CA personalizado
 cert-cloud-digest = El PDF queda en este dispositivo. Solo se envía su hash para firmar.
 cert-cloud-unverified = Sin verificar
 cert-options = Opciones
+open-filter-documents = Documentos
+open-dialog-title-document = Abrir documento
+book-original = Original
+book-line-spacing = Interlineado
+book-spacing-compact = Compacto
+book-spacing-normal = Normal
+book-spacing-relaxed = Amplio
+book-margins-narrow = Estrechos
+book-margins-normal = Normales
+book-margins-wide = Amplios
+book-alignment = Alineación
+book-align-left = Izquierda
+book-align-right = Derecha
+book-align-justified = Justificado
+book-hyphenate = Dividir palabras con guiones
+book-keep-styles = Conservar los estilos del libro
+link-preview-go-to-note = Ir a la nota
+
+rename-file = Renombrar…
+rename-file-title = Renombrar archivo
+rename-file-reserved = «{ $name }» es un nombre de archivo reservado. Elige otro nombre.
+rename-file-trailing = Un nombre de archivo no puede terminar en un espacio ni en un punto.
+rename-file-denied = No se ha podido renombrar este archivo. Comprueba los permisos de la carpeta o guarda una copia.
+rename-file-failed = No se ha podido renombrar este archivo. Prueba con otro nombre o guarda una copia.
+rename-file-done = Renombrado a { $name }

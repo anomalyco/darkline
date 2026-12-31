@@ -78,7 +78,9 @@ pub(crate) fn open_tab_with_limit(path: &Path, password: Option<&str>, require_e
         let bytes = read_exact_file(file, len).map_err(io)?;
         if require_eof
             && !bytes.trim_ascii_end().ends_with(b"%%EOF")
-            && (super::has_pdf_header(&bytes) || reader_core::FormatRegistry::global().probe_bytes(&bytes, file_name).is_none())
+            && (super::has_pdf_header(&bytes)
+                || (reader_core::FormatRegistry::global().probe_bytes(&bytes, file_name).is_none()
+                    && file_name.and_then(super::registered_format_for_name).is_none()))
         {
             return Err(reader_core::Error::new(reader_core::ErrorKind::InvalidPdf, "missing %%EOF trailer"));
         }
@@ -90,7 +92,9 @@ pub(crate) fn open_tab_with_limit(path: &Path, password: Option<&str>, require_e
         if !registry.is_empty() {
             let mut head = vec![0u8; super::PDF_HEADER_SNIFF_LEN];
             let n = file.read(&mut head).map_err(io)?;
-            if !super::has_pdf_header(&head[..n]) && registry.probe_bytes(&head[..n], file_name).is_some() {
+            if !super::has_pdf_header(&head[..n])
+                && (registry.probe_bytes(&head[..n], file_name).is_some() || file_name.and_then(super::registered_format_for_name).is_some())
+            {
                 skip_eof = true;
             }
         }
@@ -128,10 +132,16 @@ pub fn probe(path: &Path) -> super::Probe {
         Err(_) => super::Probe::Unreadable,
         Ok(0) => super::Probe::Empty,
         Ok(n) if super::has_pdf_header(&head[..n]) => super::Probe::Pdf,
-        Ok(n) => match reader_core::FormatRegistry::global().probe_bytes(&head[..n], path.file_name().and_then(|n| n.to_str())) {
-            Some((meta, _)) => super::Probe::Document(meta.id),
-            None => super::Probe::NotPdf,
-        },
+        Ok(n) => {
+            let name = path.file_name().and_then(|n| n.to_str());
+            if let Some((meta, _)) = reader_core::FormatRegistry::global().probe_bytes(&head[..n], name) {
+                super::Probe::Document(meta.id)
+            } else if let Some(meta) = name.and_then(super::registered_format_for_name) {
+                super::Probe::Document(meta.id)
+            } else {
+                super::Probe::NotPdf
+            }
+        }
     }
 }
 
@@ -190,6 +200,217 @@ pub fn replace(from: &Path, to: &Path) -> std::io::Result<()> {
         super::remember_scope(to);
     }
     r
+}
+
+/// Rename `from` to `to` in the same folder without overwriting any other existing file or
+/// symlink. When `case_only` is true and `to` refers to the exact same directory entry as `from`
+/// (a case-only rename on a case-insensitive filesystem), the entry's casing is updated in place.
+///
+/// Returns the canonicalized destination path (falling back to `to`) so callers match
+/// `App::open_path`'s duplicate-tab comparison.
+pub fn rename_file(from: &Path, to: &Path, case_only: bool) -> std::io::Result<PathBuf> {
+    let _scope_from = super::acquire_scope(from);
+    let src_meta = std::fs::symlink_metadata(from)?;
+    if !src_meta.is_file() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file"));
+    }
+    let same_entry = match std::fs::symlink_metadata(to) {
+        Ok(dst_meta) => {
+            if case_only && is_same_dir_entry(from, &src_meta, to, &dst_meta) {
+                true
+            } else {
+                return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+        Err(e) => return Err(e),
+    };
+
+    if same_entry {
+        std::fs::rename(from, to)?;
+    } else {
+        rename_no_replace(from, to)?;
+    }
+
+    // Canonicalize only the parent directory so a symlink swapped in at `to` can never redirect
+    // the tab's path, watcher, or future saves to an arbitrary target.
+    let final_path = match to.file_name() {
+        Some(name) => {
+            let parent = to.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+            std::fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf()).join(name)
+        }
+        None => to.to_path_buf(),
+    };
+    Ok(final_path)
+}
+
+fn dir_has_exact_name(path: &Path) -> std::io::Result<bool> {
+    let Some(name) = path.file_name() else { return Ok(false) };
+    let dir = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+    for entry in std::fs::read_dir(dir)? {
+        if entry?.file_name() == name {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// True only when `from` and `to` denote the same single directory entry (not two hard links
+/// coexisting in a case-sensitive directory).
+fn is_same_dir_entry(from: &Path, src: &std::fs::Metadata, to: &Path, dst: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let _ = from;
+        if (src.dev(), src.ino()) != (dst.dev(), dst.ino()) {
+            return false;
+        }
+        // Fail closed if the directory cannot be listed (e.g. write/execute-only).
+        src.nlink() <= 1 || dir_has_exact_name(to).is_ok_and(|has| !has)
+    }
+    #[cfg(windows)]
+    {
+        let _ = (src, dst);
+        let (Some(a), Some(b)) = (windows_file_id(from), windows_file_id(to)) else { return false };
+        if (a.0, a.1, a.2) != (b.0, b.1, b.2) {
+            return false;
+        }
+        a.3 <= 1 || dir_has_exact_name(to).is_ok_and(|has| !has)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (from, src, to, dst);
+        false
+    }
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn windows_file_id(path: &Path) -> Option<(u32, u32, u32, u32)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, GetFileInformationByHandle,
+    };
+    let f = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)
+        .ok()?;
+    let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    // SAFETY: `f` is a valid open handle and `info` points to writable aligned storage.
+    let ok = unsafe { GetFileInformationByHandle(f.as_raw_handle(), info.as_mut_ptr()) };
+    if ok == 0 {
+        return None;
+    }
+    // SAFETY: `GetFileInformationByHandle` succeeded and initialized `info`.
+    let info = unsafe { info.assume_init() };
+    Some((info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow, info.nNumberOfLinks))
+}
+
+/// Atomically rename `from` to `to`, failing with `AlreadyExists` if `to` already exists.
+fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let from_c = CString::new(from.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        let to_c = CString::new(to.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        // SAFETY: both pointers are valid NUL-terminated C strings that outlive the call.
+        #[allow(unsafe_code)]
+        let rc = unsafe { libc::renameat2(libc::AT_FDCWD, from_c.as_ptr(), libc::AT_FDCWD, to_c.as_ptr(), libc::RENAME_NOREPLACE) };
+        if rc == 0 {
+            return Ok(());
+        }
+        let err = std::io::Error::last_os_error();
+        // Filesystems without `RENAME_NOREPLACE` (some FAT/FUSE/NFS mounts) return EINVAL/ENOSYS.
+        if !matches!(err.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) {
+            return Err(err);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let from_c = CString::new(from.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        let to_c = CString::new(to.as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        // SAFETY: both pointers are valid NUL-terminated C strings that outlive the call.
+        #[allow(unsafe_code)]
+        let rc = unsafe { libc::renamex_np(from_c.as_ptr(), to_c.as_ptr(), libc::RENAME_EXCL) };
+        if rc == 0 {
+            return Ok(());
+        }
+        let err = std::io::Error::last_os_error();
+        if !matches!(err.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) {
+            return Err(err);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
+        fn wide(path: &Path) -> Vec<u16> {
+            let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+            let mut u: Vec<u16> = abs.as_os_str().encode_wide().collect();
+            for c in &mut u {
+                if *c == u16::from(b'/') {
+                    *c = u16::from(b'\\');
+                }
+            }
+            let head = &u[..u.len().min(4)];
+            let two = [u16::from(b'\\'); 2];
+            let mut out = Vec::with_capacity(u.len() + 8);
+            if head.starts_with(&two) && matches!(head.get(2), Some(&c) if c == u16::from(b'?') || c == u16::from(b'.')) {
+                out = u;
+            } else if head.starts_with(&two) {
+                out.extend("\\\\?\\UNC\\".encode_utf16());
+                out.extend_from_slice(&u[2..]);
+            } else {
+                out.extend("\\\\?\\".encode_utf16());
+                out.extend_from_slice(&u);
+            }
+            out.push(0);
+            out
+        }
+        let (f, t) = (wide(from), wide(to));
+        // Omit `MOVEFILE_REPLACE_EXISTING` so an existing destination is never overwritten.
+        // SAFETY: both pointers are valid NUL-terminated wide strings that outlive the call.
+        #[allow(unsafe_code)]
+        let ok = unsafe { MoveFileExW(f.as_ptr(), t.as_ptr(), MOVEFILE_WRITE_THROUGH) };
+        if ok != 0 {
+            return Ok(());
+        }
+        // Do not fall back to `std::fs::rename` on Windows: it passes
+        // `FILE_RENAME_FLAG_REPLACE_IF_EXISTS` and would open a TOCTOU overwrite window. Rust's
+        // `File::open` already sets `FILE_SHARE_DELETE`, so `MoveFileExW` renames open and
+        // memory-mapped files cleanly without replacing an existing destination (matching
+        // `durable::publish_new`).
+        Err(std::io::Error::last_os_error())
+    }
+    #[cfg(not(windows))]
+    {
+        // On POSIX mounts lacking `RENAME_NOREPLACE` / `RENAME_EXCL`, `hard_link` + `remove_file`
+        // stays atomic against concurrent creation at `to`.
+        #[cfg(unix)]
+        match std::fs::hard_link(from, to) {
+            Ok(()) => return std::fs::remove_file(from),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(e),
+            Err(e)
+                if e.raw_os_error().is_some_and(|c| {
+                    c == libc::EPERM || c == libc::ENOTSUP || c == libc::EOPNOTSUPP || c == libc::EMLINK || c == libc::ENOSYS
+                }) => {}
+            Err(e) => return Err(e),
+        }
+        match std::fs::symlink_metadata(to) {
+            Ok(_) => Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => std::fs::rename(from, to),
+            Err(e) => Err(e),
+        }
+    }
 }
 
 pub fn remove(path: &Path) {

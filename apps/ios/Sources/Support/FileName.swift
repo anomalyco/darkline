@@ -10,6 +10,22 @@ enum FileName {
     /// structure on open.
     static let openPdfTypes: [UTType] = [.pdf, .data]
 
+    /// Content types for document-opening pickers: the core's enabled formats' UTIs (EPUB's
+    /// `org.idpf.epub-container` when EPUB support is on) plus `.data`, so extensionless PDFs stay
+    /// selectable. Pickers that insert, merge or replace PDFs keep `openPdfTypes`.
+    static var openDocumentTypes: [UTType] {
+        var types: [UTType] = []
+        func add(_ t: UTType) { if !types.contains(t) { types.append(t) } }
+        let ids = Core.formats()?.enabledUtTypes ?? ["com.adobe.pdf"]
+        for id in ids {
+            if let t = UTType(id) { add(t) }
+            else if id == "org.idpf.epub-container" { add(.epub) }
+        }
+        if types.isEmpty { add(.pdf) }
+        add(.data)
+        return types
+    }
+
     /// Whether the file at `url` carries a `%PDF-` header within its first 1024 bytes (ISO 32000-1).
     static func hasPdfHeader(_ url: URL) -> Bool {
         guard let fh = try? FileHandle(forReadingFrom: url) else { return false }

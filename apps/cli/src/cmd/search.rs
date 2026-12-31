@@ -112,9 +112,11 @@ pub fn run(a: &SearchArgs, g: &Global) -> Result<(), Fail> {
         return Err(Fail::usage("the query is empty"));
     }
     let input = Input::open(&a.file, a.password.get()?)?;
-    let doc = input.doc_for_ocr(a.ocr)?;
+    let doc_ref = input.doc_for_ocr(a.ocr)?;
+    let settled = crate::input::settle_ref(&doc_ref)?;
+    let doc = settled.as_ref().unwrap_or(&*doc_ref);
     let pages = crate::input::parse_pages(&a.pages, doc.page_count(), false)?;
-    crate::cmd::ocr::prepare(&doc, &pages, a.ocr, &a.ocr_opts)?;
+    crate::cmd::ocr::prepare(doc, &pages, a.ocr, &a.ocr_opts)?;
     let opts = SearchOptions { case_sensitive: a.case_sensitive, whole_word: a.whole_word, ignore_diacritics: a.ignore_diacritics, regex: a.regex };
     let query = reader_core::Query::new(&a.query, opts).map_err(|e| Fail::from(e).hint("regexes use Rust syntax (https://docs.rs/regex)"))?;
     let flat = |s: String| s.replace('\n', " ");
@@ -290,7 +292,9 @@ enum GrepFileResult {
 
 fn grep_file(a: &GrepArgs, re: &Regex, name: &str, threads: usize, json: bool) -> Result<GrepFileResult, Fail> {
     let input = Input::open(name, a.password.get()?)?;
-    let doc = input.doc()?;
+    let base = input.doc()?;
+    let settled = crate::input::settle_ref(base)?;
+    let doc = settled.as_ref().unwrap_or(base);
     let pages = crate::input::parse_pages(&a.pages, doc.page_count(), false)?;
     let count_only = a.count || a.files_with_matches;
     let stop_at = if a.files_with_matches && !json { 1 } else { a.max_count };

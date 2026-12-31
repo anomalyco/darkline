@@ -29,6 +29,7 @@ mod editing;
 mod export_tables;
 mod extensionless;
 mod format_readonly;
+mod format_epub;
 mod forms;
 mod ink_materials;
 mod journal;
@@ -78,7 +79,7 @@ fn main() {
     unsafe {
         std::env::set_var("ELECTRON_RUN_AS_NODE", "1");
     }
-    let tests = [overlay_replace_pages::tests(), desktop_ui::tests(), mobile_open_frames::tests(), mobile_view::tests(), editing::tests(), direct_annots::tests(), direct_editing::tests(), measure::tests(), export_tables::tests(), p0_engine_ui::tests(), p1_vector_tools::tests(), extensionless::tests(), format_readonly::tests(), forms::tests(), ink_materials::tests(), journal::tests(), layers::tests(), pdfjs::tests(), media::tests(), mobile::tests(), night_mode::tests(), packaging::tests(), page_image_ctx::tests(), pdf3d::tests(), plugins::tests(), presentation::tests(), print_batch::tests(), redaction::tests(), reduce::tests(), rune_view::tests(), standards_a11y::tests(), text::tests(), agent_tools::tests(), reading::tests(), render_invariants::tests(), scan::tests(), script_edits::tests(), scripted_tabs::tests(), scrollbar::tests(), selection::tests(), signature_ink::tests(), signatures::tests(), submit::tests(), tablet_tabs::tests(), updates::tests(), cli_update::tests(), vertical_tabs::tests(), whats_new::tests(), win_shell::tests()].into_iter().flatten().collect();
+    let tests = [overlay_replace_pages::tests(), desktop_ui::tests(), mobile_open_frames::tests(), mobile_view::tests(), editing::tests(), direct_annots::tests(), direct_editing::tests(), measure::tests(), export_tables::tests(), p0_engine_ui::tests(), p1_vector_tools::tests(), extensionless::tests(), format_readonly::tests(), format_epub::tests(), forms::tests(), ink_materials::tests(), journal::tests(), layers::tests(), pdfjs::tests(), media::tests(), mobile::tests(), night_mode::tests(), packaging::tests(), page_image_ctx::tests(), pdf3d::tests(), plugins::tests(), presentation::tests(), print_batch::tests(), redaction::tests(), reduce::tests(), rune_view::tests(), standards_a11y::tests(), text::tests(), agent_tools::tests(), reading::tests(), render_invariants::tests(), scan::tests(), script_edits::tests(), scripted_tabs::tests(), scrollbar::tests(), selection::tests(), signature_ink::tests(), signatures::tests(), submit::tests(), tablet_tabs::tests(), updates::tests(), cli_update::tests(), vertical_tabs::tests(), whats_new::tests(), win_shell::tests()].into_iter().flatten().collect();
     if let Err(e) = tear_host::serve_tests(tests) {
         eprintln!("tear host: {e}");
         std::process::exit(1);

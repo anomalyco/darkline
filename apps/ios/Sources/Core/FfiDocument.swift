@@ -229,6 +229,10 @@ final class FfiDocument: PdfDocument, @unchecked Sendable {
     /// Whether the document declares layers the panel can show.
     var hasLayers: Bool { reader_document_has_layers(doc) }
     var hasMedia: Bool { reader_document_has_media(doc) }
+    /// Whether the document reflows (its text laid out by `reflow(_:cancel:)`).
+    var isReflowable: Bool { capabilities & UInt64(READER_CAP_REFLOWABLE) != 0 }
+    /// Whether its pagination may still change (a reflowable document not all laid out yet).
+    var isPaginationProvisional: Bool { reader_document_pagination_is_provisional(doc) }
 
     /// Bumped on every change to the layer state: tiles of another generation are stale.
     var layerGeneration: UInt64 { reader_document_layer_generation(doc) }
@@ -537,6 +541,71 @@ final class FfiDocument: PdfDocument, @unchecked Sendable {
         return (status, Int(report.tables), error)
     }
 
+    // MARK: Reflow
+
+    /// The document's current reflow options (nil when it isn't reflowable or the core fails).
+    func reflowOptions() -> BookReflowOptions? {
+        var s: OpaquePointer?
+        guard reader_document_reflow_options_json(doc, &s) == READER_STATUS_OK, let text = Self.readerString(s) else { return nil }
+        return try? JSONDecoder().decode(BookReflowOptions.self, from: Data(text.utf8))
+    }
+
+    /// A copy of a reflowable document laid out with `opts` (the original stays open). Off the main
+    /// thread: laying out a whole book takes as long as it takes.
+    func reflow(_ opts: BookReflowOptions, cancel: Cancel? = nil) throws -> FfiDocument {
+        let data = try JSONEncoder().encode(opts)
+        var out: OpaquePointer?
+        let status = data.withUnsafeBytes { buf in
+            reader_document_reflow(doc, buf.bindMemory(to: UInt8.self).baseAddress, buf.count, cancel?.handle, &out)
+        }
+        guard status == READER_STATUS_OK else { throw FfiError(status) }
+        guard let out else { throw FfiError(READER_STATUS_INTERNAL) }
+        return try FfiDocument(opened: out)
+    }
+
+    /// A copy with every page laid out (nil when pagination is already exact). Off the main thread.
+    func settlePagination(cancel: Cancel? = nil) throws -> FfiDocument? {
+        var out: OpaquePointer?
+        let status = reader_document_settle_pagination(doc, cancel?.handle, &out)
+        guard status == READER_STATUS_OK else { throw FfiError(status) }
+        guard let out else { return nil }
+        return try FfiDocument(opened: out)
+    }
+
+    /// This place on page `page` (with its top in page points when `top` is given) as the core's
+    /// DocLocation JSON, for `locate(_:)` in a reflowed copy.
+    func anchorAt(page: Int, top: Float?) -> String? {
+        guard let p = UInt32(exactly: page) else { return nil }
+        let validTop = top.flatMap { $0.isFinite ? $0 : nil }
+        var s: OpaquePointer?
+        guard reader_document_anchor_at_json(doc, p, validTop != nil, validTop ?? 0, &s) == READER_STATUS_OK else { return nil }
+        return Self.readerString(s)
+    }
+
+    /// Where a DocLocation JSON is in this document: its 0-based page and top (nil when none), or nil
+    /// when this document has no such place.
+    func locate(_ json: String) -> (page: Int, top: Float?)? {
+        guard !json.isEmpty else { return nil }
+        let data = Data(json.utf8)
+        var page: UInt32 = UInt32.max
+        var hasTop = false
+        var top: Float = .nan
+        let status = data.withUnsafeBytes { buf in
+            reader_document_locate_json(doc, buf.bindMemory(to: UInt8.self).baseAddress, buf.count, &page, &hasTop, &top)
+        }
+        guard status == READER_STATUS_OK, page != UInt32.max else { return nil }
+        return (Int(page), hasTop && !top.isNaN ? top : nil)
+    }
+
+    /// A ReaderString as a Swift string, freeing it.
+    private static func readerString(_ s: OpaquePointer?) -> String? {
+        guard let s else { return nil }
+        defer { reader_string_free(s) }
+        var len = 0
+        guard let bytes = reader_string_utf8(s, &len) else { return nil }
+        return String(decoding: UnsafeBufferPointer(start: bytes, count: len), as: UTF8.self)
+    }
+
     static var lastError: String { String(cString: reader_last_error()) }
 }
 
@@ -553,6 +622,26 @@ struct FfiError: LocalizedError {
     /// The document needs a password: none was given, or it wasn't right.
     var wantsPassword: Bool { status == READER_STATUS_PASSWORD_NEEDED || status == READER_STATUS_PASSWORD_WRONG }
 
+    /// The format code a format error's message names ("epub: EPUB support is turned off…"),
+    /// when it names one.
+    var formatCode: String? {
+        var text = detail
+        for p in ["format_disabled: ", "invalid_document: "] where text.hasPrefix(p) {
+            text.removeFirst(p.count)
+        }
+        guard let colon = text.firstIndex(of: ":") else { return nil }
+        let code = String(text[..<colon]).trimmingCharacters(in: .whitespaces)
+        guard !code.isEmpty, code.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == ".") }) else { return nil }
+        return code
+    }
+
+    /// The built-in format a disabled-format failure names, from the core's message when it names
+    /// one, else from `url`'s extension in the format registry.
+    func disabledFormat(for url: URL) -> Core.FormatInfo? {
+        if let code = formatCode, let f = Core.format(code: code) { return f }
+        return Core.format(forExtension: url.pathExtension)
+    }
+
     var errorDescription: String? {
         switch status {
         case READER_STATUS_IO: Strings.errorIo
@@ -563,6 +652,93 @@ struct FfiError: LocalizedError {
         case READER_STATUS_FORMAT_DISABLED: Strings.openFormatDisabledGeneric
         case READER_STATUS_INVALID_DOCUMENT: Strings.openDamagedDocument
         default: Strings.errorOther(detail)
+        }
+    }
+}
+
+/// A reflowable document's layout options (reader_core::ReflowOptions as the core's JSON spells it).
+struct BookReflowOptions: Codable, Equatable, Sendable {
+    /// Where the book's text takes its face: the publisher's font, one of the three standard faces,
+    /// or a named family.
+    enum Font: Equatable, Sendable {
+        case publisher, serif, sans, mono, named(String)
+    }
+
+    /// How lines align: as the book asks, ragged to the line's start, or both edges.
+    enum Align: String, Codable, Sendable { case publisher, start, justify }
+
+    /// Whether chapters flow as separate page groups or one continuous scroll-like chapter.
+    enum Pagination: String, Codable, Sendable {
+        case paginated
+        case continuousChapter = "continuous_chapter"
+    }
+
+    var pageWidthPt: Float
+    var pageHeightPt: Float
+    var font: Font
+    var fontSizePt: Float
+    var lineHeight: Float
+    var marginHorizontalPt: Float
+    var marginVerticalPt: Float
+    var align: Align
+    var hyphenate: Bool
+    var publisherStyles: Bool
+    var pagination: Pagination
+    var eager: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case pageWidthPt = "page_width_pt"
+        case pageHeightPt = "page_height_pt"
+        case font
+        case fontSizePt = "font_size_pt"
+        case lineHeight = "line_height"
+        case marginHorizontalPt = "margin_horizontal_pt"
+        case marginVerticalPt = "margin_vertical_pt"
+        case align
+        case hyphenate
+        case publisherStyles = "publisher_styles"
+        case pagination
+        case eager
+    }
+}
+
+extension BookReflowOptions.Font: Codable {
+    private enum Keys: String, CodingKey { case named }
+
+    init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(), let raw = try? single.decode(String.self) {
+            switch raw {
+            case "publisher": self = .publisher
+            case "serif": self = .serif
+            case "sans": self = .sans
+            case "mono": self = .mono
+            default:
+                throw DecodingError.dataCorruptedError(in: single, debugDescription: "unknown reflow font \(raw)")
+            }
+            return
+        }
+        let keyed = try decoder.container(keyedBy: Keys.self)
+        self = .named(try keyed.decode(String.self, forKey: .named))
+    }
+
+    func encode(to encoder: Encoder) throws {
+        switch self {
+        case .publisher, .serif, .sans, .mono:
+            var c = encoder.singleValueContainer()
+            try c.encode(name)
+        case let .named(name):
+            var k = encoder.container(keyedBy: Keys.self)
+            try k.encode(name, forKey: .named)
+        }
+    }
+
+    private var name: String {
+        switch self {
+        case .publisher: "publisher"
+        case .serif: "serif"
+        case .sans: "sans"
+        case .mono: "mono"
+        case .named: "publisher"
         }
     }
 }

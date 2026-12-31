@@ -63,8 +63,11 @@ struct ReaderCommands: Commands {
         CommandGroup(before: .toolbar) {
             Section {
                 // Reading mode, the desktop's key: ⌥⌘R (Esc goes back to the page: ReaderController).
-                Toggle(Strings.readingMode, isOn: Binding(get: { session?.readingText ?? false }, set: { session?.setReadingText($0) }))
-                    .keyboardShortcut("r", modifiers: [.command, .option])
+                // A reflowable book has text options (Aa) instead.
+                if session?.isReflowable != true {
+                    Toggle(Strings.readingMode, isOn: Binding(get: { session?.readingText ?? false }, set: { session?.setReadingText($0) }))
+                        .keyboardShortcut("r", modifiers: [.command, .option])
+                }
                 if let session, !session.readingText {
                     Toggle(Strings.pageAppearanceDark, isOn: session.darkBinding(appDark: appDark))
                         .keyboardShortcut("d", modifiers: [.command, .shift])

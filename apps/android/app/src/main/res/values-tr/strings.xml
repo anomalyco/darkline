@@ -3,6 +3,7 @@
 <resources>
     <string name="cancel">İptal</string>
     <string name="save">Kaydet</string>
+    <string name="reset_to_default">Varsayılana Sıfırla</string>
     <string name="markup_delete_note">Notu sil</string>
     <string name="markup_remove_highlight">Vurguyu kaldır</string>
     <string name="markup_remove_underline">Alt çizgiyi kaldır</string>
@@ -524,6 +525,12 @@
     <string name="tool_options">%1$s seçenekleri</string>
     <string name="insert_failed">“%1$s” dosyasından sayfa eklenemedi</string>
     <string name="details">Ayrıntılar</string>
+    <string name="reading_bigger">Daha Büyük Metin</string>
+    <string name="reading_smaller">Daha Küçük Metin</string>
+    <string name="reading_points">%1$s pt</string>
+    <string name="reading_serif">Tırnaklı</string>
+    <string name="reading_sans">Tırnaksız</string>
+    <string name="reading_face">Yazı tipi</string>
     <string name="export">Dışa aktar</string>
     <string name="export_menu">Dışa aktar…</string>
     <string name="export_word">Word</string>
@@ -744,6 +751,8 @@
     <string name="whats_new_in">%1$s sürümündeki yenilikler</string>
     <string name="now_using">Artık %1$s sürümünü kullanıyorsunuz</string>
     <string name="see_whats_new">Yenilikleri Görüntüle</string>
+    <string name="size_mode_margins">Kenar boşlukları</string>
+    <string name="hf_font_mono">Mono</string>
     <string name="switch_vertical_tabs">Dikey sekmelere geç</string>
     <string name="switch_horizontal_tabs">Yatay sekmelere geç</string>
     <string name="collapse_tab_rail">Dikey sekme çubuğunu daralt</string>
@@ -793,9 +802,12 @@
     <string name="open_drm_body">Bu dosya dijital hak yönetimi (DRM) ile korunuyor ve burada açılamıyor. Bunun yerine DRM’siz bir kopya açın.</string>
     <string name="open_format_disabled">%1$s desteği Ayarlar’da kapalı.</string>
     <string name="open_format_disabled_generic">Bu dosya biçimi Ayarlar’da kapalı.</string>
+    <string name="open_format_enable">%1$s desteğini aç</string>
     <string name="open_damaged_format">Bu %1$s dosyası hasarlı veya eksik ve okunamadı.</string>
     <string name="open_damaged_document">Bu belge hasarlı veya eksik ve okunamadı.</string>
     <string name="plugins_builtin_formats">Yerleşik biçimler</string>
+    <string name="plugins_builtin_formats_about">Yerleşik belge biçimleri salt okunur olarak açılır ve PDF’ye dönüştürülebilir.</string>
+    <string name="format_read_only_desc">%1$s dosyalarını salt okunur olarak açıp okuyun.</string>
     <string name="sig_panel_eutl">AB Güvenilir Listesi aracılığıyla güvenilir</string>
     <string name="sig_qual_label">Nitelik</string>
     <string name="sig_qual_badge_qes">QES</string>
@@ -846,4 +858,18 @@
     <string name="sig_eutl_failed_cached">AB Güvenilir Listesi güncellenemedi. Kayıtlı kopya kullanılıyor.</string>
     <string name="sig_eutl_try_again">Yeniden Dene</string>
     <string name="sig_view">İmzaları görüntüle</string>
+    <string name="book_original">Orijinal</string>
+    <string name="book_line_spacing">Satır aralığı</string>
+    <string name="book_spacing_compact">Sık</string>
+    <string name="book_spacing_normal">Normal</string>
+    <string name="book_spacing_relaxed">Ferah</string>
+    <string name="book_margins_narrow">Dar</string>
+    <string name="book_margins_normal">Normal</string>
+    <string name="book_margins_wide">Geniş</string>
+    <string name="book_alignment">Hizalama</string>
+    <string name="book_align_left">Sol</string>
+    <string name="book_align_right">Sağ</string>
+    <string name="book_align_justified">İki yana yaslı</string>
+    <string name="book_hyphenate">Sözcükleri hecele</string>
+    <string name="book_keep_styles">Kitap stillerini koru</string>
 </resources>

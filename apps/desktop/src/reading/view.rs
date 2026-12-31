@@ -170,7 +170,7 @@ pub fn column(app: &App, k: &Kit, dark: bool) -> El {
                 block(s, &tab.reading, row, &st, &i, crate::chrome::kit(i.dark)).key(row.key.clone())
             },
         )
-        .virtual_rows_version((r.lo, r.hi, r.doc, (st.size.to_bits(), st.sans, st.theme as u8, dark, super::serif_gen()), r.regions.len(), r.flipped.len(), tab.search.query.clone(), r.landed.as_ref().map(|l| l.0.clone()), tab.search.current))
+        .virtual_rows_version((r.lo, r.hi, r.doc, (st.size.to_bits(), st.sans, st.theme as u8, dark, super::serif_gen()), r.regions.len(), r.flipped.len(), tab.search.query.clone(), tab.search.options, r.landed.as_ref().map(|l| l.0.clone()), tab.search.current))
         .on_visible_rows(|s: &mut App, v| {
             let before = super::current_page(s);
             let Some(tab) = s.tab_mut() else { return false };
@@ -209,10 +209,11 @@ fn block(s: &App, r: &Reading, rw: &super::Row, st: &Style, i: &Ink, k: &Kit) ->
     let key = rw.key.clone();
     let tab = s.tab();
     let query = tab.map_or("", |t| t.search.query.as_str());
-    let current = tab.and_then(|t| t.search.current).and_then(|(p, n)| super::hit_row(r, query, p, n));
+    let opts = tab.map_or_else(Default::default, |t| t.search.options);
+    let current = tab.and_then(|t| t.search.current).and_then(|(p, n)| super::hit_row(r, query, opts, p, n));
     let landed = r.landed.as_ref().is_some_and(|(k, _)| *k == key);
     // A block's text is its first piece (copy.rs).
-    let para = |spans: &[FlowSpan], font: TextStyle, ink: Color| inline(spans, font, ink, i, &key, &rw.text, query, current.as_ref()).key(super::copy::piece_key(&key, 0));
+    let para = |spans: &[FlowSpan], font: TextStyle, ink: Color| inline(spans, font, ink, i, &key, &rw.text, (query, opts), current.as_ref()).key(super::copy::piece_key(&key, 0));
     let e = match &rw.block.block {
         Block::Page { page, reflows, empty } => {
             let rule = || el().h(1.0).grow(1.0).fill(i.line);
@@ -367,7 +368,7 @@ fn block(s: &App, r: &Reading, rw: &super::Row, st: &Style, i: &Ink, k: &Kit) ->
                     _ => "•".to_string(),
                 };
                 // The search's hits in it, as in a paragraph (they weren't shown in a list).
-                let hits: Vec<TextHighlight> = super::matches(&words, query)
+                let hits: Vec<TextHighlight> = super::matches(&words, query, opts)
                     .into_iter()
                     .map(|m| {
                         let cur = current.as_ref().is_some_and(|(k, c)| *k == key && c.start == m.start + at && c.end == m.end + at);
@@ -402,7 +403,7 @@ fn block(s: &App, r: &Reading, rw: &super::Row, st: &Style, i: &Ink, k: &Kit) ->
                         f.italic = true;
                         // As wide as its tile or the run, so its words start at their own side
                         // (an Arabic run's shared caption sat at the left).
-                        Some(inline(t_, f, i.muted, i, &r.rows[c].key, &r.rows[c].text, query, current.as_ref()).key(super::copy::piece_key(&r.rows[c].key, 0)).w_full().dir(direction(&r.rows[c].text)))
+                        Some(inline(t_, f, i.muted, i, &r.rows[c].key, &r.rows[c].text, (query, opts), current.as_ref()).key(super::copy::piece_key(&r.rows[c].key, 0)).w_full().dir(direction(&r.rows[c].text)))
                     }
                     _ => None,
                 };
@@ -443,7 +444,7 @@ pub(super) fn direction(text: &str) -> rune::Direction {
 /// Inline spans as one text: bold, italic, code, raised marks, links (a footnote mark opens its
 /// note; a page link goes there in the column; a web link opens), and the search's hits.
 #[allow(clippy::too_many_arguments)]
-fn inline(spans: &[FlowSpan], font: TextStyle, ink: Color, i: &Ink, key: &str, plain: &str, query: &str, current: Option<&(String, std::ops::Range<usize>)>) -> El {
+fn inline(spans: &[FlowSpan], font: TextStyle, ink: Color, i: &Ink, key: &str, plain: &str, (query, opts): (&str, reader_core::SearchOptions), current: Option<&(String, std::ops::Range<usize>)>) -> El {
     let mut s = String::new();
     let mut styled = Vec::new();
     let mut links = Vec::new();
@@ -480,7 +481,7 @@ fn inline(spans: &[FlowSpan], font: TextStyle, ink: Color, i: &Ink, key: &str, p
         styled.push(st);
     }
     debug_assert_eq!(s, plain);
-    let ranges = super::matches(&s, query);
+    let ranges = super::matches(&s, query, opts);
     let hits: Vec<TextHighlight> = ranges
         .iter()
         .cloned()
@@ -788,6 +789,9 @@ pub fn aa_button(s: &App, k: &Kit) -> El {
 }
 
 pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
+    // The book text options popover shares this window layer, and is open while PDF Reading
+    // mode is not active.
+    crate::book_style::layers(s, k, layer);
     if !super::active(s) {
         return;
     }

@@ -43,6 +43,15 @@ pub struct SearchHit {
     pub rects: Vec<Rect>,
 }
 
+/// A concise single-line context snippet around a search match, with the match's UTF-8 byte
+/// span inside `text`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchSnippet {
+    pub text: String,
+    /// UTF-8 byte range of the matched text inside `text`.
+    pub highlight: std::ops::Range<usize>,
+}
+
 /// A match as a byte range of the page's search text. Compact (8 bytes) so a search can keep
 /// many; `Document::resolve_matches` turns it into caret positions and rectangles.
 const MATCH_LEADING_HYPHEN: u8 = 1;
@@ -613,6 +622,41 @@ impl Query {
         self.0.opts
     }
 
+    /// All matches of `self` in plain `text`, as UTF-8 byte ranges, using the same
+    /// normalisation and [`SearchOptions`] as [`TextPage::find_query`].
+    pub fn find_in_str(&self, text: &str) -> Vec<std::ops::Range<usize>> {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        let zero = Rect { x0: 0.0, y0: 0.0, x1: 0.0, y1: 0.0 };
+        let quad = crate::geom::Quad::from_rect(zero);
+        let mut offsets = Vec::with_capacity(text.len() + 1);
+        let mut chars = Vec::with_capacity(text.len());
+        for (at, c) in text.char_indices() {
+            offsets.push(at);
+            chars.push(crate::text::TextChar { c, quad, size: 0.0, synthetic: false, style: 0 });
+        }
+        offsets.push(text.len());
+        let len = chars.len();
+        let tp = TextPage {
+            page: 0,
+            size: crate::geom::Size::default(),
+            chars,
+            words: Vec::new(),
+            lines: vec![crate::text::TextLine { chars: 0..len, words: 0..0, bbox: zero, rtl: false, hyphenated: false, ocr: false }],
+            source: crate::text::TextSource::Document,
+            styles: Vec::new(),
+        };
+        let pt = PageText::build(&tp);
+        let mut scratch = Scratch::default();
+        let mut found = Vec::new();
+        self.find_in(&pt, &mut scratch, &mut found, usize::MAX);
+        if found.is_empty() {
+            return Vec::new();
+        }
+        caret_ranges(&tp, &found).into_iter().filter(|&(a, b)| a < b && b <= len).map(|(a, b)| offsets[a]..offsets[b]).collect()
+    }
+
     /// Whether every page with a match of `self` also has a match of `prev`, so a search for
     /// `self` only needs the pages where `prev` matched: the same options, both literal, and the
     /// needle contains the previous one (as a prefix ending at a word boundary for whole-word
@@ -1082,6 +1126,25 @@ pub(crate) fn caret_ranges(tp: &TextPage, matches: &[TextMatch]) -> Vec<(usize, 
         .collect()
 }
 
+/// Collapse runs of whitespace (including newlines and tabs) into one ASCII space, keeping a
+/// leading or trailing space when the input had whitespace there.
+fn collapse_ws(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_ws = false;
+    for c in s.chars() {
+        if c.is_whitespace() {
+            if !in_ws {
+                out.push(' ');
+                in_ws = true;
+            }
+        } else {
+            out.push(c);
+            in_ws = false;
+        }
+    }
+    out
+}
+
 impl TextPage {
     /// All matches of `query` on this page, in reading order (nothing for an empty query or a
     /// bad regular expression). To search a whole document use `Document::find`.
@@ -1103,6 +1166,119 @@ impl TextPage {
         caret_ranges(self, matches)
             .into_iter()
             .map(|(start, end)| SearchHit { page: self.page, start, end, rects: self.range_rects(start..end) })
+            .collect()
+    }
+
+    /// A concise single-line snippet around the caret `range`, with `context` characters on
+    /// each side and the match's UTF-8 byte span inside the snippet text.
+    pub fn snippet(&self, range: std::ops::Range<usize>, context: usize) -> SearchSnippet {
+        let len = self.chars.len();
+        let start = range.start.min(len);
+        let end = range.end.min(len).max(start);
+        let before_start = start.saturating_sub(context);
+        let after_end = end.saturating_add(context).min(len);
+
+        let mut raw_before = self.text_range(before_start..start);
+        let mut raw_match = self.text_range(start..end);
+        let mut raw_after = self.text_range(end..after_end);
+        let line_of = |idx: usize| self.lines.partition_point(|l| l.chars.end <= idx);
+        if before_start < start && start < len {
+            let l0 = line_of(start - 1);
+            let l1 = line_of(start);
+            if l0 != l1
+                && let Some(prev) = self.lines.get(l0)
+            {
+                if prev.hyphenated && raw_before.ends_with('-') {
+                    raw_before.pop();
+                } else if !(is_cjk(self.chars[start - 1].c) && is_cjk(self.chars[start].c)) {
+                    raw_before.push(' ');
+                }
+            }
+        }
+        if start < end && end < after_end {
+            let l0 = line_of(end - 1);
+            let l1 = line_of(end);
+            if l0 != l1
+                && let Some(prev) = self.lines.get(l0)
+            {
+                if prev.hyphenated && raw_match.ends_with('-') {
+                    raw_match.pop();
+                } else if !(is_cjk(self.chars[end - 1].c) && is_cjk(self.chars[end].c)) {
+                    raw_after.insert(0, ' ');
+                }
+            }
+        }
+
+        let collapsed_before = collapse_ws(&raw_before);
+        let before_trailing_ws = collapsed_before.ends_with(' ');
+        let mut before = collapsed_before.trim_start().to_string();
+        if before_start > 0 {
+            if before.is_empty() {
+                before.push('…');
+                if before_trailing_ws {
+                    before.push(' ');
+                }
+            } else {
+                let mut space_at = None;
+                for (n, (i, c)) in before.char_indices().enumerate() {
+                    if n >= 12 {
+                        break;
+                    }
+                    if c == ' ' {
+                        space_at = Some(i);
+                        break;
+                    }
+                }
+                if let Some(i) = space_at {
+                    let rest = &before[i + 1..];
+                    if !rest.is_empty() {
+                        before = rest.to_string();
+                    }
+                }
+                before.insert(0, '…');
+            }
+        }
+
+        let mut matched = collapse_ws(&raw_match);
+        if matched.chars().count() > 120 {
+            let cut = matched.char_indices().nth(119).map_or(matched.len(), |(i, _)| i);
+            matched.truncate(cut);
+            matched.push('…');
+        }
+
+        let collapsed_after = collapse_ws(&raw_after);
+        let after_starts_ws = collapsed_after.starts_with(' ');
+        let mut after = collapsed_after.trim_end().to_string();
+        if after_end < len {
+            let total = after.chars().count();
+            let window = total.saturating_sub(12);
+            let mut cut = None;
+            for (n, (i, c)) in after.char_indices().enumerate() {
+                if n >= window && c == ' ' && i > 0 {
+                    cut = Some(i);
+                }
+            }
+            if let Some(i) = cut {
+                after.truncate(i);
+            }
+            if after.is_empty() && after_starts_ws {
+                after.push(' ');
+            }
+            after.push('…');
+        }
+
+        let highlight = before.len()..before.len() + matched.len();
+        let mut text = before;
+        text.push_str(&matched);
+        text.push_str(&after);
+        SearchSnippet { text, highlight }
+    }
+
+    /// Snippets for matches in this page's search text, in the same order as `hits_for`.
+    pub fn snippets_for(&self, matches: &[TextMatch], context: usize) -> Vec<SearchSnippet> {
+        caret_ranges(self, matches)
+            .into_iter()
+            .map(|(start, end)| self.snippet(start..end, context))
             .collect()
     }
 

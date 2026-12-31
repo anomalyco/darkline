@@ -187,10 +187,15 @@ pub fn wide_w(s: &App, k: &Kit) -> f32 {
 fn ends_as(s: &App, k: &Kit, labels: bool, narrow: bool, zoom: f32) -> (f32, f32) {
     let n = s.tab().map_or(1, |t| t.view.layout.len());
     let step = icon_step(k);
-    let read = match (narrow, labels) {
-        (true, _) => 0.0,
-        (false, true) => button_w(k, t::reading_read()) + 2.0,
-        (false, false) => step,
+    let reflowable = s.tab().and_then(|t| t.doc.as_ref()).is_some_and(|d| d.capabilities().is_reflowable());
+    let read = if reflowable {
+        0.0
+    } else {
+        match (narrow, labels) {
+            (true, _) => 0.0,
+            (false, true) => button_w(k, t::reading_read()) + 2.0,
+            (false, false) => step,
+        }
     };
     let signatures = if cfg!(feature = "fs") && s.tab().is_some_and(|t| t.edit.signed) { step } else { 0.0 };
     // Undo and Redo, outside Reading mode: they live in the left flex spacer, and reserving their
@@ -204,8 +209,9 @@ fn ends_as(s: &App, k: &Kit, labels: bool, narrow: bool, zoom: f32) -> (f32, f32
         0 => step,
         c => button_w(k, &c.to_string()) + 2.0,
     };
-    // Width beside Page Layout while drawing (`markup::width_button`).
-    let buttons = if narrow { 3.0 } else { 5.0 } + if s.edit.mk.tool.draws() { 1.0 } else { 0.0 };
+    // Width beside Page Layout while drawing (`markup::width_button`); the Aa book button sits
+    // where Reading mode's button is for other documents.
+    let buttons = if narrow { 3.0 } else { 5.0 } + if reflowable { 1.0 } else { 0.0 } + if s.edit.mk.tool.draws() { 1.0 } else { 0.0 };
     let pct = t::zoom_percent(format_args!("{:.0}", zoom * 100.0));
     let trail = buttons * step + number(&pct).max(56.0) + notes + 6.0;
     (lead, trail)
@@ -509,8 +515,9 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
     if let Some(e) = crate::commands::by_id("ask-opencode").filter(|e| e.is_enabled(s)) {
         m = m.item(item(e).icon(&ic::MCP)).separator();
     }
-    // Reading mode, when a narrow toolbar has no room for its button.
-    if crate::chrome::narrow_frame(s) {
+    // Reading mode, when a narrow toolbar has no room for its button and the document is not a
+    // reflowable book (which has its own Text options instead).
+    if crate::chrome::narrow_frame(s) && !crate::commands::has_reflowable_document(s) {
         let keys = crate::keymap::label("reading-mode");
         let i = MenuItem::new(t::reading_mode()).key("more-reading-mode").icon(&crate::reading::view::READER).checked(crate::reading::active(s)).on_select(|s: &mut App| {
             s.custom.menu = None;
@@ -518,6 +525,14 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
             crate::nav::jump(s, crate::reading::toggle);
         });
         m = m.item(if keys.is_empty() { i } else { i.shortcut(keys) }).separator();
+    }
+    if crate::commands::has_reflowable_document(s) {
+        let i = MenuItem::new(t::mobile_text_options()).key("more-text-options").icon(&crate::reading::view::AA).on_select_tx(|s: &mut App, tx: &mut Tx| {
+            s.custom.menu = None;
+            s.custom.page_appearance_open = false;
+            crate::book_style::toggle_and_focus(s, tx);
+        });
+        m = m.item(i).separator();
     }
     if let Some(e) = crate::commands::by_id("dark-pages").filter(|e| e.is_enabled(s)) {
         m = m.item(item(e).icon(&ic::APPEARANCE).checked(s.dark_pages()));

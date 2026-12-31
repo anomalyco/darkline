@@ -3,6 +3,7 @@
 <resources>
     <string name="cancel">Annuler</string>
     <string name="save">Enregistrer</string>
+    <string name="reset_to_default">Réinitialiser</string>
     <string name="markup_delete_note">Supprimer la note</string>
     <string name="markup_remove_highlight">Retirer le surlignage</string>
     <string name="markup_remove_underline">Retirer le soulignement</string>
@@ -545,6 +546,12 @@
     <string name="tool_options">Options de %1$s</string>
     <string name="insert_failed">Impossible d’ajouter des pages depuis « %1$s »</string>
     <string name="details">Détails</string>
+    <string name="reading_bigger">Texte plus grand</string>
+    <string name="reading_smaller">Texte plus petit</string>
+    <string name="reading_points">%1$s pt</string>
+    <string name="reading_serif">Avec empattements</string>
+    <string name="reading_sans">Sans empattements</string>
+    <string name="reading_face">Police</string>
     <string name="export">Exporter</string>
     <string name="export_menu">Exporter…</string>
     <string name="export_word">Word</string>
@@ -766,6 +773,8 @@
     <string name="whats_new_in">Nouveautés de la version %1$s</string>
     <string name="now_using">Vous utilisez maintenant la version %1$s</string>
     <string name="see_whats_new">Voir les nouveautés</string>
+    <string name="size_mode_margins">Marges</string>
+    <string name="hf_font_mono">Monospace</string>
     <string name="switch_vertical_tabs">Passer aux onglets verticaux</string>
     <string name="switch_horizontal_tabs">Passer aux onglets horizontaux</string>
     <string name="collapse_tab_rail">Réduire la barre d’onglets verticale</string>
@@ -815,9 +824,12 @@
     <string name="open_drm_body">Ce fichier est protégé par la gestion des droits numériques (DRM) et ne peut pas être ouvert ici. Ouvrez plutôt une copie sans DRM.</string>
     <string name="open_format_disabled">La prise en charge de %1$s est désactivée dans les Réglages.</string>
     <string name="open_format_disabled_generic">Ce format de fichier est désactivé dans les Réglages.</string>
+    <string name="open_format_enable">Activer la prise en charge de %1$s</string>
     <string name="open_damaged_format">Ce fichier %1$s est endommagé ou incomplet et n’a pas pu être lu.</string>
     <string name="open_damaged_document">Ce document est endommagé ou incomplet et n’a pas pu être lu.</string>
     <string name="plugins_builtin_formats">Formats intégrés</string>
+    <string name="plugins_builtin_formats_about">Les formats de document intégrés s’ouvrent en lecture seule et peuvent être convertis en PDF.</string>
+    <string name="format_read_only_desc">Ouvrir et lire les fichiers %1$s (lecture seule).</string>
     <string name="sig_panel_eutl">De confiance via la Liste de confiance de l’UE</string>
     <string name="sig_qual_label">Qualification</string>
     <string name="sig_qual_badge_qes">QES</string>
@@ -868,4 +880,18 @@
     <string name="sig_eutl_failed_cached">Impossible de mettre à jour la Liste de confiance de l’UE. Utilisation de la copie enregistrée.</string>
     <string name="sig_eutl_try_again">Réessayer</string>
     <string name="sig_view">Voir les signatures</string>
+    <string name="book_original">Original</string>
+    <string name="book_line_spacing">Interligne</string>
+    <string name="book_spacing_compact">Compact</string>
+    <string name="book_spacing_normal">Normal</string>
+    <string name="book_spacing_relaxed">Aéré</string>
+    <string name="book_margins_narrow">Étroites</string>
+    <string name="book_margins_normal">Normales</string>
+    <string name="book_margins_wide">Larges</string>
+    <string name="book_alignment">Alignement</string>
+    <string name="book_align_left">Gauche</string>
+    <string name="book_align_right">Droite</string>
+    <string name="book_align_justified">Justifié</string>
+    <string name="book_hyphenate">Couper les mots</string>
+    <string name="book_keep_styles">Conserver les styles du livre</string>
 </resources>

@@ -1,7 +1,7 @@
 //! Export: a PDF as Markdown, plain text, Word or Excel (`reader-export`), with a report.
 
 use crate::Global;
-use crate::input::Common;
+use crate::input::{Common, parse_pages};
 use crate::out::{Fail, emit, line, print_json, schema};
 use crate::write::{InputPaths, write_file};
 use clap::{Args, ValueEnum};
@@ -209,15 +209,20 @@ pub fn run(a: &ExportArgs, g: &Global) -> Result<(), Fail> {
     }
     let mut first = true;
     crate::input::each_input(&files, a.common.password.get()?, g.json, |input| {
-        let pages = a.common.pages(input)?;
-        let doc = input.doc_for_ocr(a.ocr)?;
-        crate::cmd::ocr::prepare(&doc, &pages, a.ocr, &a.ocr_opts)?;
+        let doc_ref = input.doc_for_ocr(a.ocr)?;
+        let settled = crate::input::settle_ref(&doc_ref)?;
+        let doc = settled.as_ref().unwrap_or(&*doc_ref);
+        let pages = parse_pages(&a.common.pages, doc.page_count(), false)?;
+        crate::cmd::ocr::prepare(doc, &pages, a.ocr, &a.ocr_opts)?;
         let out_path = a.output.as_ref().map(|o| if many { destination(o, &input.name) } else { o.clone() }).filter(|o| o != "-");
         if a.to == To::Json {
-            return flow(&doc, &pages, opts.tables, out_path.as_deref());
+            return flow(doc, &pages, opts.tables, out_path.as_deref());
         }
-        // Images: beside the output file, or where --images-dir says.
-        let want_images = a.to == To::Md && a.images.unwrap_or(if out_path.is_some() { ImagesMode::Dir } else { ImagesMode::None }) == ImagesMode::Dir;
+        // Images: beside the output file, or where --images-dir says. Only PDFs have the figure
+        // inspector; a non-PDF's default skips images, while an explicit --images dir is refused.
+        let want_images = a.to == To::Md
+            && a.images.unwrap_or(if out_path.is_some() { ImagesMode::Dir } else { ImagesMode::None }) == ImagesMode::Dir
+            && (doc.is_pdf() || a.images.is_some() || a.images_dir.is_some());
         let dir = match (&a.images_dir, &out_path) {
             (Some(d), _) => d.clone(),
             (None, Some(o)) => Path::new(o).with_file_name(format!("{}_images", stem(o))).to_string_lossy().into_owned(),
@@ -236,7 +241,7 @@ pub fn run(a: &ExportArgs, g: &Global) -> Result<(), Fail> {
             files.with_blocked(inputs.paths().clone())
         });
         let mut bytes: Vec<u8> = Vec::new();
-        let report = reader_export::export(&doc, &pages, &opts, files.as_ref().map(|f| f as &dyn reader_export::ImageWriter), &CancelToken::new(), &mut bytes).map_err(Fail::from)?;
+        let report = reader_export::export(doc, &pages, &opts, files.as_ref().map(|f| f as &dyn reader_export::ImageWriter), &CancelToken::new(), &mut bytes).map_err(Fail::from)?;
         if let Some(path) = files.as_ref().and_then(reader_export::files::ImageFiles::refused) {
             return Err(Fail::new("would_overwrite_input", 2, format!("{} is an input file", path.display())).hint("choose a different output path"));
         }

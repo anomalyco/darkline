@@ -43,6 +43,8 @@ reader-win-shell = { debug = "line-tables-only" }
 reader-view-core = { debug = "line-tables-only" }
 
 [dependencies]
+reader-format-epub = { path = "../crates/format-epub" }
+sha1 = "0.11"
 reader-mobile-view = { path = "../crates/mobile-view", features = ["headless"] }
 reader-core = { path = "../crates/core", features = ["test-format"] }
 # The real desktop app (its state, view and Rune wiring), which the desktop-ui suite drives

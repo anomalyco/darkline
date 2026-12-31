@@ -200,6 +200,12 @@ ${DOC_TYPE_ROLE}
       <key>LSHandlerRank</key><string>Alternate</string>
       <key>LSItemContentTypes</key><array><string>com.adobe.pdf</string></array>
     </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>EPUB publication</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key><array><string>org.idpf.epub-container</string></array>
+    </dict>
   </array>
 </dict>
 </plist>

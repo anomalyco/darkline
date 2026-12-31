@@ -14,7 +14,9 @@ const MAX_ATTACHMENT: usize = 256 << 20;
 
 fn is_non_pdf_input(input: &Input) -> bool {
     let raw = input.bytes.as_ref().as_ref();
-    !reader_core::format::has_pdf_header(raw) && reader_core::FormatRegistry::global().probe_bytes(raw, Some(&input.name)).is_some()
+    !reader_core::format::has_pdf_header(raw)
+        && (reader_core::FormatRegistry::global().probe_bytes(raw, Some(&input.name)).is_some()
+            || reader_core::FormatRegistry::global().accepts_path(std::path::Path::new(&input.name), false))
 }
 
 /// A core link target as the inspector reports one.
@@ -200,7 +202,14 @@ pub fn outline(a: &OutlineArgs, g: &Global) -> Result<(), Fail> {
         return super::outline::run(action, g);
     }
     a.docs.each(g.json, |input| {
-        let tree = if is_non_pdf_input(input) { core_outline_items(&input.doc()?.outline()) } else { input.inspector()?.outline() };
+        let tree = if is_non_pdf_input(input) {
+            let base = input.doc()?;
+            let settled = crate::input::settle_ref(base)?;
+            let doc = settled.as_ref().unwrap_or(base);
+            core_outline_items(&doc.outline())
+        } else {
+            input.inspector()?.outline()
+        };
         let n = count(&tree);
         let mut flat = Vec::new();
         flatten(tree.clone(), 0, &mut flat);
@@ -244,8 +253,17 @@ pub fn links(a: &LinksArgs, g: &Global) -> Result<(), Fail> {
     a.common.each(g.json, |input| {
         let non_pdf = is_non_pdf_input(input);
         let insp = if non_pdf { None } else { Some(input.inspector()?) };
-        let pages = a.common.pages(input)?;
-        let core = if non_pdf { Some(input.doc()?) } else { None };
+        let base = if non_pdf { Some(input.doc()?) } else { None };
+        let settled = match base {
+            Some(d) => crate::input::settle_ref(d)?,
+            None => None,
+        };
+        let core = settled.as_ref().or(base);
+        let count = match core {
+            Some(d) => d.page_count(),
+            None => input.page_count()?,
+        };
+        let pages = parse_pages(&a.common.pages, count, false)?;
         let per = crate::out::par_map(&pages, g.threads, |&p| -> Result<Vec<Link>, Fail> {
             let mut v = match (&insp, core) {
                 (Some(i), _) => i.links(p)?,
@@ -253,7 +271,11 @@ pub fn links(a: &LinksArgs, g: &Global) -> Result<(), Fail> {
                 _ => Vec::new(),
             };
             if !a.no_text && !v.is_empty() {
-                if let Some(tp) = input.doc().ok().and_then(|d| d.text_page(p).ok()) {
+                let tp = match core {
+                    Some(d) => d.text_page(p).ok(),
+                    None => input.doc().ok().and_then(|d| d.text_page(p).ok()),
+                };
+                if let Some(tp) = tp {
                     let texts = {
                         let groups: Vec<&[[f32; 4]]> = v.iter().map(|l| std::slice::from_ref(&l.rect)).collect();
                         text_under_page(&tp, &groups)
@@ -772,8 +794,10 @@ pub struct BlockLineItem {
 
 pub fn blocks(a: &BlocksArgs, g: &Global) -> Result<(), Fail> {
     a.common.each(g.json, |input| {
-        let pages = a.common.pages(input)?;
-        let doc = input.doc()?;
+        let base = input.doc()?;
+        let settled = crate::input::settle_ref(base)?;
+        let doc = settled.as_ref().unwrap_or(base);
+        let pages = parse_pages(&a.common.pages, doc.page_count(), false)?;
         let cancel = reader_core::CancelToken::new();
         let pass = reader_export::Pass::sample(doc, &cancel).map_err(|e| Fail::from(e).file(&input.name))?;
         let edit = crate::cmd::edit::open(input, a.common.password.get()?)?;

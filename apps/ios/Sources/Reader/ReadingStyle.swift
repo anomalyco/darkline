@@ -236,3 +236,177 @@ extension NSAttributedString.Key {
     /// What VoiceOver says for a range in place of its characters (`TextCell.spoken`).
     static let spokenAs = NSAttributedString.Key("reader.spokenAs")
 }
+
+/// A reflowable book's text options (Aa): size, typeface, line spacing, margins, alignment,
+/// hyphenation and keeping the book's own styles. Kept between launches under `book.*`; Reset shows
+/// while anything differs from the defaults.
+struct BookTextStyle: Equatable, Sendable {
+    enum Face: String, CaseIterable, Sendable { case original, serif, sans, mono }
+    enum Spacing: String, CaseIterable, Sendable { case compact, normal, relaxed }
+    enum Margins: String, CaseIterable, Sendable { case narrow, normal, wide }
+    enum Alignment: String, CaseIterable, Sendable {
+        case original, start, justified
+
+        /// Saved preferences from before the start alignment was named for the page's direction.
+        init?(rawValue: String) {
+            switch rawValue {
+            case "left", "right": self = .start
+            case "original": self = .original
+            case "start": self = .start
+            case "justified": self = .justified
+            default: return nil
+            }
+        }
+    }
+
+    var face: Face = .original
+    var fontSize: Double = 12
+    var spacing: Spacing = .normal
+    var margins: Margins = .normal
+    var align: Alignment = .original
+    var hyphenate = true
+    var keepStyles = true
+
+    static let range = 8.0...24.0
+    static let keys = (
+        face: "book.face",
+        size: "book.font-size",
+        spacing: "book.line-spacing",
+        margins: "book.margins",
+        align: "book.align",
+        hyphenate: "book.hyphenate",
+        keepStyles: "book.keep-styles"
+    )
+
+    static var saved: BookTextStyle {
+        let d = UserDefaults.standard
+        var s = BookTextStyle()
+        if let raw = d.string(forKey: keys.face), let v = Face(rawValue: raw) { s.face = v }
+        if d.object(forKey: keys.size) != nil {
+            s.fontSize = min(max(d.double(forKey: keys.size), range.lowerBound), range.upperBound)
+        }
+        if let raw = d.string(forKey: keys.spacing), let v = Spacing(rawValue: raw) { s.spacing = v }
+        if let raw = d.string(forKey: keys.margins), let v = Margins(rawValue: raw) { s.margins = v }
+        if let raw = d.string(forKey: keys.align), let v = Alignment(rawValue: raw) { s.align = v }
+        if d.object(forKey: keys.hyphenate) != nil { s.hyphenate = d.bool(forKey: keys.hyphenate) }
+        if d.object(forKey: keys.keepStyles) != nil { s.keepStyles = d.bool(forKey: keys.keepStyles) }
+        return s
+    }
+
+    func save() {
+        let d = UserDefaults.standard
+        d.set(face.rawValue, forKey: Self.keys.face)
+        d.set(fontSize, forKey: Self.keys.size)
+        d.set(spacing.rawValue, forKey: Self.keys.spacing)
+        d.set(margins.rawValue, forKey: Self.keys.margins)
+        d.set(align.rawValue, forKey: Self.keys.align)
+        d.set(hyphenate, forKey: Self.keys.hyphenate)
+        d.set(keepStyles, forKey: Self.keys.keepStyles)
+    }
+
+    var isDefault: Bool { self == BookTextStyle() }
+
+    mutating func step(_ by: Int) {
+        fontSize = min(max(fontSize + Double(by), Self.range.lowerBound), Self.range.upperBound)
+    }
+
+    /// The layout options this style asks for, keeping the document's page size, pagination and
+    /// eager setting. Eager stays off: exact pagination comes from `settlePagination` in the
+    /// background, after the first page is on screen.
+    func options(from base: BookReflowOptions) -> BookReflowOptions {
+        var o = base
+        o.font = face.font
+        o.fontSizePt = Float(fontSize)
+        o.lineHeight = spacing.lineHeight
+        o.marginHorizontalPt = margins.horizontal
+        o.marginVerticalPt = margins.vertical
+        o.align = align.reflow
+        o.hyphenate = hyphenate
+        o.publisherStyles = keepStyles
+        o.eager = false
+        return o
+    }
+}
+
+extension BookTextStyle.Face {
+    var font: BookReflowOptions.Font {
+        switch self {
+        case .original: .publisher
+        case .serif: .serif
+        case .sans: .sans
+        case .mono: .mono
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .original: Strings.bookOriginal
+        case .serif: Strings.readingSerif
+        case .sans: Strings.readingSans
+        case .mono: Strings.hfFontMono
+        }
+    }
+}
+
+extension BookTextStyle.Spacing {
+    var lineHeight: Float {
+        switch self {
+        case .compact: 1.25
+        case .normal: 1.45
+        case .relaxed: 1.7
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .compact: Strings.bookSpacingCompact
+        case .normal: Strings.bookSpacingNormal
+        case .relaxed: Strings.bookSpacingRelaxed
+        }
+    }
+}
+
+extension BookTextStyle.Margins {
+    var horizontal: Float {
+        switch self {
+        case .narrow: 24
+        case .normal: 48
+        case .wide: 72
+        }
+    }
+
+    var vertical: Float {
+        switch self {
+        case .narrow: 24
+        case .normal: 42
+        case .wide: 60
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .narrow: Strings.bookMarginsNarrow
+        case .normal: Strings.bookMarginsNormal
+        case .wide: Strings.bookMarginsWide
+        }
+    }
+}
+
+extension BookTextStyle.Alignment {
+    var reflow: BookReflowOptions.Align {
+        switch self {
+        case .original: .publisher
+        // The core's explicit ragged alignment follows each paragraph's direction.
+        case .start: .start
+        case .justified: .justify
+        }
+    }
+
+    func title(rtl: Bool) -> String {
+        switch self {
+        case .original: Strings.bookOriginal
+        case .start: rtl ? Strings.bookAlignRight : Strings.bookAlignLeft
+        case .justified: Strings.bookAlignJustified
+        }
+    }
+}

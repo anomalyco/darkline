@@ -17,7 +17,7 @@ fail() { printf 'FAIL  %s\n' "$1"; [ -n "${2:-}" ] && printf '%s\n' "$2" | sed '
 # prints a tree for each (blank-line separated); --no-dedupe, or a dependency an earlier tree
 # showed would hide what it pulls in from the later ones. reader-js is in the list so the engine
 # can never pull Rune, winit or wgpu in behind the core.
-ui=$(cargo tree -q --no-dedupe -p reader-core -p reader-ops -p reader-js -p reader-scan -p reader-ocr -p reader-ocr-wasm -p reader-3d -p "$FFI" -e normal,build --prefix none --target all 2>&1 |
+ui=$(cargo tree -q --no-dedupe -p reader-core -p reader-ops -p reader-js -p reader-scan -p reader-ocr -p reader-ocr-wasm -p reader-3d -p reader-format-epub -p "$FFI" -e normal,build --prefix none --target all 2>&1 |
   awk 'BEGIN { RS = "" } { n = split($0, l, "\n"); root = l[1]; sub(/ .*/, "", root); s = ""
     for (i = 2; i <= n; i++) { split(l[i], w, " "); if (w[1] ~ /^(rune|rune-[a-z-]+|winit|wgpu|wgpu-[a-z-]+)$/ && !seen[root SUBSEP w[1]]++) s = s " " w[1] }
     if (s != "") print root ":" s }') || fail "cargo tree" "$ui"

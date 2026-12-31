@@ -135,12 +135,12 @@ class ReaderActivity : ComponentActivity() {
 
     private fun pickNew() {
         intoGroup = null
-        pickTab.launch(FileNames.OPEN_PDF_MIME_TYPES)
+        pickTab.launch(FileNames.openDocumentMimeTypes())
     }
 
     private fun pickInto(group: Long) {
         intoGroup = group
-        pickTab.launch(FileNames.OPEN_PDF_MIME_TYPES)
+        pickTab.launch(FileNames.openDocumentMimeTypes())
     }
 
     /** Settings ▸ Keep the screen on: read beside the opening, the flag set once it's known. */

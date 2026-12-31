@@ -6,6 +6,8 @@ On desktop and web, use File > New to create a PDF and File > Export to save ano
 
 Highlight, Underline and Strike-through have separate toolbar buttons. Each remembers its own colour for the session.
 
+DRM-free EPUB 2 and EPUB 3 books open read-only through the built-in native EPUB format plugin, with reflowable and fixed-layout pages, text options, search, outline, page themes, conversion to PDF and printing. The plugin can be turned on or off in Settings.
+
 Source on GitHub: https://github.com/anomalyco/darkline
 
 ## Download

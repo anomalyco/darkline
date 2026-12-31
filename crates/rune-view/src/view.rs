@@ -150,6 +150,7 @@ pub enum SearchMsg {
 #[derive(Default)]
 pub struct Search {
     pub query: String,
+    pub options: SearchOptions,
     /// The query couldn't be compiled (a bad regular expression).
     pub error: Option<String>,
     /// Matches per page, for pages with any.
@@ -175,6 +176,10 @@ pub struct Search {
 impl Search {
     pub fn new(query: String) -> Self {
         Self { query, ..Default::default() }
+    }
+
+    pub fn with_options(query: String, options: SearchOptions) -> Self {
+        Self { query, options, ..Default::default() }
     }
 
     pub fn hits_on(&self, page: usize) -> &[SearchHit] {
@@ -246,14 +251,15 @@ impl Search {
     /// Start searching `doc` for `query` starting from `from_page`, keeping the previous results
     /// visible until the new search yields its first page or finishes (150 ms hold).
     pub fn start(&mut self, doc: Option<&Document>, query: String, from_page: usize, waker: Option<Waker>) {
+        let options = self.next.as_ref().map_or(self.options, |(n, _)| n.options);
         self.stop();
-        let mut shown = std::mem::replace(self, Search::new(query.clone()));
+        let mut shown = std::mem::replace(self, Search::with_options(query.clone(), options));
         shown.stale = false;
         let Some(doc) = doc.cloned() else { return };
         if query.trim().is_empty() {
             return;
         }
-        let q = match Query::new(&query, SearchOptions::default()) {
+        let q = match Query::new(&query, options) {
             Ok(q) => q,
             Err(e) => {
                 self.error = Some(e.to_string());
@@ -374,7 +380,7 @@ impl Search {
         self.back = !forward;
         let (p, k) = next;
         if !self.resolved.contains_key(&p)
-            && let (Some(doc), Ok(q)) = (doc, Query::new(&self.query, SearchOptions::default()))
+            && let (Some(doc), Ok(q)) = (doc, Query::new(&self.query, self.options))
         {
             let hits = doc.find_on_page(p, &q, usize::MAX).and_then(|(_, m)| doc.resolve_matches(p, &m)).unwrap_or_default();
             self.put(p, hits);

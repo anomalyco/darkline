@@ -53,6 +53,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
@@ -64,8 +65,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -78,6 +81,8 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
@@ -137,10 +142,12 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -153,6 +160,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.zIndex
@@ -164,6 +172,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.window.core.layout.WindowSizeClass
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.drop
@@ -177,6 +186,7 @@ import reader.app.ui.MenuRow
 import reader.app.ui.MonoAccentDark
 import reader.app.ui.mainButtonColors
 import reader.app.ui.rememberOpenSheet
+import reader.app.ui.tabularDigits
 import reader.engine.Annot
 import reader.engine.Edit
 import reader.engine.Field
@@ -248,10 +258,10 @@ fun ReaderScreen(model: ReaderModel, onBack: () -> Unit, onSharp: () -> Unit, on
                 when (val s = state) {
                     ReaderModel.State.Opening -> Opening()
                     is ReaderModel.State.Password -> PasswordPrompt(s, onCancel = onBack, onOpen = model::unlock)
-                    is ReaderModel.State.Failed -> Failed(s, onBack, onOpenAnother = { pick.launch(FileNames.OPEN_PDF_MIME_TYPES) }, onChooseAgain = {
+                    is ReaderModel.State.Failed -> Failed(s, onBack, onOpenAnother = { pick.launch(FileNames.openDocumentMimeTypes()) }, onChooseAgain = {
                         model.forget()
-                        pick.launch(FileNames.OPEN_PDF_MIME_TYPES)
-                    }, onRetry = model::retry)
+                        pick.launch(FileNames.openDocumentMimeTypes())
+                    }, onRetry = model::retry, onEnableFormat = model::enableFormatAndRetry)
                     // A new document (a share into the open reader) is a new reading: its own page view and state.
                     is ReaderModel.State.Ready -> key(s.pages) { Reading(model, s.name, s.pages, onBack, onSharp, onUri, onOpenRemote, onShare, window, keys, strip, onClose, rail, tabLayout, onToggleVertical, onTogglePin) }
                 }
@@ -283,7 +293,7 @@ private fun Opening() {
 }
 
 @Composable
-private fun Failed(s: ReaderModel.State.Failed, onBack: () -> Unit, onOpenAnother: () -> Unit, onChooseAgain: () -> Unit, onRetry: () -> Unit) {
+private fun Failed(s: ReaderModel.State.Failed, onBack: () -> Unit, onOpenAnother: () -> Unit, onChooseAgain: () -> Unit, onRetry: () -> Unit, onEnableFormat: (String) -> Unit) {
     val t = LocalTokens.current
     Column(Modifier.fillMaxSize().background(t.bgBase).windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)) {
         Row(Modifier.height(LocalBarRow.current).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -299,16 +309,23 @@ private fun Failed(s: ReaderModel.State.Failed, onBack: () -> Unit, onOpenAnothe
                 ReaderModel.Failure.Truncated -> stringResource(R.string.truncated)
                 ReaderModel.Failure.Unreadable -> stringResource(R.string.error_io)
                 ReaderModel.Failure.Drm -> stringResource(R.string.open_drm_body)
-                ReaderModel.Failure.FormatDisabled -> stringResource(R.string.open_format_disabled_generic)
-                ReaderModel.Failure.DamagedDocument -> stringResource(R.string.open_damaged_document)
+                ReaderModel.Failure.FormatDisabled -> s.formatName?.let { stringResource(R.string.open_format_disabled, it) } ?: stringResource(R.string.open_format_disabled_generic)
+                ReaderModel.Failure.DamagedDocument -> s.formatName?.let { stringResource(R.string.open_damaged_format, it) } ?: stringResource(R.string.open_damaged_document)
                 ReaderModel.Failure.Other -> stringResource(R.string.error_other, s.detail.trimEnd('.'))
             }
             Text(body, style = MaterialTheme.typography.bodyLarge, color = t.textMuted)
             Spacer(Modifier.height(24.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                when (s.failure) {
-                    ReaderModel.Failure.Gone -> Button(onClick = onChooseAgain, shape = MaterialTheme.shapes.small, colors = mainButtonColors()) { Text(stringResource(R.string.choose_again)) }
-                    ReaderModel.Failure.Unreadable -> {
+                val code = s.formatCode
+                when {
+                    s.failure == ReaderModel.Failure.Gone -> Button(onClick = onChooseAgain, shape = MaterialTheme.shapes.small, colors = mainButtonColors()) { Text(stringResource(R.string.choose_again)) }
+                    s.failure == ReaderModel.Failure.FormatDisabled && code != null -> {
+                        Button(onClick = { onEnableFormat(code) }, modifier = Modifier.heightIn(min = 48.dp), shape = MaterialTheme.shapes.small, colors = mainButtonColors()) {
+                            Text(stringResource(R.string.open_format_enable, s.formatName ?: code.uppercase()))
+                        }
+                        TextButton(onClick = onOpenAnother, modifier = Modifier.heightIn(min = 48.dp), shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.open_another)) }
+                    }
+                    s.failure == ReaderModel.Failure.Unreadable -> {
                         Button(onClick = onRetry, shape = MaterialTheme.shapes.small, colors = mainButtonColors()) { Text(stringResource(R.string.try_again)) }
                         TextButton(onClick = onOpenAnother, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.open_another)) }
                     }
@@ -330,6 +347,136 @@ private fun ReadOnlyBanner(formatName: String, onConvert: (() -> Unit)?, onClose
     }
 }
 
+/**
+ * Aa for a reflowable book: its Text options in a short sheet on a phone (the pages clear above
+ * it) or a popover from Aa in a wide window. Each change lays the book out again at the place
+ * being read (the model's reflow).
+ */
+@Composable
+private fun BookAaButton(style: BookStyle, wide: Boolean, onChange: (BookStyle) -> Unit, onReset: () -> Unit) {
+    val t = LocalTokens.current
+    val label = stringResource(R.string.text_options)
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Box(Modifier.size(48.dp).clip(RoundedCornerShape(24.dp)).clickable(role = Role.Button) { open = true }.semantics { contentDescription = label }, contentAlignment = Alignment.Center) {
+            Text("Aa", color = t.icon, fontSize = with(LocalDensity.current) { 17.dp.toSp() }, fontWeight = FontWeight.Medium, fontFamily = FontFamily.Serif)
+        }
+        if (open && wide) {
+            DropdownMenu(open, onDismissRequest = { open = false }, containerColor = t.bgBase, shape = RoundedCornerShape(10.dp), border = BorderStroke(1.dp, t.border), modifier = Modifier.width(340.dp)) {
+                BookOptions(style, onChange, onReset, Modifier.padding(horizontal = 20.dp, vertical = 12.dp))
+            }
+        }
+    }
+    if (open && !wide) BookSheet(style, onChange, onReset) { open = false }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BookSheet(style: BookStyle, onChange: (BookStyle) -> Unit, onReset: () -> Unit, onDismiss: () -> Unit) {
+    val t = LocalTokens.current
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberOpenSheet(), containerColor = t.bgBase, scrimColor = Color.Transparent, shape = RoundedCornerShape(topStart = 10.dp, topEnd = 10.dp)) {
+        BookOptions(style, onChange, onReset, Modifier.padding(horizontal = 20.dp).padding(bottom = 20.dp).verticalScroll(rememberScrollState()))
+    }
+}
+
+/** A book's Text options: size, typeface, line spacing, margins, alignment, hyphenation, book styles, and Reset when changed. */
+@Composable
+private fun BookOptions(style: BookStyle, onChange: (BookStyle) -> Unit, onReset: () -> Unit, modifier: Modifier) {
+    val t = LocalTokens.current
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val fontOptions = listOf(
+        BookStyle.Font.PUBLISHER to stringResource(R.string.book_original),
+        BookStyle.Font.SERIF to stringResource(R.string.reading_serif),
+        BookStyle.Font.SANS to stringResource(R.string.reading_sans),
+        BookStyle.Font.MONO to stringResource(R.string.hf_font_mono),
+    )
+    val spacingOptions = listOf(
+        BookStyle.LineSpacing.COMPACT to stringResource(R.string.book_spacing_compact),
+        BookStyle.LineSpacing.NORMAL to stringResource(R.string.book_spacing_normal),
+        BookStyle.LineSpacing.RELAXED to stringResource(R.string.book_spacing_relaxed),
+    )
+    val marginOptions = listOf(
+        BookStyle.Margins.NARROW to stringResource(R.string.book_margins_narrow),
+        BookStyle.Margins.NORMAL to stringResource(R.string.book_margins_normal),
+        BookStyle.Margins.WIDE to stringResource(R.string.book_margins_wide),
+    )
+    val alignOptions = listOf(
+        BookStyle.Align.PUBLISHER to stringResource(R.string.book_original),
+        BookStyle.Align.START to stringResource(if (rtl) R.string.book_align_right else R.string.book_align_left),
+        BookStyle.Align.JUSTIFY to stringResource(R.string.book_align_justified),
+    )
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Text(stringResource(R.string.text_size), color = t.textMuted, fontSize = 13.sp)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            BookAction(stringResource(R.string.reading_smaller), Modifier.weight(1f)) {
+                onChange(style.copy(fontSizePt = (style.fontSizePt - 1f).coerceAtLeast(BookStyle.MIN_FONT_PT)))
+            }
+            Text(tabularDigits(stringResource(R.string.reading_points, style.fontSizePt.roundToInt().toString())), Modifier.weight(1f), color = t.text, fontSize = 15.sp, textAlign = TextAlign.Center)
+            BookAction(stringResource(R.string.reading_bigger), Modifier.weight(1f)) {
+                onChange(style.copy(fontSizePt = (style.fontSizePt + 1f).coerceAtMost(BookStyle.MAX_FONT_PT)))
+            }
+        }
+        BookChoices(stringResource(R.string.reading_face), fontOptions, style.font) { onChange(style.copy(font = it)) }
+        BookChoices(stringResource(R.string.book_line_spacing), spacingOptions, style.lineSpacing) { onChange(style.copy(lineSpacing = it)) }
+        BookChoices(stringResource(R.string.size_mode_margins), marginOptions, style.margins) { onChange(style.copy(margins = it)) }
+        BookChoices(stringResource(R.string.book_alignment), alignOptions, style.align) { onChange(style.copy(align = it)) }
+        BookSwitch(stringResource(R.string.book_hyphenate), style.hyphenate) { onChange(style.copy(hyphenate = it)) }
+        BookSwitch(stringResource(R.string.book_keep_styles), style.keepStyles) { onChange(style.copy(keepStyles = it)) }
+        if (style != BookStyle()) {
+            TextButton(onClick = onReset, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = MaterialTheme.shapes.small) {
+                Text(stringResource(R.string.reset_to_default), color = t.text)
+            }
+        }
+    }
+}
+
+@Composable
+private fun <T> BookChoices(title: String, options: List<Pair<T, String>>, current: T, onPick: (T) -> Unit) {
+    val t = LocalTokens.current
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, color = t.textMuted, fontSize = 13.sp)
+        Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for ((value, label) in options) {
+                BookChoice(label, value == current, Modifier.weight(1f)) { onPick(value) }
+            }
+        }
+    }
+}
+
+/** A text option choice: its word on the panel's paper, ringed in the accent when chosen; 48 dp to touch. */
+@Composable
+private fun BookChoice(label: String, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val t = LocalTokens.current
+    Box(
+        modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp)).background(t.bgBase)
+            .border(if (on) 2.dp else 1.dp, if (on) t.accent else t.border, RoundedCornerShape(10.dp))
+            .selectable(on, role = Role.RadioButton, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, color = t.text, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun BookAction(text: String, modifier: Modifier, onClick: () -> Unit) {
+    val t = LocalTokens.current
+    TextButton(onClick = onClick, modifier = modifier.heightIn(min = 48.dp), shape = MaterialTheme.shapes.small) {
+        Text(text, color = t.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun BookSwitch(title: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    val t = LocalTokens.current
+    Row(
+        Modifier.fillMaxWidth().toggleable(checked, role = Role.Switch, onValueChange = onChange).heightIn(min = 56.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, Modifier.weight(1f).padding(end = 16.dp), color = t.text, style = MaterialTheme.typography.bodyLarge)
+        Switch(checked, onCheckedChange = null, colors = SwitchDefaults.colors(checkedTrackColor = t.switchOn, checkedThumbColor = t.switchKnob))
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -> Unit, onSharp: () -> Unit, onUri: (String) -> Unit, onOpenRemote: (Uri) -> Unit, onShare: () -> Unit, window: Window, keys: Keys, strip: (@Composable () -> Unit)?, onClose: (() -> Unit)?, rail: (@Composable () -> Unit)? = null, tabLayout: Tabs.Layout? = null, onToggleVertical: (() -> Unit)? = null, onTogglePin: (() -> Unit)? = null) {
@@ -338,6 +485,9 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     val context = LocalContext.current
     // Resources that follow a configuration change (the app's language among them).
     val resources = LocalResources.current
+    val reflowable = model.isReflowable
+    val bookStyle by model.bookStyle.collectAsStateWithLifecycle()
+    val docRevision by model.docRevision.collectAsStateWithLifecycle()
     val search by model.search.collectAsStateWithLifecycle()
     val pageTheme by model.pageTheme.collectAsStateWithLifecycle()
     val dim by model.dim.collectAsStateWithLifecycle()
@@ -553,13 +703,16 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     // Search's pills over the bottom (steps, replace, what a replace did): how tall, so a match stepped to stays above them.
     var searchPills by remember { mutableIntStateOf(0) }
     var contents by rememberSaveable { mutableStateOf(false) }
-    // Reading mode (remembered per document), its Aa panel and its Contents.
+    // Reading mode (remembered per document), its Aa panel and its Contents. A reflowable book has
+    // its own Text options (Aa) instead; PDF reading mode is hidden for it.
     val reading = remember(model.uri) { Reading(context, model.uri?.toString(), model.startPage, model.offset) }
+    val readingOn = reading.on && !reflowable
+    LaunchedEffect(reflowable) { if (reflowable && reading.on) reading.set(false) }
     var readingContents by remember { mutableStateOf(false) }
     // Back to the pages at the line the flow shows, its place marked: before a page tool too (as on
     // iOS and the desktop, it doesn't work out of sight).
     val toPages: () -> Unit = {
-        if (reading.on) {
+        if (readingOn) {
             val flow = reading.flow
             flow?.pagePlace()?.let { (p, y) -> view?.goTo(p, y) }
             flow?.pageMark()?.let { (p, r) -> view?.markPlace(p, r) }
@@ -663,7 +816,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
         val first = e.block.lines[0]
         editTextAt(page, first[0] + 1, (first[1] + first[3]) / 2)
     }
-    val count = pages.doc.pageCount
+    val count = remember(docRevision, pages) { pages.doc.pageCount }
     // The printer takes PDF bytes: a non-PDF format goes through a converted copy.
     val printable = !model.encrypted && (model.isPdf || model.canConvertToPdf)
     // Print: the original file. A scripted document's words being typed go in first, then its Will Print scripts, and
@@ -728,7 +881,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     // What the scripts ask of the screen: a page shown, a field typed in, the print dialog.
     SideEffect {
         scripts.onGoTo = { p, top ->
-            if (reading.on) reading.set(false)
+            if (readingOn) reading.set(false)
             view?.goTo(p, top ?: 0f)
         }
         scripts.onFocusField = { n -> view?.fieldNamed(n)?.let(fill) }
@@ -891,6 +1044,13 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
         val (p, o) = v.position()
         model.pushHistory(p, o)
         v.goTo(to.page, max(0f, to.topOrNull ?: 0f))
+    }
+    // A reflow or settled layout moved the pages to a place: show it once the new layout is in.
+    val bookJump by model.bookJump.collectAsStateWithLifecycle()
+    LaunchedEffect(bookJump) {
+        val to = bookJump ?: return@LaunchedEffect
+        model.bookJumped()
+        view?.goTo(to.page, max(0f, to.topOrNull ?: 0f))
     }
     // The one error pill: the latest failed action's, then a link's file that can't be opened, then Extract's copy that
     // couldn't be saved (Try again asks where again), then pages a file couldn't give (Details: the engine's reason, and Try
@@ -1081,18 +1241,20 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
         }
     }
 
-    val onGo: (Int, Float) -> Unit = { p, y -> if (reading.on) reading.flow?.show(p, y) else view?.goTo(p, y) }
+    val onGo: (Int, Float) -> Unit = { p, y -> if (readingOn) reading.flow?.show(p, y) else view?.goTo(p, y) }
     // Into reading mode at the paragraph the pages show; back to the pages at the line the flow shows.
     val toggleReading: () -> Unit = {
-        if (!reading.on) {
-            val (p, o) = view?.position() ?: (pageState.intValue to 0f)
-            // The view's top at a page's foot or in the gap below it is the next page's top.
-            val h = pages.doc.pageSizes.getOrNull(p)?.height ?: Float.MAX_VALUE
-            mode = ON_NONE
-            model.deselect()
-            if (o > h - 4 && p + 1 < count) reading.set(true, p + 1, 0f) else reading.set(true, p, o)
-        } else {
-            toPages()
+        if (!reflowable) {
+            if (!readingOn) {
+                val (p, o) = view?.position() ?: (pageState.intValue to 0f)
+                // The view's top at a page's foot or in the gap below it is the next page's top.
+                val h = pages.doc.pageSizes.getOrNull(p)?.height ?: Float.MAX_VALUE
+                mode = ON_NONE
+                model.deselect()
+                if (o > h - 4 && p + 1 < count) reading.set(true, p + 1, 0f) else reading.set(true, p, o)
+            } else {
+                toPages()
+            }
         }
     }
     // Reading mode's text a step bigger or smaller (Ctrl+= and Ctrl+−, as Aa's slider steps).
@@ -1106,8 +1268,8 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     // screen again in the frame the old one goes (key(pages)), and the old one's onDispose, which lets go of them, runs
     // after the new view's factory; side effects run after it, so the new view keeps them (its form fields came, then).
     SideEffect {
-        model.where = if (reading.on) ({ reading.flow?.pagePlace() ?: (model.page to 0f) }) else view?.let { v -> v::position }
-        model.lens = if (reading.on) null else view?.let { v -> { ReaderModel.Lens(v.zoomed, v.across, v.shownPages) } }
+        model.where = if (readingOn) ({ reading.flow?.pagePlace() ?: (model.page to 0f) }) else view?.let { v -> v::position }
+        model.lens = if (readingOn) null else view?.let { v -> { ReaderModel.Lens(v.zoomed, v.across, v.shownPages) } }
         val v = view
         model.onEditFailed = v?.let { it::dropPending }
         model.onChanged = v?.let {
@@ -1138,7 +1300,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
             when {
                 playback.fullscreen && e.keyCode == KeyEvent.KEYCODE_ESCAPE -> setFullscreen(false)
                 playback.fullscreen -> return@handler false
-                ctrl && e.keyCode == KeyEvent.KEYCODE_H -> toggleReading()
+                ctrl && e.keyCode == KeyEvent.KEYCODE_H && !reflowable -> toggleReading()
                 // Replace…, the desktop's key off the Mac (Ctrl+H is Reading mode's); again with the row open, it closes it.
                 ctrl && e.isShiftPressed && e.keyCode == KeyEvent.KEYCODE_F -> if (canEdit) {
                     if (searching && replaceShown) replaceShown = false else {
@@ -1148,9 +1310,9 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                 }
                 ctrl && e.keyCode == KeyEvent.KEYCODE_F -> searching = true
                 ctrl && e.keyCode == KeyEvent.KEYCODE_G -> model.step(if (e.isShiftPressed) -1 else 1)
-                ctrl && e.keyCode in ZOOM_IN -> if (reading.on) stepText(1) else view?.zoomBy(1.25f)
-                ctrl && e.keyCode in ZOOM_OUT -> if (reading.on) stepText(-1) else view?.zoomBy(0.8f)
-                ctrl && e.keyCode == KeyEvent.KEYCODE_0 -> if (!reading.on) view?.zoomReset()
+                ctrl && e.keyCode in ZOOM_IN -> if (readingOn) stepText(1) else view?.zoomBy(1.25f)
+                ctrl && e.keyCode in ZOOM_OUT -> if (readingOn) stepText(-1) else view?.zoomBy(0.8f)
+                ctrl && e.keyCode == KeyEvent.KEYCODE_0 -> if (!readingOn) view?.zoomReset()
                 e.keyCode == KeyEvent.KEYCODE_ESCAPE && searching -> {
                     searching = false
                     model.closeSearch()
@@ -1162,9 +1324,9 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                 ctrl && e.keyCode == KeyEvent.KEYCODE_Y -> if (canEdit) model.redo()
                 canEdit && annot != null && (e.keyCode == KeyEvent.KEYCODE_DEL || e.keyCode == KeyEvent.KEYCODE_FORWARD_DEL) -> annot?.let(model::deleteAnnot)
                 e.keyCode == KeyEvent.KEYCODE_ESCAPE && (annot != null || mode != ON_NONE) -> if (annot != null) model.deselect() else mode = ON_NONE
-                e.keyCode == KeyEvent.KEYCODE_ESCAPE && reading.on -> toPages()
+                e.keyCode == KeyEvent.KEYCODE_ESCAPE && readingOn -> toPages()
                 // While reading, the flow scrolls itself (not the pages out of sight).
-                reading.on -> return@handler false
+                readingOn -> return@handler false
                 else -> return@handler view?.key(e.keyCode, e.isShiftPressed) ?: false
             }
             true
@@ -1528,9 +1690,9 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                     noteAnchor = v.noteAnchor(n.page, n.index) ?: v.viewRect(n.page, n.rect)
                 }
                 openNote?.let { n ->
-                    noteAnchor?.let { a -> if (model.isEditable && !reading.on) NoteBubble(model, n, a) }
+                    noteAnchor?.let { a -> if (model.isEditable && !readingOn) NoteBubble(model, n, a) }
                 }
-                if (reading.on) {
+                if (readingOn) {
                     // Reading mode's image viewer, over everything: a figure or a tile tapped.
                     var viewing by remember { mutableStateOf<FlowView.Opened?>(null) }
                     val showPage: (Int, Float) -> Unit = { p, y ->
@@ -1572,7 +1734,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                 if (edits?.canUndo == true) model.undo() else showHint(R.string.nothing_to_undo)
                             }
                             TopBar(
-                                name, edited = edits?.unsaved == true, leave, onUndo = undo.takeIf { editable && !reading.on },
+                                name, edited = edits?.unsaved == true, leave, onUndo = undo.takeIf { editable && !readingOn },
                                 // With the tab strip, the tab's speaker is the mute.
                                 muted = playback.muted, onMute = if (strip == null && playback.enabled && hasMedia) playback::toggleMute else null,
                                 onSearch = {
@@ -1582,18 +1744,22 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                         model.closeSearch()
                                     } else searching = true
                                 },
-                                onContents = if (reading.on) ({
+                                onContents = if (readingOn) ({
                                     model.loadOutline()
                                     readingContents = true
                                 }) else openContents.takeIf { edits == null || wide || book },
                                 reading = {
-                                    ReadingToggle(reading.on, toggleReading)
-                                    if (reading.on) AaButton(reading.style, wide || book, reading::restyle)
+                                    if (reflowable) {
+                                        BookAaButton(bookStyle, wide || book, onChange = model::setBookStyle, onReset = model::resetBookStyle)
+                                    } else {
+                                        ReadingToggle(readingOn, toggleReading)
+                                        if (readingOn) AaButton(reading.style, wide || book, reading::restyle)
+                                    }
                                 },
-                                subtitle = if (reading.on) ({ ReadingSubtitle(pageState, count) }) else null,
+                                subtitle = if (readingOn) ({ ReadingSubtitle(pageState, count) }) else null,
                                 onRename = { renaming = true },
                                 strip = strip,
-                                tools = if (!toolRow || reading.on) null else ({ labels ->
+                                tools = if (!toolRow || readingOn) null else ({ labels ->
                                     ToolRow(
                                         mode, labels, markKind, markColour, tool, colour,
                                         onMode = { on ->
@@ -1626,12 +1792,12 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                 }
                                 // Redo while there's something to redo (Undo is in the bar).
                                 if (edits?.canRedo == true) MenuRow(R.drawable.ic_m_redo, stringResource(R.string.redo), onClick = act { model.redo() })
-                                if (tablet) MenuRow(R.drawable.ic_m_article, stringResource(R.string.reading_mode), checked = reading.on, onClick = act(toggleReading))
+                                if (tablet && !reflowable) MenuRow(R.drawable.ic_m_article, stringResource(R.string.reading_mode), checked = readingOn, onClick = act(toggleReading))
                                 MenuRow(R.drawable.ic_m_go_to_page, stringResource(R.string.go_to_page), onClick = act { goTo = true })
                                 MenuRow(R.drawable.ic_r_fullscreen, stringResource(R.string.present), onClick = act(present))
                                 // A wide window has no dock: what its Add has (Note and Text box are in the row). Not
                                 // while reading: they're the page view's.
-                                if (toolRow && !reading.on) {
+                                if (toolRow && !readingOn) {
                                     MenuDivider()
                                     MenuRow(R.drawable.ic_m_image, stringResource(R.string.image), onClick = act { pickImage() })
                                     MenuRow(R.drawable.ic_m_stamp, stringResource(R.string.stamps), onClick = act { stampsOpen = true })
@@ -1655,7 +1821,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                                     }
                                 }
                                 // How the pages look: the page view's (reading has its own, in Aa).
-                                if (!reading.on) {
+                                if (!readingOn) {
                                     MenuDivider()
                                     // Names what it switches to.
                                     MenuRow(if (fitPage) R.drawable.ic_m_fit_width else R.drawable.ic_m_fit_page, stringResource(if (fitPage) R.string.fit_width else R.string.fit_page), onClick = act { model.setFitPage(!fitPage) })
@@ -1820,7 +1986,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                     }
                     else -> {
                         // The dock with the chrome, and while a tool is on (Highlight, a note's place).
-                        if (editable && !toolRow && !reading.on && (chrome || mode != ON_NONE)) {
+                        if (editable && !toolRow && !readingOn && (chrome || mode != ON_NONE)) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                                 Dock(
                                     mode, adding, onAdding = { adding = it }, onPages = openContents, onTool = { on ->
@@ -1838,7 +2004,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
                             }
                         }
                         // Not beside the open Add menu; while reading the page is the bar's subtitle (as on iOS): no pill over the text.
-                        if (chrome && !adding && !reading.on) PagePill(pageState, count, above.padding(bottom = dockGap)) { goTo = true }
+                        if (chrome && !adding && !readingOn) PagePill(pageState, count, above.padding(bottom = dockGap)) { goTo = true }
                     }
                 }
                 // A tool's help, under the top bar for a moment.
@@ -1918,10 +2084,10 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     val fieldBottom = top + with(density) { (8.dp + PILL_ITEM + PILL_INSET * 2 + 8.dp).roundToPx() }
     val pillsTop = max(ime, bottom) + searchPills + with(density) { 16.dp.roundToPx() }
     LaunchedEffect(search.current, search.hits.size, pillsTop) {
-        if (search.current >= 0 && !reading.on) view?.showHit(search.current, fieldBottom, pillsTop)
+        if (search.current >= 0 && !readingOn) view?.showHit(search.current, fieldBottom, pillsTop)
     }
     // While reading, the flow marks the matches and shows the current one.
-    LaunchedEffect(search, reading.on, reading.flow) {
+    LaunchedEffect(search, readingOn, reading.flow) {
         val flow = reading.flow ?: return@LaunchedEffect
         val hit = search.hits.getOrNull(search.current)
         val onPage = if (hit == null) emptyList() else search.hits.filter { it.page == hit.page }.map { it.rects.copyOf(4) }
@@ -2049,7 +2215,7 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     (remote as? ReaderModel.Remote.Pick)?.takeIf { !it.picking }?.let { r ->
         RemoteFileDialog(r.target.file, onPick = {
             model.pickingRemote()
-            pickRemote.launch(FileNames.OPEN_PDF_MIME_TYPES)
+            pickRemote.launch(FileNames.openDocumentMimeTypes())
         }, onDismiss = model::dismissRemote)
     }
     signing?.let { at ->
@@ -2082,10 +2248,10 @@ private fun Reading(model: ReaderModel, name: String, pages: Pages, onBack: () -
     if (goTo) {
         GoToPage(count, onDismiss = { goTo = false }) { p ->
             goTo = false
-            if (reading.on) reading.flow?.show(p, 0f) else view?.goTo(p)
+            if (readingOn) reading.flow?.show(p, 0f) else view?.goTo(p)
         }
     }
-    if (readingContents && reading.on) {
+    if (readingContents && readingOn) {
         val outline by model.outline.collectAsStateWithLifecycle()
         ReadingChrome(reading, window, bars = false) {
             ReadingContents(outline, headings, pages.doc, onGo = { p, y ->
