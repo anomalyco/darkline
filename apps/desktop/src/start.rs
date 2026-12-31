@@ -576,7 +576,9 @@ pub(crate) fn is_sample_path(s: &App, path: &std::path::Path) -> bool {
     }
     #[cfg(target_os = "macos")]
     {
-        let strip = |p: &std::path::Path| p.strip_prefix("/private").or_else(|_| p.strip_prefix("/")).unwrap_or(p);
+        fn strip(p: &std::path::Path) -> &std::path::Path {
+            p.strip_prefix("/private").or_else(|_| p.strip_prefix("/")).unwrap_or(p)
+        }
         if strip(path) == strip(&sample) {
             return true;
         }
