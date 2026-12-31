@@ -1468,14 +1468,241 @@ struct Deferred {
     found: Found,
 }
 
+/// Rules drawn a piece per column with a sliver of space between (a statement's subtotal rules: one
+/// piece under the labels and the first amounts, one under each further column of amounts) as one,
+/// so the later columns aren't left out of the table their rows are in. The gap is wider than
+/// `merge` allows, so the words must agree: the same gap in two rules or more, only amounts right
+/// of it, and labels with amounts left of it in the same rows. A table beside another has labels
+/// of its own, and pieces that don't start at the labels (an underline per column) stay apart.
+fn join_rule_pieces(segs: Vec<Seg>, words: &[Word], index: &WordIndex, cancel: &CancelToken, scan_ops: &mut usize) -> Result<Vec<Seg>> {
+    let max_gap = 0.6 * median(words.iter().map(|w| w.bbox.height()).collect());
+    let mut segs = segs;
+    segs.sort_by(|p, q| p.at.total_cmp(&q.at));
+    // Each piece's next one on its line. Work is bounded: a mesh of pieces isn't a statement.
+    let mut ops = 0usize;
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    for (i, s) in segs.iter().enumerate() {
+        let from = segs.partition_point(|t| t.at < s.at - 2.0);
+        let mut next: Option<usize> = None;
+        for (j, t) in segs.iter().enumerate().skip(from).take_while(|(_, t)| t.at <= s.at + 2.0) {
+            check_cancel(cancel, &mut ops)?;
+            let gap = t.a - s.b;
+            if gap > 0.0 && gap <= max_gap && next.is_none_or(|n| t.a < segs[n].a) {
+                next = Some(j);
+            }
+        }
+        if ops > MAX_JOIN_OPS {
+            *scan_ops = scan_ops.saturating_add(ops);
+            return Ok(segs);
+        }
+        pairs.extend(next.map(|j| (i, j)));
+    }
+    pairs.sort_by(|p, q| segs[p.0].b.total_cmp(&segs[q.0].b));
+    // Gaps left to right: `joined[j]` is the piece that `j` now belongs to.
+    let mut joined: Vec<usize> = (0..segs.len()).collect();
+    let mut out = segs.clone();
+    while !pairs.is_empty() {
+        check_cancel_work(cancel, &mut ops, pairs.len())?;
+        if ops > MAX_JOIN_OPS {
+            break;
+        }
+        let (first, right) = (out[joined[pairs[0].0]], segs[pairs[0].1].a);
+        let (same, rest): (Vec<_>, Vec<_>) = pairs.into_iter().partition(|&(i, j)| {
+            let s = out[joined[i]];
+            (s.a - first.a).abs() <= 6.0 && (segs[i].b - first.b).abs() <= 2.0 && (segs[j].a - right).abs() <= 2.0
+        });
+        pairs = rest;
+        let ys = || same.iter().map(|&(i, _)| segs[i].at);
+        let (top, bottom) = (ys().fold(f32::MAX, f32::min), ys().fold(f32::MIN, f32::max));
+        if bottom - top <= 4.0 {
+            continue;
+        }
+        let end = same.iter().map(|&(_, j)| segs[j].b).fold(f32::MIN, f32::max);
+        let strip = index.y_range(words, top, bottom);
+        check_cancel_work(cancel, &mut ops, strip.len())?;
+        if ops > MAX_JOIN_OPS {
+            break;
+        }
+        let ws: Vec<&Word> = strip.iter().map(|&k| &words[k]).filter(|w| {
+            let c = w.bbox.center();
+            c.y > top && c.y < bottom && c.x > first.a - 2.0 && c.x < end + 2.0
+        }).collect();
+        let lettered = |w: &&Word| w.text.chars().any(char::is_alphabetic);
+        let figure = |w: &&Word| is_data_number(&w.text);
+        let (mut amounts, mut mixed, mut labelled) = (0usize, 0usize, 0usize);
+        for row in rows_of(ws) {
+            let (l, r): (Vec<&Word>, Vec<&Word>) = row.into_iter().partition(|w| w.bbox.center().x < right);
+            if !r.iter().any(figure) {
+                continue;
+            }
+            if r.iter().any(lettered) {
+                mixed += 1;
+                continue;
+            }
+            amounts += 1;
+            labelled += usize::from(l.iter().any(lettered) && l.iter().any(figure));
+        }
+        // A dated heading ("June 28, 2024") may be over the amounts.
+        if labelled < 2 || labelled * 2 < amounts || mixed * 3 > amounts {
+            continue;
+        }
+        for (i, j) in same {
+            let k = joined[i];
+            joined[j] = k;
+            out[k].b = out[k].b.max(segs[j].b);
+        }
+    }
+    *scan_ops = scan_ops.saturating_add(ops);
+    Ok(out.into_iter().enumerate().filter(|(k, _)| joined[*k] == *k).map(|(_, s)| s).collect())
+}
+
+/// Columns grown over the words few rows have in the gutters, which `col_of` would give to the
+/// nearer column: a currency sign set apart before its amount ("$ 331,233   $ 364,980" is in few of
+/// a statement's rows) is that amount's, and the end of a long label is the label's. Signs in enough
+/// rows to read as a column are their amounts' too.
+fn grow_columns(cols: &mut Vec<(f32, f32)>, rows: &[Vec<&Word>], size: f32) {
+    let rows: Vec<Vec<&Word>> = rows
+        .iter()
+        .map(|r| {
+            let mut ws = r.clone();
+            ws.sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
+            ws
+        })
+        .collect();
+    let sign = |w: &Word| is_currency_sign(&w.text);
+    // Signs after their amounts ("100 €  200 €") are left alone: the first follows an amount, or
+    // the last ends its row.
+    let leads = |ws: &[&Word]| ws.iter().position(|w| sign(w)).is_some_and(|i| i == 0 || !is_numeric_cell(&ws[i - 1].text)) && ws.last().is_some_and(|w| !sign(w));
+    let leading: Vec<&Vec<&Word>> = rows.iter().filter(|r| leads(r)).collect();
+    if !leading.is_empty() && !rows.iter().any(|r| r.last().is_some_and(|w| sign(w))) {
+        // Each column: whether it has words, and whether they're all signs with the next column's
+        // amount after them. A section's heading over the columns has no say.
+        let mut signs = vec![(false, true); cols.len()];
+        for r in rows.iter().filter(|r| r.iter().any(|w| is_numeric_cell(&w.text))) {
+            let at: Vec<usize> = r.iter().map(|w| col_of(cols, w.bbox.center().x)).collect();
+            for (i, w) in r.iter().enumerate() {
+                let c = &mut signs[at[i]];
+                c.0 = true;
+                c.1 &= sign(w) && r.get(i + 1).is_some_and(|n| is_numeric_cell(&n.text) && at[i + 1] == at[i] + 1);
+            }
+        }
+        for c in (1..cols.len().saturating_sub(1)).rev() {
+            if signs[c] == (true, true) {
+                cols[c + 1].0 = cols[c].0;
+                cols.remove(c);
+            }
+        }
+    }
+    if cols.len() < 2 {
+        return;
+    }
+    for r in leading {
+        for p in r.windows(2).filter(|p| sign(p[0]) && is_numeric_cell(&p[1].text)) {
+            let c = col_of(cols, p[1].bbox.center().x);
+            if c > 0 && p[0].bbox.x0 > cols[c - 1].1 {
+                cols[c].0 = cols[c].0.min(p[0].bbox.x0);
+            }
+        }
+    }
+    for ws in &rows {
+        if !ws.first().is_some_and(|w| w.bbox.x0 < cols[0].1) {
+            continue;
+        }
+        let mut end = ws[0].bbox.x1;
+        let mut n = 1;
+        while n < ws.len() && ws[n].bbox.x0 - end < 0.4 * size {
+            end = end.max(ws[n].bbox.x1);
+            n += 1;
+        }
+        // A heading alone in its row may be over every column.
+        if end < cols[1].0 && ws[n..].iter().any(|w| is_numeric_cell(&w.text)) {
+            cols[0].1 = cols[0].1.max(end);
+        }
+    }
+}
+
+/// A statement's opening rows: those between its headings' underline, drawn a piece per column of
+/// amounts, and its first full rule (often a subtotal's, well into the table). Two such rows are
+/// too few for a table of their own, and their amounts would be left in the text. Their words, and
+/// the underline's place.
+fn opening_rows(region: &Rect, size: f32, hs: &[Seg], words: &[Word], used: &[bool], index: &WordIndex) -> Option<(Vec<usize>, f32)> {
+    let amounts_x0 = region.x0 + 0.3 * region.width();
+    let open = hs
+        .iter()
+        .filter(|h| h.at < region.y0 - size && h.a > amounts_x0 && (h.b - region.x1).abs() <= 6.0)
+        .filter(|h| {
+            // `merge` leaves the rules in order down the page.
+            let from = hs.partition_point(|l| l.at < h.at - 2.0);
+            hs[from..].iter().take_while(|l| l.at <= h.at + 2.0).any(|l| l.a > amounts_x0 && l.b < h.a && h.a - l.b <= 0.6 * size)
+        })
+        .map(|h| h.at)
+        .max_by(f32::total_cmp)?;
+    let mine: Vec<usize> = index
+        .y_range(words, open, region.y0)
+        .iter()
+        .copied()
+        .filter(|&k| {
+            let c = words[k].bbox.center();
+            c.y > open && c.y < region.y0 && c.x > region.x0 && c.x < region.x1
+        })
+        .collect();
+    if mine.iter().any(|&k| used[k]) {
+        return None;
+    }
+    let (mut last, mut amounts) = (open, 0usize);
+    for row in rows_of(mine.iter().map(|&k| &words[k]).collect()) {
+        let (top, bottom) = band_of(row.iter().copied())?;
+        let labelled = row.iter().any(|w| w.bbox.x0 < amounts_x0 && w.text.chars().any(char::is_alphabetic));
+        // A row of amounts with its label, or a section's heading.
+        match word_row_data_numbers(&row) {
+            0 if phrases(&row).len() == 1 && row.len() <= 8 => {}
+            2.. if labelled => amounts += 1,
+            _ => return None,
+        }
+        if top - last > 2.5 * size {
+            return None;
+        }
+        last = bottom;
+    }
+    (amounts > 0 && region.y0 - last <= 2.5 * size).then_some((mine, open))
+}
+
+/// A statement's closing total: the one row under the last full rule, closed by a rule under its
+/// amounts alone. Its words, and that rule's place.
+fn closing_total(region: &Rect, size: f32, hs: &[Seg], words: &[Word], used: &[bool], index: &WordIndex) -> Option<(Vec<usize>, f32)> {
+    let close = hs
+        .iter()
+        .filter(|h| h.at > region.y1 + 0.8 * size && h.at < region.y1 + 2.5 * size)
+        .filter(|h| h.a > region.x0 + 0.3 * region.width() && (h.b - region.x1).abs() <= 6.0)
+        .map(|h| h.at)
+        .min_by(f32::total_cmp)?;
+    let mine: Vec<usize> = index
+        .y_range(words, region.y1, close)
+        .iter()
+        .copied()
+        .filter(|&k| {
+            let c = words[k].bbox.center();
+            !used[k] && c.y > region.y1 && c.y < close && c.x > region.x0 && c.x < region.x1
+        })
+        .collect();
+    let mut rows = rows_of(mine.iter().map(|&k| &words[k]).collect());
+    let mut row = rows.pop().filter(|_| rows.is_empty())?;
+    row.sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
+    let label = row[0].bbox.x0 < region.x0 + 0.3 * region.width() && row[0].text.chars().any(char::is_alphabetic);
+    let total = row.last().is_some_and(|w| is_data_number(&w.text));
+    (label && total).then_some((mine, close))
+}
+
 /// Tables between horizontal rules of one width (booktabs' top, middle and bottom rules).
 fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut [bool], out: &mut Vec<Found>, scan: &mut Scan<'_>) -> Result<Vec<Deferred>> {
-    let mut free: Vec<Seg> = hs.iter().zip(h_used).filter(|(s, u)| !**u && s.b - s.a >= 60.0).map(|(s, _)| *s).collect();
-    free.sort_by(|a, b| a.at.total_cmp(&b.at));
-    if free.is_empty() {
+    let mut free: Vec<Seg> = hs.iter().zip(h_used).filter(|(_, u)| !**u).map(|(s, _)| *s).collect();
+    if !free.iter().any(|s| s.b - s.a >= 60.0) {
         return Ok(Vec::new());
     }
     let index = WordIndex::new(words);
+    free = join_rule_pieces(free, words, &index, scan.cancel, scan.scan_ops)?;
+    free.retain(|s| s.b - s.a >= 60.0);
+    free.sort_by(|a, b| a.at.total_cmp(&b.at));
     let mut taken = vec![false; free.len()];
     let mut deferred = Vec::new();
     for i in 0..free.len() {
@@ -1751,8 +1978,23 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
         if mine.iter().filter(|&&k| code.get(words[k].line).copied().unwrap_or(false)).count() * 2 >= mine.len() {
             continue;
         }
+        let size = median(mine.iter().map(|&k| words[k].bbox.height()).collect());
+        let mut region = region;
+        if run.len() >= 3
+            && let Some((total, close)) = closing_total(&region, size, hs, words, used, &index)
+        {
+            mine.extend(total);
+            region.y1 = close;
+        }
+        let mut opened = false;
+        if run.len() >= 3
+            && let Some((opening, open)) = opening_rows(&region, size, hs, words, used, &index)
+        {
+            mine.extend(opening);
+            region.y0 = open;
+            opened = true;
+        }
         let ws: Vec<&Word> = mine.iter().map(|&k| &words[k]).collect();
-        let size = median(ws.iter().map(|w| w.bbox.height()).collect());
         // Rows by overlap; where that chains rows into one taller than a line and a bit (a label
         // centred on several), by each row's first word.
         let mut rows = rows_by(ws.clone(), true);
@@ -1763,7 +2005,6 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
         // A caption under the top rule ("TABLE 3.1 White-space characters"): not a row, but the
         // table's caption, left to the page's lines. Also over a header alone, the rows on the
         // next page (the PDF Reference's TABLE 3.4): the header stays a table of its own.
-        let mut region = region;
         let mut captioned = false;
         if rows.len() >= 2 && crate::doc::caption(&cell_text(&mut rows[0].clone())) {
             let cap = rows.remove(0);
@@ -1797,7 +2038,9 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
         // The header: the rows above the second rule, when there are three or more. For multi-tier
         // ruled headers (e.g. group headings, year labels, and a unit/currency line above the first
         // numeric data band), extend across the intervening non-data header bands.
-        let mut header_rows = if run.len() >= 3 {
+        let mut header_rows = if opened {
+            0 // Its headings are over the underline.
+        } else if run.len() >= 3 {
             let band_count = run.len() - 1;
             let mut band_rows: Vec<Vec<&Vec<&Word>>> = vec![Vec::new(); band_count];
             for row in &rows {
@@ -1868,6 +2111,7 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
             }
             cols.sort_by(|p, q| p.0.total_cmp(&q.0));
         }
+        grow_columns(&mut cols, &body, size);
         // Check headerless numeric first rows on the un-duplicated grid so a wide row-0 cell does
         // not get phrase-duplicated into a numeric column, and recompute columns over all rows
         // when row 0 is part of the body.
@@ -1876,6 +2120,7 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
             if row_looks_like_data(&probe[0], &probe[1..]) {
                 header_rows = 0;
                 cols = columns(&rows, size, scan.page_w, scan.cancel, scan.scan_ops)?;
+                grow_columns(&mut cols, &rows, size);
                 grid(&rows, &cols, 0)
             } else {
                 grid(&rows, &cols, 1)

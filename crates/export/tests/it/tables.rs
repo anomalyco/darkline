@@ -3876,3 +3876,73 @@ fn multi_level_group_headings_head_all_their_columns() {
         ["2024 Amt ($)", "2024 Amt (%)", "2023 Amt ($)", "2023 Amt (%)", "2022 Amt ($)", "2022 Amt (%)"]
     );
 }
+
+/// A statement whose rules are drawn a piece per column, a sliver apart (#1204): every amount stays
+/// in its row and its sign with it, from the rows over the first subtotal to the closing total. A
+/// table beside another over the same rules is still its own.
+#[test]
+fn rules_in_pieces_keep_every_column_of_a_statement() {
+    let rows: [(&str, &str, &str); 13] = [
+        ("Current assets:", "", ""),
+        ("Cash", "$ 28,162", "$ 29,943"),
+        ("Inventories", "6,269", "7,286"),
+        ("Total current assets", "34,431", "37,229"),
+        ("Non-current assets:", "", ""),
+        ("Securities", "84,424", "91,479"),
+        ("Property", "46,876", "45,680"),
+        ("Other", "81,259", "74,834"),
+        ("Total non-current assets", "212,559", "211,993"),
+        ("Liabilities:", "", ""),
+        ("Accounts payable", "54,126", "68,960"),
+        ("Total liabilities", "264,437", "308,030"),
+        ("Total liabilities and equity", "$ 331,233", "$ 364,980"),
+    ];
+    let y = |i: usize| 700.0 - 14.0 * i as f32;
+    let mut c = String::new();
+    // Under the headings and the closing total the amounts alone are ruled. A rule is a point wide,
+    // its ends half a point longer: the space left is 3.9.
+    for (i, x0) in [(0, 420.0), (3, 50.0), (4, 50.0), (8, 50.0), (9, 50.0), (12, 50.0), (13, 420.0)] {
+        let at = y(i) + 11.0;
+        c += &format!("{x0} {at} m 489.4 {at} l S\n494.3 {at} m 563 {at} l S\n");
+    }
+    text_right_size(&mut c, 10.0, 487.0, 716.0, "March 2025");
+    text_right_size(&mut c, 10.0, 560.0, 716.0, "June 2024");
+    for (i, (label, a, b)) in rows.iter().enumerate() {
+        text_at_size(&mut c, 10.0, 52.0, y(i), label);
+        for (x0, right, v) in [(422.0, 487.0, a), (496.0, 560.0, b)] {
+            if v.starts_with('$') {
+                text_at_size(&mut c, 10.0, x0, y(i), "$");
+            }
+            if !v.is_empty() {
+                text_right_size(&mut c, 10.0, right, y(i), v.trim_start_matches("$ "));
+            }
+        }
+    }
+    let cancel = CancelToken::new();
+    let tables = |c: &str| {
+        let doc = Document::from_bytes(page_pdf(c), None).unwrap();
+        let f = flow(&doc, &[0], &Pass::sample(&doc, &cancel).unwrap(), &cancel).unwrap();
+        f.blocks.into_iter().filter_map(|b| match b.block {
+            Block::Table { rows, .. } => Some(rows),
+            _ => None,
+        }).collect::<Vec<_>>()
+    };
+    let got = tables(&c);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0], rows.map(|(l, a, b)| vec![l.to_string(), a.to_string(), b.to_string()]));
+
+    let mut beside = String::new();
+    for at in [710.0, 690.0, 610.0] {
+        beside += &format!("50 {at} m 300 {at} l S\n305 {at} m 563 {at} l S\n");
+    }
+    for (i, (l, r)) in [("Region", "Product"), ("North", "Pens"), ("South", "Cups"), ("East", "Pots"), ("West", "Mugs")].into_iter().enumerate() {
+        let y = 696.0 - 18.0 * i as f32;
+        for (x, label) in [(52.0, l), (308.0, r)] {
+            text_at_size(&mut beside, 10.0, x, y, label);
+            text_at_size(&mut beside, 10.0, x + 190.0, y, &if i == 0 { "Sales".to_owned() } else { format!("{i},123") });
+        }
+    }
+    let got = tables(&beside);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(got.iter().all(|t| t.len() == 5 && t[0].len() == 2), "{got:?}");
+}
