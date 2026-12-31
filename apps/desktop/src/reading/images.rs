@@ -527,8 +527,7 @@ pub fn page_image_png(doc: &Document, hit: &PageImageHit, scale: f32) -> Option<
         return png_at(width, height, &rgba(channels, &data), Some(dpi));
     }
     let r = Rect::new(hit.visible_bbox[0], hit.visible_bbox[1], hit.visible_bbox[2], hit.visible_bbox[3]);
-    let dpi_scale = hit.placement.dpi[0].max(hit.placement.dpi[1]) / 72.0;
-    let render_scale = dpi_scale.max(scale.max(1.0) * 2.0).max(300.0 / 72.0);
+    let render_scale = hit.pixels_per_unit.max(scale.max(1.0) * 2.0).max(300.0 / 72.0);
     let b = render_rect(doc, hit.page, r, render_scale)?;
     // `render_rect` may lower the scale: the bitmap's own width says what it was.
     png_at(b.width, b.height, &b.data, Some([b.width as f32 * 72.0 / r.width().max(1.0), b.height as f32 * 72.0 / r.height().max(1.0)]))

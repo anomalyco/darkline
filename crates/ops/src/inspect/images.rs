@@ -1,7 +1,7 @@
 //! Images as drawn: each placement with its page-space box and effective resolution, and the
 //! pixels, in the file's own encoding (JPEG, JPEG 2000) or decoded to RGB(A) or gray.
 
-use super::{Inspector, id_str, name, page_transform};
+use super::{Inspector, id_str, image_pixels_per_unit, name, page_transform, page_units_per_inch, round_dpi};
 use crate::util::r2;
 use hayro_interpret::font::GlyphRun;
 use hayro_interpret::hayro_syntax::content::TypedIter;
@@ -63,6 +63,10 @@ pub struct ImagePlacement {
     pub quad: [[f32; 2]; 4],
     /// Effective resolution as drawn, pixels per inch along the image's width and height.
     pub dpi: [f32; 2],
+    /// Test the transform before rounding the quad. With a large UserUnit even
+    /// a drawing several inches wide can round to a single point.
+    #[serde(skip)]
+    pub(crate) has_area: bool,
 }
 
 /// Decoded or stored pixels of one image.
@@ -92,6 +96,8 @@ pub struct PageImageHit {
     pub ordinal: usize,
     pub info: ImageInfo,
     pub placement: ImagePlacement,
+    /// Native render scale in page space, independent of the physical size of a user unit.
+    pub pixels_per_unit: f32,
     /// Visible bounding box `[x0, y0, x1, y1]` in page space (intersected with active clips and
     /// page bounds).
     pub visible_bbox: [f32; 4],
@@ -159,6 +165,7 @@ const MAX_CALLS: u64 = 2_000_000;
 
 struct Collect<'s> {
     page: usize,
+    units_per_inch: f64,
     page_rect: KRect,
     clips: Vec<KRect>,
     calls: u64,
@@ -328,14 +335,17 @@ impl<'a> Device<'a> for Collect<'_> {
         for c in corners {
             bbox.add_point(c);
         }
-        let dist = |a: Point, b: Point| (((a.x - b.x).powi(2) + (a.y - b.y).powi(2)) as f64).sqrt();
-        let dpi = |px: u32, len: f64| if len > 0.0 { r2(px as f64 * 72.0 / len) } else { 0.0 };
+        let scales = image_pixels_per_unit(t);
+        // Normalize by both axis lengths so the tolerance for roundoff in collinear
+        // vectors is independent of image size and page units.
+        let relative_area = t.determinant().abs() * scales[0] * scales[1];
         let placement = ImagePlacement {
             page: self.page + 1,
             image: id.clone(),
             bbox: crate::util::rect4(bbox),
             quad: corners.map(|p| [r2(p.x as f64), r2(p.y as f64)]),
-            dpi: [dpi(w, dist(corners[0], corners[1])), dpi(h, dist(corners[0], corners[3]))],
+            dpi: scales.map(|s| round_dpi(s * self.units_per_inch) as f32),
+            has_area: relative_area.is_finite() && relative_area > 8.0 * f64::EPSILON,
         };
         self.out.placements.push(placement.clone());
         let first = self.seen.insert(id.clone());
@@ -362,6 +372,7 @@ impl<'a> Device<'a> for Collect<'_> {
                     ordinal,
                     info: hit_info,
                     placement,
+                    pixels_per_unit: scales[0].max(scales[1]) as f32,
                     visible_bbox: [visible.x0 as f32, visible.y0 as f32, visible.x1 as f32, visible.y1 as f32],
                     clipped,
                     upright: is_upright(&corners),
@@ -674,6 +685,7 @@ impl Inspector {
         let mut ctx = Context::new(page_transform(p), page_rect, &cache, p.xref(), settings);
         let mut dev = Collect {
             page,
+            units_per_inch: page_units_per_inch(p),
             page_rect,
             clips: Vec::new(),
             calls: 0,

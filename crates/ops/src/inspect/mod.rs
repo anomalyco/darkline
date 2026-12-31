@@ -623,6 +623,31 @@ pub(crate) fn page_transform(p: &Page<'_>) -> Affine {
     p.initial_transform(true).to_kurbo()
 }
 
+/// The page transform leaves lengths in user units. Only physical measurements need
+/// the page's points per unit, with the same bounds as print layout.
+pub(crate) fn page_units_per_inch(p: &Page<'_>) -> f64 {
+    let unit = p.raw().get::<f64>(b"UserUnit").filter(|&u| u > 0.0 && u <= 75_000.0).unwrap_or(1.0);
+    72.0 / unit
+}
+
+/// The interpreter maps one pixel along each image axis to a vector in page space.
+/// Use its length directly, before rounding the corners for display and hit testing.
+pub(crate) fn image_pixels_per_unit(t: Affine) -> [f64; 2] {
+    let [a, b, c, d, _, _] = t.as_coeffs();
+    [a.hypot(b), c.hypot(d)].map(|len| if len > 0.0 { 1.0 / len } else { 0.0 })
+}
+
+/// A large UserUnit can put a real drawing below 0.01 dpi. Rounding it to zero
+/// would make compression skip it when choosing the resolution of a shared image.
+pub(crate) fn round_dpi(dpi: f64) -> f64 {
+    // Tiny units or transforms can overflow the placement's f32. Use the same
+    // numeric sentinel as a collapsed axis to keep the JSON field a number.
+    if !(dpi as f32).is_finite() {
+        return 0.0;
+    }
+    if dpi < 0.01 { dpi } else { (dpi * 100.0).round() / 100.0 }
+}
+
 pub(crate) fn apply(t: Affine, x: f64, y: f64) -> Point {
     let q = t * kurbo::Point::new(x, y);
     Point::new(q.x as f32, q.y as f32)

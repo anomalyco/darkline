@@ -480,9 +480,7 @@ pub fn recompress_images(insp: &Inspector, bytes: &Bytes, doc: &mut EditDoc, max
                 // axes uniformly. Keep the lowest positive finite axis DPI across all
                 // non-degenerate placements so neither a thumbnail nor a squashed axis discards
                 // pixels needed by a larger or wider drawing.
-                let [p0, p1, _, p3] = pl.quad;
-                let area = ((p1[0] - p0[0]) as f64 * (p3[1] - p0[1]) as f64 - (p1[1] - p0[1]) as f64 * (p3[0] - p0[0]) as f64).abs();
-                if area > 0.0 && pl.dpi[0] > 0.0 && pl.dpi[0].is_finite() && pl.dpi[1] > 0.0 && pl.dpi[1].is_finite() {
+                if pl.has_area && pl.dpi[0] > 0.0 && pl.dpi[0].is_finite() && pl.dpi[1] > 0.0 && pl.dpi[1].is_finite() {
                     let drawn = pl.dpi[0].min(pl.dpi[1]);
                     dpi.entry(pl.image.clone()).and_modify(|d| *d = d.min(drawn)).or_insert(drawn);
                 }

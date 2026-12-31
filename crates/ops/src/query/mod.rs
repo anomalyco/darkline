@@ -6,6 +6,7 @@
 //! walking PDF structures or doing geometry themselves, and bounded to the plugin protocol's
 //! context budget.
 
+use crate::inspect::{image_pixels_per_unit, page_units_per_inch, round_dpi};
 use crate::util::{decode_text, r2};
 use hayro_interpret::font::{Glyph, GlyphRun};
 use hayro_interpret::hayro_cmap::BfString;
@@ -494,6 +495,7 @@ struct ImageOut {
 
 #[derive(Default)]
 struct Collected {
+    units_per_inch: f64,
     paths: Vec<Vec<[f32; 2]>>,
     vertices: Vec<[f32; 2]>,
     colors: BTreeSet<u32>,
@@ -728,11 +730,7 @@ impl<'a> Device<'a> for Collected {
             x1 = x1.max(x);
             y1 = y1.max(y);
         }
-        let dist = |a: (f64, f64), b: (f64, f64)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
-        let len_x = dist(corners[0], corners[1]);
-        let len_y = dist(corners[0], corners[3]);
-        let dpi_x = if len_x > 1e-6 { w as f64 * 72.0 / len_x } else { 0.0 };
-        let dpi_y = if len_y > 1e-6 { h as f64 * 72.0 / len_y } else { 0.0 };
+        let [dpi_x, dpi_y] = image_pixels_per_unit(t).map(|s| s * self.units_per_inch);
         let dpi = match (dpi_x > 0.0, dpi_y > 0.0) {
             (true, true) => dpi_x.min(dpi_y),
             (true, false) => dpi_x,
@@ -741,14 +739,12 @@ impl<'a> Device<'a> for Collected {
         };
         if x0.is_finite() && y0.is_finite() && x1 > x0 && y1 > y0 && self.images.len() < MAX_IMAGES {
             let rect = round4(x0, y0, x1, y1);
-            self.images.push(ImageOut {
-                rect,
-                dpi: (dpi * 100.0).round() / 100.0,
-            });
+            let dpi = round_dpi(dpi);
+            self.images.push(ImageOut { rect, dpi });
             if dpi > 0.0 && dpi < LOW_DPI && self.issues.len() < MAX_ISSUES {
                 self.issues.push(Issue {
                     rect,
-                    message: format!("Low resolution image: {:.0} dpi (below {:.0} dpi)", dpi, LOW_DPI),
+                    message: format!("Low resolution image: {dpi} dpi (below {LOW_DPI:.0} dpi)"),
                 });
             }
         }
@@ -784,7 +780,7 @@ fn collect_page(doc: &Document, pdf: &Pdf, page: usize) -> Collected {
         p.xref(),
         settings,
     );
-    let mut dev = Collected::default();
+    let mut dev = Collected { units_per_inch: page_units_per_inch(&p), ..Default::default() };
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| interpret_page(&p, &mut ctx, &mut dev)));
     dev
 }
