@@ -347,7 +347,8 @@ mod tests {
         rt.update(open);
         pump(&mut rt);
         assert_eq!(rt.state.whats_new.releases().len(), 1);
-        for key in [rune::Key::Tab, rune::Key::Enter] {
+        // Space presses a focused button on every platform; macOS leaves Return to default buttons.
+        for key in [rune::Key::Tab, rune::Key::Text(" ".into())] {
             rt.key(rune::KeyEvent { key, mods: rune::Mods::default() });
             pump(&mut rt);
         }
