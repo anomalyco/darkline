@@ -1047,3 +1047,80 @@ fn text_lookups_through_cli_paths() {
     assert_eq!(changes[1]["a"]["lines"], serde_json::json!(["hyphen-"]));
     assert_eq!(changes[1]["b"]["lines"], serde_json::json!(["hyphenated-"]));
 }
+
+#[test]
+fn stream_trailing_space_and_unreadable_object_cli_end_to_end() {
+    let d = tmp("stream-space-cli");
+    let make_pdf = |sep: &[u8], label: &str| -> Vec<u8> {
+        let body = format!("BT /F1 24 Tf 40 90 Td ({label}) Tj ET");
+        let mut stm = format!("<< /Length {} >>\nstream", body.len()).into_bytes();
+        stm.extend_from_slice(sep);
+        stm.extend_from_slice(body.as_bytes());
+        stm.extend_from_slice(b"\nendstream");
+        pdf_bytes(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
+            stm,
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        ])
+    };
+
+    // 1. Space after `stream` keyword: text, repair, convert, and merge all preserve content.
+    let space = d.join("space.pdf");
+    let other = d.join("other.pdf");
+    std::fs::write(&space, make_pdf(b" \n", "Hello")).unwrap();
+    std::fs::write(&other, make_pdf(b"\n", "Other")).unwrap();
+
+    assert!(ok(&["text", s(&space)]).contains("Hello"));
+    let check_ok = run(&["repair", s(&space), "--check"]);
+    assert_eq!(check_ok.status.code(), Some(0), "{}", String::from_utf8_lossy(&check_ok.stdout));
+    assert!(String::from_utf8_lossy(&check_ok.stdout).contains("damaged:   no"));
+
+    let repaired = d.join("repaired.pdf");
+    ok(&["repair", s(&space), "-o", s(&repaired)]);
+    assert!(ok(&["text", s(&repaired)]).contains("Hello"));
+
+    let converted = d.join("converted.pdf");
+    ok(&["convert", s(&space), "-o", s(&converted)]);
+    assert!(ok(&["text", s(&converted)]).contains("Hello"));
+
+    let merged = d.join("merged.pdf");
+    ok(&["merge", s(&space), s(&other), "-o", s(&merged)]);
+    let merged_text = ok(&["text", s(&merged)]);
+    assert!(merged_text.contains("Hello") && merged_text.contains("Other"), "{merged_text:?}");
+
+    // 2. Genuinely unreadable referenced stream in xref: repair --check exits 1 and flags damaged;
+    // repair -o, repair --in-place, convert, and merge all refuse instead of dropping content.
+    let broken = d.join("broken.pdf");
+    let broken_bytes = make_pdf(b"BAD", "Secret");
+    std::fs::write(&broken, &broken_bytes).unwrap();
+
+    let check_bad = run(&["repair", s(&broken), "--check"]);
+    assert_eq!(check_bad.status.code(), Some(1), "stdout: {} stderr: {}", String::from_utf8_lossy(&check_bad.stdout), String::from_utf8_lossy(&check_bad.stderr));
+    let check_out = String::from_utf8_lossy(&check_bad.stdout);
+    assert!(check_out.contains("damaged:   yes"), "{check_out}");
+    assert!(check_out.contains("lost:      1 object(s) referred to but not readable"), "{check_out}");
+
+    let bad_repaired = d.join("bad-repaired.pdf");
+    let rep_out = run(&["repair", s(&broken), "-o", s(&bad_repaired)]);
+    assert_eq!(rep_out.status.code(), Some(4), "repair -o must refuse dropping unreadable object: {}", String::from_utf8_lossy(&rep_out.stderr));
+    assert!(String::from_utf8_lossy(&rep_out.stderr).contains("4 0 R"), "{}", String::from_utf8_lossy(&rep_out.stderr));
+    assert!(!bad_repaired.exists(), "refused repair -o must not write output");
+
+    let ip_out = run(&["repair", s(&broken), "--in-place"]);
+    assert_eq!(ip_out.status.code(), Some(4), "repair --in-place must refuse dropping unreadable object: {}", String::from_utf8_lossy(&ip_out.stderr));
+    assert_eq!(std::fs::read(&broken).unwrap(), broken_bytes, "repair --in-place must leave input untouched");
+
+    let bad_conv = d.join("bad-converted.pdf");
+    let conv_out = run(&["convert", s(&broken), "-o", s(&bad_conv)]);
+    assert_eq!(conv_out.status.code(), Some(4), "convert must refuse dropping unreadable object: {}", String::from_utf8_lossy(&conv_out.stderr));
+    assert!(String::from_utf8_lossy(&conv_out.stderr).contains("4 0 R"), "{}", String::from_utf8_lossy(&conv_out.stderr));
+    assert!(!bad_conv.exists(), "refused convert must not write output");
+
+    let bad_merge = d.join("bad-merged.pdf");
+    let merge_out = run(&["merge", s(&broken), s(&other), "-o", s(&bad_merge)]);
+    assert_eq!(merge_out.status.code(), Some(4), "merge must refuse dropping unreadable object: {}", String::from_utf8_lossy(&merge_out.stderr));
+    assert!(String::from_utf8_lossy(&merge_out.stderr).contains("4 0 R"), "{}", String::from_utf8_lossy(&merge_out.stderr));
+    assert!(!bad_merge.exists(), "refused merge must not write output");
+}

@@ -14,7 +14,7 @@ use std::collections::HashSet;
 /// One thing that was wrong, and what reading the file did about it.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Fix {
-    /// `xref_rebuilt`, `truncated`, `stream_length`, `page_tree` or `object_stream`.
+    /// `xref_rebuilt`, `truncated`, `stream_length`, `page_tree`, `object_stream` or `unreadable_object`.
     pub kind: String,
     /// Objects the rebuilt table found, streams with a wrong length, unreadable object streams.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -63,6 +63,7 @@ pub fn fixes(repairs: &[Repair]) -> Vec<Fix> {
 pub fn check(doc: &EditDoc) -> Damage {
     let s = doc.source(0);
     let mut lost = 0;
+    let mut unreadable = 0;
     let mut seen = HashSet::new();
     let mut stack: Vec<Ref> = std::iter::once(s.root()).chain(s.trailer.info).collect();
     while let Some(r) = stack.pop() {
@@ -71,6 +72,9 @@ pub fn check(doc: &EditDoc) -> Damage {
         }
         let Some(o) = s.get(r.num, r.gn) else {
             lost += 1;
+            if s.has_entry(r.num, r.gn) {
+                unreadable += 1;
+            }
             continue;
         };
         refs(&o, &mut stack);
@@ -81,7 +85,15 @@ pub fn check(doc: &EditDoc) -> Damage {
         _ => None,
     });
     let pages_claimed = s.get_key(s.root().num, s.root().gn, b"Pages").and_then(|p| p.as_ref()).and_then(|p| s.get_key(p.num, p.gn, b"Count")).and_then(|c| c.as_f64()).map(|c| c.max(0.0) as usize);
-    Damage { damaged: !repairs.is_empty(), repairs: fixes(&repairs), objects_recovered, objects_lost: lost, pages_claimed, pages_found: s.page_refs().len() }
+    let mut fix_list = fixes(&repairs);
+    if unreadable > 0 {
+        fix_list.push(Fix {
+            kind: "unreadable_object".into(),
+            count: Some(unreadable),
+            description: format!("{unreadable} object(s) in the file couldn't be read"),
+        });
+    }
+    Damage { damaged: !fix_list.is_empty(), repairs: fix_list, objects_recovered, objects_lost: lost, pages_claimed, pages_found: s.page_refs().len() }
 }
 
 /// Write the repaired copy of `doc` to `path` (`in_place`: `path` is its own file): a full
@@ -97,9 +109,13 @@ pub fn write(doc: &EditDoc, path: &std::path::Path, in_place: bool) -> reader_co
         // The save's own read-back refusing the copy (a page dropped) is said as a repair's limit.
         let report = doc.save(&tmp, false, &o).map_err(|e| {
             let lead = format!("{}: not saved: the written file ", tmp.display());
-            match e.message.strip_prefix(&lead) {
-                Some(why) => Error::new(ErrorKind::Unsupported, format!("not repaired: the copy {why} (a page that isn't an object of its own, or one listed twice, can't be carried yet)")),
-                None => e,
+            let tmp_prefix = format!("{}: ", tmp.display());
+            if let Some(why) = e.message.strip_prefix(&lead) {
+                Error::new(ErrorKind::Unsupported, format!("not repaired: the copy {why} (a page that isn't an object of its own, or one listed twice, can't be carried yet)"))
+            } else if let Some(why) = e.message.strip_prefix(&tmp_prefix) {
+                Error::new(e.kind, format!("not repaired: {why}"))
+            } else {
+                e
             }
         })?;
         let password = o.encrypt.as_ref().map(|e| e.user_password.as_str());
