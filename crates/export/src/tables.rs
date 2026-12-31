@@ -1270,40 +1270,107 @@ fn notes_below(rows: &[Vec<&Word>], table_h: f32) -> bool {
     rows.first().is_some_and(|r| note(r)) && rows[1..].iter().all(|r| phrases(r).len() == 1 || note(r))
 }
 
-/// The headings of a row of groups, one for each column after the first, when the labels under
-/// them repeat once a group ("2024 2023 2024 2023"): a heading set over one of its group's columns
-/// ("Joint ventures", flush right over 2023) heads the others too.
-fn group_heads(groups: &[&Word], labels: &[String], cols: &[(f32, f32)]) -> Option<Vec<String>> {
-    if cols.len() != labels.len() {
-        return None;
-    }
-    let heads: Vec<(f32, f32)> = phrases(groups).into_iter().filter(|p| col_of(cols, (p.0 + p.1) / 2.0) > 0).collect();
-    let labels = labels.get(1..)?;
-    if heads.len() < 2 || labels.len() % heads.len() != 0 {
-        return None;
-    }
-    let n = labels.len() / heads.len();
-    let repeat = labels.chunks(n).all(|g| g == &labels[..n]);
+/// How many columns a group has when the labels under the headings repeat once a group ("2024 2023
+/// 2024 2023"), the first column's aside. A label's note in brackets may differ from group to group
+/// ("2023 (adjusted)" beside "2023").
+fn group_size(labels: &[String]) -> Option<usize> {
+    let labels: Vec<&str> = labels.get(1..)?.iter().map(|l| l.split_once(" (").map_or(l.as_str(), |(l, _)| l).trim()).collect();
+    let n = labels.iter().skip(1).position(|l| *l == labels[0])? + 1;
+    let repeat = labels.len().is_multiple_of(n) && labels.chunks(n).all(|g| g == &labels[..n]);
     let distinct = (0..n).all(|i| !labels[i].is_empty() && !labels[..i].contains(&labels[i]));
-    if n < 2 || !repeat || !distinct {
+    (n >= 2 && repeat && distinct).then_some(n)
+}
+
+/// A row's headings over groups of columns.
+struct GroupHeads {
+    /// Each group's heading and its right edge, `None` where it has none.
+    heads: Vec<Option<(String, f32)>>,
+    /// The one text is over every group.
+    same: bool,
+}
+
+/// A row's headings over groups of `n` columns. A heading set over one of its group's columns
+/// ("Joint ventures", flush right over 2023) heads the others too; one reaching over several
+/// groups heads them when it's centred on them.
+fn group_heads(row: &[&Word], cols: &[(f32, f32)], n: usize) -> Option<GroupHeads> {
+    let heads: Vec<(f32, f32)> = phrases(row).into_iter().filter(|p| col_of(cols, (p.0 + p.1) / 2.0) > 0).collect();
+    // One alone may be a note on its column ("Restated").
+    if heads.len() < 2 {
         return None;
     }
-    let mut out = Vec::with_capacity(labels.len());
-    for (&(x0, x1), group) in heads.iter().zip(cols[1..].chunks(n)) {
-        // Within its group: past neither the column before it nor the one after.
-        let k = out.len() + 1;
-        if x0 <= cols[k - 1].1 || cols.get(k + n).is_some_and(|c| x1 >= c.0) || x1 <= group[0].0 || x0 >= group[n - 1].1 {
+    let groups: Vec<(f32, f32)> = cols[1..].chunks(n).map(|g| (g[0].0, g[n - 1].1)).collect();
+    let mut out: Vec<Option<(String, f32)>> = vec![None; groups.len()];
+    let count = heads.len();
+    let mut seen = std::collections::HashSet::new();
+    for (x0, x1) in heads {
+        let a = groups.iter().position(|g| x1 > g.0 && x0 < g.1)?;
+        let b = groups.iter().rposition(|g| x1 > g.0 && x0 < g.1)?;
+        let (left, right) = (groups[a].0, groups[b].1);
+        let centred = ((x0 + x1) / 2.0 - (left + right) / 2.0).abs() <= 0.15 * (right - left);
+        if x0 <= cols[0].1 || b > a && !centred || out[a..=b].iter().any(Option::is_some) {
             return None;
         }
-        let mut ws: Vec<&Word> = groups.iter().copied().filter(|w| w.bbox.center().x >= x0 && w.bbox.center().x <= x1).collect();
+        let mut ws: Vec<&Word> = row.iter().copied().filter(|w| w.bbox.center().x >= x0 && w.bbox.center().x <= x1).collect();
         let head = cell_text(&mut ws);
-        // The same text over each group is a label's own first line ("Interest rate" over "risk").
-        if head.is_empty() || out.contains(&head) {
+        if head.is_empty() {
             return None;
         }
-        out.extend(std::iter::repeat_n(head, n));
+        seen.insert(head.clone());
+        out[a..=b].fill(Some((head, x1)));
     }
-    Some(out)
+    let same = seen.len() == 1 && count == groups.len();
+    (same || seen.len() == count).then_some(GroupHeads { heads: out, same })
+}
+
+/// Writes each heading above a row of repeated labels into all the columns it heads, over any
+/// number of levels ("Lifetime expected credit loss", "Credit impaired", "(Stage 3)", then years).
+fn spread_group_heads(rows: &[Vec<&Word>], grid_rows: &mut [Vec<String>], cols: &[(f32, f32)], size: f32) {
+    let mut top = 0;
+    for r in 1..rows.len() {
+        if grid_rows[r].len() != cols.len() {
+            continue;
+        }
+        let Some(n) = group_size(&grid_rows[r]) else { continue };
+        let mut levels: Vec<_> = rows[top..r].iter().map(|row| group_heads(row, cols, n)).collect();
+        // The same text over each group is a label's own first line ("Interest rate" over "risk"),
+        // unless the groups' own headings come between ("31 December" over "2024" and "2023").
+        let last = levels.iter().rposition(|l| l.as_ref().is_some_and(|l| !l.same)).unwrap_or(0);
+        if let Some((Some(first), below)) = levels.split_first_mut()
+            && !first.same
+        {
+            let first = &mut first.heads;
+            // Which groups have words of their own under the first level.
+            let under: Vec<bool> = (0..first.len())
+                .map(|g| {
+                    grid_rows[top + 1..r].iter().zip(below.iter()).any(|(row, level)| {
+                        !level.as_ref().is_some_and(|l| l.same) && row[1 + g * n..1 + (g + 1) * n].iter().any(|c| !c.is_empty())
+                    })
+                })
+                .collect();
+            // Headings set from the top line down (one, "Total", has nothing under it) and flush
+            // right: a group headed only lower down is under the next heading to its right, when
+            // that has subheadings too. Set from the bottom line up, the first line is only the
+            // start of a longer heading ("Financial" over "investments", beside "Loans").
+            let from_top = first.iter().zip(&under).any(|(h, u)| h.is_some() && !u);
+            let flush = first.iter().enumerate().all(|(g, h)| h.as_ref().is_none_or(|h| (h.1 - cols[(g + 1) * n].1).abs() < 0.5 * size));
+            if from_top && flush {
+                for g in (0..first.len() - 1).rev() {
+                    if first[g].is_none() && under[g] && under[g + 1] {
+                        first[g] = first[g + 1].clone();
+                    }
+                }
+            }
+        }
+        for (k, (row, level)) in grid_rows[top..r].iter_mut().zip(levels).enumerate() {
+            let Some(level) = level.filter(|l| !l.same || k < last) else { continue };
+            for (cells, head) in row[1..].chunks_mut(n).zip(level.heads) {
+                if let Some((head, _)) = head {
+                    cells.fill(head);
+                }
+            }
+        }
+        top = r + 1;
+    }
 }
 
 /// The column holding `x`, else the nearest.
@@ -1992,11 +2059,7 @@ fn hybrid(hs: &[Seg], h_used: &[bool], words: &[Word], code: &[bool], used: &mut
         }
         let starts: Vec<f32> = cols.iter().map(|c| c.0).collect();
         if rows.len() > header_rows {
-            for r in 1..header_rows {
-                if let Some(heads) = group_heads(&rows[r - 1], &grid_rows[r], &cols) {
-                    grid_rows[r - 1].splice(1.., heads);
-                }
-            }
+            spread_group_heads(&rows[..header_rows], &mut grid_rows, &cols, size);
         }
         let grid_rows = one_header(grid_rows, header_rows);
         let mut spans = if header_rows > 0 {

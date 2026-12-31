@@ -3761,3 +3761,110 @@ fn footnotes_between_ruled_tables_keep_both_tables_rows() {
         }
     }
 }
+
+/// Headings on several levels over repeated years (#1178): each column keeps every heading over it,
+/// where a level heads only some groups and where one heading is over two of them. A heading set
+/// from the bottom line up isn't its neighbour's.
+#[test]
+fn multi_level_group_headings_head_all_their_columns() {
+    let col_right = [245.0_f32, 305.0, 365.0, 425.0, 485.0, 545.0];
+    // Set flush right by Helvetica's widths: a heading's right edge says what it's over.
+    let flush = |c: &mut String, right: f32, y: f32, s: &str| {
+        let em: f32 = s.chars().map(|ch| match ch {
+            'i' | 'l' | 'j' => 0.222,
+            ' ' | 't' | 'f' | 'I' | '.' | ',' | '/' => 0.278,
+            '(' | ')' | 'r' | '-' => 0.333,
+            's' | 'c' | 'k' | 'v' | 'x' | 'y' | 'z' => 0.5,
+            'F' | 'T' => 0.611,
+            'S' => 0.667,
+            'N' | 'D' => 0.722,
+            'O' => 0.778,
+            'm' => 0.833,
+            _ => 0.556,
+        }).sum();
+        text_at_size(c, 7.5, right - 7.5 * em, y, s);
+    };
+    let head = |levels: &[&[(f32, &str)]], years: [&str; 6]| {
+        let mut c = String::new();
+        let mut y = 740.0;
+        let rule = |c: &mut String, y: f32| *c += &format!("40 {y} m 560 {y} l S\n");
+        rule(&mut c, y);
+        for level in levels {
+            for (x, text) in *level {
+                flush(&mut c, *x, y - 9.0, text);
+            }
+            y -= 12.0;
+        }
+        rule(&mut c, y);
+        for (x, year) in col_right.iter().zip(years) {
+            flush(&mut c, *x, y - 9.0, year);
+        }
+        y -= 12.0;
+        rule(&mut c, y);
+        for (label, values) in [
+            ("Opening", ["240", "170", "486", "664", "726", "834"]),
+            ("Additions", ["54", "48", "107", "123", "161", "171"]),
+            ("Closing", ["294", "218", "593", "787", "887", "1,005"]),
+        ] {
+            text_at_size(&mut c, 7.5, 44.0, y - 9.0, label);
+            for (x, v) in col_right.iter().zip(values) {
+                flush(&mut c, *x, y - 9.0, v);
+            }
+            y -= 12.0;
+            rule(&mut c, y);
+        }
+        let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+        let cancel = CancelToken::new();
+        let pass = Pass::sample(&doc, &cancel).unwrap();
+        let f = flow(&doc, &[0], &pass, &cancel).unwrap();
+        let tables: Vec<_> = f.blocks.iter().filter_map(|b| match &b.block {
+            Block::Table { rows, .. } => Some(rows.clone()),
+            _ => None,
+        }).collect();
+        assert_eq!(tables.len(), 1, "{tables:?}");
+        assert_eq!(tables[0].len(), 4, "{tables:?}");
+        tables[0][0][1..].to_vec()
+    };
+    assert_eq!(
+        head(
+            &[&[(425.0, "Lifetime loss"), (545.0, "Total")], &[(305.0, "Not impaired"), (425.0, "Impaired")], &[(305.0, "(Stage 2)"), (425.0, "(Stage 3)")]],
+            ["2024", "2023", "2024", "2023", "2024", "2023 (adj.)"],
+        ),
+        [
+            "Lifetime loss Not impaired (Stage 2) 2024",
+            "Lifetime loss Not impaired (Stage 2) 2023",
+            "Lifetime loss Impaired (Stage 3) 2024",
+            "Lifetime loss Impaired (Stage 3) 2023",
+            "Total 2024",
+            "Total 2023 (adj.)",
+        ]
+    );
+    assert_eq!(
+        head(&[&[(425.0, "Financial"), (545.0, "Other")], &[(305.0, "Loans"), (425.0, "investments"), (545.0, "assets")]], ["2024", "2023", "2024", "2023", "2024", "2023"]),
+        ["Loans 2024", "Loans 2023", "Financial investments 2024", "Financial investments 2023", "Other assets 2024", "Other assets 2023"]
+    );
+    // The same date over every group, their years between it and the labels.
+    assert_eq!(
+        head(&[&[(365.0, "At December"), (545.0, "At December")], &[(365.0, "2024"), (545.0, "2023")]], ["Current", "Other", "Total", "Current", "Other", "Total"]),
+        [
+            "At December 2024 Current",
+            "At December 2024 Other",
+            "At December 2024 Total",
+            "At December 2023 Current",
+            "At December 2023 Other",
+            "At December 2023 Total",
+        ]
+    );
+    // A heading centred over two groups.
+    assert_eq!(
+        head(&[&[(376.0, "Lifetime expected credit loss"), (545.0, "Total")], &[(305.0, "Stage 2"), (425.0, "Stage 3")]], ["2024", "2023", "2024", "2023", "2024", "2023"]),
+        [
+            "Lifetime expected credit loss Stage 2 2024",
+            "Lifetime expected credit loss Stage 2 2023",
+            "Lifetime expected credit loss Stage 3 2024",
+            "Lifetime expected credit loss Stage 3 2023",
+            "Total 2024",
+            "Total 2023",
+        ]
+    );
+}
