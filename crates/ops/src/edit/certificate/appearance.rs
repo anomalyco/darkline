@@ -316,13 +316,18 @@ fn draw_text(
         }
         return Ok(resources);
     }
+    let stacked = |a: &Block, b: &Block, size: f64| {
+        let scale = size / 1000.0;
+        a.width * scale <= area.width() + 0.01
+            && b.width * scale <= area.width() + 0.01
+            && (a.height + b.height) * scale + 0.3 * size <= area.height() + 0.01
+    };
     let (mut lo, mut hi) = (1.0_f64, 80.0_f64);
     for _ in 0..26 {
         let mid = (lo + hi) / 2.0;
         let a = block(&mut set, std::slice::from_ref(&name), 1.45, area.width(), mid).map_err(missing)?;
         let b = block(&mut set, details, 1.0, area.width(), mid).map_err(missing)?;
-        if fits(&a, area.width(), area.height(), mid) && fits(&b, area.width(), area.height(), mid)
-        {
+        if stacked(&a, &b, mid) {
             lo = mid;
         } else {
             hi = mid;
