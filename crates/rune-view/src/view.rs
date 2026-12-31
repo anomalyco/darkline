@@ -416,6 +416,9 @@ pub fn sanitize_ui_scale(scale: f32) -> f32 {
     if scale.is_finite() && scale > 0.0 { scale.clamp(0.25, 5.0) } else { 1.0 }
 }
 
+/// A page narrower than this (A7's 74 mm, in points) is a crop or a strip, not a page to read.
+const SCRAP_W: f32 = 209.0;
+
 pub fn fit_zoom_of_scaled(sizes: &[Size], page: usize, a: Arrange, fit: Fit, viewport: [f32; 2], ui_scale: f32) -> Option<f32> {
     let k = sanitize_ui_scale(ui_scale);
     let m = row_size(sizes, a, page);
@@ -426,7 +429,11 @@ pub fn fit_zoom_of_scaled(sizes: &[Size], page: usize, a: Arrange, fit: Fit, vie
     let zw = (viewport[0] - (cols + 1.0) * GAP) / (cols * m.w);
     let zh = (viewport[1] - 2.0 * GAP) / m.h.max(1.0);
     let zoom = match fit {
-        Fit::Width => zw.min(zh.max(4.0 / k)),
+        // Fit width fills the width, however tall that makes the page. Only a scrap narrower than
+        // the smallest book page stops at 400%, or where it's whole if that's closer: a small crop
+        // is a close-up rather than a page blown up past the view.
+        Fit::Width if m.w < SCRAP_W => zw.min(zh.max(4.0 / k)),
+        Fit::Width => zw,
         Fit::Page => zw.min(zh),
         Fit::None => return None,
     };
