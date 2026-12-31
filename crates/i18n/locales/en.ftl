@@ -1361,6 +1361,12 @@ print-markups = Comments and markups
 print-as-image = Print as image
 print-on = On
 print-off = Off
+# Windows print dialog: how pages are sized on the paper. Shrink only makes pages that are too large
+# smaller; Fit also enlarges small ones.
+print-scale = Scale
+print-scale-shrink = Shrink to printable area
+print-scale-fit = Fit to printable area
+print-scale-actual = Actual size
 # Dialog title and description for Print all tabs….
 print-all-tabs-title = Print all tabs
 print-all-tabs-about = Combine open PDF tabs ({ $count }) into one print job. Auto turns each page to fit the paper.

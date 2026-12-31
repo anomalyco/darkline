@@ -6,8 +6,8 @@
 //! sheets go into the job as XPS pages of PNG bands. Preview and job
 //! are the same print-ready PDF's pages (`reader_ops::print`, laid out on the dialog's paper by
 //! core's `place`), so what the preview shows is what prints. The driver applies copies, two-sided,
-//! the paper's tray and colour from the PrintTicket; we apply the pages, the layout and Comments
-//! and Markups, our one option among the dialog's settings.
+//! the paper's tray and colour from the PrintTicket; we apply the pages, the layout and our two
+//! options among the dialog's settings: Scale (Windows has none of its own) and Comments and markups.
 
 use super::super::windows_outcome::{Completion, ModernRun, Outcome, decide};
 use super::super::{Job, Layout, prepare, trace};
@@ -15,7 +15,7 @@ use reader_core::{CancelToken, Document, PixelRect, RenderRequest};
 use reader_i18n::t;
 use reader_ops::edit::EditDoc;
 use reader_ops::print::spool::windows::MAX_DPI;
-use reader_ops::print::{LOW_QUALITY_DPI, PrintOptions, PrintPermission, Sheet};
+use reader_ops::print::{LOW_QUALITY_DPI, PrintOptions, PrintPermission, Scale, Sheet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows::Foundation::{IPropertyValue, PropertyValue, TypedEventHandler};
@@ -50,8 +50,18 @@ use windows_future::{AsyncStatus, IAsyncOperation};
 
 /// Pixels rendered and sent at once.
 const BAND_BYTES: usize = 16 << 20;
-/// Our option's id among the dialog's.
+/// Our options' ids among the dialog's.
 const MARKUPS: &str = "markups";
+const SCALE: &str = "scale";
+
+/// The Scale option's choice `id`; any other is its first, the scale `Layout::sheet` sets.
+fn scale_of(id: &str) -> Scale {
+    match id {
+        "fit" => Scale::Fit,
+        "actual" => Scale::Actual,
+        _ => Scale::Printable,
+    }
+}
 
 /// Rasteriser threads for a band: one render at a time, so all but one core (the window's).
 fn threads() -> u16 {
@@ -115,6 +125,7 @@ struct State {
     /// from `job.layout` so classic fallback preserves the selection-based orientation seed.
     layout: Layout,
     markups: bool,
+    scale: Scale,
     suggested: bool,
     /// `MakeDocument` was entered (the user clicked Print).
     submitted: bool,
@@ -223,6 +234,7 @@ pub fn show(job: Job, owner: isize) -> Shown {
             job: Some(job),
             layout: initial_layout,
             markups: true,
+            scale: Scale::Printable,
             suggested: false,
             submitted: false,
             plan: None,
@@ -354,8 +366,8 @@ fn requested_inner(shared: &Arc<Shared>, args: Ref<PrintTaskRequestedEventArgs>)
     Ok(())
 }
 
-/// Best-effort setup for orientation seed, page range controls, and our Comments and Markups
-/// toggle. Failures here must not abort `PrintTaskRequested` or prevent printing.
+/// Best-effort setup for orientation seed, page range controls, and our Scale and
+/// Comments and markups lists. Failures here must not abort `PrintTaskRequested` or prevent printing.
 fn configure_options(shared: &Arc<Shared>, task: &PrintTask, landscape: bool) -> windows::core::Result<()> {
     let options = task.Options()?;
     let suggested = options.SetOrientation(if landscape { PrintOrientation::Landscape } else { PrintOrientation::Portrait }).is_ok();
@@ -391,32 +403,46 @@ fn configure_options(shared: &Arc<Shared>, task: &PrintTask, landscape: bool) ->
         }
         return Err(E_FAIL.into());
     }
-    let markups = details.CreateItemListOption(&HSTRING::from(MARKUPS), &HSTRING::from(t::print_markups()))?;
-    markups.AddItem(&HSTRING::from("on"), &HSTRING::from(t::print_on()))?;
-    markups.AddItem(&HSTRING::from("off"), &HSTRING::from(t::print_off()))?;
-    markups.TrySetValue(&PropertyValue::CreateString(&HSTRING::from("on"))?)?;
     let s = shared.clone();
     details.OptionChanged(&TypedEventHandler::<PrintTaskOptionDetails, PrintTaskOptionChangedEventArgs>::new(move |d, e| {
-        if string(&e.ok()?.OptionId()?)? != MARKUPS {
+        let id = string(&e.ok()?.OptionId()?)?;
+        if id != MARKUPS && id != SCALE {
             return Ok(());
         }
-        let on = string(&d.ok()?.Options()?.Lookup(&HSTRING::from(MARKUPS))?.Value()?)? == "on";
+        let value = string(&d.ok()?.Options()?.Lookup(&HSTRING::from(id.as_str()))?.Value()?)?;
         let preview = {
             let mut st = s.state.lock().unwrap();
-            st.markups = on;
+            if id == MARKUPS {
+                st.markups = value == "on";
+            } else {
+                st.scale = scale_of(&value);
+            }
             st.preview.clone()
         };
         // SAFETY: the dialog's preview target: it paginates again.
         #[allow(unsafe_code)]
         preview.map_or(Ok(()), |p| unsafe { p.InvalidatePreview() })
     }))?;
-    shown.Append(&HSTRING::from(MARKUPS))?;
-    Ok(())
+    // Each list starts on its first choice, as `State` does. One that can't be added doesn't
+    // take the other with it.
+    let add = |id: &str, label: &str, choices: &[(&str, &str)]| -> windows::core::Result<()> {
+        let list = details.CreateItemListOption(&HSTRING::from(id), &HSTRING::from(label))?;
+        for (value, label) in choices {
+            list.AddItem(&HSTRING::from(*value), &HSTRING::from(*label))?;
+        }
+        if let Some((first, _)) = choices.first() {
+            list.TrySetValue(&PropertyValue::CreateString(&HSTRING::from(*first))?)?;
+        }
+        shown.Append(&HSTRING::from(id))
+    };
+    let scale = add(SCALE, t::print_scale(), &[("shrink", t::print_scale_shrink()), ("fit", t::print_scale_fit()), ("actual", t::print_scale_actual())]);
+    let markups = add(MARKUPS, t::print_markups(), &[("on", t::print_on()), ("off", t::print_off())]);
+    scale.and(markups)
 }
 
 /// The dialog's settings for `doc`: its pages (the Pages choice: none listed is all), the paper
 /// and printable area of its first sheet, the printer's resolution and colour.
-fn plan(doc: &EditDoc, permission: PrintPermission, layout: Layout, options: &PrintTaskOptions, markups: bool, suggested: bool) -> windows::core::Result<Plan> {
+fn plan(doc: &EditDoc, permission: PrintPermission, layout: Layout, options: &PrintTaskOptions, markups: bool, scale: Scale, suggested: bool) -> windows::core::Result<Plan> {
     let d = options.GetPageDescription(1)?;
     let pt = |dip: f32| dip as f64 * 72.0 / 96.0;
     let (w, h, r) = (d.PageSize.Width, d.PageSize.Height, d.ImageableRect);
@@ -432,6 +458,7 @@ fn plan(doc: &EditDoc, permission: PrintPermission, layout: Layout, options: &Pr
     if matches!(orientation, Some(PrintOrientation::PortraitFlipped | PrintOrientation::LandscapeFlipped)) {
         sheet.auto_rotate = false;
     }
+    sheet.scale = scale;
     sheet.margins = [pt(r.X), pt(r.Y), pt(w - r.X - r.Width), pt(h - r.Y - r.Height)].map(|m| m.max(0.0));
     let n = doc.page_count();
     let mut pages = Vec::new();
@@ -490,7 +517,7 @@ impl IPrintDocumentPageSource_Impl for Source_Impl {
 
     fn MakeDocument(&self, options: Ref<IInspectable>, target: Ref<IPrintDocumentPackageTarget>) -> windows::core::Result<()> {
         let _active = DocumentGuard::enter(&self.0);
-        let (doc, permission, layout, markups, suggested) = {
+        let (doc, permission, layout, markups, scale, suggested) = {
             let mut st = self.0.state.lock().unwrap();
             let Some(job) = st.job.as_ref() else {
                 return Err(E_FAIL.into());
@@ -499,11 +526,11 @@ impl IPrintDocumentPageSource_Impl for Source_Impl {
             // Mark submitted as soon as MakeDocument starts so any failure while planning or
             // spooling reports the real error instead of reopening the classic print dialog.
             st.submitted = true;
-            (doc, permission, st.layout, st.markups, st.suggested)
+            (doc, permission, st.layout, st.markups, st.scale, st.suggested)
         };
         let r = (|| -> Result<(), (String, windows::core::Error)> {
             let options: PrintTaskOptions = options.ok().and_then(|o| o.cast()).map_err(|e| (e.message(), e))?;
-            let plan = plan(&doc, permission, layout, &options, markups, suggested).map_err(|e| (e.message(), e))?;
+            let plan = plan(&doc, permission, layout, &options, markups, scale, suggested).map_err(|e| (e.message(), e))?;
             let target = target.ok().map_err(|e| (e.message(), e))?;
             print(&doc, &plan, target).map_err(|msg| {
                 let err = fail(&msg);
@@ -525,23 +552,24 @@ struct Collection(Arc<Shared>);
 #[allow(unsafe_code)]
 impl IPrintPreviewPageCollection_Impl for Collection_Impl {
     fn Paginate(&self, _current: u32, options: Ref<IInspectable>) -> windows::core::Result<()> {
-        let (doc, permission, layout, markups, suggested, preview) = {
+        let (doc, permission, layout, markups, scale, suggested, preview) = {
             let st = self.0.state.lock().unwrap();
             let Some(job) = st.job.as_ref() else {
                 return Err(E_FAIL.into());
             };
-            (job.doc.clone(), job.permission, st.layout, st.markups, st.suggested, st.preview.clone())
+            (job.doc.clone(), job.permission, st.layout, st.markups, st.scale, st.suggested, st.preview.clone())
         };
         let r = (|| -> windows::core::Result<Plan> {
             let options: PrintTaskOptions = options.ok()?.cast()?;
-            let plan = plan(&doc, permission, layout, &options, markups, suggested)?;
+            let plan = plan(&doc, permission, layout, &options, markups, scale, suggested)?;
             let preview = preview.ok_or_else(|| fail("no preview target"))?;
             trace(&format!(
-                "print preview: {} sheets of {:.0}x{:.0} pt, margins {:?}, {} dpi{}{}",
+                "print preview: {} sheets of {:.0}x{:.0} pt, margins {:?}, scale {:?}, {} dpi{}{}",
                 plan.pages.len(),
                 plan.sheet.width,
                 plan.sheet.height,
                 plan.sheet.margins.map(|m| m.round()),
+                plan.sheet.scale,
                 plan.dpi,
                 if plan.grey { ", grey" } else { "" },
                 if plan.markups { "" } else { ", no markups" }
@@ -679,12 +707,13 @@ fn bgra(rgba: &[u8], grey: bool) -> Vec<u8> {
 fn print(doc: &EditDoc, plan: &Plan, target: &IPrintDocumentPackageTarget) -> Result<(), String> {
     let options = PrintOptions { pages: plan.pages.clone(), markups: plan.markups, sheet: Some(plan.sheet), as_image: None, drawn_by_us: true };
     trace(&format!(
-        "print job: {} pages on {:.0}x{:.0} pt at {} dpi, margins {:?}{}",
+        "print job: {} pages on {:.0}x{:.0} pt at {} dpi, margins {:?}, scale {:?}{}",
         options.pages.len(),
         plan.sheet.width,
         plan.sheet.height,
         plan.dpi,
         plan.sheet.margins.map(|m| m.round()),
+        plan.sheet.scale,
         if plan.grey { ", grey" } else { "" }
     ));
     let handoff = prepare(doc, &options)?;
