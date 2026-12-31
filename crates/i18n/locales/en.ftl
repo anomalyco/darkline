@@ -1914,13 +1914,13 @@ mobile-password-protected = Password protected
 mobile-settings = Settings
 # Both apps, a Settings group: the app as a whole.
 mobile-general = General
-# Both apps, a Settings row: light or dark, or as the system is.
+# All apps, light or dark, or as the system is: the phones' Settings row; the desktop's Settings page and its choice.
 mobile-appearance = Appearance
-# Both apps, that row's choice: as the system's light or dark setting.
+# All apps, that row's choice: as the system's light or dark setting.
 mobile-appearance-system = System
-# Both apps, that row's choice: always light.
+# All apps, that row's choice: always light.
 mobile-appearance-light = Light
-# Both apps, that row's choice: always dark.
+# All apps, that row's choice: always dark.
 mobile-appearance-dark = Dark
 # Both apps, a Settings row under Appearance: the colour of primary buttons and switches.
 mobile-theme-colour = Theme colour
@@ -2023,7 +2023,7 @@ mobile-page-count = { $count ->
 }
 # Android, when a recent document was opened less than a minute ago.
 mobile-just-now = Just now
-# Both apps, a recent document's menu item.
+# All apps, a recent document's menu item.
 mobile-remove-recent = Remove from recents
 # Android, the pill after a recent document was removed from the list (beside Undo).
 mobile-removed-recent = Removed from recents
@@ -2041,7 +2041,7 @@ mobile-name-empty = Enter a name.
 mobile-name-characters = A name can’t have { $chars } in it.
 # Both apps, under a file's name field when another file there has that name; $name is that file's name.
 mobile-name-taken = There’s already a file named “{ $name }”.
-# Both apps, the title when a new scan is saved under a name its folder already has; $name is the file name.
+# All apps, a name its folder already has; $name is the file name: the phones' title when a new scan is saved; the desktop's error when an export would replace a file.
 mobile-name-taken-title = “{ $name }” already exists
 # Both apps, that question's text (its buttons: Keep both, Replace, Cancel).
 mobile-name-taken-about = Replace it, or keep both?
@@ -2116,7 +2116,7 @@ mobile-close-search = Close search
 mobile-previous-match = Previous match
 # Both apps, the button that goes to the next search hit (screen reader).
 mobile-next-match = Next match
-# Both apps, which search hit is shown, of how many ("3 of 12").
+# All apps, which search hit is shown, of how many ("3 of 12"); the desktop says it to a screen reader.
 mobile-match-count = { $current } of { $count }
 # Both apps, when a search found nothing.
 mobile-no-matches = No matches
@@ -2184,7 +2184,7 @@ mobile-pages = Pages
 mobile-outline = Outline
 # Both apps, the page indicator over the pages ("12 / 340").
 mobile-page-of = { $page } / { $count }
-# Both apps, a page's name for a screen reader; iOS's page indicator ("Page 12 of 340").
+# All apps, a page's name for a screen reader; iOS's page indicator ("Page 12 of 340").
 mobile-page-of-count = Page { $page } of { $count }
 # Both apps, a page thumbnail's name for a screen reader.
 mobile-page = Page { $page }
@@ -2214,7 +2214,7 @@ mobile-open-another = Open another file
 mobile-gone = It may have been moved or deleted, or the app it came from no longer lets us read it
 # Android, the name shown for a document whose file name isn't known.
 mobile-document = Document
-# iOS, why a document can't be opened: it's protected by a password.
+# iOS and the browser's touch layout, why a document can't be opened: it's protected by a password.
 mobile-error-encrypted = It’s encrypted in a way this app can’t open.
 # Both apps, why a document can't be opened: reading the file failed.
 mobile-error-io = The file couldn’t be read.
@@ -2331,7 +2331,7 @@ mobile-zoom-out = Zoom out
 mobile-show-sidebar = Show sidebar
 # iOS (iPad), the same button while the sidebar shows: hides it.
 mobile-hide-sidebar = Hide sidebar
-# iOS (iPad), the sidebar's edge, dragged to make it wider or narrower (VoiceOver's name for it).
+# iOS (iPad) and the desktop, the sidebar's edge, dragged to make it wider or narrower (a screen reader's name for it).
 mobile-resize-sidebar = Resize sidebar
 # iOS (iPad), a recent document's menu item: opens it in a window of its own.
 mobile-open-in-new-window = Open in new window
@@ -2363,7 +2363,7 @@ mobile-export-to-excel = Export to Excel
 mobile-show-in-files = Show in Files
 # iOS, the reader's More menu, a line saying where the document is; $folder is its folder's name.
 mobile-in-folder = In “{ $folder }”
-# iOS, what a screen reader says when a search ends: how many matches it found.
+# iOS and the desktop, what a screen reader says when a search ends: how many matches it found.
 mobile-match-total = { $count ->
     [one] { $count } match
    *[other] { $count } matches
@@ -2438,9 +2438,9 @@ mobile-delete-pages = Delete pages
 mobile-duplicate-pages = Duplicate pages
 # Both apps, reading mode, beside a page's number when the page has no text to read (a picture, a scan without text).
 mobile-page-no-text = No text on this page
-# Both apps, reading mode's Aa button and its panel's name (screen reader): the text's size, font and theme.
+# All apps, reading mode's Aa button and its panel's name (screen reader): the text's size, font and theme.
 mobile-text-options = Text options
-# Both apps, reading mode's Aa panel: the slider that makes the text smaller or larger (screen reader).
+# All apps, reading mode's Aa panel: the slider that makes the text smaller or larger (screen reader); the desktop's View menu for larger and smaller text.
 mobile-text-size = Text size
 # Both apps, under reading mode's Aa panel: the text's size begins at the system's text size (Dynamic Type, font size), then follows the slider.
 mobile-size-from-system = Size starts from the system text size
@@ -2572,7 +2572,7 @@ mobile-stamps-need-words = Type the stamp’s words first.
 mobile-stamps-no-image = There’s no image to paste.
 # Both apps, when an image can't be made a stamp; $error is a technical reason in English.
 mobile-stamps-cant-use = Can’t use this image: { $error }
-# Both apps, deletes one of the person's own stamps (menu item, swipe).
+# All apps, deletes a stamp: one of the person's own on the phones (menu item, swipe); the selected one on the desktop (its menu).
 mobile-stamps-delete = Delete stamp
 # Both apps, a standard stamp's word, as stamps print it.
 mobile-stamp-approved = Approved
@@ -2627,7 +2627,7 @@ mobile-stamps-imported = { $count ->
 }
 # Both apps, when Export or Import fails; $error is a technical reason in English.
 mobile-stamps-cant-file = Can’t do that: { $error }
-# Both apps, a command in the reader's search when a page number is typed, and an outline entry's long-press menu: goes to that page; $page is its number.
+# All apps, goes to that page; $page is its number: the phones' command in the reader's search when a page number is typed, and an outline entry's long-press menu; the desktop's link preview button.
 mobile-go-to-page-number = Go to page { $page }
 # Both apps, the notice when a damaged file was read repaired (Android: under the reader's bar; iOS: over the pages, with Save a copy…), the desktop's words; $app is the app's name.
 mobile-repaired-notice = This file was damaged. { $app } repaired it for viewing; the file on disk is unchanged.
@@ -2749,7 +2749,7 @@ mobile-close = Close
 mobile-torch = Torch
 # Android, the camera's shutter, as a screen reader names it.
 mobile-capture-page = Capture page
-# Android, the camera's switch that takes a page by itself once it's held steady (one short word), and the colour mode that picks text or colour by itself.
+# Android and the desktop, the camera's switch that takes a page by itself once it's held steady (one short word), and the colour mode that picks text or colour by itself; the desktop's Print orientation that follows each page's shape.
 mobile-auto = Auto
 # Android, that switch as a screen reader names it.
 mobile-auto-capture = Auto-capture
@@ -4121,7 +4121,7 @@ mobile-settings-3d-about = Open interactive 3D models embedded in a PDF.
 ## Tablet tabs (Android and the iPad): the reader's tab strip, its menus and keys.
 # Both apps, a tablet reader's tab strip: as Android's keyboard shortcuts list heads its group, and as a screen reader names it on the iPad.
 mobile-tabs = Tabs
-# Both apps, the + at the end of a tablet reader's tab strip: opens a document in a new tab (Ctrl+T, ⌘T in the iPad's View menu).
+# All apps, opens a document in a new tab: the + at the end of a tablet reader's tab strip (Ctrl+T, ⌘T in the iPad's View menu); the desktop's File menu item and the + at the end of its tab strip.
 mobile-new-tab = New tab
 # Both apps, a tablet reader's tab menu and the × on the active tab (Ctrl+W, ⌘W in the iPad's View menu).
 mobile-close-tab = Close tab
