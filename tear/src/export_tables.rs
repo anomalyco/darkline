@@ -39,6 +39,9 @@ const BUG_HEADERLESS_HEADER: &str = "headerless-row0-forced-header";
 /// Planted via `--bug-name`: sets footnotes between rollforward tables at full table font size so
 /// the rule-run footnote break does not trigger and the two tables merge/drop rows.
 const BUG_ROLLFORWARD_FOOTNOTES: &str = "rollforward-footnotes-merged";
+/// Planted via `--bug-name`: omits the rightmost column's segment from segmented subtotal rules so
+/// horizontal-rule detection clips the rightmost column while the oracle expects all columns intact.
+const BUG_SEGMENTED_SUBTOTALS: &str = "segmented-subtotal-right-col-dropped";
 /// Row labels: words, as a ledger's are (a column of amounts beside one isn't a ledger of its own).
 const LABELS: [&str; 12] = ["North", "South", "East", "West", "Online", "Store", "Retail", "Export", "Import", "Direct", "Partner", "Mail"];
 const HEADS: [[&str; 2]; 2] = [["Region", "Sales"], ["Channel", "Orders"]];
@@ -162,6 +165,12 @@ pub enum Page {
         rows_b: u8,
         footnotes: bool,
     },
+    SegmentedSubtotals {
+        cols: u8,
+        rows_a: u8,
+        rows_b: u8,
+        gap_tenths: u8,
+    },
 }
 
 impl Page {
@@ -177,7 +186,8 @@ impl Page {
             | Page::TightNumeric { .. }
             | Page::BooktabsPair { .. }
             | Page::Headerless { .. }
-            | Page::RollforwardPair { .. } => Vec::new(),
+            | Page::RollforwardPair { .. }
+            | Page::SegmentedSubtotals { .. } => Vec::new(),
         }
     }
 }
@@ -558,6 +568,67 @@ fn bordered_heading(page: usize) -> String {
     format!("{} Heading {}", LABELS[(page + 2) % LABELS.len()], page + 1)
 }
 
+/// Rows of a multi-section segmented-subtotal table: section A items, subtotal A, section B items,
+/// subtotal B, and grand total (with detached currency signs on the grand total row).
+fn segmented_subtotal_rows(page: usize, cols: u8, rows_a: u8, rows_b: u8) -> (Vec<Vec<String>>, Vec<Vec<f64>>) {
+    let nc = cols as usize;
+    let mut rows = Vec::new();
+    let mut nums = Vec::new();
+    let mut sub_a = vec![0i64; nc];
+    for r in 0..rows_a as usize {
+        let mut row = vec![format!("Line A{} p{}", r + 1, page + 1)];
+        let mut nv = Vec::with_capacity(nc);
+        for c in 0..nc {
+            let v = ((page + 1) * 100 + (r + 1) * 37 + (c + 1) * 19) as i64;
+            sub_a[c] += v;
+            row.push(v.to_string());
+            nv.push(v as f64);
+        }
+        rows.push(row);
+        nums.push(nv);
+    }
+    let mut sub_a_row = vec!["Subtotal A".to_string()];
+    let mut sub_a_nums = Vec::with_capacity(nc);
+    for &v in &sub_a {
+        sub_a_row.push(v.to_string());
+        sub_a_nums.push(v as f64);
+    }
+    rows.push(sub_a_row);
+    nums.push(sub_a_nums);
+
+    let mut sub_b = vec![0i64; nc];
+    for r in 0..rows_b as usize {
+        let mut row = vec![format!("Line B{} p{}", r + 1, page + 1)];
+        let mut nv = Vec::with_capacity(nc);
+        for c in 0..nc {
+            let v = ((page + 1) * 130 + (r + 1) * 41 + (c + 1) * 23) as i64;
+            sub_b[c] += v;
+            row.push(v.to_string());
+            nv.push(v as f64);
+        }
+        rows.push(row);
+        nums.push(nv);
+    }
+    let mut sub_b_row = vec!["Subtotal B".to_string()];
+    let mut sub_b_nums = Vec::with_capacity(nc);
+    for &v in &sub_b {
+        sub_b_row.push(v.to_string());
+        sub_b_nums.push(v as f64);
+    }
+    rows.push(sub_b_row);
+    nums.push(sub_b_nums);
+
+    let mut grand_row = vec!["Grand total".to_string()];
+    let mut grand_nums = Vec::with_capacity(nc);
+    for c in 0..nc {
+        let v = sub_a[c] + sub_b[c];
+        grand_row.push(format!("$ {v}"));
+        grand_nums.push(v as f64);
+    }
+    rows.push(grand_row);
+    nums.push(grand_nums);
+    (rows, nums)
+}
 fn draw_row3(c: &mut String, y: u32, row: &[String]) {
     text_at(c, 40, y, &row[0]);
     text_at(c, 240, y, &row[1]);
@@ -580,6 +651,7 @@ fn document(pages: &[Page], bug: Option<&str>) -> Vec<u8> {
     let merge_tight = bug == Some(BUG_TIGHT_MERGE);
     let shift_currency = bug == Some(BUG_TIGHT_CURRENCY);
     let merge_rf_footnotes = bug == Some(BUG_ROLLFORWARD_FOOTNOTES);
+    let drop_seg_right = bug == Some(BUG_SEGMENTED_SUBTOTALS);
     let n = pages.len();
     let mut objs = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string()];
     let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 4 + 2 * i)).collect();
@@ -904,6 +976,65 @@ fn document(pages: &[Page], bug: Option<&str>) -> Vec<u8> {
                 text_at_f(&mut c, 7.0, x0 + 4.0, bot_b - 16.0, &format!("Note: Figures on page {} are in reporting currency.", p + 1));
                 last = None;
             }
+            Page::SegmentedSubtotals { cols, rows_a, rows_b, gap_tenths } => {
+                let lead = format!("Statement {} for {} segments.", p + 1, CATEGORIES[p % CATEGORIES.len()]);
+                text_at_f(&mut c, 10.0, 44.0, 745.0, &lead);
+                let nc = cols as usize;
+                let gap = gap_tenths as f32 / 10.0;
+                let x0 = 44.0_f32;
+                let col_w = 72.0_f32;
+                let x_first = 564.0 - nc as f32 * col_w - (nc.saturating_sub(1)) as f32 * gap;
+                let col_spans: Vec<(f32, f32)> = (0..nc)
+                    .map(|k| {
+                        let a = x_first + k as f32 * (col_w + gap);
+                        (a, a + col_w)
+                    })
+                    .collect();
+                let seg_rule = |out: &mut String, ry: f32, skip_last: bool| {
+                    // Label cell rule touches column 0's rule; later columns are separated by `gap`.
+                    *out += &format!("{x0:.2} {ry:.2} m {:.2} {ry:.2} l S\n", col_spans[0].0);
+                    let limit = if skip_last { nc.saturating_sub(1) } else { nc };
+                    for &(a, b) in &col_spans[..limit] {
+                        *out += &format!("{a:.2} {ry:.2} m {b:.2} {ry:.2} l S\n");
+                    }
+                };
+                let double_trailing_rule = |out: &mut String, ry: f32, skip_last: bool| {
+                    let limit = if skip_last { nc.saturating_sub(1) } else { nc };
+                    for off in [0.0_f32, 2.2] {
+                        let yy = ry - off;
+                        for &(a, b) in &col_spans[..limit] {
+                            *out += &format!("{a:.2} {yy:.2} m {b:.2} {yy:.2} l S\n");
+                        }
+                    }
+                };
+                let (data, _) = segmented_subtotal_rows(p, cols, rows_a, rows_b);
+                let sz = 9.0_f32;
+                let mut y = 710.0_f32;
+                seg_rule(&mut c, y + 10.0, drop_seg_right);
+                let sub_a_idx = rows_a as usize;
+                let sub_b_idx = rows_a as usize + 1 + rows_b as usize;
+                let grand_idx = data.len() - 1;
+                for (ri, row) in data.iter().enumerate() {
+                    if ri == sub_a_idx || ri == sub_b_idx || ri == grand_idx {
+                        seg_rule(&mut c, y + 10.0, drop_seg_right);
+                    }
+                    text_at_f(&mut c, sz, x0 + 6.0, y, &row[0]);
+                    for (k, &(a, b)) in col_spans.iter().enumerate() {
+                        let cell = &row[k + 1];
+                        if let Some(num) = cell.strip_prefix("$ ") {
+                            text_at_f(&mut c, sz, a + 3.0, y, "$");
+                            text_at_f(&mut c, sz, b - 2.0 - helv_width(sz, num), y, num);
+                        } else {
+                            text_at_f(&mut c, sz, b - 2.0 - helv_width(sz, cell), y, cell);
+                        }
+                    }
+                    if ri == grand_idx {
+                        double_trailing_rule(&mut c, y - 3.5, drop_seg_right);
+                    }
+                    y -= 16.0;
+                }
+                last = None;
+            }
         }
         objs.push(format!("<< /Type /Page /Parent 2 0 R /Contents {} 0 R >>", 5 + 2 * p));
         objs.push(format!("<< /Length {} >>\nstream\n{c}endstream", c.len()));
@@ -979,6 +1110,10 @@ fn want_md(pages: &[Page]) -> Vec<Vec<Vec<String>>> {
                 out.push(rollforward_pair_rows(p, true, cols, rows_b));
                 last_sec = None;
             }
+            Page::SegmentedSubtotals { cols, rows_a, rows_b, .. } => {
+                out.push(segmented_subtotal_rows(p, cols, rows_a, rows_b).0);
+                last_sec = None;
+            }
         }
     }
     out
@@ -996,6 +1131,7 @@ fn want_page_cols(page: Page) -> Vec<usize> {
         Page::BooktabsPair { cols_a, cols_b, .. } => vec![cols_a as usize + 1, cols_b as usize + 1],
         Page::Headerless { cols, .. } => vec![cols as usize + 1],
         Page::RollforwardPair { cols, .. } => vec![cols as usize + 1, cols as usize + 1],
+        Page::SegmentedSubtotals { cols, .. } => vec![cols as usize + 1],
     }
 }
 
@@ -1069,6 +1205,10 @@ fn want_sheets(pages: &[Page]) -> Vec<usize> {
             Page::RollforwardPair { rows_a, rows_b, .. } => {
                 out.push(rows_a as usize + 1);
                 out.push(rows_b as usize + 1);
+                last = None;
+            }
+            Page::SegmentedSubtotals { rows_a, rows_b, .. } => {
+                out.push(rows_a as usize + rows_b as usize + 3);
                 last = None;
             }
         }
@@ -1236,7 +1376,7 @@ impl Host for ExportHost {
 
     fn act(&self, t: &mut Trial, pages: Vec<Page>, ctx: &HostCtx) -> Result<Exported, Failure> {
         let bug = ctx.bug.as_deref();
-        let md_bug = bug.filter(|b| matches!(*b, BUG | BUG_WEIGHT | BUG_BORDER | BUG_TIGHT_MERGE | BUG_TIGHT_CURRENCY | BUG_ROLLFORWARD_FOOTNOTES));
+        let md_bug = bug.filter(|b| matches!(*b, BUG | BUG_WEIGHT | BUG_BORDER | BUG_TIGHT_MERGE | BUG_TIGHT_CURRENCY | BUG_ROLLFORWARD_FOOTNOTES | BUG_SEGMENTED_SUBTOTALS));
         let path = t.dir.join("doc.pdf");
         common::ok("write", std::fs::write(&path, document(&pages, md_bug)))?;
         let doc = common::ok("open", Document::open(&path))?;
@@ -1288,7 +1428,7 @@ impl Host for ExportHost {
         let non_rf_pages: Vec<usize> = pages
             .iter()
             .enumerate()
-            .filter_map(|(idx, p)| (!matches!(p, Page::RollforwardPair { .. })).then_some(idx))
+            .filter_map(|(idx, p)| (!matches!(p, Page::RollforwardPair { .. } | Page::SegmentedSubtotals { .. })).then_some(idx))
             .collect();
         let stream_non_rf = if non_rf_pages.len() == pages.len() {
             md_tables(&stream_md)
@@ -1498,6 +1638,21 @@ impl Test for ExportTables {
             )
             .weight(70),
         );
+        c.push(
+            Choice::generated(
+                "segmented-subtotals",
+                g::object([(
+                    "SegmentedSubtotals",
+                    g::object([
+                        ("cols", g::int(2, 4)),
+                        ("rows_a", g::int(2, 3)),
+                        ("rows_b", g::int(2, 3)),
+                        ("gap_tenths", g::frequency(vec![(1, g::constant(35u8)), (1, g::constant(45u8)), (1, g::constant(65u8))])),
+                    ]),
+                )]),
+            )
+            .weight(70),
+        );
         c
     }
 
@@ -1512,11 +1667,11 @@ impl Test for ExportTables {
         let pages = &w.state.pages;
         let want = want_md(pages);
         expect_eq!("markdown-ledgers-whole-and-alone", got.auto, want);
-        if pages.iter().any(|p| matches!(p, Page::RollforwardPair { .. })) {
+        if pages.iter().any(|p| matches!(p, Page::RollforwardPair { .. } | Page::SegmentedSubtotals { .. })) {
             let want_non_rf: Vec<Vec<Vec<String>>> = pages
                 .iter()
                 .enumerate()
-                .filter(|(_, p)| !matches!(p, Page::RollforwardPair { .. }))
+                .filter(|(_, p)| !matches!(p, Page::RollforwardPair { .. } | Page::SegmentedSubtotals { .. }))
                 .flat_map(|(p, page)| {
                     let mut single = Vec::new();
                     let all = want_md(&pages[..=p]);
@@ -1695,6 +1850,53 @@ impl Test for ExportTables {
                     }
                     table_cursor += 2;
                     sheet_cursor += 2;
+                    last_join = None;
+                }
+                Page::SegmentedSubtotals { cols, rows_a, rows_b, .. } => {
+                    let hr = got.header_rows.get(table_cursor).copied();
+                    expect_eq!("segmented-subtotals-header-rows", hr, Some(0));
+                    let sheet = got
+                        .sheet_details
+                        .get(sheet_cursor)
+                        .ok_or_else(|| Failure::assert("segmented-subtotals-sheet", format!("missing sheet for page {}", p + 1)))?;
+                    let (_, want_nums) = segmented_subtotal_rows(p, cols, rows_a, rows_b);
+                    let ra = rows_a as usize;
+                    let rb = rows_b as usize;
+                    for col in 0..cols as usize {
+                        for (ri, want_row) in want_nums.iter().enumerate() {
+                            let got_v = sheet
+                                .row_nums
+                                .get(ri)
+                                .and_then(|r| r.get(col))
+                                .copied()
+                                .flatten()
+                                .ok_or_else(|| {
+                                    Failure::assert(
+                                        "segmented-subtotals-numeric",
+                                        format!("page {} row {ri} col {col}: missing or non-numeric cell", p + 1),
+                                    )
+                                })?;
+                            if (got_v - want_row[col]).abs() > 1e-6 {
+                                return Err(Failure::assert(
+                                    "segmented-subtotals-value",
+                                    format!("page {} row {ri} col {col}: got {got_v}, want {}", p + 1, want_row[col]),
+                                ));
+                            }
+                        }
+                        let sum_a: f64 = (0..ra).map(|r| sheet.row_nums[r][col].unwrap()).sum();
+                        let sub_a = sheet.row_nums[ra][col].unwrap();
+                        let sum_b: f64 = (ra + 1..ra + 1 + rb).map(|r| sheet.row_nums[r][col].unwrap()).sum();
+                        let sub_b = sheet.row_nums[ra + 1 + rb][col].unwrap();
+                        let grand = sheet.row_nums[ra + rb + 2][col].unwrap();
+                        if (sum_a - sub_a).abs() > 1e-6 || (sum_b - sub_b).abs() > 1e-6 || (sub_a + sub_b - grand).abs() > 1e-6 {
+                            return Err(Failure::assert(
+                                "segmented-subtotals-reconcile",
+                                format!("page {} col {col}: subtotals do not reconcile", p + 1),
+                            ));
+                        }
+                    }
+                    table_cursor += 1;
+                    sheet_cursor += 1;
                     last_join = None;
                 }
             }
