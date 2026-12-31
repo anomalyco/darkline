@@ -1418,7 +1418,7 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
         // the tool group out from under the pointer.
         if !overlaying {
             width_btn = crate::edit::markup::width_button(s, tk);
-            trail = trail.child(crate::arrange::button(s, tk));
+            trail = trail.children(crate::tools::paged_fits(s, tk).then(|| crate::arrange::paged_button(s, tk))).child(crate::arrange::button(s, tk));
         }
         if !narrow {
             trail = trail.child(
@@ -3370,7 +3370,7 @@ pub(crate) mod tests {
             let assert_centered = |rt: &rune::Runtime<App>, last_lead: &str, ctx: &str| {
                 let lead_end = rect(rt, last_lead);
                 let group = rect(rt, "tool-group");
-                let trail_start = rect(rt, "page-layout");
+                let trail_start = rect(rt, "page-by-page");
                 let left_gap = group[0] - (lead_end[0] + lead_end[2]);
                 let right_gap = trail_start[0] - (group[0] + group[2]);
                 assert!(left_gap >= 7.5 && right_gap >= 7.5, "{ctx}: gaps too small (left={left_gap:.1}, right={right_gap:.1})");
@@ -3402,7 +3402,7 @@ pub(crate) mod tests {
             rt.frame(0.0);
 
             // Default icons and Large icons both center the tool group evenly between Read and Page
-            // layout, with no hidden Undo/Redo placeholders taking up empty space on a clean doc.
+            // by page, with no hidden Undo/Redo placeholders taking up empty space on a clean doc.
             assert!(rt.find("undo").is_none() && rt.find("redo").is_none() && rt.find("undo-room").is_none() && rt.find("redo-room").is_none());
             assert_centered(&rt, "reading-toggle", "default icons, no edits");
             rt.update(|s, _| s.large_icons = true);
@@ -3463,14 +3463,14 @@ pub(crate) mod tests {
             assert_history_a11y(&rt, true, true, "after redo");
             assert_eq!(rect(&rt, "tool-group"), group_before_save, "redo shifted the tool group");
 
-            // Toggling Draw shows the line-width button beside Page layout without moving the tool group under the pointer.
+            // Toggling Draw shows the line-width button beside Page by page without moving the tool group under the pointer.
             let group_before_draw = rect(&rt, "tool-group");
             rt.update(|s, _| crate::edit::markup::set_tool(s, crate::edit::markup::Tool::Ink));
             rt.frame(1.0 / 60.0);
             assert_eq!(rect(&rt, "tool-group")[0], group_before_draw[0], "toggling Draw shifted the tool group");
             let wb = rect(&rt, "draw-width");
-            let pl = rect(&rt, "page-layout");
-            assert!((pl[0] - (wb[0] + wb[2]) - 2.0).abs() <= 0.5, "draw-width gap to page-layout: wb={wb:?}, pl={pl:?}");
+            let pl = rect(&rt, "page-by-page");
+            assert!((pl[0] - (wb[0] + wb[2]) - 2.0).abs() <= 0.5, "draw-width gap to page-by-page: wb={wb:?}, pl={pl:?}");
             rt.update(|s, _| crate::edit::markup::set_tool(s, crate::edit::markup::Tool::Select));
             rt.frame(1.0 / 60.0);
 
@@ -3482,15 +3482,15 @@ pub(crate) mod tests {
             rt.frame(1.0 / 60.0);
             assert_eq!(rt.state.own_menu.take().expect("toolbar menu").item_ids(), ["customize", "labels", "large-icons"]);
 
-            // At 900 pt with Large icons and default tools, reclaiming the asymmetric lead slack lets Draw stay on the bar.
+            // At 946 pt with Large icons and default tools, reclaiming the asymmetric lead slack lets Draw stay on the bar.
             rt.update(|s, _| {
                 s.tool_ids = None;
-                s.canvas = [900.0, 800.0];
+                s.canvas = [946.0, 800.0];
             });
             rt.frame(1.0 / 60.0);
-            assert!(rt.presented("tool-draw").is_some(), "Draw should fit at 900 pt with Large icons");
+            assert!(rt.presented("tool-draw").is_some(), "Draw should fit at 946 pt with Large icons");
             let more_r = rect(&rt, "more");
-            assert!(more_r[0] + more_r[2] <= 900.0 + 0.5, "trail overflowed 900 pt bar: {more_r:?}");
+            assert!(more_r[0] + more_r[2] <= 946.0 + 0.5, "trail overflowed 946 pt bar: {more_r:?}");
 
             // At 360 pt with Large icons (including with Draw active), trailing controls stay intact while lead soft-clips.
             rt.update(|s, _| {
@@ -3513,7 +3513,7 @@ pub(crate) mod tests {
             assert!(rt.presented("tool-group").is_none());
             assert!(rect(&rt, "more")[0] + rect(&rt, "more")[2] <= 1200.0 + 0.5);
 
-            // In a right-to-left window the 2 pt gap between the line-width button and page layout
+            // In a right-to-left window the 2 pt gap between the line-width button and page by page
             // stays between them, rather than flipping to the far side of the width button.
             let mut app = test_app_with_outline();
             app.canvas = [1594.0, 1000.0];
@@ -3523,8 +3523,8 @@ pub(crate) mod tests {
             rtl.update(|s, _| crate::edit::markup::set_tool(s, crate::edit::markup::Tool::Ink));
             rtl.frame(1.0 / 60.0);
             let wb = rect(&rtl, "draw-width");
-            let pl = rect(&rtl, "page-layout");
-            assert!((wb[0] - (pl[0] + pl[2]) - 2.0).abs() <= 0.5, "RTL draw-width gap to page-layout: wb={wb:?}, pl={pl:?}");
+            let pl = rect(&rtl, "page-by-page");
+            assert!((wb[0] - (pl[0] + pl[2]) - 2.0).abs() <= 0.5, "RTL draw-width gap to page-by-page: wb={wb:?}, pl={pl:?}");
             rtl.update(|s, _| crate::edit::markup::set_tool(s, crate::edit::markup::Tool::Select));
             rtl.frame(1.0 / 60.0);
 

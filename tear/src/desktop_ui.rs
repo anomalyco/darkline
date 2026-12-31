@@ -379,14 +379,14 @@ fn icons_snap(rt: &Runtime<App>, planted_toolbar: bool) -> IconsSnap {
         if has_doc && !reading {
             let present = |key: &str| rt.presented(key).map(|(r, _)| r).filter(|r| in_bar(*r, b));
             let group = present("tool-group");
-            let page_layout = present("page-layout");
+            let trail = present("page-by-page").or_else(|| present("page-layout"));
             let more = present("more");
             if let Some(more) = more
                 && more[0] + more[2] > b[0] + b[2] + 0.5
             {
                 off.push(format!("more {more:?} overflows the bar {b:?}"));
             }
-            if let (Some(group), Some(page_layout)) = (group, page_layout) {
+            if let (Some(group), Some(trail)) = (group, trail) {
                 let narrow = reader_desktop::chrome::narrow_frame(&rt.state);
                 let lead_end = ["sidebar", "page", "signatures", "reading-toggle"].iter().filter_map(|key| {
                     let r = rt.presented(key).map(|(r, _)| r)?;
@@ -402,7 +402,7 @@ fn icons_snap(rt: &Runtime<App>, planted_toolbar: bool) -> IconsSnap {
                 }
                 if group[2] > 0.5 && lead_end.is_finite() && (!narrow || lead_end <= group[0] - 7.5) {
                     let mut left_gap = group[0] - lead_end;
-                    let right_gap = page_layout[0] - (group[0] + group[2]);
+                    let right_gap = trail[0] - (group[0] + group[2]);
                     let left_clamped = history_end.is_finite() && group[0] - history_end <= 3.5;
                     let right_clamped = draw_width.is_some_and(|w| w[0] - (group[0] + group[2]) <= 9.0);
                     if planted_toolbar {
@@ -416,14 +416,14 @@ fn icons_snap(rt: &Runtime<App>, planted_toolbar: bool) -> IconsSnap {
                         (true, true) => planted_toolbar,
                     };
                     if left_gap < 7.5 || right_gap < 7.5 || bad_balance {
-                        off.push(format!("tool-group off-center: left gap {left_gap:.1}, right gap {right_gap:.1}, group {group:?}, lead end {lead_end:.1}, page layout {page_layout:?}"));
+                        off.push(format!("tool-group off-center: left gap {left_gap:.1}, right gap {right_gap:.1}, group {group:?}, lead end {lead_end:.1}, right end {trail:?}"));
                     }
                 }
             }
             let leaf_keys: Vec<String> = rt.elements().iter().filter_map(|e| e.key.clone()).filter(|k| {
                 (k.starts_with("tool-") && !k.starts_with("tool-group") && !k.starts_with("tool-wrap"))
                     || k.ends_with("-arrow")
-                    || matches!(k.as_str(), "undo" | "redo" | "draw-width" | "page-layout" | "zoom-out" | "zoom" | "zoom-in" | "find" | "notes" | "more")
+                    || matches!(k.as_str(), "undo" | "redo" | "draw-width" | "page-by-page" | "page-layout" | "zoom-out" | "zoom" | "zoom-in" | "find" | "notes" | "more")
             }).collect();
             let mut leaves: Vec<(String, [f32; 4])> = Vec::new();
             for k in leaf_keys {

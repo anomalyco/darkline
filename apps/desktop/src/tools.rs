@@ -184,6 +184,12 @@ pub fn wide_w(s: &App, k: &Kit) -> f32 {
     16.0 + lead + trail
 }
 
+/// Whether the bar has room for Page by page: a 360 pt one with Large icons hasn't while drawing,
+/// and ⋯ would go off its end. Two buttons' width is what the left end keeps.
+pub fn paged_fits(s: &App, k: &Kit) -> bool {
+    s.canvas[0] <= 0.0 || ends(s, k, false).1 + 2.0 * icon_step(k) <= s.canvas[0]
+}
+
 fn ends_as(s: &App, k: &Kit, labels: bool, narrow: bool, zoom: f32) -> (f32, f32) {
     let n = s.tab().map_or(1, |t| t.view.layout.len());
     let step = icon_step(k);
@@ -204,8 +210,8 @@ fn ends_as(s: &App, k: &Kit, labels: bool, narrow: bool, zoom: f32) -> (f32, f32
         0 => step,
         c => button_w(k, &c.to_string()) + 2.0,
     };
-    // Width beside Page Layout while drawing (`markup::width_button`).
-    let buttons = if narrow { 3.0 } else { 5.0 } + if s.edit.mk.tool.draws() { 1.0 } else { 0.0 };
+    // Page by page beside Page Layout, and the width beside them while drawing (`markup::width_button`).
+    let buttons = if narrow { 4.0 } else { 6.0 } + if s.edit.mk.tool.draws() { 1.0 } else { 0.0 };
     let pct = t::zoom_percent(format_args!("{:.0}", zoom * 100.0));
     let trail = buttons * step + number(&pct).max(56.0) + notes + 6.0;
     (lead, trail)
@@ -1466,7 +1472,7 @@ mod tests {
         let row = rect(rt, "toolbar-row");
         let group = rect(rt, "tool-group");
         let left_end = rect(rt, "reading-toggle");
-        let right_start = rect(rt, "page-layout");
+        let right_start = rect(rt, "page-by-page");
         let left_gap = group[0] - (left_end[0] + left_end[2]);
         let right_gap = right_start[0] - (group[0] + group[2]);
         let y = row[1] + row[3] * 0.5;
@@ -1503,11 +1509,13 @@ mod tests {
                     (884.0, true, false), (360.0, true, false), (360.0, false, false),
                     (344.0, true, false), (344.0, false, false),
                 ] {
-                    let mut app = test_app([width, 800.0], 3, 1.0);
+                    // The widths are the bar's without Page by page, whose button and gap come on top.
+                    let bar = width + icon_step(crate::chrome::toolbar_kit(false, large));
+                    let mut app = test_app([bar, 800.0], 3, 1.0);
                     app.large_icons = large;
                     app.hide_labels = icons;
                     let view = if rtl { toolbar_view_rtl } else { toolbar_view };
-                    let mut rt = rune::Runtime::new(app, view, (width, 800.0), rune::Env::new(false, 1.0));
+                    let mut rt = rune::Runtime::new(app, view, (bar, 800.0), rune::Env::new(false, 1.0));
                     settle(&mut rt);
                     let k = crate::chrome::toolbar_kit(false, large);
                     let words = labels(&rt.state, k);
@@ -1544,7 +1552,7 @@ mod tests {
                         let gap = ab[1][0] - ab[0][0] - ab[0][2];
                         assert!((4.0..=6.0).contains(&gap), "{ctx}: {gap} pt between tools");
                     }
-                    for key in ["sidebar", "page", "reading-toggle", "page-layout", "zoom", "more"] {
+                    for key in ["sidebar", "page", "reading-toggle", "page-by-page", "page-layout", "zoom", "more"] {
                         if let Some((r, _)) = rt.presented(key) {
                             rects.push(r);
                         }
@@ -1573,7 +1581,7 @@ mod tests {
     #[test]
     fn reset_restores_all_three_marks_together() {
         crate::config::with_test("", || {
-            let mut rt = rune::Runtime::new(custom_app([1440.0, 800.0], 3, 1.0), toolbar_view, (1440.0, 800.0), rune::Env::new(false, 1.0));
+            let mut rt = rune::Runtime::new(custom_app([1470.0, 800.0], 3, 1.0), toolbar_view, (1470.0, 800.0), rune::Env::new(false, 1.0));
             rt.update(|s, _| customize(s));
             settle(&mut rt);
             click_key(&mut rt, "tools-reset");
@@ -1589,7 +1597,7 @@ mod tests {
     #[test]
     fn customizer_shows_and_toggles_tool_labels_live() {
         crate::config::with_test("", || {
-            let mut rt = rune::Runtime::new(custom_app([1446.0, 910.0], 869, 1.48), toolbar_view, (1462.0, 910.0), rune::Env::new(false, 1.0));
+            let mut rt = rune::Runtime::new(custom_app([1492.0, 910.0], 869, 1.48), toolbar_view, (1508.0, 910.0), rune::Env::new(false, 1.0));
             rt.frame(0.0);
             assert!(!rt.state.hide_labels);
             rt.update(|s, _| customize(s));
@@ -1598,20 +1606,20 @@ mod tests {
 
             // Seven customised tools with Show tool labels checked: every word shows, wider than 28 pt,
             // non-overlapping, and more stays inside the toolbar.
-            assert_custom_labels(&rt, &SEVEN, "1462x910 labels on");
+            assert_custom_labels(&rt, &SEVEN, "1508x910 labels on");
 
             // Toggle labels off from the sheet: both Read and the group drop their words at once.
             click_key(&mut rt, "tools-labels");
             assert!(rt.state.hide_labels);
             assert_eq!(crate::config::switch("toolbar.labels"), Some(false));
-            assert_custom_icon_only(&rt, "1462x910 labels off");
+            assert_custom_icon_only(&rt, "1508x910 labels off");
             assert_eq!(list(&rt.state), CUSTOM, "toggling labels must not change the tools");
 
             // Toggle them back on: both restore immediately and the setting clears.
             click_key(&mut rt, "tools-labels");
             assert!(!rt.state.hide_labels);
             assert_eq!(crate::config::switch("toolbar.labels"), None);
-            assert_custom_labels(&rt, &SEVEN, "1462x910 labels on again");
+            assert_custom_labels(&rt, &SEVEN, "1508x910 labels on again");
 
             // Large icons with labels on: 44 pt tall tiles keep their words and fit.
             click_key(&mut rt, "tools-large-icons");
@@ -1628,7 +1636,7 @@ mod tests {
             click_key(&mut rt, "tools-large-icons");
             assert!(!rt.state.large_icons);
             assert_eq!(crate::config::switch("toolbar.large-icons"), None);
-            assert_custom_labels(&rt, &SEVEN, "1462x910 labels on after large off");
+            assert_custom_labels(&rt, &SEVEN, "1508x910 labels on after large off");
 
             // Narrow 1012 pt window (1280 with a 260 pt sidebar): 7 tools drop their words, Read
             // agrees, and more does not overflow. With 2 tools left, labels come back immediately.

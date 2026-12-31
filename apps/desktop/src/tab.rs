@@ -110,6 +110,8 @@ pub struct Tab {
     /// The file's own `/PageLayout` and `/Direction` (cover page alone, right to left), read the
     /// first time a layout needs them.
     pub hints: Option<(bool, bool)>,
+    /// Page by page, when on: one page on screen, fitted, and a scroll turns it (`arrange::turn`).
+    pub paged: Option<crate::arrange::Paged>,
     pub search: Search,
     pub outline: Vec<OutlineRow>,
     /// Whether the document's outline has been read (empty before this means still loading, not
@@ -172,6 +174,7 @@ impl Tab {
             details: false,
             readonly_dismissed: false,
             hints: None,
+            paged: None,
             search: Search::default(),
             outline: Vec::new(),
             outline_loaded: false,

@@ -787,6 +787,9 @@ fn screen(s: &mut App, tx: &mut Tx, down: bool) {
         tx.scroll_page("reading", if down { 1 } else { -1 });
         return;
     }
+    if crate::arrange::paged(s) {
+        return crate::arrange::turn(s, down);
+    }
     let h = (s.viewport[1] - 40.0).max(0.0);
     let dy = fitted_screen(s, down).unwrap_or(if down { h } else { -h });
     s.scroll_by(0.0, dy);
@@ -852,6 +855,9 @@ fn by_page(s: &mut App, next: bool) {
         return;
     }
     let reading = crate::reading::active(s);
+    if !reading && crate::arrange::paged(s) {
+        return crate::arrange::turn(s, next);
+    }
     let now = if reading { crate::reading::current_page(s).unwrap_or(0) } else { tab.view.current_page(viewport) };
     // Side by side, a row at a time: the row's other page is at the same scroll, so a step of one stays put.
     let spread = !reading && !tab.view.layout.arrange.grid();
@@ -893,8 +899,11 @@ const LINE: f32 = 48.0;
 
 /// Up or Down: a line, gliding as a wheel's notch does with `arrow-key-navigation` on (the
 /// approved exception recorded in `DESIGN.md`; reuse `App::notch`, so Reduce Motion or
-/// `smooth-scroll = false` lands it at once).
+/// `smooth-scroll = false` lands it at once). Page by page, a page.
 fn line(s: &mut App, tx: &mut Tx, down: bool) {
+    if crate::arrange::paged(s) {
+        return crate::arrange::turn(s, down);
+    }
     let dy = if down { LINE } else { -LINE };
     if !crate::app::arrow_key_navigation() {
         s.scroll_by(0.0, dy);
