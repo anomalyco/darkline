@@ -480,16 +480,19 @@ impl<'a> Ctx<'a> {
         let top = match fit.as_deref() {
             Some(b"XYZ") => nums.get(1).copied().flatten().and_then(|y| self.top(page, None, y)),
             Some(b"FitH") | Some(b"FitBH") => nums.first().copied().flatten().and_then(|y| self.top(page, None, y)),
-            Some(b"FitR") => nums.get(3).copied().flatten().and_then(|y| self.top(page, nums.first().copied().flatten(), y)),
+            Some(b"FitR") => self.fitr_top(
+                page,
+                nums.first().copied().flatten(),
+                nums.get(1).copied().flatten(),
+                nums.get(2).copied().flatten(),
+                nums.get(3).copied().flatten(),
+            ),
             _ => None,
         };
         Some(LinkTarget::Page { page, top })
     }
 
-    /// A destination's top in page space (y down): the destination is in the page's user space,
-    /// so a rotated or cropped page needs its transform. Only a source page (not an edit's copy)
-    /// has one here.
-    fn top(&self, page: usize, x: Option<f64>, y: f64) -> Option<f32> {
+    fn page_transform(&self, page: usize) -> Option<kurbo::Affine> {
         let r = self.doc.page(page).ok()?;
         if r.src != 0 {
             return None;
@@ -497,8 +500,23 @@ impl<'a> Ctx<'a> {
         let source = self.doc.sources.first()?;
         let i = source.page_refs().iter().position(|p| *p == r)?;
         let p = source.pdf.pages().get(i)?;
-        let t = crate::inspect::page_transform(p);
+        Some(crate::inspect::page_transform(p))
+    }
+
+    /// A destination's top in page space (y down): the destination is in the page's user space,
+    /// so a rotated or cropped page needs its transform. Only a source page (not an edit's copy)
+    /// has one here.
+    fn top(&self, page: usize, x: Option<f64>, y: f64) -> Option<f32> {
+        let t = self.page_transform(page)?;
         Some(crate::inspect::apply(t, x.unwrap_or(0.0), y).y)
+    }
+
+    fn fitr_top(&self, page: usize, left: Option<f64>, bottom: Option<f64>, right: Option<f64>, top: Option<f64>) -> Option<f32> {
+        let t = self.page_transform(page)?;
+        crate::inspect::fitr_bounds(t, left, bottom, right, top)
+            .1
+            .map(|y| y.max(0.0) as f32)
+            .filter(|v| v.is_finite())
     }
 
     fn dests(&mut self) -> &HashMap<Vec<u8>, Obj> {
@@ -570,12 +588,19 @@ impl<'a> Ctx<'a> {
                 let nums: Vec<Option<f64>> = a.get(2..).unwrap_or_default().iter().map(|x| self.doc.resolve(x).as_f64()).collect();
                 // In the other document's user space: this one has no transform for its pages.
                 let top = match fit.as_deref() {
-                    Some(b"XYZ") => nums.get(1).copied().flatten(),
-                    Some(b"FitH") | Some(b"FitBH") => nums.first().copied().flatten(),
-                    Some(b"FitR") => nums.get(3).copied().flatten(),
+                    Some(b"XYZ") => nums.get(1).copied().flatten().filter(|v| v.is_finite()),
+                    Some(b"FitH") | Some(b"FitBH") => nums.first().copied().flatten().filter(|v| v.is_finite()),
+                    Some(b"FitR") => {
+                        let bottom = nums.get(1).copied().flatten().filter(|v| v.is_finite());
+                        let top = nums.get(3).copied().flatten().filter(|v| v.is_finite());
+                        match (bottom, top) {
+                            (Some(b), Some(t)) => Some(b.max(t)),
+                            _ => None,
+                        }
+                    }
                     _ => None,
                 };
-                Some(RemoteDest::Explicit { page, top: top.map(|t| t as f32) })
+                Some(RemoteDest::Explicit { page, top: top.map(|t| t as f32).filter(|v| v.is_finite()) })
             }
             Obj::Dict(d) => d.get(b"D").and_then(|x| self.remote_dest(x, depth + 1)),
             Obj::Name(n) => Some(RemoteDest::Named(String::from_utf8_lossy(&n).into_owned())),

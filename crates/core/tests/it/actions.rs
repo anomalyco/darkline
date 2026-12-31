@@ -159,3 +159,105 @@ fn direct_dict_annots_reversed_rect_hex_js_and_null_entries() {
     assert_eq!(doc.form_fields(0), 1, "direct widget after null/dangling entries must be counted");
     assert!(doc.widget_actions(0, 3).is_empty(), "direct widget must not match enclosing page object number");
 }
+
+#[test]
+fn issue_1146_fitr_reversed_rotated_cropped_and_partial_destinations() {
+    // Pages:
+    //   obj 3 (page 0): 500x640, Rotate 0   (holds all test links)
+    //   obj 4 (page 1): 500x640, Rotate 0   (unrotated target)
+    //   obj 5 (page 2): 500x640, Rotate 90  (displayed 640x500)
+    //   obj 6 (page 3): 500x640, Rotate 180 (displayed 500x640)
+    //   obj 7 (page 4): 500x640, Rotate 270 (displayed 640x500)
+    //   obj 8 (page 5): MediaBox/CropBox [-100 -200 400 440], Rotate 0 (500x640 shifted)
+    let link = |idx: usize, action_or_dest: &str| {
+        let y0 = 600 - idx * 30;
+        let y1 = y0 + 20;
+        format!("<< /Type /Annot /Subtype /Link /Rect [20 {y0} 200 {y1}] {action_or_dest} >>").into_bytes()
+    };
+    let mut objs = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Outlines 25 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R 7 0 R 8 0 R] /Count 6 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 640] /Annots [9 0 R 10 0 R 11 0 R 12 0 R 13 0 R 14 0 R 15 0 R 16 0 R 17 0 R 18 0 R 19 0 R 20 0 R 21 0 R 22 0 R 23 0 R 24 0 R] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 640] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 640] /Rotate 90 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 640] /Rotate 180 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 640] /Rotate 270 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [-100 -200 400 440] /CropBox [-100 -200 400 440] >>".to_vec(),
+    ];
+    // 9: reversed vertical /FitR (issue #1146 Link A)
+    objs.push(link(0, "/A << /S /GoTo /D [4 0 R /FitR 0 640 500 0] >>"));
+    // 10: control /FitR (issue #1146 Link B)
+    objs.push(link(1, "/A << /S /GoTo /D [4 0 R /FitR 0 0 500 640] >>"));
+    // 11: reversed horizontal /FitR
+    objs.push(link(2, "/Dest [4 0 R /FitR 500 0 0 640]"));
+    // 12: reversed both axes sub-rect
+    objs.push(link(3, "/Dest [4 0 R /FitR 300 420 100 300]"));
+    // 13: partial /FitR with null left and reversed vertical (no promoted right->left)
+    objs.push(link(4, "/Dest [4 0 R /FitR null 640 500 0]"));
+    // 14: partial /FitR with null vertical coords on 0-deg page
+    objs.push(link(5, "/Dest [4 0 R /FitR 100 null 300 null]"));
+    // 15: single-sided vertical /FitR (top is null -> must not promote bottom=0 to top=640)
+    objs.push(link(6, "/Dest [4 0 R /FitR 0 0 500 null]"));
+    // 16..17: Rotate 90 normal and reversed
+    objs.push(link(7, "/Dest [5 0 R /FitR 100 200 300 500]"));
+    objs.push(link(8, "/Dest [5 0 R /FitR 300 500 100 200]"));
+    // 18..19: Rotate 180 normal and reversed
+    objs.push(link(9, "/Dest [6 0 R /FitR 100 200 300 500]"));
+    objs.push(link(10, "/Dest [6 0 R /FitR 300 500 100 200]"));
+    // 20..21: Rotate 270 normal and reversed
+    objs.push(link(11, "/Dest [7 0 R /FitR 100 200 300 500]"));
+    objs.push(link(12, "/Dest [7 0 R /FitR 300 500 100 200]"));
+    // 22: negative CropBox reversed /FitR
+    objs.push(link(13, "/Dest [8 0 R /FitR -100 440 400 -200]"));
+    // 23: remote /GoToR reversed /FitR
+    objs.push(link(14, "/A << /S /GoToR /F (other.pdf) /D [0 /FitR 0 640 500 0] >>"));
+    // 24: /XYZ with null left (verifies next_num advances past null)
+    objs.push(link(15, "/Dest [4 0 R /XYZ null 440 0]"));
+    // 25..26: outline with reversed /FitR
+    objs.push(b"<< /Type /Outlines /First 26 0 R /Last 26 0 R >>".to_vec());
+    objs.push(b"<< /Title (Page Two) /Parent 25 0 R /Dest [4 0 R /FitR 0 640 500 0] >>".to_vec());
+
+    let doc = Document::from_bytes(pdf(&objs), None).unwrap();
+    let links = doc.links(0);
+    assert_eq!(links.len(), 16);
+
+    let expect_page_link = |idx: usize, page: usize, top: Option<f32>, left: Option<f32>, area: Option<[f32; 4]>| {
+        let l = &links[idx];
+        assert_eq!(l.target, LinkTarget::Page { page, top }, "link {idx} target");
+        assert_eq!(l.place.left, left, "link {idx} place.left");
+        assert_eq!(l.place.area, area, "link {idx} place.area");
+        if let (Some(t), Some(a)) = (top, area) {
+            let frame = doc.dest_frame(page, Some(t), l.place).unwrap();
+            assert!((frame.y - t).abs() < 0.01, "link {idx} preview y {} != click top {t}", frame.y);
+            assert!((frame.y - a[1].max(0.0)).abs() < 0.01, "link {idx} preview y {} != area[1] {}", frame.y, a[1]);
+        }
+    };
+
+    expect_page_link(0, 1, Some(0.0), Some(0.0), Some([0.0, 0.0, 500.0, 640.0]));
+    expect_page_link(1, 1, Some(0.0), Some(0.0), Some([0.0, 0.0, 500.0, 640.0]));
+    expect_page_link(2, 1, Some(0.0), Some(0.0), Some([0.0, 0.0, 500.0, 640.0]));
+    expect_page_link(3, 1, Some(220.0), Some(100.0), Some([100.0, 220.0, 300.0, 340.0]));
+    expect_page_link(4, 1, Some(0.0), None, None);
+    expect_page_link(5, 1, None, Some(100.0), None);
+    expect_page_link(6, 1, None, Some(0.0), None);
+    expect_page_link(7, 2, Some(100.0), Some(200.0), Some([200.0, 100.0, 500.0, 300.0]));
+    expect_page_link(8, 2, Some(100.0), Some(200.0), Some([200.0, 100.0, 500.0, 300.0]));
+    expect_page_link(9, 3, Some(200.0), Some(200.0), Some([200.0, 200.0, 400.0, 500.0]));
+    expect_page_link(10, 3, Some(200.0), Some(200.0), Some([200.0, 200.0, 400.0, 500.0]));
+    expect_page_link(11, 4, Some(200.0), Some(140.0), Some([140.0, 200.0, 440.0, 400.0]));
+    expect_page_link(12, 4, Some(200.0), Some(140.0), Some([140.0, 200.0, 440.0, 400.0]));
+    expect_page_link(13, 5, Some(0.0), Some(0.0), Some([0.0, 0.0, 500.0, 640.0]));
+
+    match &links[14].target {
+        LinkTarget::GoToR { dest, .. } => {
+            assert_eq!(*dest, Some(reader_core::gotor::RemoteDest::Explicit { page: 0, top: Some(640.0) }));
+        }
+        other => panic!("expected GoToR, got {other:?}"),
+    }
+    expect_page_link(15, 1, Some(200.0), None, None);
+
+    let outline = doc.outline();
+    assert_eq!(outline.len(), 1);
+    assert_eq!(outline[0].page, Some(1));
+    assert_eq!(outline[0].top, Some(0.0));
+}

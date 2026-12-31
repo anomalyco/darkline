@@ -223,14 +223,15 @@ impl Reader<'_> {
 /// The top an explicit destination names, in page space.
 fn dest_top(d: &EditDoc, page: Ref, e: &[Obj]) -> Option<f64> {
     let num = |i: usize| e.get(i).map(|o| d.resolve(o)).and_then(|o| o.as_f64());
-    let (left, top) = match e.get(1).and_then(|k| k.as_name()) {
-        Some(b"XYZ") => (num(2), num(3)?),
-        Some(b"FitH" | b"FitBH") => (None, num(2)?),
-        Some(b"FitR") => (num(2), num(5)?),
+    let t = PageGeom::of(d, page).to_page();
+    let fit = e.get(1).map(|k| d.resolve(k));
+    let y = match fit.as_ref().and_then(|k| k.as_name()) {
+        Some(b"XYZ") => (t * kurbo::Point::new(num(2).unwrap_or(0.0), num(3)?)).y,
+        Some(b"FitH" | b"FitBH") => (t * kurbo::Point::new(0.0, num(2)?)).y,
+        Some(b"FitR") => crate::inspect::fitr_bounds(t, num(2), num(3), num(4), num(5)).1?,
         _ => return None,
     };
-    let p = PageGeom::of(d, page).to_page() * kurbo::Point::new(left.unwrap_or(0.0), top);
-    Some(round(p.y.max(0.0)))
+    Some(round(y.max(0.0))).filter(|v| v.is_finite())
 }
 
 fn round(v: f64) -> f64 {
