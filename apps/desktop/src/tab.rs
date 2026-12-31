@@ -328,13 +328,26 @@ mod tests {
         sizes[24] = Size::new(99.0, 130.0);
         v.relay(Arc::new(sizes.clone()), |p| p, VP, SCALE);
         let r = shown(&v, 24);
+        assert!((v.zoom() - (VP[0] - 2.0 * GAP) / 99.0).abs() < 0.02, "{}", v.zoom());
+        assert!((r.width() - (VP[0] - 2.0 * GAP)).abs() < 2.0 && (r.y0 - GAP).abs() < 1.0 && centred(&v, 24), "{r:?}");
+        sizes[24] = full;
+        v.relay(Arc::new(sizes.clone()), |p| p, VP, SCALE);
+        let r = shown(&v, 24);
+        assert!((v.zoom() - (VP[0] - 2.0 * GAP) / 2382.0).abs() < 0.01, "{}", v.zoom());
+        assert!((r.y0 - GAP).abs() < 1.0 && centred(&v, 24) && r.x0 >= 0.0, "{r:?}");
+
+        // Under Fit::Page, the same small crop fits whole inside the viewport height.
+        v.fit = Fit::Page;
+        sizes[24] = Size::new(99.0, 130.0);
+        v.relay(Arc::new(sizes.clone()), |p| p, VP, SCALE);
+        let r = shown(&v, 24);
         assert!((v.zoom() - (VP[1] - 2.0 * GAP) / 130.0).abs() < 0.02, "{}", v.zoom());
         assert!(r.y0 >= 0.0 && r.y1 <= VP[1] && r.height() > VP[1] * 0.9 && centred(&v, 24), "{r:?}");
         sizes[24] = full;
         v.relay(Arc::new(sizes), |p| p, VP, SCALE);
         let r = shown(&v, 24);
-        assert!((v.zoom() - (VP[0] - 2.0 * GAP) / 2382.0).abs() < 0.01, "{}", v.zoom());
-        assert!((r.y0 - GAP).abs() < 1.0 && centred(&v, 24) && r.x0 >= 0.0, "{r:?}");
+        assert!((v.zoom() - ((VP[0] - 2.0 * GAP) / 2382.0).min((VP[1] - 2.0 * GAP) / 1488.0)).abs() < 0.01, "{}", v.zoom());
+        assert!(r.y0 >= 0.0 && r.y1 <= VP[1] && centred(&v, 24), "{r:?}");
     }
 
     #[test]

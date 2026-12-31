@@ -141,7 +141,7 @@ fn fit_user_zoom(fit: FitState, text_scale: f32, sidebar: bool) -> f32 {
     let zw = (vw - 2.0 * GAP) / PAGE_W;
     let zh = (vh - 2.0 * GAP) / PAGE_H;
     let layout_zoom = match fit {
-        FitState::Width => zw.min(zh.max(4.0 / text_scale)),
+        FitState::Width => zw,
         FitState::Page => zw.min(zh),
         FitState::None => return 0.0,
     };
@@ -642,9 +642,16 @@ impl Test for TextScale {
                 if !uz.is_finite() || !(0.09..=16.1).contains(&uz) {
                     return Err(fail("fit-zoom-range", format!("user_zoom {uz} outside [0.09, 16.1]")));
                 }
-                let clamped = uz <= 0.1 + 0.01;
-                if !clamped && snap.page_view_w > snap.app_viewport[0] + 1.0 {
+                let clamped_min = uz <= 0.1 + 0.01;
+                let clamped_max = uz >= 16.0 - 0.05;
+                if !clamped_min && snap.page_view_w > snap.app_viewport[0] + 1.0 {
                     return Err(fail("fit-width-overflow", format!("page width {:.1} exceeds viewport width {:.1}", snap.page_view_w, snap.app_viewport[0])));
+                }
+                if m.fit == FitState::Width && !clamped_min && !clamped_max {
+                    let want_w = snap.app_viewport[0] - 2.0 * GAP;
+                    if (snap.page_view_w - want_w).abs() > 3.0 {
+                        return Err(fail("fit-width-fill", format!("page width {:.1} did not fill viewport width {want_w:.1}", snap.page_view_w)));
+                    }
                 }
             }
         }
