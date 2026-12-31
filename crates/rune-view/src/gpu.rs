@@ -1292,7 +1292,7 @@ mod imp {
                 if !scale.is_finite() || scale <= 0.0 {
                     return None;
                 }
-                Some((d, s.key, scale, PixelRect::new((x0 - r[0]) as u32, (y0 - r[1]) as u32, (x1 - x0).ceil() as u32, (y1 - y0).ceil() as u32)))
+                Some((d, s.key, scale, PixelRect::covering(reader_core::Rect::new(x0 - r[0], y0 - r[1], x1 - r[0], y1 - r[1]), 1.0)))
             })
             .collect();
         let threads = std::thread::available_parallelism().map(|n| n.get().saturating_sub(2)).unwrap_or(4).clamp(2, 8) as u16;

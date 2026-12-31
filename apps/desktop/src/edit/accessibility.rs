@@ -7,7 +7,7 @@
 
 use crate::app::App;
 use crate::chrome;
-use reader_core::{CancelToken, Document, PixelRect, RenderRequest};
+use reader_core::{CancelToken, Document, PixelRect, Rect, RenderRequest};
 use reader_i18n::t;
 use reader_ops::edit::accessibility::{
     AccessibilityRepairSpec, FigureAltFix, FigureFix, is_weak_alt, validate_bcp47,
@@ -666,14 +666,20 @@ fn render_crop(doc: &Document, plan: &CropPlan, cancel: &CancelToken) -> Option<
         y0 = y0.clamp(0.0, max_y0);
         y1 = y1.clamp((y0 + 1.0).min(sz.h), sz.h);
         let (rw, rh) = ((x1 - x0).max(4.0), (y1 - y0).max(4.0));
-        let scale = (CROP_PX / rw.max(rh)).clamp(0.05, 8.0);
-        let px = |v: f32| (v * scale).round().max(0.0) as u32;
-        let mut req = RenderRequest::page(page, scale).region(PixelRect::new(
-            px(x0),
-            px(y0),
-            px(rw).max(1),
-            px(rh).max(1),
-        ));
+        let rect = Rect::from_xywh(x0, y0, rw, rh);
+        let mut scale = (CROP_PX / rw.max(rh)).clamp(0.05, 8.0);
+        let mut region = PixelRect::covering(rect, scale);
+        // Covering both edges can add 1 px when the origin is fractional; step `scale` down so the
+        // preview stays within the documented `CROP_PX` cap without clipping either edge.
+        while region.w.max(region.h) > CROP_PX as u32 {
+            let next = scale * (CROP_PX - 1.0) / region.w.max(region.h) as f32;
+            if !(next > 0.0 && next < scale) {
+                break;
+            }
+            scale = next;
+            region = PixelRect::covering(rect, scale);
+        }
+        let mut req = RenderRequest::page(page, scale).region(region);
         req.background = [255, 255, 255, 255];
         if let Ok(bmp) = doc.render(&req, cancel) {
             rendered = Some(CropData { width: bmp.width, height: bmp.height, rgba: bmp.data });

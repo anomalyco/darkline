@@ -45,6 +45,8 @@ import androidx.recyclerview.widget.RecyclerView
 import java.text.Normalizer
 import java.util.concurrent.Executors
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -577,16 +579,36 @@ class FlowView(context: Context, private val host: Host) : FrameLayout(context) 
         val doc = host.document ?: return
         if (regions.get(key) != null || rendering.containsKey(key)) return
         // At most 2,048 pixels tall: a tall region is drawn a little softer, not a huge image.
-        val scale = min(w / max(r.width, 1f), 2048f / max(r.height, 1f))
-        val x = (r.x0 * scale).toInt()
-        val y = (r.y0 * scale).toInt()
-        val pw = max(1, (r.width * scale).roundToInt())
-        val ph = max(1, (r.height * scale).roundToInt())
+        if (!r.x0.isFinite() || !r.y0.isFinite() || !r.x1.isFinite() || !r.y1.isFinite() ||
+            r.x1 <= r.x0 || r.y1 <= r.y0 || r.x1 <= 0f || r.y1 <= 0f
+        ) return
+        var scale = min(w / max(r.width, 1f), 2048f / max(r.height, 1f))
+        if (!scale.isFinite() || scale <= 0f) return
+        var x = 0
+        var y = 0
+        var pw = 0
+        var ph = 0
+        while (true) {
+            x = floor(r.x0 * scale).toInt().coerceAtLeast(0)
+            y = floor(r.y0 * scale).toInt().coerceAtLeast(0)
+            if (x >= Int.MAX_VALUE || y >= Int.MAX_VALUE) return
+            pw = max(1, ceil(r.x1 * scale).toInt() - x)
+            ph = max(1, ceil(r.y1 * scale).toInt() - y)
+            if (ph <= 2048) break
+            val next = scale * 2047f / ph
+            if (!(next > 0f && next < scale)) break
+            scale = next
+        }
+        val renderScale = scale
+        val rx = x
+        val ry = y
+        val rpw = pw
+        val rph = ph
         val cancel = Cancel()
         rendering[key] = cancel
         drawing.later {
-            val bmp = runCatching { createBitmap(pw, ph) }.getOrNull()
-            val ok = bmp != null && runCatching { doc.renderInto(r.page, scale, x, y, pw, ph, bmp, cancel) }.getOrDefault(-1) == 0
+            val bmp = runCatching { createBitmap(rpw, rph) }.getOrNull()
+            val ok = bmp != null && runCatching { doc.renderInto(r.page, renderScale, rx, ry, rpw, rph, bmp, cancel) }.getOrDefault(-1) == 0
             main.post {
                 rendering.remove(key)
                 cancel.close()

@@ -164,6 +164,11 @@ fn render_formats() {
     assert_eq!(sheet["sheet"]["tiles"].as_array().unwrap().len(), 3);
     let o = run(&["render", f, "-p", "1", "--background", "transparent", "--scale", "0.5", "-o", "-"]);
     assert!(o.stdout.starts_with(b"\x89PNG"));
+    // A fractional-origin region at 90 dpi (1.25x) must cover ceil((x + w) * scale) and
+    // ceil((y + h) * scale) rather than floor(x * scale) + ceil(w * scale), which clips 1 px.
+    let reg = json(&["render", f, "-p", "1", "--dpi", "90", "--region", "204.5,100.5,204.5,100.5", "-o", s(&d.join("reg.png"))]);
+    assert_eq!(reg["outputs"][0]["width"], 257);
+    assert_eq!(reg["outputs"][0]["height"], 127);
 }
 
 #[test]

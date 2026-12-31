@@ -3,7 +3,7 @@ use crate::input::{Common, Input};
 use crate::out::{Fail, line, par_map, par_stream, print_json, r2, schema};
 use clap::{Args, ValueEnum};
 use reader_core::layers::LayerId;
-use reader_core::{Bitmap, CancelToken, Document, PagePreset, PageTheme, PixelRect, RenderRequest, parse_hex_rgb};
+use reader_core::{Bitmap, CancelToken, Document, PagePreset, PageTheme, PixelRect, Rect, RenderRequest, parse_hex_rgb};
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::io::Write;
@@ -133,7 +133,7 @@ pub struct Rendered {
 fn parse_region(s: &str) -> Result<[f32; 4], Fail> {
     let v: Vec<f32> = s.split(',').map(|p| p.trim().parse::<f32>()).collect::<Result<_, _>>().map_err(|_| Fail::usage(format!("--region `{s}` is not x,y,w,h")))?;
     match v[..] {
-        [x, y, w, h] if w > 0.0 && h > 0.0 && x >= 0.0 && y >= 0.0 => Ok([x, y, w, h]),
+        [x, y, w, h] if [x, y, w, h].iter().all(|c| c.is_finite()) && w > 0.0 && h > 0.0 && x >= 0.0 && y >= 0.0 => Ok([x, y, w, h]),
         _ => Err(Fail::usage(format!("--region `{s}` is not x,y,w,h with a positive size"))),
     }
 }
@@ -387,7 +387,7 @@ pub fn run(a: &RenderArgs, g: &Global) -> Result<(), Fail> {
         req.theme = theme;
         req.background = bg;
         if let Some([x, y, w, h]) = region {
-            req = req.region(PixelRect::new((x * scale) as u32, (y * scale) as u32, (w * scale).ceil() as u32, (h * scale).ceil() as u32));
+            req = req.region(PixelRect::covering(Rect::from_xywh(x, y, w, h), scale));
             // One-shot region export renders a single crop per page and never reuses a list.
             req.display_list = false;
         }

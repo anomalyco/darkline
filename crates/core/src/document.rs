@@ -1303,13 +1303,7 @@ impl Document {
             let scale = (params.dpi / 72.0).min(crate::ocr::OCR_MAX_SIDE / long);
             let mut req = RenderRequest { annotations: false, ..RenderRequest::page(page, scale) };
             if !region.whole_page {
-                let r = region.rect;
-                req = req.region(crate::geom::PixelRect::new(
-                    (r.x0 * scale).floor() as u32,
-                    (r.y0 * scale).floor() as u32,
-                    (r.width() * scale).ceil() as u32,
-                    (r.height() * scale).ceil() as u32,
-                ));
+                req = req.region(crate::geom::PixelRect::covering(region.rect, scale));
             }
             let image = self.render_complete(&req, cancel)?;
             let mut got = r.recognize(&image, cancel)?;

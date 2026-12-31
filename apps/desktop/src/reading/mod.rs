@@ -492,10 +492,10 @@ fn request(r: &mut Reading, doc: &Document, w: usize, scale: f32) {
             if cancel.is_cancelled() {
                 return;
             }
-            let scale = ((680.0 * scale).max(1400.0) / rect.width().max(1.0)).clamp(1.0, 4.0);
-            let mut req = RenderRequest::page(page, scale).threads(threads);
-            let px = |v: f32| (v * scale).round().max(0.0) as u32;
-            req.region = Some(reader_core::PixelRect { x: px(rect.x0), y: px(rect.y0), w: px(rect.width()).max(1), h: px(rect.height()).max(1) });
+            let want = ((680.0 * scale).max(1400.0) / rect.width().max(1.0)).clamp(1.0, 4.0);
+            let (render_scale, region) = images::render_rect_params(rect, want);
+            let mut req = RenderRequest::page(page, render_scale).threads(threads);
+            req.region = Some(region);
             if let Ok(b) = doc.render(&req, &cancel) {
                 let _ = tx.send(Done::Region(key, b));
                 wake();

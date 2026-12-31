@@ -125,3 +125,39 @@ fn prose_over_a_background_picture_still_drops_it() {
         assert!(text.contains(want), "{want:?} dropped: {paras:?}");
     }
 }
+
+#[cfg(feature = "images")]
+#[test]
+fn region_image_covers_far_edge_at_fractional_dpi() {
+    let bytes = page(410.0, 100.0, "1 0 0 rg 408 0 2 100 re f 0 0 1 rg 0 0 410 2 re f\n");
+    let path = std::env::temp_dir().join(format!("reader-export-region-{}.pdf", std::process::id()));
+    std::fs::write(&path, bytes).unwrap();
+    let doc = Document::open(&path).unwrap();
+    let cancel = CancelToken::new();
+    let (_, w, h) = reader_export::images::render_page_image(
+        &doc,
+        0,
+        90.0,
+        Some([273.33, 33.33, 410.0, 100.0]),
+        reader_export::images::PageImageFormat::Png,
+        90,
+        &cancel,
+    )
+    .unwrap();
+    // 90 dpi = 1.25x: floor(273.33*1.25)=341..ceil(410*1.25)=513 -> 172; floor(33.33*1.25)=41..ceil(100*1.25)=125 -> 84.
+    assert_eq!((w, h), (172, 84));
+    // Off-page or empty regions must be rejected rather than fabricating a 1 px crop at x = 0.
+    assert!(
+        reader_export::images::render_page_image(
+            &doc,
+            0,
+            72.0,
+            Some([-50.0, 20.0, -10.0, 80.0]),
+            reader_export::images::PageImageFormat::Png,
+            90,
+            &cancel,
+        )
+        .is_err()
+    );
+    let _ = std::fs::remove_file(&path);
+}
