@@ -50,24 +50,34 @@ fn plain_lower(path: &Path) -> PathBuf {
     PathBuf::from(strip_verbatim(&path.to_string_lossy()).to_lowercase())
 }
 
-fn matches_desktop_norm(image: &Path, exe: &Path) -> bool {
-    image == exe || (image.file_name() == exe.file_name() && image.parent().is_some_and(|dir| dir.parent() == exe.parent() && backup(dir)))
+/// `program` under `root` itself, or under one of its `.old-<id>` backups. All are normalized.
+fn matches_program_norm(image: &Path, root: &Path, program: &Path) -> bool {
+    let Ok(inside) = image.strip_prefix(root) else { return false };
+    let mut rest = inside.components();
+    inside == program || (rest.next().is_some_and(|dir| backup(Path::new(dir.as_os_str()))) && rest.as_path() == program)
 }
 
-/// The desktop image itself, or the copy a swap left in `.old-<id>` beside the install.
+/// The program installed at `root\<program>`, or the copy a swap left in `root\.old-<id>\<program>`.
 /// QueryFullProcessImageNameW follows a mapped image's rename on a previous upgrade.
-fn same_desktop_image(image: &Path, exe: &Path) -> bool {
-    let exe = normalize_path(exe);
+fn same_program_image(image: &Path, root: &Path, program: &Path) -> bool {
+    let root = normalize_path(root);
+    let program = plain_lower(program);
     let plain = plain_lower(image);
-    if matches_desktop_norm(&plain, &exe) {
+    if matches_program_norm(&plain, &root, &program) {
         return true;
     }
     // Avoid synchronous SMB I/O on an unrelated UNC process when the install is local.
     let is_unc = |p: &Path| p.to_string_lossy().starts_with(r"\\");
-    if is_unc(&plain) && !is_unc(&exe) {
+    if is_unc(&plain) && !is_unc(&root) {
         return false;
     }
-    matches_desktop_norm(&normalize_path(image), &exe)
+    matches_program_norm(&normalize_path(image), &root, &program)
+}
+
+/// The desktop image itself, or its backup.
+fn same_desktop_image(image: &Path, exe: &Path) -> bool {
+    let (Some(root), Some(name)) = (exe.parent(), exe.file_name()) else { return false };
+    same_program_image(image, root, Path::new(name))
 }
 
 /// Every other process whose program lives under one of `roots`.
@@ -144,13 +154,17 @@ pub fn wait_pid(pid: u32, exe: &Path, timeout: Duration) -> bool {
     true
 }
 
-/// An install can leave windowless copies of the desktop program (the stdio bridge) running.
-/// An uninstall needs every program gone. Always wait for a GUI we asked to close to exit,
-/// even after it hides its window to finish saving.
-pub fn close(roots: &[PathBuf], grace: Duration, background: Option<&Path>) -> bool {
-    let pids = under(roots);
+/// An install, which passes its folder as `updating`, can leave the CLI and windowless copies of
+/// the desktop program (the stdio MCP servers) running. An uninstall needs every program gone.
+/// Always wait for a GUI we asked to close to exit, even after it hides its window to finish saving.
+pub fn close(roots: &[PathBuf], grace: Duration, updating: Option<&Path>) -> bool {
+    let mut pids = under(roots);
     if pids.is_empty() {
         return true;
+    }
+    // Windows reports a console window as its program's: closing it would end the CLI for nothing.
+    if let Some(root) = updating {
+        pids.retain(|&pid| !is_cli(pid, root));
     }
     let closing = windows_of(&pids);
     for &(_, hwnd) in &closing {
@@ -159,7 +173,7 @@ pub fn close(roots: &[PathBuf], grace: Duration, background: Option<&Path>) -> b
     }
     let ready = || {
         let pids = under(roots);
-        pids.is_empty() || background.is_some_and(|exe| closing.iter().all(|(pid, _)| !pids.contains(pid)) && windowless(&pids, exe))
+        pids.is_empty() || updating.is_some_and(|root| closing.iter().all(|(pid, _)| !pids.contains(pid)) && replaceable(&pids, root))
     };
     let deadline = Instant::now() + grace;
     while Instant::now() < deadline {
@@ -196,8 +210,16 @@ fn windows_of(pids: &[u32]) -> Vec<(u32, HWND)> {
     walk.found
 }
 
-pub fn windowless(pids: &[u32], exe: &Path) -> bool {
-    pids.iter().all(|&pid| image(pid).is_some_and(|p| same_desktop_image(Path::new(&p), exe))) && windows_of(pids).is_empty()
+fn is_cli(pid: u32, root: &Path) -> bool {
+    image(pid).is_some_and(|p| same_program_image(Path::new(&p), root, &crate::install::cli_exe()))
+}
+
+/// Whether the install at `root` can be replaced under `pids`: each is its CLI, or its desktop
+/// program without a window.
+pub fn replaceable(pids: &[u32], root: &Path) -> bool {
+    let desktop: Vec<u32> = pids.iter().copied().filter(|&pid| !is_cli(pid, root)).collect();
+    let exe = root.join(crate::install::app_exe());
+    desktop.iter().all(|&pid| image(pid).is_some_and(|p| same_desktop_image(Path::new(&p), &exe))) && windows_of(&desktop).is_empty()
 }
 
 pub fn backup(dir: &Path) -> bool {

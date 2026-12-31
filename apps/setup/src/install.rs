@@ -27,6 +27,11 @@ pub fn app_exe() -> String {
     format!("{}-desktop.exe", NAME.to_lowercase())
 }
 
+/// The CLI's exe, relative to the install folder (`bin\<lower>.exe`).
+pub fn cli_exe() -> PathBuf {
+    Path::new("bin").join(format!("{}.exe", NAME.to_lowercase()))
+}
+
 /// The Windows Explorer shell extension DLL in the install folder (`<lower>-shell.dll`).
 pub fn shell_dll() -> String {
     format!("{}-shell.dll", NAME.to_lowercase())
@@ -250,7 +255,7 @@ pub fn install(root: &Path, step: &dyn Fn(Step)) -> Result<(), Failure> {
     if !crate::running::under(&roots).is_empty() {
         step(Step::Closing);
         let t = Instant::now();
-        if !crate::running::close(&roots, GRACE, Some(&root.join(app_exe()))) {
+        if !crate::running::close(&roots, GRACE, Some(root)) {
             return Err(Failure::StillRunning);
         }
         log(&format!("checked the running copies in {} ms", t.elapsed().as_millis()));
@@ -280,7 +285,7 @@ pub fn install(root: &Path, step: &dyn Fn(Step)) -> Result<(), Failure> {
     let unpacked = unpacked.map_err(plain).and_then(|()| {
         let pids = crate::running::under(&roots);
         if !pids.is_empty() {
-            if !crate::running::windowless(&pids, &root.join(app_exe())) {
+            if !crate::running::replaceable(&pids, root) {
                 return Err(Failure::StillRunning);
             }
             return swap_programs(root, &staging).map_err(|e| plain(format!("{}: {e}", root.display())));
@@ -441,9 +446,25 @@ fn removal(root: &Path) -> Command {
     c
 }
 
-/// A stdio bridge can hold the install folder as its working directory. Windows still lets
-/// us rename the running executable. Replace the staged entries only, leaving OCR models
-/// in place. A still-mapped image stays in its backup until a later install can remove it.
+/// The files under `dir`, relative to it.
+fn files_under(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = PathBuf::from(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            files.extend(files_under(&entry.path())?.into_iter().map(|f| name.join(f)));
+        } else {
+            files.push(name);
+        }
+    }
+    Ok(files)
+}
+
+/// A stdio MCP server can hold the install folder, or `bin`, as its working directory. Windows
+/// still lets us rename the running executable, but can refuse to rename a folder holding one:
+/// replace the staged files one by one, leaving OCR models in place. A still-mapped image stays
+/// in its backup until a later install can remove it.
 fn swap_programs(root: &Path, staging: &Path) -> std::io::Result<()> {
     for entry in std::fs::read_dir(root)?.flatten() {
         if crate::running::backup(&entry.path()) && entry.file_type().is_ok_and(|t| t.is_dir()) {
@@ -458,19 +479,24 @@ fn swap_programs(root: &Path, staging: &Path) -> std::io::Result<()> {
         moved.push((from, to));
         Ok::<_, std::io::Error>(())
     };
-    let result = std::fs::read_dir(staging)?.try_for_each(|entry| {
-        let entry = entry?;
-        let dest = root.join(entry.file_name());
-        if dest.exists() {
-            move_one(dest.clone(), old.join(entry.file_name()))?;
-        }
-        move_one(entry.path(), dest)
+    let result = files_under(staging).and_then(|files| {
+        files.into_iter().try_for_each(|file| {
+            let (dest, aside) = (root.join(&file), old.join(&file));
+            for folder in [dest.parent(), aside.parent()].into_iter().flatten() {
+                std::fs::create_dir_all(folder)?;
+            }
+            if dest.exists() {
+                move_one(dest.clone(), aside)?;
+            }
+            move_one(staging.join(&file), dest)
+        })
     });
     if let Err(e) = result {
         for (from, to) in moved.into_iter().rev() {
             rename(&to, &from)?;
         }
-        let _ = std::fs::remove_dir(&old);
+        // Every file is back in place: only empty folders are left in it.
+        let _ = std::fs::remove_dir_all(&old);
         return Err(e);
     }
     let _ = std::fs::remove_dir_all(old);
