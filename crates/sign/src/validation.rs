@@ -285,8 +285,17 @@ pub fn validation_certs_with_policy_and_fetch(
         }
     }
     result.map_err(|e| format!("could not verify long-term signer revocation evidence ({e})"))?;
-    let certs = certs.iter().map(|c| c.to_der().map_err(Into::into)).collect::<Result<Vec<Vec<u8>>>>()?;
-    Ok(ValidationEvidence { certs, crls: merged_crls, ocsps: merged_ocsps, notes })
+    // Put the signer first for callers that inspect the signer's own revocation status; CMS
+    // certificates are a DER-ordered set, not leaf-first.
+    let signer_der = signer.to_der()?;
+    let mut out = vec![signer_der.clone()];
+    for cert in &certs {
+        let der = cert.to_der()?;
+        if der != signer_der {
+            out.push(der);
+        }
+    }
+    Ok(ValidationEvidence { certs: out, crls: merged_crls, ocsps: merged_ocsps, notes })
 }
 
 #[cfg(test)]

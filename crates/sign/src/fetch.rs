@@ -53,7 +53,7 @@ mod native {
 const MAX_RESPONSE: u64 = 4 << 20;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn fetch_revocation(certs_der: &[Vec<u8>], crls_der: &[Vec<u8>], ocsps_der: &[Vec<u8>]) -> Fetched {
+pub fn fetch_revocation(certs_der: &[Vec<u8>], _crls_der: &[Vec<u8>], ocsps_der: &[Vec<u8>]) -> Fetched {
     let certs: Vec<Certificate> = certs_der.iter().filter_map(|d| Certificate::from_der(d).ok()).collect();
     let mut anchors = system_anchors();
     if let Ok(root) = Certificate::from_der(crate::timestamp::DIGICERT_G4.as_ref()) {
@@ -66,13 +66,12 @@ pub fn fetch_revocation(certs_der: &[Vec<u8>], crls_der: &[Vec<u8>], ocsps_der: 
         t.subject() == t.issuer()
     }).cloned().collect();
     anchors.extend(self_signed);
-    let given_crls: Vec<CertificateList> = crls_der.iter().filter_map(|d| CertificateList::from_der(d).ok()).collect();
     let given_ocsps: Vec<ParsedOcsp> = ocsps_der.iter().filter_map(|d| parse_ocsp(d).ok()).collect();
     let mut out = Fetched::default();
-    let mut known_crls = given_crls;
     let mut known_ocsps = given_ocsps;
-    // One pass over the certificates as given: a fetched material can be the issuer's status for
-    // several certificates, and a CRL one issuer answered for covers the rest of its certificates.
+    // One pass over the certificates as given: a fetched response can carry the status for several
+    // certificates, while a CRL is fetched per distribution point since partitioned CRLs share an
+    // issuer name without covering each other's certificates.
     for cert in &certs {
         let tbs = cert.tbs_certificate();
         if anchors.iter().any(|root| {
@@ -83,10 +82,7 @@ pub fn fetch_revocation(certs_der: &[Vec<u8>], crls_der: &[Vec<u8>], ocsps_der: 
         }) {
             continue;
         }
-        let issuer = match certs.iter().chain(anchors.iter()).find(|c| {
-            let other = c.tbs_certificate();
-            other.subject() == tbs.issuer() && other.subject() != tbs.subject()
-        }) {
+        let issuer = match find_issuer(cert, &certs, &anchors) {
             Some(i) => i,
             None => {
                 if tbs.subject() != tbs.issuer() {
@@ -98,16 +94,13 @@ pub fn fetch_revocation(certs_der: &[Vec<u8>], crls_der: &[Vec<u8>], ocsps_der: 
                 continue;
             }
         };
-        if known_crls.iter().any(|c| &c.tbs_cert_list.issuer == tbs.issuer())
-            || ocsps_cover(&known_ocsps, cert, issuer)
-        {
+        if ocsps_cover(&known_ocsps, cert, issuer) {
             continue;
         }
         let subject = tbs.subject();
         match fetch_one(cert, issuer) {
-            Ok(Some(Material::Crl(der, crl))) => {
+            Ok(Some(Material::Crl(der, _crl))) => {
                 out.notes.push(format!("revocation for {subject} came from its CRL, over the network"));
-                known_crls.push(crl);
                 out.crls.push(der);
             }
             Ok(Some(Material::Ocsp(der, response))) => {
@@ -134,10 +127,7 @@ pub fn fetch_revocation(certs_der: &[Vec<u8>], crls_der: &[Vec<u8>], ocsps_der: 
         if let Ok(root) = Certificate::from_der(crate::timestamp::DIGICERT_G4.as_ref()) {
             anchors.push(root);
         }
-        let issuer = certs.iter().skip(1).chain(anchors.iter()).find(|c| {
-            let other = c.tbs_certificate();
-            other.subject() == tbs.issuer() && other.subject() != tbs.subject()
-        })?;
+        let issuer = find_issuer(signer, &certs[1..], &anchors)?;
         let now = SystemTime::now();
         let subject = tbs.subject();
         let serial = tbs.serial_number();
@@ -174,65 +164,100 @@ enum Material {
     Ocsp(Vec<u8>, ParsedOcsp),
 }
 
+fn find_issuer<'a>(cert: &Certificate, certs: &'a [Certificate], anchors: &'a [Certificate]) -> Option<&'a Certificate> {
+    let tbs = cert.tbs_certificate();
+    certs.iter().chain(anchors.iter()).find(|c| {
+        let other = c.tbs_certificate();
+        other.subject() == tbs.issuer() && other.subject() != tbs.subject() && verify_cert(cert, c)
+    })
+}
+
 /// Why a fetch brought back nothing worth carrying: the address didn't answer, or it answered with
-/// something that isn't this certificate's status.
+/// something that isn't this certificate's status. Try every distribution point before falling back
+/// to OCSP, so one dead URL doesn't hide the others.
 fn fetch_one(cert: &Certificate, issuer: &Certificate) -> Result<Option<Material>, (&'static str, String)> {
     let now = SystemTime::now();
-    if let Some(url) = crl_url(cert) {
-        let bytes = get(&url).map_err(|e| ("unreachable", e))?;
-        let der = match pem_rfc7468::decode_vec(&bytes) {
-            Ok((_, der)) => der,
-            Err(_) => bytes,
-        };
-        let crl = CertificateList::from_der(&der).map_err(|e| ("unusable", format!("the CRL at {url} doesn't parse: {e}")))?;
-        crl_usable(&crl, issuer, now).map_err(|why| ("unusable", format!("the CRL at {url} isn't this certificate's status: {why}")))?;
-        return Ok(Some(Material::Crl(der, crl)));
+    let urls = crl_urls(cert);
+    let mut failure = None;
+    for url in urls {
+        match fetch_crl(&url, issuer, now) {
+            Ok((der, crl)) => return Ok(Some(Material::Crl(der, crl))),
+            Err(error) => failure = Some(error),
+        }
     }
-    if let Some(url) = ocsp_url(cert) {
-        let id = cert_id(cert, issuer).ok_or(("unusable", "the OCSP request couldn't be built".to_string()))?;
-        let request = OcspRequest { tbs_request: TbsRequest { request_list: vec![RequestItem { req_cert: id }] } }
-            .to_der()
-            .map_err(|e| ("unusable", format!("the OCSP request doesn't encode: {e}")))?;
-        let bytes = post(&url, &request).map_err(|e| ("unreachable", e))?;
-        let response = parse_ocsp(&bytes).map_err(|e| ("unusable", format!("the OCSP response from {url} isn't usable: {e}")))?;
-        ocsp_usable(&response, cert, issuer, now)
-            .map_err(|why| ("unusable", format!("the OCSP response from {url} isn't this certificate's status: {why}")))?;
-        return Ok(Some(Material::Ocsp(bytes, response)));
+    let ocsp_urls = ocsp_urls(cert);
+    for url in ocsp_urls {
+        match fetch_ocsp(&url, cert, issuer, now) {
+            Ok((bytes, response)) => return Ok(Some(Material::Ocsp(bytes, response))),
+            Err(error) => {
+                if failure.is_none() {
+                    failure = Some(error);
+                }
+            }
+        }
+    }
+    if let Some(error) = failure {
+        return Err(error);
     }
     Ok(None)
 }
 
-fn crl_url(cert: &Certificate) -> Option<String> {
-    let (_, cdp) = cert.tbs_certificate().get_extension::<CrlDistributionPoints>().ok()??;
+fn fetch_crl(url: &str, issuer: &Certificate, now: SystemTime) -> Result<(Vec<u8>, CertificateList), (&'static str, String)> {
+    let bytes = get(url).map_err(|e| ("unreachable", e))?;
+    let der = match pem_rfc7468::decode_vec(&bytes) {
+        Ok((_, der)) => der,
+        Err(_) => bytes,
+    };
+    let crl = CertificateList::from_der(&der).map_err(|e| ("unusable", format!("the CRL at {url} doesn't parse: {e}")))?;
+    crl_usable(&crl, issuer, now).map_err(|why| ("unusable", format!("the CRL at {url} isn't this certificate's status: {why}")))?;
+    Ok((der, crl))
+}
+
+fn fetch_ocsp(url: &str, cert: &Certificate, issuer: &Certificate, now: SystemTime) -> Result<(Vec<u8>, ParsedOcsp), (&'static str, String)> {
+    let id = cert_id(cert, issuer).ok_or(("unusable", "the OCSP request couldn't be built".to_string()))?;
+    let request = OcspRequest { tbs_request: TbsRequest { request_list: vec![RequestItem { req_cert: id }] } }
+        .to_der()
+        .map_err(|e| ("unusable", format!("the OCSP request doesn't encode: {e}")))?;
+    let bytes = post(url, &request).map_err(|e| ("unreachable", e))?;
+    let response = parse_ocsp(&bytes).map_err(|e| ("unusable", format!("the OCSP response from {url} isn't usable: {e}")))?;
+    ocsp_usable(&response, cert, issuer, now)
+        .map_err(|why| ("unusable", format!("the OCSP response from {url} isn't this certificate's status: {why}")))?;
+    Ok((bytes, response))
+}
+
+fn crl_urls(cert: &Certificate) -> Vec<String> {
+    let Ok(Some((_, cdp))) = cert.tbs_certificate().get_extension::<CrlDistributionPoints>() else { return Vec::new() };
+    let mut urls = Vec::new();
     for point in &cdp.0 {
         if let Some(DistributionPointName::FullName(names)) = &point.distribution_point {
             for name in names.iter() {
                 if let GeneralName::UniformResourceIdentifier(uri) = name {
                     let text = String::from_utf8_lossy(uri.as_bytes()).into_owned();
-                    if is_http(&text) {
-                        return Some(text);
+                    if is_http(&text) && !urls.contains(&text) {
+                        urls.push(text);
                     }
                 }
             }
         }
     }
-    None
+    urls
 }
 
-fn ocsp_url(cert: &Certificate) -> Option<String> {
-    let (_, aia) = cert.tbs_certificate().get_extension::<AuthorityInfoAccessSyntax>().ok()??;
+fn ocsp_urls(cert: &Certificate) -> Vec<String> {
+    let Ok(Some((_, aia))) = cert.tbs_certificate().get_extension::<AuthorityInfoAccessSyntax>() else { return Vec::new() };
+    let mut urls = Vec::new();
     for description in &aia.0 {
         if description.access_method != der::oid::db::rfc5280::ID_AD_OCSP {
             continue;
         }
         if let GeneralName::UniformResourceIdentifier(uri) = &description.access_location {
             let text = String::from_utf8_lossy(uri.as_bytes()).into_owned();
-            if is_http(&text) {
-                return Some(text);
+            if is_http(&text) && !urls.contains(&text) {
+                urls.push(text);
             }
         }
     }
-    None
+    urls
 }
 
 fn is_http(url: &str) -> bool {
@@ -241,13 +266,17 @@ fn is_http(url: &str) -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
+    let config = ureq::Agent::config_builder()
         .max_redirects(0)
         .http_status_as_error(false)
         .timeout_global(Some(Duration::from_secs(30)))
         .timeout_connect(Some(Duration::from_secs(15)))
-        .build()
-        .into()
+        .build();
+    ureq::Agent::with_parts(
+        config,
+        ureq::unversioned::transport::DefaultConnector::default(),
+        crate::eutl::store::PublicOnlyResolver::default(),
+    )
 }
 
 #[cfg(not(target_arch = "wasm32"))]
