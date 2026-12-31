@@ -230,7 +230,7 @@ pub struct SignArgs {
     timestamp_root: Option<PathBuf>,
     /// Append a document timestamp to an already-signed PDF without signing it again. Needs
     /// --tsa; --crl, --ocsp and --fetch-revocation add the authority's revocation to /DSS.
-    #[arg(long, requires = "timestamp", conflicts_with_all = ["listing", "pkcs7", "certify", "reason", "location", "contact", "rect", "typed", "image", "strokes", "show_details", "rsa_pss", "certificate"])]
+    #[arg(long, requires = "timestamp", conflicts_with_all = ["listing", "pades", "pkcs7", "certify", "reason", "location", "contact", "rect", "typed", "image", "strokes", "show_details", "rsa_pss", "certificate", "cert", "p12", "pem", "pkcs11", "system", "csc_url", "beid"])]
     doc_timestamp: bool,
     /// Fill a named empty signature field, or name the new field for --doc-timestamp.
     #[arg(long, conflicts_with = "listing")]
