@@ -549,18 +549,24 @@ fn remote_dest(dest: Object<'_>, depth: u8) -> Option<RemoteDest> {
             // In user space: there is no target page here to transform through.
             let top = match kind.as_ref().map(|n| n.as_str()) {
                 Some("XYZ") => {
-                    let _left = flex.next::<f32>();
-                    flex.next::<f32>()
+                    let _left = next_num(&mut flex);
+                    next_num(&mut flex)
                 }
-                Some("FitH") | Some("FitBH") => flex.next::<f32>(),
+                Some("FitH") | Some("FitBH") => next_num(&mut flex),
                 Some("FitR") => {
-                    let _left = flex.next::<f32>();
-                    let _bottom = flex.next::<f32>();
-                    let _right = flex.next::<f32>();
-                    flex.next::<f32>()
+                    let _left = next_num(&mut flex);
+                    let bottom = next_num(&mut flex);
+                    let _right = next_num(&mut flex);
+                    let top = next_num(&mut flex);
+                    match (bottom, top) {
+                        (Some(b), Some(t)) => Some(b.max(t)),
+                        _ => None,
+                    }
                 }
                 _ => None,
-            };
+            }
+            .map(|v| v as f32)
+            .filter(|v| v.is_finite());
             Some(RemoteDest::Explicit { page, top })
         }
         Object::Dict(d) => remote_dest(d.get::<Object<'_>>(b"D")?, depth + 1),
@@ -781,40 +787,105 @@ fn explicit(ctx: &Ctx<'_>, a: &Array<'_>) -> Dest {
     let mut flex = a.flex_iter();
     let _ = flex.next::<Object<'_>>();
     let kind = flex.next::<Name<'_>>();
-    // The view's top-left corner in user space (a null left counts as 0 for the top).
-    let mut far = None;
-    let corner = match kind.as_ref().map(|n| n.as_str()) {
-        Some("XYZ") => {
-            let left = flex.next::<f32>();
-            flex.next::<f32>().map(|t| (left, t))
-        }
-        Some("FitH") | Some("FitBH") => flex.next::<f32>().map(|t| (None, t)),
-        Some("FitR") => {
-            let left = flex.next::<f32>();
-            let bottom = flex.next::<f32>();
-            let right = flex.next::<f32>();
-            far = right.zip(bottom);
-            flex.next::<f32>().map(|t| (left, t))
-        }
-        _ => None,
-    };
-    // PDF user space (y up) to page space (y down, rotated, cropped): on a page turned a
-    // quarter, the top comes from the corner's x.
     let mut place = DestPlace::default();
-    let top = match (page, corner) {
-        (Some(p), Some((l, t))) => ctx.pdf.pages().get(p).map(|page| {
-            let tr = page.initial_transform(true).to_kurbo();
-            let pt = tr * kurbo::Point::new(l.unwrap_or(0.0) as f64, t as f64);
-            place.left = l.map(|_| pt.x as f32);
-            if let (Some(_), Some((right, bottom))) = (l, far) {
-                let end = tr * kurbo::Point::new(right as f64, bottom as f64);
-                place.area = Some([pt.x.min(end.x), pt.y.min(end.y), pt.x.max(end.x), pt.y.max(end.y)].map(|v| v as f32));
-            }
-            pt.y.max(0.0) as f32
+    let page_obj = page.and_then(|p| ctx.pdf.pages().get(p));
+    let top = match (page_obj, kind.as_ref().map(|n| n.as_str())) {
+        (Some(page_obj), Some("XYZ")) => {
+            let left = next_num(&mut flex);
+            next_num(&mut flex).and_then(|t| {
+                let tr = page_obj.initial_transform(true).to_kurbo();
+                let pt = tr * kurbo::Point::new(left.unwrap_or(0.0), t);
+                place.left = left.and_then(|_| Some(pt.x as f32).filter(|v| v.is_finite()));
+                Some(pt.y.max(0.0) as f32).filter(|v| v.is_finite())
+            })
+        }
+        (Some(page_obj), Some("FitH") | Some("FitBH")) => next_num(&mut flex).and_then(|t| {
+            let tr = page_obj.initial_transform(true).to_kurbo();
+            let pt = tr * kurbo::Point::new(0.0, t);
+            Some(pt.y.max(0.0) as f32).filter(|v| v.is_finite())
         }),
+        (Some(page_obj), Some("FitR")) => {
+            let left = next_num(&mut flex);
+            let bottom = next_num(&mut flex);
+            let right = next_num(&mut flex);
+            let top = next_num(&mut flex);
+            let tr = page_obj.initial_transform(true).to_kurbo();
+            let (fl, ft, area) = fitr_bounds(tr, left, bottom, right, top);
+            place.left = fl;
+            place.area = area;
+            ft
+        }
         _ => None,
     };
     Dest { page, top, place }
+}
+
+/// Read one item from a destination array as a finite number, always advancing past `null` or
+/// non-numeric placeholders so later coordinates keep their positions.
+fn next_num(flex: &mut hayro_interpret::hayro_syntax::object::array::FlexArrayIter<'_>) -> Option<f64> {
+    match flex.next::<Object<'_>>() {
+        Some(Object::Number(n)) => Some(n.as_f64()).filter(|v| v.is_finite()),
+        _ => None,
+    }
+}
+
+/// Normalized page-space `(left, top, area)` for `/FitR [left bottom right top]`.
+/// Transforming every available corner normalizes reversed vertical (`bottom > top`) or horizontal
+/// (`left > right`) coordinates as well as page rotations (`90`, `180`, `270`) and non-zero crop
+/// origins so previews (`place.area`) and click navigation (`top`) agree.
+fn fitr_bounds(tr: kurbo::Affine, left: Option<f64>, bottom: Option<f64>, right: Option<f64>, top: Option<f64>) -> (Option<f32>, Option<f32>, Option<[f32; 4]>) {
+    let mut xs = [0.0; 2];
+    let mut nx = 0;
+    if let Some(x) = left.filter(|v| v.is_finite()) {
+        xs[nx] = x;
+        nx += 1;
+    }
+    if let Some(x) = right.filter(|v| v.is_finite()) {
+        xs[nx] = x;
+        nx += 1;
+    }
+    let mut ys = [0.0; 2];
+    let mut ny = 0;
+    if let Some(y) = bottom.filter(|v| v.is_finite()) {
+        ys[ny] = y;
+        ny += 1;
+    }
+    if let Some(y) = top.filter(|v| v.is_finite()) {
+        ys[ny] = y;
+        ny += 1;
+    }
+    if nx == 0 && ny == 0 {
+        return (None, None, None);
+    }
+    let [a, b, c, d, _, _] = tr.as_coeffs();
+    // Require both endpoints of every user-space axis that contributes to a page-space axis:
+    // otherwise a single surviving `bottom` or `right` edge would be promoted to `top` or `left`.
+    let have_x = (a.abs() <= 1e-12 || nx == 2) && (c.abs() <= 1e-12 || ny == 2);
+    let have_y = (b.abs() <= 1e-12 || nx == 2) && (d.abs() <= 1e-12 || ny == 2);
+    if !have_x && !have_y {
+        return (None, None, None);
+    }
+    let x_vals = if nx == 2 { &xs[..2] } else { &[0.0][..] };
+    let y_vals = if ny == 2 { &ys[..2] } else { &[0.0][..] };
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for &x in x_vals {
+        for &y in y_vals {
+            let p = tr * kurbo::Point::new(x, y);
+            if !(p.x.is_finite() && p.y.is_finite()) {
+                return (None, None, None);
+            }
+            min_x = min_x.min(p.x);
+            min_y = min_y.min(p.y);
+            max_x = max_x.max(p.x);
+            max_y = max_y.max(p.y);
+        }
+    }
+    let fl = have_x.then_some(min_x as f32).filter(|v| v.is_finite());
+    let ft = have_y.then_some(min_y.max(0.0) as f32).filter(|v| v.is_finite());
+    let area = (nx == 2 && ny == 2)
+        .then_some([min_x as f32, min_y as f32, max_x as f32, max_y as f32])
+        .filter(|r| r.iter().all(|v| v.is_finite()));
+    (fl, ft, area)
 }
 
 fn named<'a>(ctx: &Ctx<'a>, name: &[u8]) -> Option<Object<'a>> {

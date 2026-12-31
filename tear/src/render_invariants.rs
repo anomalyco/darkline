@@ -14,7 +14,7 @@ use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Test, TestInf
 
 const HOST: &str = "render-invariants";
 const DEFAULT_BUG: &str = "stale-image-cache";
-const NAMED_BUGS: [&str; 15] = [
+const NAMED_BUGS: [&str; 16] = [
     "thread-nondeterminism",
     "bm-skip-compatible",
     "isolated-group-backdrop",
@@ -30,6 +30,7 @@ const NAMED_BUGS: [&str; 15] = [
     "jpx-window-dropped",
     "stroke-cull-overdrop",
     "flate-window-shifted",
+    "stream-space-dropped",
 ];
 const MAX_STEPS: usize = 14;
 const THREADS: [i64; 5] = [0, 1, 2, 4, 8];
@@ -69,7 +70,8 @@ fn plant_code(plant: Option<&str>) -> u8 {
         Some("jpx-window-dropped") => 14,
         Some("stroke-cull-overdrop") => 15,
         Some("flate-window-shifted") => 16,
-        Some(_) => 17,
+        Some("stream-space-dropped") => 17,
+        Some(_) => 18,
     }
 }
 
@@ -376,7 +378,27 @@ fn build_recovery(plant: Option<&str>) -> Vec<u8> {
     let c5 = b.stream("", b"/S sh");
     let p5 = b.add_str(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 64 64] /Contents {c5} 0 R /Resources << /Shading << /S {sh} 0 R >> >> >>"));
 
-    b.finish(&[p0, p1, p2, p3, p4, p5])
+    // Page 6: horizontal whitespace between `stream` and its EOL (space+LF on the page stream,
+    // spaces+tab+CRLF on a Form XObject). Planted bug `stream-space-dropped` breaks the stream
+    // separator so the page renders blank.
+    let form_sep: &[u8] = if plant == Some("stream-space-dropped") { b"BAD" } else { b"  \t\r\n" };
+    let form_body = b"1 0 1 rg 8 8 48 48 re f";
+    let mut form_obj = format!("<< /Type /XObject /Subtype /Form /BBox [0 0 64 64] /Resources << >> /Length {} >>\nstream", form_body.len()).into_bytes();
+    form_obj.extend_from_slice(form_sep);
+    form_obj.extend_from_slice(form_body);
+    form_obj.extend_from_slice(b"\nendstream");
+    let form6 = b.add(form_obj);
+
+    let c6_sep: &[u8] = if plant == Some("stream-space-dropped") { b"BAD" } else { b" \n" };
+    let c6_body = b"/F6 Do";
+    let mut c6_obj = format!("<< /Length {} >>\nstream", c6_body.len()).into_bytes();
+    c6_obj.extend_from_slice(c6_sep);
+    c6_obj.extend_from_slice(c6_body);
+    c6_obj.extend_from_slice(b"\nendstream");
+    let c6 = b.add(c6_obj);
+    let p6 = b.add_str(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 64 64] /Contents {c6} 0 R /Resources << /XObject << /F6 {form6} 0 R >> >> >>"));
+
+    b.finish(&[p0, p1, p2, p3, p4, p5, p6])
 }
 
 fn build_multi(plant: Option<&str>) -> Vec<u8> {
@@ -1086,6 +1108,7 @@ const TILED_CASES: &[(DocKind, u8, f64)] = &[
     (DocKind::Recovery, 3, 1.0),
     (DocKind::Recovery, 4, 1.0),
     (DocKind::Recovery, 5, 1.0),
+    (DocKind::Recovery, 6, 1.0),
 ];
 
 const PARALLEL_CASES: &[(DocKind, u8, f64)] = &[
@@ -2054,6 +2077,12 @@ impl Trial {
                 let got = rgb_pdf(&bm.data, bm.width, bm.height, 32, 32)?;
                 if !(55..=200).contains(&got[0]) {
                     return Err(Failure::assert("type3-dag-shading-range", format!("{label}: got {got:?}")));
+                }
+            }
+            (DocKind::Recovery, 6) if !night && scale == 1.0 => {
+                let got = rgb_pdf(&bm.data, bm.width, bm.height, 32, 32)?;
+                if !near(got, [255, 0, 255], 4) {
+                    return Err(Failure::assert("stream-trailing-space-renders", format!("{label}: got {got:?}")));
                 }
             }
             _ => {}

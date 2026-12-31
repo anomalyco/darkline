@@ -637,6 +637,57 @@ pub(crate) fn user_rect(t: Affine, r: [f64; 4]) -> Rect {
     out
 }
 
+/// Normalized page-space `(left, top)` of a `/FitR [left bottom right top]` destination under `t`.
+/// Transforming all available corners normalizes reversed vertical or horizontal coordinates as
+/// well as rotated pages and non-zero crop origins.
+pub(crate) fn fitr_bounds(t: Affine, left: Option<f64>, bottom: Option<f64>, right: Option<f64>, top: Option<f64>) -> (Option<f64>, Option<f64>) {
+    let mut xs = [0.0; 2];
+    let mut nx = 0;
+    if let Some(x) = left.filter(|v| v.is_finite()) {
+        xs[nx] = x;
+        nx += 1;
+    }
+    if let Some(x) = right.filter(|v| v.is_finite()) {
+        xs[nx] = x;
+        nx += 1;
+    }
+    let mut ys = [0.0; 2];
+    let mut ny = 0;
+    if let Some(y) = bottom.filter(|v| v.is_finite()) {
+        ys[ny] = y;
+        ny += 1;
+    }
+    if let Some(y) = top.filter(|v| v.is_finite()) {
+        ys[ny] = y;
+        ny += 1;
+    }
+    if nx == 0 && ny == 0 {
+        return (None, None);
+    }
+    let [a, b, c, d, _, _] = t.as_coeffs();
+    // Require both endpoints of every user-space axis that contributes to a page-space axis:
+    // otherwise a single surviving `bottom` or `right` edge would be promoted to `top` or `left`.
+    let have_x = (a.abs() <= 1e-12 || nx == 2) && (c.abs() <= 1e-12 || ny == 2);
+    let have_y = (b.abs() <= 1e-12 || nx == 2) && (d.abs() <= 1e-12 || ny == 2);
+    if !have_x && !have_y {
+        return (None, None);
+    }
+    let x_vals = if nx == 2 { &xs[..2] } else { &[0.0][..] };
+    let y_vals = if ny == 2 { &ys[..2] } else { &[0.0][..] };
+    let (mut min_x, mut min_y) = (f64::INFINITY, f64::INFINITY);
+    for &x in x_vals {
+        for &y in y_vals {
+            let p = t * kurbo::Point::new(x, y);
+            if !(p.x.is_finite() && p.y.is_finite()) {
+                return (None, None);
+            }
+            min_x = min_x.min(p.x);
+            min_y = min_y.min(p.y);
+        }
+    }
+    (have_x.then_some(min_x), have_y.then_some(min_y))
+}
+
 pub(crate) fn rect_of(d: &Dict<'_>, key: &[u8]) -> Option<[f64; 4]> {
     let a = d.get::<Array<'_>>(key)?;
     let v: Vec<f64> = a.iter::<f64>().collect();

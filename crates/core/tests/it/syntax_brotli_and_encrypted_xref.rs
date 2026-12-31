@@ -484,3 +484,58 @@ fn unencrypted_pdf_with_damaged_xref_still_opens_cleanly() {
     let text = doc.text_page(0).unwrap().text();
     assert!(text.contains("Plain Damaged XRef"), "unexpected text: {text:?}");
 }
+
+#[test]
+fn stream_horizontal_whitespace_before_eol_renders_and_preserves_payload() {
+    let build = |eol: &[u8], body: &[u8], declared_len: usize| -> Vec<u8> {
+        let mut content_obj = format!("<< /Length {declared_len} >>\nstream").into_bytes();
+        content_obj.extend_from_slice(eol);
+        content_obj.extend_from_slice(body);
+        content_obj.extend_from_slice(b"\nendstream");
+        assemble_pdf(
+            "1.4",
+            &[
+                b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+                b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+                b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+                content_obj,
+                b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+            ],
+        )
+    };
+
+    let body = b"BT /F1 24 Tf 40 90 Td (Hello) Tj ET";
+    for (label, eol, declared_len, expect_repair) in [
+        ("space-lf", &b" \n"[..], body.len(), false),
+        ("spaces-tab-crlf", &b"  \t \r\n"[..], body.len(), false),
+        ("tab-cr", &b"\t\r"[..], body.len(), false),
+        ("fallback-wrong-len-space-lf", &b" \n"[..], 999, true),
+    ] {
+        let pdf = build(eol, body, declared_len);
+        let doc = Document::from_bytes(pdf, None).unwrap();
+        let text = doc.text_page(0).unwrap().text();
+        assert!(text.contains("Hello"), "{label}: got {text:?}");
+        let bmp = doc.render(&RenderRequest::page(0, 1.0), &CancelToken::new()).unwrap();
+        assert!(bmp.data.as_chunks::<4>().0.iter().any(|px| px[0] < 128 && px[1] < 128 && px[2] < 128), "{label}: rendered blank page");
+        assert_eq!(!doc.repairs().is_empty(), expect_repair, "{label}: repairs={:?}", doc.repairs());
+    }
+
+    // Payload starting with LF, CR, space, tab, or NUL right after the EOL must never be stripped.
+    for (eol, raw_body) in [
+        (&b"\n"[..], &b"\n BT /F1 24 Tf 40 90 Td (Kept) Tj ET"[..]),
+        (&b"\r\n"[..], &b"\tBT /F1 24 Tf 40 90 Td (Kept) Tj ET"[..]),
+        (&b" \n"[..], &b"\n BT /F1 24 Tf 40 90 Td (Kept) Tj ET"[..]),
+        (&b" \r"[..], &b"\rBT /F1 24 Tf 40 90 Td (Kept) Tj ET"[..]),
+        (&b" \n"[..], &b"\0BT /F1 24 Tf 40 90 Td (Kept) Tj ET"[..]),
+    ] {
+        let pdf = build(eol, raw_body, raw_body.len());
+        let doc = Document::from_bytes(pdf, None).unwrap();
+        assert!(doc.text_page(0).unwrap().text().contains("Kept"));
+        let syn = hayro_interpret::hayro_syntax::Pdf::new(build(eol, raw_body, raw_body.len())).unwrap();
+        let stm = syn
+            .xref()
+            .get::<hayro_interpret::hayro_syntax::object::Stream<'_>>(hayro_interpret::hayro_syntax::object::ObjectIdentifier::new(4, 0))
+            .unwrap();
+        assert_eq!(stm.raw_data().as_ref(), raw_body);
+    }
+}

@@ -428,6 +428,10 @@ pub(crate) fn parse_proper<'a>(r: &mut Reader<'a>, dict: &Dict<'a>) -> Option<St
 
     r.skip_white_spaces_and_comments();
     r.forward_tag(b"stream")?;
+    // Patched: real-world PDF producers sometimes emit spaces or tabs between `stream` and its
+    // EOL. Skip horizontal whitespace only so a payload starting with LF/CR after the EOL stays
+    // intact.
+    r.forward_while(|b| matches!(b, b' ' | b'\t'));
     r.forward_tag(b"\n")
         .or_else(|| r.forward_tag(b"\r\n"))
         .or_else(|| r.forward_tag(b"\r"))?;
@@ -441,6 +445,8 @@ pub(crate) fn parse_proper<'a>(r: &mut Reader<'a>, dict: &Dict<'a>) -> Option<St
 fn parse_fallback<'a>(r: &mut Reader<'a>, dict: &Dict<'a>) -> Option<Stream<'a>> {
     r.skip_white_spaces_and_comments();
     r.forward_tag(b"stream")?;
+    // Patched: match `parse_proper` for horizontal whitespace before the EOL.
+    r.forward_while(|b| matches!(b, b' ' | b'\t'));
 
     r.forward_tag(b"\n")
         .or_else(|| r.forward_tag(b"\r\n"))
@@ -556,5 +562,54 @@ mod tests {
         let stream = Stream::new(b"41>", dict);
 
         assert_eq!(stream.decoded().unwrap().as_ref(), b"A");
+    }
+
+    #[test]
+    fn stream_horizontal_whitespace_before_eol() {
+        for data in [
+            &b"<< /Length 5 >> stream \nhello\nendstream"[..],
+            &b"<< /Length 5 >> stream  \t \r\nhello\nendstream"[..],
+            &b"<< /Length 5 >> stream\t\rhello\nendstream"[..],
+        ] {
+            let mut r = Reader::new(data);
+            let stream = r
+                .read_with_context::<Stream<'_>>(&ReaderContext::dummy())
+                .unwrap();
+            assert_eq!(stream.data, b"hello");
+        }
+    }
+
+    #[test]
+    fn stream_fallback_horizontal_whitespace_before_eol() {
+        let data = b"<< /Length 999 >> stream \t\r\nabcdef\nendstream";
+        let mut r = Reader::new(data);
+        let stream = r
+            .read_with_context::<Stream<'_>>(&ReaderContext::dummy())
+            .unwrap();
+        assert_eq!(stream.data, b"abcdef");
+    }
+
+    #[test]
+    fn stream_preserves_leading_payload_bytes_after_eol() {
+        for (data, expected) in [
+            (&b"<< /Length 4 >> stream\n\nabc\nendstream"[..], &b"\nabc"[..]),
+            (&b"<< /Length 4 >> stream\r\n abc\nendstream"[..], &b" abc"[..]),
+            (&b"<< /Length 4 >> stream \r\n\tabc\nendstream"[..], &b"\tabc"[..]),
+            (&b"<< /Length 4 >> stream \n\nabc\nendstream"[..], &b"\nabc"[..]),
+        ] {
+            let mut r = Reader::new(data);
+            let stream = r
+                .read_with_context::<Stream<'_>>(&ReaderContext::dummy())
+                .unwrap();
+            assert_eq!(stream.data, expected);
+        }
+    }
+
+    #[test]
+    fn stream_without_eol_is_rejected() {
+        let mut r = Reader::new(b"<< /Length 3 >> stream   abc\nendstream");
+        assert!(r
+            .read_with_context::<Stream<'_>>(&ReaderContext::dummy())
+            .is_none());
     }
 }

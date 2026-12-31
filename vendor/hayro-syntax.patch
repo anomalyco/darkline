@@ -5731,7 +5731,7 @@ diff -ruN a/src/object/stream.rs b/src/object/stream.rs
  impl FilterResult<'_> {
      pub(crate) fn from_data(data: Vec<u8>) -> Self {
          Self {
-@@ -334,7 +423,7 @@
+@@ -334,11 +423,15 @@
      }
  }
  
@@ -5740,6 +5740,77 @@ diff -ruN a/src/object/stream.rs b/src/object/stream.rs
      let length = dict.get::<u32>(LENGTH)?;
  
      r.skip_white_spaces_and_comments();
+     r.forward_tag(b"stream")?;
++    // Patched: real-world PDF producers sometimes emit spaces or tabs between `stream` and its
++    // EOL. Skip horizontal whitespace only so a payload starting with LF/CR after the EOL stays
++    // intact.
++    r.forward_while(|b| matches!(b, b' ' | b'\t'));
+     r.forward_tag(b"\n")
+         .or_else(|| r.forward_tag(b"\r\n"))
+         .or_else(|| r.forward_tag(b"\r"))?;
+@@ -352,6 +445,8 @@
+ fn parse_fallback<'a>(r: &mut Reader<'a>, dict: &Dict<'a>) -> Option<Stream<'a>> {
+     r.skip_white_spaces_and_comments();
+     r.forward_tag(b"stream")?;
++    // Patched: match `parse_proper` for horizontal whitespace before the EOL.
++    r.forward_while(|b| matches!(b, b' ' | b'\t'));
+ 
+     r.forward_tag(b"\n")
+         .or_else(|| r.forward_tag(b"\r\n"))
+@@ -468,4 +563,53 @@
+ 
+         assert_eq!(stream.decoded().unwrap().as_ref(), b"A");
+     }
++
++    #[test]
++    fn stream_horizontal_whitespace_before_eol() {
++        for data in [
++            &b"<< /Length 5 >> stream \nhello\nendstream"[..],
++            &b"<< /Length 5 >> stream  \t \r\nhello\nendstream"[..],
++            &b"<< /Length 5 >> stream\t\rhello\nendstream"[..],
++        ] {
++            let mut r = Reader::new(data);
++            let stream = r
++                .read_with_context::<Stream<'_>>(&ReaderContext::dummy())
++                .unwrap();
++            assert_eq!(stream.data, b"hello");
++        }
++    }
++
++    #[test]
++    fn stream_fallback_horizontal_whitespace_before_eol() {
++        let data = b"<< /Length 999 >> stream \t\r\nabcdef\nendstream";
++        let mut r = Reader::new(data);
++        let stream = r
++            .read_with_context::<Stream<'_>>(&ReaderContext::dummy())
++            .unwrap();
++        assert_eq!(stream.data, b"abcdef");
++    }
++
++    #[test]
++    fn stream_preserves_leading_payload_bytes_after_eol() {
++        for (data, expected) in [
++            (&b"<< /Length 4 >> stream\n\nabc\nendstream"[..], &b"\nabc"[..]),
++            (&b"<< /Length 4 >> stream\r\n abc\nendstream"[..], &b" abc"[..]),
++            (&b"<< /Length 4 >> stream \r\n\tabc\nendstream"[..], &b"\tabc"[..]),
++            (&b"<< /Length 4 >> stream \n\nabc\nendstream"[..], &b"\nabc"[..]),
++        ] {
++            let mut r = Reader::new(data);
++            let stream = r
++                .read_with_context::<Stream<'_>>(&ReaderContext::dummy())
++                .unwrap();
++            assert_eq!(stream.data, expected);
++        }
++    }
++
++    #[test]
++    fn stream_without_eol_is_rejected() {
++        let mut r = Reader::new(b"<< /Length 3 >> stream   abc\nendstream");
++        assert!(r
++            .read_with_context::<Stream<'_>>(&ReaderContext::dummy())
++            .is_none());
++    }
+ }
 diff -ruN a/src/object/string.rs b/src/object/string.rs
 --- a/src/object/string.rs
 +++ b/src/object/string.rs
@@ -7690,10 +7761,12 @@ diff -ruN a/src/xref.rs b/src/xref.rs
          input: XRefInput<'_>,
          repaired: bool,
          password: &[u8],
-@@ -288,18 +364,21 @@
+@@ -287,19 +363,22 @@
+ 
          let mut xref = Self(Inner::Some(Arc::new(SomeRepr {
              data: Arc::new(Data::new(data)),
-             map: Arc::new(RwLock::new(MapRepr { xref_map, repaired })),
+-            map: Arc::new(RwLock::new(MapRepr { xref_map, repaired })),
++            map: Arc::new(RwLock::new(MapRepr { xref_map, original_xref_map: None, repaired })),
 +            noted: Arc::new(Noted { repaired: repaired.into(), ..Noted::default() }),
              decryptor: Arc::new(Decryptor::None),
 +            permissions: None,
@@ -7741,7 +7814,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
                  mutable.has_ocgs = has_ocgs;
                  mutable.metadata = Arc::new(metadata);
              }
-@@ -380,10 +461,78 @@
+@@ -380,10 +461,79 @@
          Ok(xref)
      }
  
@@ -7758,6 +7831,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
 +            data: Arc::new(Data::new(data)),
 +            map: Arc::new(RwLock::new(MapRepr {
 +                xref_map: Entries::from_map(xref_map),
++                original_xref_map: None,
 +                repaired: true,
 +            })),
 +            noted: Arc::new(Noted { repaired: true.into(), ..Noted::default() }),
@@ -7820,7 +7894,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      pub(crate) fn len(&self) -> usize {
          match &self.0 {
              Inner::Dummy => 0,
-@@ -391,6 +540,199 @@
+@@ -391,6 +541,199 @@
          }
      }
  
@@ -8020,7 +8094,32 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      pub(crate) fn trailer_data(&self) -> &TrailerData {
          match &self.0 {
              Inner::Dummy => unreachable!(),
-@@ -422,16 +764,16 @@
+@@ -410,6 +753,24 @@
+         self.trailer_data().root_ref
+     }
+ 
++    /// Patched: whether `id` has an active entry in the cross-reference table (before or after
++    /// an in-memory rebuild) or edit overlay, as opposed to an undefined or free reference that
++    /// ISO 32000-1 treats as null.
++    pub fn has_entry(&self, id: ObjectIdentifier) -> bool {
++        let Inner::Some(repr) = &self.0 else {
++            return false;
++        };
++        if repr.overlay.as_ref().is_some_and(|o| o.map.contains_key(&id)) {
++            return true;
++        }
++        let locked = repr.map.get();
++        locked.xref_map.get(&id).is_some()
++            || locked
++                .original_xref_map
++                .as_ref()
++                .is_some_and(|orig| orig.get(&id).is_some())
++    }
++
+     /// Whether the PDF has optional content groups.
+     pub fn has_optional_content_groups(&self) -> bool {
+         match &self.0 {
+@@ -422,16 +783,16 @@
          match &self.0 {
              Inner::Dummy => unimplemented!(),
              Inner::Some(r) => {
@@ -8041,21 +8140,22 @@ diff -ruN a/src/xref.rs b/src/xref.rs
                                  {
                                      (*offset, *index)
                                  } else {
-@@ -476,9 +818,11 @@
+@@ -476,9 +837,12 @@
              return;
          }
  
 -        let (xref_map, _) = fallback_xref_map(r.data.get(), &r.password);
 -        locked.xref_map = xref_map;
 +        if let Ok((xref_map, _)) = fallback_xref_map(r.data.get(), &r.password) {
-+            locked.xref_map = Entries::from_map(xref_map);
++            let previous = core::mem::replace(&mut locked.xref_map, Entries::from_map(xref_map));
++            locked.original_xref_map = Some(previous);
 +        }
          locked.repaired = true;
 +        r.noted.repaired.store(true, core::sync::atomic::Ordering::Release);
      }
  
      #[inline]
-@@ -532,11 +876,31 @@
+@@ -532,11 +896,31 @@
              return None;
          };
  
@@ -8088,7 +8188,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
          };
  
          let mut r = Reader::new(repr.data.get().as_ref());
-@@ -568,7 +932,10 @@
+@@ -568,7 +952,10 @@
                  // Generation number is implicitly 0.
                  let obj_stream_id = ObjectIdentifier::new(obj_stram_gen_num, 0);
  
@@ -8100,7 +8200,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
                      return None;
                  }
  
-@@ -583,7 +950,10 @@
+@@ -583,7 +970,10 @@
  
                  ctx.parent_chain_push(id);
  
@@ -8112,7 +8212,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  
                  if object_stream.obj_number(index) == Some(id.obj_number) {
                      return object_stream.get(index, &ctx);
-@@ -639,7 +1009,11 @@
+@@ -639,7 +1029,11 @@
      finder.jump(pos);
      finder.forward_tag(needle)?;
      finder.skip_white_spaces_and_comments();
@@ -8125,7 +8225,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  }
  
  /// A type of xref entry.
-@@ -655,10 +1029,244 @@
+@@ -655,10 +1049,247 @@
  
  type XrefMap = FxHashMap<ObjectIdentifier, EntryType>;
  
@@ -8368,10 +8468,13 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  struct MapRepr {
 -    xref_map: XrefMap,
 +    xref_map: Entries,
++    /// Patched: pre-repair cross-reference table kept when `repair()` replaces `xref_map`,
++    /// so `has_entry` still distinguishes active-but-unreadable objects from undefined refs.
++    original_xref_map: Option<Entries>,
      repaired: bool,
  }
  
-@@ -683,11 +1291,15 @@
+@@ -683,11 +1314,15 @@
  struct SomeRepr {
      data: Arc<Data>,
      map: Arc<RwLock<MapRepr>>,
@@ -8387,7 +8490,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  }
  
  #[derive(Debug, Clone)]
-@@ -708,14 +1320,14 @@
+@@ -708,14 +1343,14 @@
  impl XRefEntry {
      pub(crate) fn read(data: &[u8]) -> Option<Self> {
          #[inline(always)]
@@ -8405,7 +8508,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
                      _ => return None,
                  }
              }
-@@ -723,8 +1335,8 @@
+@@ -723,8 +1358,8 @@
              Some(accum)
          }
  
@@ -8416,7 +8519,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  
          let used = data[17] == b'n';
  
-@@ -736,21 +1348,174 @@
+@@ -736,21 +1371,174 @@
      }
  }
  
@@ -8594,7 +8697,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
          return None;
      }
  
-@@ -796,7 +1561,7 @@
+@@ -796,7 +1584,7 @@
  fn populate_from_xref_table<'a>(
      data: &'a [u8],
      reader: &mut Reader<'a>,
@@ -8603,7 +8706,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      visited: &mut BTreeSet<usize>,
  ) -> Option<&'a [u8]> {
      let trailer = {
-@@ -810,17 +1575,23 @@
+@@ -810,17 +1598,23 @@
  
      let mut max_obj = 0;
  
@@ -8631,7 +8734,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      while let Some(header) = reader.read_without_context::<SubsectionHeader>() {
          reader.skip_white_spaces();
  
-@@ -849,16 +1620,16 @@
+@@ -849,16 +1643,16 @@
  fn populate_from_xref_stream<'a>(
      data: &'a [u8],
      reader: &mut Reader<'a>,
@@ -8651,7 +8754,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      }
  
      let size = stream.dict().get::<u32>(SIZE)?;
-@@ -869,28 +1640,31 @@
+@@ -869,28 +1663,31 @@
          return None;
      }
  
@@ -8701,7 +8804,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
              f1_len,
              f2_len,
              f3_len,
-@@ -901,24 +1675,48 @@
+@@ -901,24 +1698,48 @@
      Some(stream.dict().data())
  }
  
@@ -8766,7 +8869,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  }
  
  fn xref_stream_subsection<'a>(
-@@ -931,65 +1729,67 @@
+@@ -931,65 +1752,67 @@
      insert_map: &mut XrefMap,
  ) -> Option<()> {
      for i in 0..num_elements {
@@ -8886,7 +8989,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  }
  
  fn read_xref_table_trailer<'a>(
-@@ -1012,7 +1812,11 @@
+@@ -1012,7 +1835,11 @@
      reader.read_with_context::<Dict<'_>>(ctx)
  }
  
@@ -8899,7 +9002,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      if let Some(encryption_dict) = trailer_dict.get::<Dict<'_>>(ENCRYPT) {
          let id = if let Some(id) = trailer_dict
              .get::<Array<'_>>(ID)
-@@ -1024,9 +1828,17 @@
+@@ -1024,9 +1851,17 @@
              vec![]
          };
  
@@ -8919,7 +9022,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
      }
  }
  
-@@ -1125,6 +1937,17 @@
+@@ -1125,6 +1960,17 @@
      }
  }
  
@@ -8937,7 +9040,7 @@ diff -ruN a/src/xref.rs b/src/xref.rs
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -1144,7 +1967,7 @@
+@@ -1144,7 +1990,7 @@
              .as_bytes(),
          );
  

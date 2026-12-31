@@ -27,7 +27,7 @@ use rune::raw_window_handle::RawWindowHandle;
 use std::sync::Mutex;
 use windows_sys::Win32::Foundation::{HGLOBAL, HWND};
 use windows_sys::Win32::Graphics::Gdi::{DM_COLOR, DM_ORIENTATION, DMCOLOR_MONOCHROME, DMORIENT_LANDSCAPE, DMORIENT_PORTRAIT, DEVMODEW, DeleteDC, HDC};
-use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows_sys::Win32::UI::Controls::Dialogs::{
     PD_CURRENTPAGE, PD_NOSELECTION, PD_PAGENUMS, PD_RESULT_PRINT, PD_RETURNDC, PD_SELECTION, PD_USEDEVMODECOPIESANDCOLLATE, PRINTDLGEXW, PRINTPAGERANGE,
@@ -39,26 +39,65 @@ static LAST: Mutex<(usize, usize)> = Mutex::new((0, 0));
 
 pub struct Dialog;
 
+/// Ensures the app's busy flag is always released even if the print thread unwinds.
+struct DoneGuard {
+    events: Option<Events>,
+}
+
+impl DoneGuard {
+    fn finish(mut self, event: Event) {
+        if let Some(events) = self.events.take() {
+            events.send(event);
+        }
+    }
+}
+
+impl Drop for DoneGuard {
+    fn drop(&mut self) {
+        if let Some(events) = self.events.take() {
+            events.send(Event::Done);
+        }
+    }
+}
+
 impl PrintPath for Dialog {
     fn print(&self, job: Job, window: Option<&rune::WindowHandle>, events: Events) {
         let owner = window.and_then(|w| w.with_raw_handle(|h| match h.as_raw() {
             RawWindowHandle::Win32(w) => Some(w.hwnd.get()),
             _ => None,
         }).ok().flatten()).unwrap_or(0);
-        let _ = std::thread::Builder::new().name("print-dialog".into()).spawn(move || {
+        let path = job.path.clone();
+        let err_path = path.clone();
+        let ev_err = events.clone();
+        struct ComGuard(bool);
+        impl Drop for ComGuard {
+            fn drop(&mut self) {
+                if self.0 {
+                    // SAFETY: pairs with a successful `CoInitializeEx` on this thread after all
+                    // COM objects created in `run` have been dropped.
+                    #[allow(unsafe_code)]
+                    unsafe {
+                        CoUninitialize();
+                    }
+                }
+            }
+        }
+        let spawn = std::thread::Builder::new().name("print-dialog".into()).spawn(move || {
+            let guard = DoneGuard { events: Some(events) };
             // The dialog and the drivers' own pages want a single-threaded apartment.
             // SAFETY: initialises COM for this thread only, which ends with the job.
             #[allow(unsafe_code)]
-            unsafe {
-                CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32)
-            };
-            let path = job.path.clone();
+            let com_hr = unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) };
+            let _com = ComGuard(com_hr >= 0);
             let e = match run(job, owner) {
                 Ok(()) => Event::Done,
                 Err(e) => Event::Failed(Failure::new(t::print_failed(), e, &path)),
             };
-            events.send(e);
+            guard.finish(e);
         });
+        if let Err(e) = spawn {
+            ev_err.send(Event::Failed(Failure::new(t::print_failed(), e.to_string(), &err_path)));
+        }
     }
 }
 

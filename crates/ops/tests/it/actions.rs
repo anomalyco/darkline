@@ -425,9 +425,145 @@ fn actions_parse_scripts_and_encodings() {
         ("a_rewrite_keeps_scripts_and_print_strips_them", a_rewrite_keeps_scripts_and_print_strips_them),
         ("js_probe_sees_the_catalog", js_probe_sees_the_catalog),
         ("repeated_annots_and_script_count_are_bounded", repeated_annots_and_script_count_are_bounded),
+        ("fitr_destinations_agree_across_inspector_actions_and_outline_edit", fitr_destinations_agree_across_inspector_actions_and_outline_edit),
     ];
     for (name, case) in cases {
         eprintln!("case: {name}");
         case();
+    }
+}
+
+fn fitr_destinations_agree_across_inspector_actions_and_outline_edit() {
+    let o: Vec<Option<Vec<u8>>> = vec![
+        // 1: Catalog with reversed /FitR OpenAction, Outlines, and /Names /Dests with indirect number ref
+        Some(b"<< /Type /Catalog /Pages 2 0 R /OpenAction << /S /GoTo /D [4 0 R /FitR 0 640 500 0] >> /Outlines 16 0 R /Names << /Dests << /Names [(indirect_fitr) [4 0 R /FitR 0 21 0 R 500 0]] >> >> >>".to_vec()),
+        // 2: Pages
+        Some(b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R 7 0 R 8 0 R] /Count 6 >>".to_vec()),
+        // 3 (page 0): 500x640, Rotate 0, holds links
+        Some(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 640] /Annots [9 0 R 10 0 R 11 0 R 12 0 R 13 0 R 14 0 R 15 0 R 19 0 R 20 0 R] /AA << /O << /S /GoTo /D [7 0 R /FitR 300 500 100 200] >> >> >>".to_vec()),
+        // 4 (page 1): 500x640, Rotate 0
+        Some(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 640] >>".to_vec()),
+        // 5 (page 2): 500x640, Rotate 90
+        Some(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 640] /Rotate 90 >>".to_vec()),
+        // 6 (page 3): 500x640, Rotate 180
+        Some(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 640] /Rotate 180 >>".to_vec()),
+        // 7 (page 4): 500x640, Rotate 270
+        Some(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 640] /Rotate 270 >>".to_vec()),
+        // 8 (page 5): strictly smaller shifted CropBox inside MediaBox
+        Some(b"<< /Type /Page /Parent 2 0 R /MediaBox [-100 -200 400 440] /CropBox [-100 -200 400 400] >>".to_vec()),
+        // 9: Link A (reversed vertical /FitR)
+        Some(b"<< /Type /Annot /Subtype /Link /Rect [20 560 200 580] /A << /S /GoTo /D [4 0 R /FitR 0 640 500 0] >> >>".to_vec()),
+        // 10: Link B (control /FitR)
+        Some(b"<< /Type /Annot /Subtype /Link /Rect [20 520 200 540] /A << /S /GoTo /D [4 0 R /FitR 0 0 500 640] >> >>".to_vec()),
+        // 11: Rotate 90 reversed /FitR
+        Some(b"<< /Type /Annot /Subtype /Link /Rect [20 480 200 500] /Dest [5 0 R /FitR 300 500 100 200] >>".to_vec()),
+        // 12: Rotate 180 normal /FitR
+        Some(b"<< /Type /Annot /Subtype /Link /Rect [20 440 200 460] /Dest [6 0 R /FitR 100 200 300 500] >>".to_vec()),
+        // 13: Rotate 270 normal /FitR
+        Some(b"<< /Type /Annot /Subtype /Link /Rect [20 400 200 420] /Dest [7 0 R /FitR 100 200 300 500] >>".to_vec()),
+        // 14: Strictly smaller CropBox with reversed /FitR extending above CropBox top (clamped to 0.0)
+        Some(b"<< /Type /Annot /Subtype /Link /Rect [20 360 200 380] /Dest [8 0 R /FitR -100 440 400 -200] >>".to_vec()),
+        // 15: Remote GoToR reversed /FitR
+        Some(b"<< /Type /Annot /Subtype /Link /Rect [20 320 200 340] /A << /S /GoToR /F (other.pdf) /D [0 /FitR 0 640 500 0] >> >>".to_vec()),
+        // 16: Outlines root
+        Some(b"<< /Type /Outlines /First 17 0 R /Last 18 0 R >>".to_vec()),
+        // 17: Outline entry reversed /FitR on page 1
+        Some(b"<< /Title (Reversed) /Parent 16 0 R /Next 18 0 R /Dest [4 0 R /FitR 0 640 500 0] >>".to_vec()),
+        // 18: Outline entry normal /FitR on rotated 270 page 4
+        Some(b"<< /Title (Rotated) /Parent 16 0 R /Prev 17 0 R /Dest [7 0 R /FitR 100 200 300 500] >>".to_vec()),
+        // 19: Named destination pointing to /Names /Dests with indirect coordinate ref 21 0 R
+        Some(b"<< /Type /Annot /Subtype /Link /Rect [20 280 200 300] /Dest (indirect_fitr) >>".to_vec()),
+        // 20: Partial /FitR with null right on page 1 (for spec_of visible-box fallback test)
+        Some(b"<< /Type /Annot /Subtype /Link /Rect [20 240 200 260] /Dest [4 0 R /FitR 100 200 null 500] >>".to_vec()),
+        // 21: Indirect number 640
+        Some(b"640".to_vec()),
+    ];
+    let bytes = build(&o, None);
+    let ins_links_first = reader_ops::inspect::Inspector::open(Arc::new(Bytes::Owned(bytes.clone())), None).unwrap();
+    let ins_dests_first = reader_ops::inspect::Inspector::open(Arc::new(Bytes::Owned(bytes.clone())), None).unwrap();
+    let _ = ins_dests_first.destinations();
+    let core_doc = Document::from_bytes(bytes.clone(), None).unwrap();
+    let insp_links = ins_links_first.links(0).unwrap();
+    let insp_links_after_dests = ins_dests_first.links(0).unwrap();
+    let core_links = core_doc.links(0);
+    assert_eq!(insp_links.len(), 9);
+
+    // Every internal /FitR link must agree between Inspector::links (regardless of call order)
+    // and core Document::links.
+    let expected: [(usize, Option<f32>, Option<f32>); 8] = [
+        (2, Some(0.0), Some(0.0)),     // 0: Link A reversed
+        (2, Some(0.0), Some(0.0)),     // 1: Link B control
+        (3, Some(200.0), Some(100.0)), // 2: Rotate 90
+        (4, Some(200.0), Some(200.0)), // 3: Rotate 180
+        (5, Some(140.0), Some(200.0)), // 4: Rotate 270
+        (6, Some(0.0), Some(0.0)),     // 5: Strictly smaller CropBox clamped to 0.0
+        (2, Some(0.0), Some(0.0)),     // 7: Named dest with indirect coordinate ref (skip 6 = GoToR)
+        (2, None, Some(140.0)),        // 8: Partial /FitR with null right (x=None, y=140)
+    ];
+    let indices = [0, 1, 2, 3, 4, 5, 7, 8];
+    for (&i, &(exp_page, exp_x, exp_y)) in indices.iter().zip(expected.iter()) {
+        let d = insp_links[i].action.dest.as_ref().expect("dest");
+        let d2 = insp_links_after_dests[i].action.dest.as_ref().expect("dest2");
+        assert_eq!(d.page, Some(exp_page), "inspector link {i} page");
+        assert_eq!(d.fit, "FitR", "inspector link {i} fit");
+        assert_eq!(d.x, exp_x, "inspector link {i} x");
+        assert_eq!(d.y, exp_y, "inspector link {i} y");
+        assert_eq!((d.x, d.y), (d2.x, d2.y), "inspector link {i} call-order mismatch");
+        assert_eq!(
+            core_links[i].target,
+            reader_core::LinkTarget::Page { page: exp_page - 1, top: exp_y },
+            "core link {i} target"
+        );
+    }
+
+    // document_actions OpenAction, action_chain rotated GoTo, and remote GoToR agree.
+    let edit_doc = open(&bytes);
+    let actions = document_actions(&edit_doc);
+    assert_eq!(
+        actions.open_action.as_ref().map(|c| c.action.clone()),
+        Some(DocumentAction::GoTo(reader_core::LinkTarget::Page { page: 1, top: Some(0.0) })),
+        "OpenAction reversed /FitR top must be 0.0, not 640.0"
+    );
+    let page0 = edit_doc.get_dict(Ref { src: 0, num: 3, gn: 0 }).unwrap();
+    let aa_o = edit_doc.dget(&page0, b"AA").and_then(|o| o.as_dict().cloned()).and_then(|d| d.get(b"O").cloned()).unwrap();
+    assert_eq!(
+        reader_ops::action::action_chain(&edit_doc, &aa_o).unwrap().action,
+        DocumentAction::GoTo(reader_core::LinkTarget::Page { page: 4, top: Some(200.0) }),
+        "page /AA /O rotated 270 /FitR must normalize top to 200.0"
+    );
+    let gotor_annot = edit_doc.get_dict(Ref { src: 0, num: 15, gn: 0 }).unwrap();
+    let gotor_act = gotor_annot.get(b"A").unwrap();
+    match reader_ops::action::action_chain(&edit_doc, gotor_act).unwrap().action {
+        DocumentAction::GoToR { dest: Some(reader_core::gotor::RemoteDest::Explicit { page: 0, top: Some(y) }), .. } => {
+            assert!((y - 640.0).abs() < 0.01, "remote GoToR reversed /FitR top {y} != 640.0");
+        }
+        other => panic!("expected GoToR with normalized top 640.0, got {other:?}"),
+    }
+
+    // edit::outline::read normalizes /FitR top for both reversed and rotated targets.
+    let outline = edit::outline::read(&edit_doc);
+    assert_eq!(outline.len(), 2);
+    assert!(matches!(outline[0].target, edit::outline::Target::Kept { page: Some(1), top: Some(t), .. } if t.abs() < 0.01), "outline[0]: {:?}", outline[0].target);
+    assert!(matches!(outline[1].target, edit::outline::Target::Kept { page: Some(4), top: Some(t), .. } if (t - 200.0).abs() < 0.01), "outline[1]: {:?}", outline[1].target);
+
+    // edit::links::spec_of transforms destination coords using the TARGET page's geometry (Rotate 90)
+    // and fills missing/null /FitR slots from the target page's visible box rather than 0.0.
+    let spec = edit::links::spec_of(&edit_doc, 0, Ref { src: 0, num: 11, gn: 0 }).unwrap();
+    match spec.target {
+        edit::links::LinkTarget::GoTo { page: 2, fit: edit::links::DestFit::FitR { rect } } => {
+            for (got, want) in rect.into_iter().zip([200.0, 100.0, 500.0, 300.0]) {
+                assert!((got - want).abs() < 0.01, "spec_of FitR rect {rect:?} != [200, 100, 500, 300]");
+            }
+        }
+        other => panic!("expected GoTo FitR on rotated page 2, got {other:?}"),
+    }
+    let partial = edit::links::spec_of(&edit_doc, 0, Ref { src: 0, num: 20, gn: 0 }).unwrap();
+    match partial.target {
+        edit::links::LinkTarget::GoTo { page: 1, fit: edit::links::DestFit::FitR { rect } } => {
+            for (got, want) in rect.into_iter().zip([100.0, 140.0, 500.0, 440.0]) {
+                assert!((got - want).abs() < 0.01, "partial spec_of FitR rect {rect:?} != [100, 140, 500, 440]");
+            }
+        }
+        other => panic!("expected partial GoTo FitR on page 1, got {other:?}"),
     }
 }

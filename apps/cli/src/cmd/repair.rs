@@ -69,22 +69,35 @@ pub fn run(a: &RepairArgs, g: &Global) -> Result<(), Fail> {
         } else {
             crate::write::check_not_input(&out, std::slice::from_ref(&a.file))?;
         }
+        struct RemoveOnDrop(Option<std::path::PathBuf>);
+        impl Drop for RemoveOnDrop {
+            fn drop(&mut self) {
+                if let Some(p) = &self.0 {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
         // Written beside its destination and checked against the repaired reading before it
         // replaces anything (`repair::write`); stdout gets it through a temporary file.
         let dest = if out == "-" { reader_core::private::create_in(&std::env::temp_dir(), "reader-repair-", ".pdf").map_err(Fail::write)?.0 } else { std::path::PathBuf::from(&out) };
+        let mut stdout_guard = RemoveOnDrop((out == "-").then(|| dest.clone()));
         let rep = repair::write(&doc, &dest, a.in_place).map_err(|e| Fail::from(e).file(&a.file))?;
         // An encrypted input's copy is encrypted as it is: it opens with the same password.
-        let again = Input::open_unconfined(&dest.to_string_lossy(), a.password.get()?)?;
-        let again = super::edit::open(&again, a.password.get()?)?;
-        let left = repair::check(&again);
-        if left.damaged {
-            return Err(Fail::new("write_failed", 6, format!("the repaired file still needs repairing: {}", left.repairs.iter().map(|f| f.description.as_str()).collect::<Vec<_>>().join("; "))).hint("this is a bug; please report it with the input file"));
-        }
-        let pages = again.source(0).engine_pages();
-        drop(again);
+        // Scoped so any memory mapping of `dest` is dropped before `stdout_guard` unlinks it
+        // (Windows cannot unlink a mapped file).
+        let pages = {
+            let again_in = Input::open_unconfined(&dest.to_string_lossy(), a.password.get()?)?;
+            let again_doc = super::edit::open(&again_in, a.password.get()?)?;
+            let left = repair::check(&again_doc);
+            if left.damaged {
+                return Err(Fail::new("write_failed", 6, format!("the repaired file still needs repairing: {}", left.repairs.iter().map(|f| f.description.as_str()).collect::<Vec<_>>().join("; "))).hint("this is a bug; please report it with the input file"));
+            }
+            again_doc.source(0).engine_pages()
+        };
         if out == "-" {
             let bytes = std::fs::read(&dest).map_err(|e| Fail::new("io", 3, e.to_string()));
             let _ = std::fs::remove_file(&dest);
+            stdout_guard.0 = None;
             crate::out::emit(&bytes?)?;
         }
         output = Some(Repaired { path: out, bytes: rep.bytes, pages });
