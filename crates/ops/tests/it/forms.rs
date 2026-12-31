@@ -324,6 +324,14 @@ fn appearances_draw_the_values() {
         assert!(ink([20.0, 260.0, 200.0, 340.0]) > 50, "list box not drawn");
         assert_eq!(ink([220.0, 30.0, 290.0, 380.0]), 0);
     }
+    // A box its own off state draws is still there once it's filled in, unticked.
+    let framed = String::from_utf8(form_with("")).unwrap().replace("/Length 0 >>\nstream\n\nendstream\nendobj\nxref", "/Length 14 >>\nstream\n1 1 12 12 re S\nendstream\nendobj\nxref");
+    let mut d = open(framed.as_bytes());
+    let agree = forms::fields(&d).into_iter().find(|f| f.name == "agree").unwrap().field;
+    d.apply(Op::SetFields { values: vec![(agree, Value::On(None))] }).unwrap();
+    let b = Document::from_bytes(d.to_bytes(&SaveOptions::default()).unwrap(), None).unwrap().render(&RenderRequest::page(0, 2.0), &CancelToken::new()).unwrap();
+    let dark = (332..360).flat_map(|y| (40..68).map(move |x| ((y * b.width + x) * 4) as usize)).filter(|&i| b.data[i] < 160).count();
+    assert!(dark > 40, "an unticked box lost its frame: {dark}");
 }
 
 /// M-5 (security review): filling keeps a certification signature; signatures inherit their type.

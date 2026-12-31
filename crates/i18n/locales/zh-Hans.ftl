@@ -3742,3 +3742,20 @@ rename-file-trailing = 文件名不能以空格或句点结尾。
 rename-file-denied = 无法重新命名此文件。请检查文件夹权限，或改为保存副本。
 rename-file-failed = 无法重新命名此文件。请尝试其他名称，或改为保存副本。
 rename-file-done = 已重新命名为 { $name }
+
+## Find form fields: a form with no fields gets them, its blanks (empty cells, lines to write on, boxes to tick) looked over on the pages first.
+
+find-form-fields = 查找表单域
+kw-form-fields = 可填写, 填写表单, 设为可填写, 检测表单域, 文本域, 复选框, 空白处
+fields-finding = 正在查找空白处…
+fields-found = { $count ->
+   *[other] 找到 { $count } 处空白
+}
+fields-leave-out = 点按可将其排除
+fields-add = { $count ->
+   *[other] 添加 { $count } 个表单域
+}
+fields-add-all = 添加表单域
+fields-none = 未找到空白处
+fields-failed = 无法查找空白处
+fields-add-failed = 无法添加表单域

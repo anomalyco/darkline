@@ -9,6 +9,7 @@ pub mod bookmarks;
 pub mod crop;
 pub mod document;
 pub mod elements;
+pub mod find_fields;
 pub mod flatten;
 pub mod forms;
 pub mod greyscale;
@@ -263,6 +264,7 @@ pub struct Edit {
     pub rpg: replace_pages::State,
     /// Watermarks.
     pub wm: watermarks::State,
+    pub ff: find_fields::State,
     /// PDF/A conversion.
     pub pa: pdfa::State,
     /// The keyboard is on the page sidebar's thumbnails (Select All selects pages there).
@@ -303,6 +305,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         | split_merge::poll(s)
         | impose::poll(s)
         | watermarks::poll(s)
+        | find_fields::poll(s)
         | pdfa::poll(s)
         | greyscale::poll(s)
         | accessibility::poll(s, tx)
@@ -1374,6 +1377,7 @@ pub fn can_release_clean_editor(s: &App, i: usize) -> bool {
             || markup::dragging(s)
             || markup::busy(s)
             || measure::active(s)
+            || find_fields::active(s)
             || placement::active(s)
             || sign::placing(s)
             || stamping::placing(s)

@@ -3800,3 +3800,20 @@ rename-file-trailing = ファイル名の末尾にスペースやピリオドは
 rename-file-denied = このファイルの名前を変更できませんでした。フォルダの権限を確認するか、代わりにコピーを保存してください。
 rename-file-failed = このファイルの名前を変更できませんでした。別の名前を試すか、代わりにコピーを保存してください。
 rename-file-done = { $name } に名前を変更しました
+
+## Find form fields: a form with no fields gets them, its blanks (empty cells, lines to write on, boxes to tick) looked over on the pages first.
+
+find-form-fields = フォームフィールドを検出
+kw-form-fields = 入力可能, フォーム入力, フィールド検出, テキストフィールド, チェックボックス, 空欄, 記入欄
+fields-finding = 記入欄を探しています…
+fields-found = { $count ->
+   *[other] { $count }か所の記入欄が見つかりました
+}
+fields-leave-out = クリックすると除外できます
+fields-add = { $count ->
+   *[other] { $count }個のフィールドを追加
+}
+fields-add-all = フォームフィールドを追加
+fields-none = 記入欄が見つかりませんでした
+fields-failed = 記入欄を検索できませんでした
+fields-add-failed = フィールドを追加できませんでした

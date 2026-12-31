@@ -6012,3 +6012,31 @@ rename-file-trailing = A file name can’t end with a space or a period.
 rename-file-denied = Couldn’t rename this file. Check folder permissions, or save a copy instead.
 rename-file-failed = Couldn’t rename this file. Try another name, or save a copy instead.
 rename-file-done = Renamed to { $name }
+
+## Find form fields: a form with no fields gets them, its blanks (empty cells, lines to write on, boxes to tick) looked over on the pages first.
+
+# Tools menu, All tools and the toolbar: finds the blanks of a form that has no fields.
+find-form-fields = Find form fields
+# Command palette search keywords (not shown).
+kw-form-fields = fillable, fill in form, make fillable, detect fields, text field, check box, blanks
+# The pill at the foot of the pages, while it looks.
+fields-finding = Looking for blanks…
+# The same pill: how many places to fill in were found.
+fields-found = { $count ->
+    [one] { $count } blank found
+   *[other] { $count } blanks found
+}
+# After the count, a dot between them: a click on a highlighted blank leaves it out.
+fields-leave-out = Click one to leave it out
+# The pill's button: makes the highlighted blanks form fields.
+fields-add = { $count ->
+    [one] Add { $count } field
+   *[other] Add { $count } fields
+}
+# The Enter key's name in the shortcut list, while the blanks are looked over.
+fields-add-all = Add the form fields
+# A note that leaves on its own.
+fields-none = No blanks found
+# Error pills.
+fields-failed = Couldn’t look for blanks
+fields-add-failed = Couldn’t add the fields

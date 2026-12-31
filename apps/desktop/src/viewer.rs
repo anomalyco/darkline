@@ -145,6 +145,7 @@ fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, theme: &PdfViewTheme,
             }
             let e = crate::edit::markup::overlay(app, i, z, k, e);
             let e = crate::edit::measure::overlay(app, i, z, k, e);
+            let e = crate::edit::find_fields::overlay(app, i, z, crate::chrome::kit(app.dark_pages()), e);
             let e = crate::synctex::overlay(app, i, z, k, e);
             let e = crate::edit::crop::overlay(app, i, z, k, e);
             let e = crate::snapshot::overlay(app, i, z, k, e);
@@ -903,9 +904,11 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     let drawing = crate::edit::markup::pill(app, k);
     let measuring = if crate::edit::measure::active(app) { crate::edit::measure::pill(app, k) } else { None };
     // An agent's pill and the status pills stack over Drawing's or redaction's pill.
-    let foot = if drawing.is_some() || measuring.is_some() { 76.0 } else { 12.0 };
+    let finding = crate::edit::find_fields::pill(app, k);
+    let foot = if drawing.is_some() || measuring.is_some() || finding.is_some() { 76.0 } else { 12.0 };
     over.extend(drawing);
     over.extend(measuring);
+    over.extend(finding);
     over.extend(crate::chrome::find_bar(app, k));
     over.extend(crate::edit::replace::toast(app, k));
     // Text recognition downloading, running a batch, saving or failed: its pill alone says so.
@@ -967,7 +970,7 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     let below: Vec<El> = [
         #[cfg(feature = "fs")]
         crate::edit::sign::certificate::error_pill(app, k),
-        crate::print::notice(app, k), crate::export::convert_notice(app, k), crate::edit::replace::error_pill(app, k), crate::repair::error_pill(app, k), crate::edit::crop::error_pill(app, k), crate::edit::replace_pages::error_pill(app, k), crate::overlay::error_pill(app, k), crate::edit::markup::error_pill(app, k), crate::edit::measure::error_pill(app, k), crate::edit::markups_list::error_pill(app, k), crate::edit::tool_palette::error_pill(app, k), crate::edit::document::pill(app, k), crate::edit::document::error_pill(app, k), crate::edit::flatten::pill(app, k), crate::image_export::pill(app, k), crate::image_export::error_pill(app, k), crate::edit::split_merge::pill(app, k), crate::edit::split_merge::error_pill(app, k), crate::edit::impose::pill(app, k), crate::edit::impose::error_pill(app, k), crate::edit::watermarks::pill(app, k), crate::edit::watermarks::error_pill(app, k), crate::edit::stamps::pill(app, k), crate::edit::pdfa::pill(app, k), crate::edit::pdfa::error_pill(app, k), crate::edit::greyscale::pill(app, k), crate::edit::greyscale::error_pill(app, k), crate::edit::crop::done_pill(app, k), crate::snapshot::pill(app, k), crate::snapshot::error_pill(app, k), crate::media::error_pill(app, k), crate::reading::images::error_pill(app, k), crate::chrome::gotor_pill(app, k), crate::synctex::error_pill(app, k), crate::scan::notice(app, k), crate::js::pill(app, k), web_ocr.and_then(|p| crate::ocr_view::pill(p, k)), crate::ocr_view::done_pill(app, k), crate::edit::accessibility::pill(app, k), crate::edit::accessibility::error_pill(app, k)].into_iter().flatten().collect();
+        crate::print::notice(app, k), crate::export::convert_notice(app, k), crate::edit::replace::error_pill(app, k), crate::repair::error_pill(app, k), crate::edit::crop::error_pill(app, k), crate::edit::replace_pages::error_pill(app, k), crate::overlay::error_pill(app, k), crate::edit::markup::error_pill(app, k), crate::edit::measure::error_pill(app, k), crate::edit::markups_list::error_pill(app, k), crate::edit::tool_palette::error_pill(app, k), crate::edit::document::pill(app, k), crate::edit::document::error_pill(app, k), crate::edit::flatten::pill(app, k), crate::image_export::pill(app, k), crate::image_export::error_pill(app, k), crate::edit::split_merge::pill(app, k), crate::edit::split_merge::error_pill(app, k), crate::edit::impose::pill(app, k), crate::edit::impose::error_pill(app, k), crate::edit::watermarks::pill(app, k), crate::edit::watermarks::error_pill(app, k), crate::edit::find_fields::note(app, k), crate::edit::find_fields::error_pill(app, k), crate::edit::stamps::pill(app, k), crate::edit::pdfa::pill(app, k), crate::edit::pdfa::error_pill(app, k), crate::edit::greyscale::pill(app, k), crate::edit::greyscale::error_pill(app, k), crate::edit::crop::done_pill(app, k), crate::snapshot::pill(app, k), crate::snapshot::error_pill(app, k), crate::media::error_pill(app, k), crate::reading::images::error_pill(app, k), crate::chrome::gotor_pill(app, k), crate::synctex::error_pill(app, k), crate::scan::notice(app, k), crate::js::pill(app, k), web_ocr.and_then(|p| crate::ocr_view::pill(p, k)), crate::ocr_view::done_pill(app, k), crate::edit::accessibility::pill(app, k), crate::edit::accessibility::error_pill(app, k)].into_iter().flatten().collect();
     #[cfg(target_arch = "wasm32")]
     let errors = !below.is_empty();
     let pills = crate::chrome::pills(&notes, below, foot, k);

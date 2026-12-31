@@ -31,7 +31,7 @@ pub const GROUPS: [Group; 4] = [
     Group {
         id: "tools-convert",
         title: t::tools_convert,
-        tools: &["create-pdf-from-images", "export-word", "export-excel", "export-markdown", "export-text", "export-images", "export-embedded-images", "export-takeoff-csv", "export-markup-summary", "save-as-pdfa", "convert-to-pdf", "recognise-all-pages", "save-searchable-pdf", "print-all-tabs"],
+        tools: &["create-pdf-from-images", "export-word", "export-excel", "export-markdown", "export-text", "export-images", "export-embedded-images", "export-takeoff-csv", "export-markup-summary", "save-as-pdfa", "convert-to-pdf", "find-form-fields", "recognise-all-pages", "save-searchable-pdf", "print-all-tabs"],
     },
     Group {
         id: "tools-inspect",
@@ -83,6 +83,7 @@ icons! {
     PAGE_BOXES = "page-boxes" r#"<path d="M4.5 4.5H11.5V11.5H4.5V4.5ZM4.5 1.5V3M11.5 1.5V3M4.5 13V14.5M11.5 13V14.5M1.5 4.5H3M1.5 11.5H3M13 4.5H14.5M13 11.5H14.5"/>"#;
     COLOUR_SPACES = "colour-spaces" r#"<circle cx="8" cy="5.8" r="3.3"/><circle cx="5.8" cy="10" r="3.3"/><circle cx="10.2" cy="10" r="3.3"/>"#;
     ANNOTATION_COUNTS = "annotation-counts" r#"<path d="M2.5 3.5H13.5V11H8.5L5.5 13.5V11H2.5V3.5ZM5 6H11M5 8.5H9"/>"#;
+    FORM_FIELDS = "find-form-fields" r#"<path d="M2.5 3.5H13.5V7.5H2.5V3.5ZM4.5 5V6M2.5 10.5H5.5V13.5H2.5V10.5ZM8 12H13.5"/>"#;
     RECOGNISE = "recognise-pages" r#"<path d="M2.5 5V2.5H5M11 2.5H13.5V5M13.5 11V13.5H11M5 13.5H2.5V11M5 5.5H11M5 8H11M5 10.5H9"/>"#;
     PRINT_TABS = "print-all-tabs" r#"<path d="M4.5 7V4.5H11.5V7M6 4.5V2.5H13V5.5M4.5 11.5H2.5V7H13.5V11.5H11.5M4.5 9.5H11.5V13.5H4.5V9.5Z"/>"#;
     SEARCHABLE = "searchable-copy" r#"<path d="M7 13.5H3.5V2.5H12.5V7M5.5 5.5H10.5M5.5 8H7.5"/><circle cx="10.5" cy="10.5" r="2.3"/><path d="M12.2 12.2L14 14"/>"#;

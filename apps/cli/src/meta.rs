@@ -34,7 +34,7 @@ pub const META: &[CmdMeta] = &[
     m("forms", "inspect", false, false, &["forms"]),
     m("verify", "inspect", true, false, &["signatures"]),
     m("signatures", "inspect", true, false, &["signatures"]),
-    m("form", "transform", true, false, &["write"]),
+    m("form", "transform", true, false, &["form-blanks", "write"]),
     m("scripts", "inspect", false, false, &["scripts"]),
     m("script", "transform", true, false, &["write"]),
     m("attachments", "inspect", true, false, &["attachments"]),
@@ -197,6 +197,7 @@ fn extra_schema(short: &str, version: Option<&str>) -> Option<Schema> {
         "textdiff" => schema_for!(cmd::diff::TextdiffDoc),
         "metadata" => schema_for!(cmd::edit::MetadataDoc),
         "watermarks" => schema_for!(cmd::p1::WatermarkDoc),
+        "form-blanks" => schema_for!(cmd::form::FormBlanksDoc),
         "pdfa" => schema_for!(cmd::p1::PdfaDoc),
         "bookmarks" => schema_for!(cmd::outline::BookmarksDoc),
         "scan-event" => schema_for!(cmd::scan::ScanEvent),
@@ -215,7 +216,7 @@ fn extra_schema(short: &str, version: Option<&str>) -> Option<Schema> {
 
 /// Every schema name the CLI emits.
 pub const SCHEMAS: &[&str] = &[
-    "info", "standards", "synctex", "outline", "links", "annotations", "forms", "scripts", "attachments", "media", "fonts", "runs", "blocks", "layers", "destinations", "labels", "images", "models", "text", "export", "convert", "words", "chars", "hidden", "search", "find", "grep", "ocr", "render", "diff",
+    "info", "standards", "synctex", "outline", "links", "annotations", "forms", "form-blanks", "scripts", "attachments", "media", "fonts", "runs", "blocks", "layers", "destinations", "labels", "images", "models", "text", "export", "convert", "words", "chars", "hidden", "search", "find", "grep", "ocr", "render", "diff",
     "textdiff", "write", "certificate", "certificates", "pkcs11-tokens", "signatures", "repair", "metadata", "bookmarks", "watermarks", "pdfa", "scan-event", "scan-devices", "scan-status", "print-job", "printers", "plugin", "batch", "commands", "update", "error", "takeoff", "scale", "overlay", "replace-pages",
 ];
 

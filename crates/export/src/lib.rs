@@ -17,6 +17,7 @@
 //!
 //! No models: everything is geometry and the fonts' own information.
 
+mod blanks;
 mod copy;
 mod doc;
 #[cfg(feature = "docx")]
@@ -37,6 +38,9 @@ mod tiles;
 #[cfg(feature = "xlsx")]
 mod xlsx;
 
+#[cfg(feature = "edit")]
+pub use blanks::blank_fields;
+pub use blanks::{Blank, BlankKind, blanks};
 pub use copy::{Copy, Piece, PieceKind, TableCell, TableCells, contents_entry, copy_pages, item_marker, pieces, table_cells};
 pub use tiles::{FigureRun, figure_runs, justify};
 pub use doc::HeadingSource;

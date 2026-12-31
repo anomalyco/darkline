@@ -2,16 +2,21 @@
 //! (points from the displayed top-left, as every command takes them); values and appearances are
 //! written together so other viewers show them without regenerating anything.
 
-use super::edit::{EditFiles, edit_each, edit_each_saved};
+use super::edit::{EditFiles, edit_each, edit_each_saved, edit_each_with};
 use crate::Global;
-use crate::input::parse_pages;
-use crate::out::Fail;
+use crate::input::{Input, parse_pages};
+use crate::out::{Fail, line, note, print_json, schema};
 use clap::{Args, Subcommand, ValueEnum};
-use reader_ops::edit::Op;
+use reader_core::CancelToken;
+use reader_export::BlankKind;
+use reader_ops::edit::{EditDoc, Op};
 use reader_ops::edit::form_author::{ButtonImage, CheckStyle, ChoiceOption, FieldKindSpec, FieldPatch, FieldSpec, LookPatch, RadioOption, TabOrder, WidgetLook};
 use reader_ops::edit::script_author::FieldScriptEvent;
 use reader_ops::edit::{FontSpec, SaveMode, SaveOptions, StandardFont};
 use reader_ops::edit::forms;
+use reader_ops::par_map;
+use schemars::JsonSchema;
+use serde::Serialize;
 use serde_json::json;
 use std::collections::HashSet;
 
@@ -25,6 +30,9 @@ pub struct FormArgs {
 pub enum FormAction {
     /// Add a field: text, multiline, password, comb, checkbox, radio, combo, list, button or signature.
     Add(AddArgs),
+    /// Find the blanks of a form that has no fields (empty cells, lines to write on, boxes to
+    /// tick) and list them; with -o or --in-place, make them fields to fill.
+    Detect(DetectArgs),
     /// Fill fields with values.
     Fill(FillArgs),
     /// Change a field's name, label, box, flags, choices or look.
@@ -48,6 +56,7 @@ pub enum FormAction {
 pub fn form(a: &FormArgs, g: &Global) -> Result<(), Fail> {
     match &a.action {
         FormAction::Add(x) => add(x, g),
+        FormAction::Detect(x) => detect(x, g),
         FormAction::Fill(x) => fill(x, g),
         FormAction::Edit(x) => edit(x, g),
         FormAction::Delete(x) => delete(x, g),
@@ -430,6 +439,115 @@ fn add(a: &AddArgs, g: &Global) -> Result<(), Fail> {
         doc.apply(Op::AddFields { specs: vec![spec.clone()] }).map_err(Fail::from)?;
         apply_scripts(doc, &spec.name, &a.action_script, &a.validate_script, &a.calculate_script, &a.format_script, &a.keystroke_script)?;
         Ok((Default::default(), json!({"added": 1, "name": spec.name, "type": format!("{:?}", a.kind).to_lowercase()}), vec![]))
+    })
+}
+
+#[derive(Args, Debug)]
+pub struct DetectArgs {
+    #[command(flatten)]
+    pub files: EditFiles,
+    /// Pages to look on (1-based): `2`, `1-3`, `all`.
+    #[arg(short, long, default_value = "all")]
+    pub pages: String,
+    /// Leave these out, by their numbers in the list.
+    #[arg(long, value_delimiter = ',', value_name = "N")]
+    pub skip: Vec<usize>,
+}
+
+/// A blank `form detect` found.
+#[derive(Serialize, JsonSchema)]
+pub struct DetectedBlank {
+    /// Its place in the list, 1-based (`--skip`).
+    index: usize,
+    /// 1-based.
+    page: usize,
+    kind: BlankKind,
+    /// The name the field gets.
+    name: String,
+    /// The words on the page that name it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    /// `[x0, y0, x1, y1]` in page points from the displayed top-left.
+    rect: [f64; 4],
+}
+
+/// `reader.form-blanks/1`
+#[derive(Serialize, JsonSchema)]
+pub struct FormBlanksDoc {
+    schema: String,
+    file: String,
+    count: usize,
+    blanks: Vec<DetectedBlank>,
+}
+
+/// The fields `input`'s blanks on `pages` would be, those already fields left out.
+fn detected(input: &Input, doc: &EditDoc, pages: &str, threads: usize) -> Result<Vec<FieldSpec>, Fail> {
+    let source = input.doc()?;
+    let pages = parse_pages(pages, input.page_count()?, false)?;
+    let cancel = CancelToken::new();
+    let found = par_map(&pages, threads, |&p| reader_export::blanks(source, p, &cancel));
+    let blanks = found.into_iter().collect::<reader_core::Result<Vec<_>>>().map_err(Fail::from)?.concat();
+    Ok(reader_export::blank_fields(&blanks, &forms::fields(doc), &reader_ops::edit::page_rotations(doc)))
+}
+
+fn detect(a: &DetectArgs, g: &Global) -> Result<(), Fail> {
+    let w = &a.files.write;
+    if w.output.is_some() || w.in_place || w.dry_run {
+        return edit_each_with("form", &a.files, g, |input, doc| {
+            let mut specs = detected(input, doc, &a.pages, g.threads)?;
+            if let Some(n) = a.skip.iter().find(|&&n| n == 0 || n > specs.len()) {
+                return Err(Fail::usage(format!("--skip {n}: the list has {}", specs.len())));
+            }
+            let mut n = 0;
+            specs.retain(|_| {
+                n += 1;
+                !a.skip.contains(&n)
+            });
+            let names: Vec<String> = specs.iter().map(|s| s.name.clone()).collect();
+            if !specs.is_empty() {
+                doc.apply(Op::AddFields { specs }).map_err(Fail::from)?;
+            }
+            let summary = format!("added {} field{}", names.len(), if names.len() == 1 { "" } else { "s" });
+            Ok((SaveOptions::default(), json!({"added": names.len(), "names": names}), vec![], Some(summary)))
+        });
+    }
+    if !a.skip.is_empty() {
+        return Err(Fail::usage("--skip leaves blanks out of the fields added: give -o or --in-place too"));
+    }
+    let password = a.files.password.get()?;
+    crate::input::each_file(&a.files.files, password, g.json, |input| {
+        let doc = super::edit::open(input, password)?;
+        let blanks: Vec<DetectedBlank> = detected(input, &doc, &a.pages, g.threads)?
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| DetectedBlank {
+                index: i + 1,
+                page: s.page + 1,
+                kind: match s.kind {
+                    FieldKindSpec::Check { .. } => BlankKind::Checkbox,
+                    FieldKindSpec::Text { multiline: true, .. } => BlankKind::Multiline,
+                    _ => BlankKind::Text,
+                },
+                name: s.name,
+                label: s.label,
+                rect: s.rect.map(|v| (v * 100.0).round() / 100.0),
+            })
+            .collect();
+        if g.json {
+            return print_json(&FormBlanksDoc { schema: schema("form-blanks"), file: input.name.clone(), count: blanks.len(), blanks });
+        }
+        if blanks.is_empty() {
+            note(format!("{}: no blanks found", input.name));
+        }
+        for b in &blanks {
+            let kind = match b.kind {
+                BlankKind::Text => "text",
+                BlankKind::Multiline => "multiline",
+                BlankKind::Checkbox => "checkbox",
+            };
+            line(format!("{:>4}  p.{:<3} {kind:<10} {}", b.index, b.page, b.name))?;
+        }
+        Ok(())
     })
 }
 

@@ -4022,3 +4022,24 @@ rename-file-trailing = Un nombre de archivo no puede terminar en un espacio ni e
 rename-file-denied = No se ha podido renombrar este archivo. Comprueba los permisos de la carpeta o guarda una copia.
 rename-file-failed = No se ha podido renombrar este archivo. Prueba con otro nombre o guarda una copia.
 rename-file-done = Renombrado a { $name }
+
+## Find form fields: a form with no fields gets them, its blanks (empty cells, lines to write on, boxes to tick) looked over on the pages first.
+
+find-form-fields = Buscar campos de formulario
+kw-form-fields = rellenable, rellenar formulario, hacer rellenable, detectar campos, campo de texto, casilla, espacios en blanco
+fields-finding = Buscando espacios en blanco…
+fields-found = { $count ->
+    [one] { $count } espacio en blanco encontrado
+    [many] { $count } espacios en blanco encontrados
+   *[other] { $count } espacios en blanco encontrados
+}
+fields-leave-out = Haz clic en uno para omitirlo
+fields-add = { $count ->
+    [one] Añadir { $count } campo
+    [many] Añadir { $count } campos
+   *[other] Añadir { $count } campos
+}
+fields-add-all = Añadir los campos de formulario
+fields-none = No se han encontrado espacios en blanco
+fields-failed = No se han podido buscar espacios en blanco
+fields-add-failed = No se han podido añadir los campos

@@ -244,6 +244,11 @@ pub struct PageGeom {
     pub rotate: i32,
 }
 
+/// Each page's `/Rotate`: 0, 90, 180 or 270.
+pub fn page_rotations(doc: &EditDoc) -> Vec<i32> {
+    (0..doc.page_count()).map(|p| doc.page(p).map_or(0, |r| PageGeom::of(doc, r).rotate)).collect()
+}
+
 impl PageGeom {
     pub fn of(doc: &EditDoc, page: Ref) -> PageGeom {
         let media = doc.inherited(page, b"MediaBox").and_then(|o| rect_of(doc, &o)).unwrap_or([0.0, 0.0, 612.0, 792.0]);

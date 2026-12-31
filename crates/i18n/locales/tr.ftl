@@ -3969,3 +3969,22 @@ rename-file-trailing = Bir dosya adı boşluk veya nokta ile bitemez.
 rename-file-denied = Bu dosya yeniden adlandırılamadı. Klasör izinlerini kontrol edin veya bunun yerine bir kopyasını kaydedin.
 rename-file-failed = Bu dosya yeniden adlandırılamadı. Başka bir ad deneyin veya bunun yerine bir kopyasını kaydedin.
 rename-file-done = { $name } olarak yeniden adlandırıldı
+
+## Find form fields: a form with no fields gets them, its blanks (empty cells, lines to write on, boxes to tick) looked over on the pages first.
+
+find-form-fields = Form alanlarını bul
+kw-form-fields = doldurulabilir, form doldurma, doldurulabilir yap, alanları algıla, metin alanı, onay kutusu, boşluklar
+fields-finding = Boşluklar aranıyor…
+fields-found = { $count ->
+    [one] { $count } boşluk bulundu
+   *[other] { $count } boşluk bulundu
+}
+fields-leave-out = Hariç tutmak için birine tıklayın
+fields-add = { $count ->
+    [one] { $count } alan ekle
+   *[other] { $count } alan ekle
+}
+fields-add-all = Form alanlarını ekle
+fields-none = Boşluk bulunamadı
+fields-failed = Boşluklar aranamadı
+fields-add-failed = Alanlar eklenemedi

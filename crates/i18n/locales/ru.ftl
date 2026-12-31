@@ -4205,3 +4205,26 @@ rename-file-trailing = Имя файла не может заканчивать�
 rename-file-denied = Не удалось переименовать этот файл. Проверьте права доступа к папке или сохраните копию.
 rename-file-failed = Не удалось переименовать этот файл. Попробуйте другое имя или сохраните копию.
 rename-file-done = Переименовано в { $name }
+
+## Find form fields: a form with no fields gets them, its blanks (empty cells, lines to write on, boxes to tick) looked over on the pages first.
+
+find-form-fields = Найти поля формы
+kw-form-fields = заполняемая форма, заполнить форму, сделать заполняемой, распознать поля, текстовое поле, флажок, пустые места
+fields-finding = Поиск пустых мест…
+fields-found = { $count ->
+    [one] Найдено { $count } пустое место
+    [few] Найдено { $count } пустых места
+    [many] Найдено { $count } пустых мест
+   *[other] Найдено { $count } пустого места
+}
+fields-leave-out = Нажмите на место, чтобы исключить его
+fields-add = { $count ->
+    [one] Добавить { $count } поле
+    [few] Добавить { $count } поля
+    [many] Добавить { $count } полей
+   *[other] Добавить { $count } поля
+}
+fields-add-all = Добавить поля формы
+fields-none = Пустые места не найдены
+fields-failed = Не удалось найти пустые места
+fields-add-failed = Не удалось добавить поля

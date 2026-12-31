@@ -513,3 +513,44 @@ fn mcp_pictures_a_push_button() {
     let mk = doc.dget(&wd, b"MK").and_then(|m| m.as_dict().cloned()).unwrap_or_default();
     assert!(mk.get(b"I").is_none(), "image: null left /MK /I");
 }
+
+/// A form drawn with no fields: `form detect` lists its blanks by their labels, makes them fields
+/// that fill, keeps the printed box around a tick, and finds nothing more once they're there.
+#[test]
+fn a_flat_forms_blanks_become_fields() {
+    let d = tmp("author-forms-detect");
+    let flat = two_page(&d);
+    let mut doc = Document::load(&flat).unwrap();
+    let page = doc.get_pages()[&1];
+    let drawn = b"BT /F1 11 Tf 72 700 Td (Surname:) Tj 0 -40 Td (Phone: ______________) Tj ET \
+        130 694 200 18 re S 72 620 10 10 re S BT /F1 11 Tf 88 621 Td (I agree) Tj ET 72 560 m 540 560 l S".to_vec();
+    doc.change_page_content(page, drawn).unwrap();
+    doc.save(&flat).unwrap();
+
+    let found = json(&["form", "detect", s(&flat)]);
+    let names: Vec<(&str, &str)> = found["blanks"].as_array().unwrap().iter().map(|b| (b["kind"].as_str().unwrap(), b["name"].as_str().unwrap())).collect();
+    assert_eq!(names, [("text", "Surname"), ("text", "Phone"), ("checkbox", "I agree")], "{found}");
+
+    let (form, filled) = (d.join("form.pdf"), d.join("filled.pdf"));
+    ok(&["form", "detect", s(&flat), "--skip", "2", "-o", s(&form)]);
+    assert_eq!(json(&["form", "detect", s(&form)])["count"], 1, "only the one left out");
+    ok(&["form", "fill", s(&form), "--set", "Surname=Okafor", "--set", "I agree=true", "-o", s(&filled)]);
+    let fields = json(&["forms", s(&filled)]);
+    assert_eq!(fields["fields"][0]["value"], "Okafor");
+    assert_eq!(fields["fields"][1]["checked"], true);
+    // The form as printed: a field paints nothing of its own until it's filled.
+    let same = json(&["diff", s(&flat), s(&form), "--schema", "1"]);
+    assert_eq!(same["identical"], true, "{same}");
+
+    // On a page stored sideways, what's typed reads as the page does.
+    let page = doc.get_pages()[&1];
+    doc.get_object_mut(page).unwrap().as_dict_mut().unwrap().set("Rotate", 90);
+    doc.change_page_content(page, b"0 1 -1 0 612 0 cm BT /F1 11 Tf 72 500 Td (Surname:) Tj ET 130 494 200 18 re S".to_vec()).unwrap();
+    let (turned, form, filled) = (d.join("turned.pdf"), d.join("turned-form.pdf"), d.join("turned-filled.pdf"));
+    doc.save(&turned).unwrap();
+    ok(&["form", "detect", s(&turned), "-o", s(&form)]);
+    ok(&["form", "fill", s(&form), "--set", "Surname=Okafor", "-o", s(&filled)]);
+    let wd = Document::load(&filled).unwrap();
+    let mk = wd.objects.values().filter_map(|o| o.as_dict().ok()).find_map(|o| o.get(b"MK").ok()).unwrap().as_dict().unwrap();
+    assert_eq!(mk.get(b"R").unwrap().as_i64().unwrap(), 90);
+}

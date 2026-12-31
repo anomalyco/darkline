@@ -3976,3 +3976,22 @@ rename-file-trailing = फ़ाइल का नाम स्पेस या �
 rename-file-denied = इस फ़ाइल का नाम नहीं बदला जा सका। फ़ोल्डर की अनुमतियाँ जाँचें, या इसके बजाय प्रति सहेजें।
 rename-file-failed = इस फ़ाइल का नाम नहीं बदला जा सका। कोई दूसरा नाम आज़माएँ, या इसके बजाय प्रति सहेजें।
 rename-file-done = { $name } में नाम बदला गया
+
+## Find form fields: a form with no fields gets them, its blanks (empty cells, lines to write on, boxes to tick) looked over on the pages first.
+
+find-form-fields = फ़ॉर्म फ़ील्ड ढूँढें
+kw-form-fields = भरने योग्य, फ़ॉर्म भरें, फ़ील्ड पहचानें, टेक्स्ट फ़ील्ड, चेकबॉक्स, खाली जगह
+fields-finding = खाली जगहें ढूँढी जा रही हैं…
+fields-found = { $count ->
+    [one] { $count } खाली जगह मिली
+   *[other] { $count } खाली जगहें मिलीं
+}
+fields-leave-out = छोड़ने के लिए किसी पर क्लिक करें
+fields-add = { $count ->
+    [one] { $count } फ़ील्ड जोड़ें
+   *[other] { $count } फ़ील्ड जोड़ें
+}
+fields-add-all = फ़ॉर्म फ़ील्ड जोड़ें
+fields-none = कोई खाली जगह नहीं मिली
+fields-failed = खाली जगहें ढूँढी नहीं जा सकीं
+fields-add-failed = फ़ील्ड जोड़े नहीं जा सके
