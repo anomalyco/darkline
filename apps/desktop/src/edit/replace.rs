@@ -55,7 +55,7 @@ struct Running {
 /// the find field's text.
 enum Which {
     One(usize, Range<usize>),
-    All(String),
+    All(String, SearchOptions),
 }
 
 /// What a replace did: how many matches it replaced, those it refused (each one's kind and its
@@ -127,7 +127,7 @@ pub fn run(s: &mut App, all: bool) {
     let (id, rev) = (tab.id, tab.edit.rev());
     let first_source = doc.source_count();
     let which = if all {
-        Which::All(tab.search.query.clone())
+        Which::All(tab.search.query.clone(), tab.search.options)
     } else {
         let Some(h) = tab.search.current.and_then(|(p, k)| tab.search.hits_on(p).get(k)) else { return };
         Which::One(h.page, h.start..h.end)
@@ -160,8 +160,8 @@ fn replace_in(doc: &mut EditDoc, base: &Document, which: &Which, with: &str) -> 
             let tp = view.text_page(*page).map_err(|e| e.to_string())?;
             hits.push(shared::Match { page: *page, start: r.start, end: r.end, rects: tp.range_rects(r.clone()).iter().map(rect64).collect() });
         }
-        Which::All(query) => view
-            .search(query, SearchOptions::default(), 0..view.page_count(), &CancelToken::new(), |page, found| {
+        Which::All(query, opts) => view
+            .search(query, *opts, 0..view.page_count(), &CancelToken::new(), |page, found| {
                 hits.extend(found.into_iter().map(|h| shared::Match { page, start: h.start, end: h.end, rects: h.rects.iter().map(rect64).collect() }));
                 hits.len() <= shared::MOST
             })
@@ -421,7 +421,7 @@ mod tests {
         let mut doc = reader_ops::edit::open(Arc::new(Bytes::Owned(bytes)), None, None).unwrap();
         let text = |doc: &EditDoc| base.with_overlay(doc.overlay().unwrap()).unwrap().text_page(0).unwrap().text();
 
-        let all = replace_in(&mut doc, &base, &Which::All("mandatory".into()), "voluntary").unwrap();
+        let all = replace_in(&mut doc, &base, &Which::All("mandatory".into(), SearchOptions::default()), "voluntary").unwrap();
         assert_eq!(all, (2, Vec::new()));
         let now = text(&doc);
         assert!(now.contains("Attendance is voluntary") && now.contains("The fun is voluntary") && !now.contains("mandatory"), "{now}");
@@ -438,7 +438,7 @@ mod tests {
         assert_eq!(one, (1, Vec::new()));
         assert!(text(&doc).contains("The pizza is voluntary"), "{}", text(&doc));
 
-        assert!(replace_in(&mut doc, &base, &Which::All("synergy".into()), "x").is_err());
+        assert!(replace_in(&mut doc, &base, &Which::All("synergy".into(), SearchOptions::default()), "x").is_err());
     }
 
     /// While an async search for a new query is in flight (`tab.search.next` is Some), the

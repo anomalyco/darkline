@@ -9,7 +9,7 @@ use crate::layers::{LayerCatalog, LayerId, LayerSnapshot, LayerToggleResult, Ocg
 use crate::ocr::{OcrPage, OcrRegion, Recognizer};
 use crate::outline::OutlineItem;
 use crate::render::{Bitmap, CancelToken, RenderRequest};
-use crate::search::{PageText, Query, Scratch, SearchHit, SearchOptions, TextMatch};
+use crate::search::{PageText, Query, Scratch, SearchHit, SearchOptions, SearchSnippet, TextMatch};
 use crate::selection::Selection;
 use crate::text::TextPage;
 use crate::text_index::{FindEvent, FindRequest, FindSummary, TextIndex};
@@ -1303,13 +1303,7 @@ impl Document {
             let scale = (params.dpi / 72.0).min(crate::ocr::OCR_MAX_SIDE / long);
             let mut req = RenderRequest { annotations: false, ..RenderRequest::page(page, scale) };
             if !region.whole_page {
-                let r = region.rect;
-                req = req.region(crate::geom::PixelRect::new(
-                    (r.x0 * scale).floor() as u32,
-                    (r.y0 * scale).floor() as u32,
-                    (r.width() * scale).ceil() as u32,
-                    (r.height() * scale).ceil() as u32,
-                ));
+                req = req.region(crate::geom::PixelRect::covering(region.rect, scale));
             }
             let image = self.render_complete(&req, cancel)?;
             let mut got = r.recognize(&image, cancel)?;
@@ -1369,6 +1363,17 @@ impl Document {
     /// page's text layer: call it for pages whose hits are shown.
     pub fn resolve_matches(&self, page: usize, matches: &[TextMatch]) -> Result<Vec<SearchHit>> {
         Ok(self.text_page(page)?.hits_for(matches))
+    }
+
+    /// Surrounding text snippets for every match of `query` on `page`, without computing
+    /// highlight rectangles or retaining the page in the text-page cache.
+    pub fn search_snippets(&self, page: usize, query: &Query, context: usize) -> Result<Vec<SearchSnippet>> {
+        let (_, matches) = self.find_on_page(page, query, usize::MAX)?;
+        if matches.is_empty() {
+            return Ok(Vec::new());
+        }
+        let tp = self.text_page_transient(page)?;
+        Ok(tp.snippets_for(&matches, context))
     }
 
     /// The text index's byte budget for this document (default `text_index::DEFAULT_BUDGET`).

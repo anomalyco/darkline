@@ -18,7 +18,7 @@ pub mod display;
 pub mod document;
 pub mod error;
 pub mod format;
-#[cfg(any(test, feature = "test-format"))]
+#[cfg(any(test, feature = "test-format", feature = "format-epub"))]
 pub mod formats;
 #[cfg(any(test, feature = "test-format"))]
 pub use formats::test_format;
@@ -94,7 +94,7 @@ pub use pages::parse_page_range;
 pub use presentation::{Presentation, PresentationConfig, PresentationEffect, PresentationEvent, PresentationPhase};
 pub use render::{Bitmap, CancelToken, PageAppearance, PagePreset, PageTheme, RenderRequest, contrast_ratio, format_contrast_floor, format_hex_rgb, improve_ink_contrast, is_hex_draft_valid, parse_hex_rgb, parse_hex_rgb_exact, relative_luminance};
 pub use patterns::Pattern;
-pub use search::{Query, SearchHit, SearchOptions, TextMatch, pages_from, pages_outward};
+pub use search::{Query, SearchHit, SearchOptions, SearchSnippet, TextMatch, pages_from, pages_outward};
 pub use selection::{Granularity, Selection, TextPos};
 pub use text::{CharStyle, TextChar, TextLine, TextPage, TextSource, TextWord};
 pub use text_index::{FindEvent, FindProgress, FindRequest, FindSummary, PageMatches, SearchOrder, set_default_text_index_budget};

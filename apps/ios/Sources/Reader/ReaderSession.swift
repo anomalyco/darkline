@@ -136,6 +136,11 @@ final class ReaderSession: Hashable, Identifiable {
     /// Reading mode: the text flowed (FlowController) over the pages. Remembered per document (it
     /// reopens in the mode it was left in), by its recent-documents entry.
     private(set) var readingText = false
+    /// Whether this is a reflowable document (a book): its text options (Aa) replace reading mode.
+    var isReflowable: Bool { (document as? FfiDocument)?.isReflowable ?? false }
+    /// The book's text options (Aa), kept between launches under `book.*` and applied to every
+    /// reflowable document.
+    var bookStyle = BookTextStyle.saved
     /// The flow on screen, while reading mode is.
     @ObservationIgnored weak var flow: FlowController?
     /// Where the flow begins: the page and point (page points) the pages showed.
@@ -160,7 +165,7 @@ final class ReaderSession: Hashable, Identifiable {
     /// Page ⇄ text: into reading mode at the paragraph the pages show; back to the pages at the
     /// one the flow shows.
     func setReadingText(_ on: Bool) {
-        guard on != readingText else { return }
+        guard !isReflowable, on != readingText else { return }
         if on {
             endTools()
             endTyping()
@@ -448,7 +453,8 @@ final class ReaderSession: Hashable, Identifiable {
         startZoom = zoom
         self.onClose = onClose
         media = MediaPlayback(entry: entry)
-        readingText = remembersText()
+        // A reflowable book lays out with its text options (Aa), never PDF reading mode.
+        readingText = remembersText() && (document as? FfiDocument)?.isReflowable != true
         if readingText { flowStart = (currentPage, CGFloat(offset ?? 0)) }
         Self.live.setObject(self, forKey: entry as NSUUID)
         media.document = { [weak self] in self?.pagesDocument }
@@ -471,6 +477,7 @@ final class ReaderSession: Hashable, Identifiable {
         repaired = ((document as? FfiDocument)?.repairs ?? 0) > 0
         presentOffered = document.isFullScreen
         scripts.firstPageIn(document)
+        if isReflowable { startBookLayout() }
         let doc = document
         DispatchQueue.global(qos: .utility).async {
             let o = doc.outline()
@@ -651,6 +658,9 @@ final class ReaderSession: Hashable, Identifiable {
         endTyping()
         scripts.closing()
         searchCancel?.cancel()
+        bookToken += 1
+        bookCancel?.cancel()
+        bookCancel = nil
         store.shutdown()
         settle()
         // Leaving never writes the file (only Save does): its unsaved edits stay in its journal, back
@@ -751,6 +761,125 @@ final class ReaderSession: Hashable, Identifiable {
         flow?.pagesMoved()
         NotificationCenter.default.post(name: .pagesRedrawn, object: self, userInfo: ["pages": Set(map.indices), "moved": true])
         let doc = document
+        DispatchQueue.global(qos: .utility).async {
+            let o = doc.outline()
+            DispatchQueue.main.async { MainActor.assumeIsolated { if self.document === doc { self.outline = o } } }
+        }
+    }
+
+    // MARK: Book text options
+
+    /// The book's text options changed in Aa: saved, then laid out again off the main thread at the
+    /// same place (the old page's anchor located in the new layout), settling provisional pagination
+    /// in the background after it.
+    func setBookStyle(_ style: BookTextStyle) {
+        guard style != bookStyle else { return }
+        bookStyle = style
+        style.save()
+        guard isReflowable else { return }
+        scheduleBookWork(settle: true)
+    }
+
+    /// A reflowable document opened: lays it out with the saved text options (when they differ from
+    /// the core's first layout) and settles its provisional pagination in the background.
+    private func startBookLayout() {
+        bookStyle = BookTextStyle.saved
+        scheduleBookWork(settle: true)
+    }
+
+    @ObservationIgnored private var bookCancel: Cancel?
+    @ObservationIgnored private var bookToken = 0
+
+    private func scheduleBookWork(settle: Bool) {
+        guard let current = pagesDocument as? FfiDocument, current.isReflowable else { return }
+        bookCancel?.cancel()
+        bookToken += 1
+        let token = bookToken
+        let cancel = Cancel()
+        bookCancel = cancel
+        let style = bookStyle
+        let base = current.reflowOptions()
+        let position = surface?.readingPosition
+        let page = position?.page ?? min(max(currentPage, 0), max(current.pageCount - 1, 0))
+        let offset = position?.offset ?? startOffset ?? 0
+        let anchor = current.anchorAt(page: page, top: Float(offset))
+        DispatchQueue.global(qos: .userInitiated).async {
+            var doc = current
+            var atPage = page
+            var atTop: Float? = Float(offset)
+            var loc = anchor
+            if let base {
+                let options = style.options(from: base)
+                if options != base {
+                    do {
+                        let next = try current.reflow(options, cancel: cancel)
+                        if cancel.isCancelled { return }
+                        doc = next
+                        if let currentLoc = loc, let found = next.locate(currentLoc) {
+                            atPage = found.page
+                            atTop = found.top
+                            loc = next.anchorAt(page: found.page, top: found.top)
+                        } else {
+                            atPage = min(page, max(next.pageCount - 1, 0))
+                            atTop = nil
+                            loc = next.anchorAt(page: atPage, top: nil)
+                        }
+                    } catch {
+                        DebugLog.write("reflow failed: \(error)")
+                    }
+                }
+            }
+            if settle, doc.isPaginationProvisional {
+                do {
+                    if let exact = try doc.settlePagination(cancel: cancel) {
+                        if cancel.isCancelled { return }
+                        let before = loc ?? doc.anchorAt(page: atPage, top: atTop)
+                        doc = exact
+                        if let before, let found = exact.locate(before) {
+                            atPage = found.page
+                            atTop = found.top
+                        } else {
+                            atPage = min(atPage, max(exact.pageCount - 1, 0))
+                            atTop = nil
+                        }
+                    }
+                } catch {
+                    DebugLog.write("settle pagination failed: \(error)")
+                }
+            }
+            guard !cancel.isCancelled, doc !== current else { return }
+            let next = doc
+            let final = (page: atPage, top: atTop)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard self.bookToken == token, self.pagesDocument === current, self.isReflowable else { return }
+                    self.adoptReflowed(next, page: final.page, top: final.top)
+                }
+            }
+        }
+    }
+
+    /// A reflowed (or settled) copy of a book is the document now: every page drawn again, the
+    /// reader at the place the old page's anchor found in it.
+    private func adoptReflowed(_ next: FfiDocument, page: Int, top: Float?) {
+        endTyping()
+        endTools()
+        document = next
+        pagesDocument = next
+        hasMedia = next.hasMedia
+        sizes = next.pageSizes
+        let base = (revisions.values.max() ?? 0) + 1
+        revisions = Dictionary(uniqueKeysWithValues: (0..<next.pageCount).map { ($0, base) })
+        annotationRevisions = revisions
+        fieldsByPage = [:]
+        fieldsLoading = []
+        clearSearch()
+        currentPage = min(max(page, 0), max(next.pageCount - 1, 0))
+        startOffset = top.map(Double.init)
+        surface?.documentReflowed(page: currentPage, top: top)
+        flow?.pagesMoved()
+        NotificationCenter.default.post(name: .pagesRedrawn, object: self, userInfo: ["pages": Set(0..<next.pageCount), "moved": true])
+        let doc = next
         DispatchQueue.global(qos: .utility).async {
             let o = doc.outline()
             DispatchQueue.main.async { MainActor.assumeIsolated { if self.document === doc { self.outline = o } } }

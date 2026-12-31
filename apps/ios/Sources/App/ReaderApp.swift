@@ -8,6 +8,8 @@ struct ReaderApp: App {
     init() {
         Perf.appInit()
         Core.configure()
+        // Before any document opens: the format switches saved in Settings.
+        Core.applySavedFormats()
         ThemeColor.watch()
         // Media files an earlier run wrote out, gone (off the main thread).
         MediaCache.sweep()

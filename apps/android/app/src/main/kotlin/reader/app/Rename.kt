@@ -33,6 +33,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import reader.app.ui.LocalTokens
+import reader.engine.Formats
 import java.io.File
 
 /** A file's name as a person types it: what's wrong with it (said under the field), or null. */
@@ -86,6 +87,15 @@ internal object FileNames {
     // Allowing all MIME types keeps extensionless PDFs selectable; the engine validates %PDF-
     // structure on open and surfaces R.string.error_invalid for non-PDFs.
     val OPEN_PDF_MIME_TYPES = arrayOf("*/*")
+
+    // MIME filter for opening documents: every enabled built-in format's MIME types, then */* so
+    // files a provider gives a generic type or none (extensionless PDFs, cloud-backed EPUBs) stay
+    // selectable. The core says whether a picked file is a supported format.
+    fun openDocumentMimeTypes(): Array<String> {
+        val mimes = Formats.enabledMimeTypes().toMutableList()
+        if ("*/*" !in mimes) mimes += "*/*"
+        return mimes.toTypedArray()
+    }
 
     private val PDF_MAGIC = byteArrayOf('%'.code.toByte(), 'P'.code.toByte(), 'D'.code.toByte(), 'F'.code.toByte(), '-'.code.toByte())
     private const val PDF_HEADER_SNIFF_LEN = 1024

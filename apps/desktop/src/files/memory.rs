@@ -102,7 +102,9 @@ pub(crate) fn open_tab_complete(path: &Path, password: Option<&str>) -> Result<D
     let bytes = read(path).map_err(|e| Error::new(ErrorKind::Io, format!("{}: {e}", path.display())))?;
     let file_name = path.file_name().and_then(|n| n.to_str());
     if !bytes.trim_ascii_end().ends_with(b"%%EOF")
-        && (super::has_pdf_header(&bytes) || reader_core::FormatRegistry::global().probe_bytes(&bytes, file_name).is_none())
+        && (super::has_pdf_header(&bytes)
+            || (reader_core::FormatRegistry::global().probe_bytes(&bytes, file_name).is_none()
+                && file_name.and_then(super::registered_format_for_name).is_none()))
     {
         return Err(Error::new(ErrorKind::InvalidPdf, "missing %%EOF trailer"));
     }
@@ -122,10 +124,15 @@ pub fn probe(path: &Path) -> super::Probe {
         super::Probe::Empty
     } else if super::has_pdf_header(&bytes) {
         super::Probe::Pdf
-    } else if let Some((meta, _)) = reader_core::FormatRegistry::global().probe_bytes(&bytes, path.file_name().and_then(|n| n.to_str())) {
-        super::Probe::Document(meta.id)
     } else {
-        super::Probe::NotPdf
+        let name = path.file_name().and_then(|n| n.to_str());
+        if let Some((meta, _)) = reader_core::FormatRegistry::global().probe_bytes(&bytes, name) {
+            super::Probe::Document(meta.id)
+        } else if let Some(meta) = name.and_then(super::registered_format_for_name) {
+            super::Probe::Document(meta.id)
+        } else {
+            super::Probe::NotPdf
+        }
     }
 }
 
@@ -388,14 +395,15 @@ pub fn ask_save(tx: &mut Tx, options: FileDialogOptions, then: impl FnOnce(&mut 
 pub fn ask_folder(_tx: &mut Tx, _options: FileDialogOptions, _then: impl FnOnce(&mut App, PathBuf, &mut Tx) + 'static) {}
 
 /// The browser's file picker; `then` with the files once they're read (none when it was
-/// cancelled). PDF open pickers omit `accept=".pdf"` via `web_open_options` so macOS `NSOpenPanel`
-/// does not grey out extensionless PDF files; for PDF-only pickers, non-`.pdf` selections are
-/// header-sniffed first so accidentally selecting a huge non-PDF never loads it into Wasm memory.
+/// cancelled). Document open pickers omit `accept=".pdf"` via `web_open_options` so macOS
+/// `NSOpenPanel` does not grey out extensionless PDF files; for document-only pickers (PDF, or PDF
+/// plus registered formats), non-document selections are header-sniffed first so accidentally
+/// selecting a huge non-document never loads it into Wasm memory.
 pub fn ask_open(tx: &mut Tx, options: FileDialogOptions, then: impl FnOnce(&mut App, Vec<PathBuf>, &mut Tx) + 'static) {
-    let pdf_only = super::is_pdf_only_options(&options);
+    let document_only = super::is_document_only_options(&options);
     tx.pick_files(super::web_open_options(options), move |s: &mut App, result, tx| match result {
         Ok(Some(handles)) if !handles.is_empty() => {
-            if pdf_only {
+            if document_only {
                 read_pdfs(handles, false, Box::new(then));
             } else {
                 read_all(handles, Box::new(then));

@@ -19,6 +19,7 @@
 //! [`LOW_QUALITY_DPI`]. Writing streams one object at a time, stream data copied as stored, so a
 //! job costs about what copying its pages costs.
 
+mod appearance;
 pub mod batch;
 mod layout;
 mod raster;
@@ -209,9 +210,14 @@ pub fn needs_rewrite(d: &EditDoc) -> Option<&'static str> {
                 continue;
             }
             let flags = key(b"F").and_then(|f| f.as_f64()).unwrap_or(0.0) as i64;
-            // A Sound annotation prints its standard icon without an /AP too (ISO 32000-2
-            // 12.5.6.16), so the job has to be rebuilt for it as well.
-            if flags & 4 != 0 && flags & 2 == 0 && (key(b"AP").is_some() || subtype == Some(b"Sound")) {
+            // Sound (ISO 32000-2 12.5.6.16) and the basic markup annotations render without an
+            // `/AP` stream too, so the job has to be rebuilt to flatten them as well.
+            if flags & 4 != 0
+                && flags & 2 == 0
+                && (key(b"AP").is_some()
+                    || subtype == Some(b"Sound")
+                    || subtype.is_some_and(appearance::supports))
+            {
                 return Some("annotations that print");
             }
         }
@@ -417,7 +423,7 @@ fn build_page(d: &mut EditDoc, page: Ref, o: &PrintOptions, layers: &Layers, rep
     let annots = d.dget(&pd, b"Annots").and_then(|a| a.as_array().cloned()).unwrap_or_default();
     for a in &annots {
         let Some(ad) = d.resolve(a).as_dict().cloned() else { continue };
-        match annotation(d, &ad, &g, o.markups, layers) {
+        match annotation(d, page, &ad, &g, o.markups, layers) {
             Some((form, at)) => {
                 let r = res.get_or_insert_with(|| d.resolve(&res_obj).as_dict().cloned().unwrap_or_default());
                 let name = add_xobject(d, r, form);
@@ -459,10 +465,12 @@ fn build_page(d: &mut EditDoc, page: Ref, o: &PrintOptions, layers: &Layers, rep
 }
 
 /// An annotation to print: its appearance (a form or image XObject) and where it goes in user
-/// space (ISO 32000 §12.5.5), or `None` when it doesn't print. Only a real `/AP /N` (or a
-/// Sound's standard icon) is drawn: never a UI fallback (`/MK /I`) or a video frame.
-fn annotation(d: &mut EditDoc, ad: &Dict, g: &PageGeom, markups: bool, layers: &Layers) -> Option<(Ref, Affine)> {
-    let sub = ad.name(b"Subtype").unwrap_or(b"");
+/// space (ISO 32000 §12.5.5), or `None` when it doesn't print. Uses `/AP /N` when present; when
+/// `/AP` is absent, synthesizes the static fallback for Sound (ISO 32000-2 12.5.6.16) and basic
+/// markup annotations (matching the renderer), never a UI fallback (`/MK /I`) or a video frame.
+fn annotation(d: &mut EditDoc, page: Ref, ad: &Dict, g: &PageGeom, markups: bool, layers: &Layers) -> Option<(Ref, Affine)> {
+    let sub_obj = d.dget(ad, b"Subtype");
+    let sub = sub_obj.as_ref().and_then(Obj::as_name).unwrap_or(b"");
     let flags = d.dget(ad, b"F").and_then(|f| f.as_f64()).unwrap_or(0.0) as i64;
     // Hidden (bit 2) never prints; Print (bit 3) must be set. NoView doesn't stop printing.
     if sub == b"Popup" || flags & 2 != 0 || flags & 4 == 0 {
@@ -477,18 +485,35 @@ fn annotation(d: &mut EditDoc, ad: &Dict, g: &PageGeom, markups: bool, layers: &
         return None;
     }
     let rect = rect_of(d, ad.get(b"Rect")?)?;
-    if rect[2] - rect[0] <= 1e-9 || rect[3] - rect[1] <= 1e-9 {
+    if !rect.iter().all(|v| v.is_finite()) {
         return None;
     }
-    let Some(normal) = d.dget(ad, b"AP").and_then(|ap| ap.as_dict().and_then(|a| a.get(b"N").cloned())) else {
+    let positive_area = {
+        let (rw, rh) = (rect[2] - rect[0], rect[3] - rect[1]);
+        rw.is_finite() && rh.is_finite() && rw > 1e-9 && rh > 1e-9
+    };
+    let ap_dict = d.dget(ad, b"AP").and_then(|ap| ap.as_dict().cloned());
+    let Some(normal) = ap_dict.as_ref().and_then(|a| a.get(b"N").cloned()) else {
         // A Sound annotation prints the icon a reader supplies when it has no appearance
         // (ISO 32000-2 12.5.6.16); the other media types have no defined one, so they print
         // nothing. Screen and RichMedia likewise must not be printed without an appearance.
-        if sub != b"Sound" {
-            return None;
+        if sub == b"Sound" {
+            if !positive_area {
+                return None;
+            }
+            return Some((sound_icon(d, ad), Affine::translate((rect[0], rect[3] - SOUND_ICON))));
         }
-        return Some((sound_icon(d, ad), Affine::translate((rect[0], rect[3] - SOUND_ICON))));
+        // Only synthesize basic markups when `/AP` is absent altogether, matching hayro-interpret.
+        if ap_dict.is_none()
+            && let Some(form) = appearance::synthesize(d, page, ad, sub, rect)
+        {
+            return Some((form, Affine::IDENTITY));
+        }
+        return None;
     };
+    if !positive_area {
+        return None;
+    }
     let state = match d.resolve(&normal) {
         Obj::Stream(_) => None,
         Obj::Dict(states) => Some(appearance_state(d, ad, &states)?),

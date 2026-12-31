@@ -267,6 +267,7 @@ impl Layer {
                     || crate::scan::popover_open(s)
                     || crate::scene3d::popover_open(s)
                     || crate::overlay::popover_open(s)
+                    || crate::book_style::popover_open(s)
             }
             Palette => s.palette.open,
             ImageViewer => s.viewer.open.is_some(),
@@ -283,6 +284,7 @@ impl Layer {
                     || crate::media::asking(s)
                     || crate::edit::dialog_open(s)
                     || crate::groups::dialog_open(s)
+                    || crate::rename::dialog_open(s)
                     || crate::print::dialog_open(s)
                     || crate::js::dialog_open(s)
                     || s.pending_gotor.is_some()

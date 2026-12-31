@@ -15,10 +15,13 @@ import androidx.core.content.edit
 import androidx.core.net.toUri
 import java.io.File
 import kotlin.concurrent.thread
+import org.json.JSONObject
 import reader.app.ui.ThemeColor
+import reader.engine.Formats
 import reader.engine.PageAppearance
 import reader.engine.PagePreset
 import reader.engine.PageTheme
+import reader.ffi.Native
 
 /**
  * What Settings keeps, and where: the reader's defaults in "reader" (the keys the reader reads),
@@ -49,8 +52,114 @@ object Prefs {
     const val MODELS_3D = "models-3d"
     /** Home's line offering to open PDFs from other apps, closed by the person. */
     const val DEFAULT_OFFER_CLOSED = "default_offer_closed"
+    /** Built-in formats the person switched off (codes of the formats, so a new format starts on). */
+    const val FORMATS_DISABLED = "formats_disabled"
+    /** A book's text options (BookStyle), in "reader". */
+    const val BOOK_FONT = "book.font"
+    const val BOOK_FONT_SIZE = "book.font_size"
+    const val BOOK_LINE_SPACING = "book.line_spacing"
+    const val BOOK_MARGINS = "book.margins"
+    const val BOOK_ALIGN = "book.alignment"
+    const val BOOK_HYPHENATE = "book.hyphenate"
+    const val BOOK_KEEP_STYLES = "book.publisher_styles"
 
     fun prefs(context: Context, name: String) = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+}
+
+/**
+ * Built-in document formats switched on in the core (reader_set_enabled_formats). Only formats
+ * switched off are kept, so one added later starts on; PDF is always on.
+ */
+object FormatPrefs {
+    fun disabled(context: Context): Set<String> =
+        Prefs.prefs(context, Prefs.APP).getStringSet(Prefs.FORMATS_DISABLED, emptySet())?.toSet() ?: emptySet()
+
+    fun isEnabled(context: Context, code: String): Boolean =
+        code.equals("pdf", ignoreCase = true) || code !in disabled(context)
+
+    /** Saves the choice and applies the whole mask to the core before the next open. */
+    fun setEnabled(context: Context, code: String, enabled: Boolean) {
+        if (code.equals("pdf", ignoreCase = true)) return
+        val next = disabled(context).toMutableSet()
+        if (enabled) next.remove(code) else next.add(code)
+        Prefs.prefs(context, Prefs.APP).edit { putStringSet(Prefs.FORMATS_DISABLED, next) }
+        apply(context, next)
+    }
+
+    /** Applies the saved choices to the core (before any file opens). */
+    fun apply(context: Context) = apply(context, disabled(context))
+
+    private fun apply(context: Context, disabled: Set<String>) {
+        var mask = 0
+        for (f in Formats.all()) if (f.code !in disabled) mask = mask or f.bit
+        Native.setEnabledFormats(mask)
+        Formats.invalidate()
+    }
+}
+
+/**
+ * A reflowable book's text options, kept under book.* in the reader's preferences: typeface, size,
+ * line spacing, margins, alignment, hyphenation and whether the book's own styles stay.
+ */
+data class BookStyle(
+    val font: Font = Font.PUBLISHER,
+    val fontSizePt: Float = 12f,
+    val lineSpacing: LineSpacing = LineSpacing.NORMAL,
+    val margins: Margins = Margins.NORMAL,
+    val align: Align = Align.PUBLISHER,
+    val hyphenate: Boolean = true,
+    val keepStyles: Boolean = true,
+) {
+    enum class Font(val id: String) { PUBLISHER("publisher"), SERIF("serif"), SANS("sans"), MONO("mono") }
+    enum class LineSpacing(val id: String, val lineHeight: Float) { COMPACT("compact", 1.25f), NORMAL("normal", 1.45f), RELAXED("relaxed", 1.7f) }
+    enum class Margins(val id: String, val horizontal: Float, val vertical: Float) {
+        NARROW("narrow", 24f, 21f), NORMAL("normal", 48f, 42f), WIDE("wide", 72f, 63f)
+    }
+    enum class Align(val id: String) { PUBLISHER("publisher"), START("start"), JUSTIFY("justify") }
+
+    /** The document's ReflowOptions JSON with these choices applied (page size and pagination kept). */
+    fun optionsJson(base: String): String {
+        val o = JSONObject(base)
+        o.put("font", font.id)
+        o.put("font_size_pt", fontSizePt.toDouble())
+        o.put("line_height", lineSpacing.lineHeight.toDouble())
+        o.put("margin_horizontal_pt", margins.horizontal.toDouble())
+        o.put("margin_vertical_pt", margins.vertical.toDouble())
+        o.put("align", align.id)
+        o.put("hyphenate", hyphenate)
+        o.put("publisher_styles", keepStyles)
+        return o.toString()
+    }
+
+    fun save(context: Context) {
+        Prefs.prefs(context, Prefs.READER).edit {
+            putString(Prefs.BOOK_FONT, font.id)
+            putFloat(Prefs.BOOK_FONT_SIZE, fontSizePt)
+            putString(Prefs.BOOK_LINE_SPACING, lineSpacing.id)
+            putString(Prefs.BOOK_MARGINS, margins.id)
+            putString(Prefs.BOOK_ALIGN, align.id)
+            putBoolean(Prefs.BOOK_HYPHENATE, hyphenate)
+            putBoolean(Prefs.BOOK_KEEP_STYLES, keepStyles)
+        }
+    }
+
+    companion object {
+        const val MIN_FONT_PT = 8f
+        const val MAX_FONT_PT = 32f
+
+        fun load(context: Context): BookStyle {
+            val p = Prefs.prefs(context, Prefs.READER)
+            return BookStyle(
+                font = Font.entries.firstOrNull { it.id == p.getString(Prefs.BOOK_FONT, null) } ?: Font.PUBLISHER,
+                fontSizePt = p.getFloat(Prefs.BOOK_FONT_SIZE, 12f).coerceIn(MIN_FONT_PT, MAX_FONT_PT),
+                lineSpacing = LineSpacing.entries.firstOrNull { it.id == p.getString(Prefs.BOOK_LINE_SPACING, null) } ?: LineSpacing.NORMAL,
+                margins = Margins.entries.firstOrNull { it.id == p.getString(Prefs.BOOK_MARGINS, null) } ?: Margins.NORMAL,
+                align = Align.entries.firstOrNull { it.id == p.getString(Prefs.BOOK_ALIGN, null) } ?: Align.PUBLISHER,
+                hyphenate = p.getBoolean(Prefs.BOOK_HYPHENATE, true),
+                keepStyles = p.getBoolean(Prefs.BOOK_KEEP_STYLES, true),
+            )
+        }
+    }
 }
 
 /** System, Light or Dark. */

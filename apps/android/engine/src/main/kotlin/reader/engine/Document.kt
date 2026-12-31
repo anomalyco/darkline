@@ -6,6 +6,7 @@ import java.io.Closeable
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.locks.ReentrantReadWriteLock
+import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.concurrent.read
 import kotlin.concurrent.write
@@ -61,6 +62,52 @@ class Document private constructor(private var handle: Long, sizes: List<PageSiz
 
     /** The format's name for messages, read once at open. */
     val formatName: String = use("") { Native.documentFormatName(it) }
+
+    /** Whether the document reflows (an EPUB book): its pages follow text options, not fixed layout. */
+    val isReflowable: Boolean get() = capabilities and Native.CAP_REFLOWABLE != 0L
+
+    /** Whether not every page of a reflowable document has been laid out yet. */
+    val isPaginationProvisional: Boolean get() = use(false) { Native.documentPaginationIsProvisional(it) }
+
+    /** The document's current reflow options as JSON (reader_core::ReflowOptions), or null when not reflowable. */
+    fun reflowOptionsJson(): String? = use(null) { Native.documentReflowOptionsJson(it) }
+
+    /**
+     * Lays out a reflowable document again with [optionsJson] (reader_core::ReflowOptions), returning
+     * a fresh document that shares its bytes. Off the main thread; [cancel] stops it.
+     */
+    fun reflow(optionsJson: String, cancel: Cancel): Document {
+        val h = use(0L) { Native.documentReflow(it, optionsJson, cancel.handle) }
+        if (h == 0L) throw EngineException(Native.lastError().ifEmpty { "the document can't be laid out" }, Native.lastStatus())
+        return opened(h, 0)
+    }
+
+    /**
+     * Lays out every page of a reflowable document whose pagination is provisional, returning the
+     * settled document, or null when it was already exact. Off the main thread; [cancel] stops it.
+     */
+    fun settlePagination(cancel: Cancel): Document? {
+        if (lock.read { handle == 0L }) return null
+        val h = use(0L) { Native.documentSettlePagination(it, cancel.handle) }
+        if (h == 0L) {
+            if (Native.lastStatus() == OK) return null
+            throw EngineException(Native.lastError().ifEmpty { "the pages can't be laid out" }, Native.lastStatus())
+        }
+        return opened(h, 0)
+    }
+
+    /** The place at [page], [top] as a reader_core::DocLocation JSON string, or null on error. */
+    fun anchorAtJson(page: Int, top: Float?): String? = use(null) { Native.documentAnchorAtJson(it, page, top != null && !top.isNaN(), top ?: 0f) }
+
+    /** The page (and top, null when none) a DocLocation JSON names, or null when it isn't in this document. */
+    fun locateJson(locationJson: String): Pair<Int, Float?>? = use(null) { h ->
+        val outTop = FloatArray(1)
+        val page = Native.documentLocateJson(h, locationJson, outTop)
+        if (page < 0) null else page to outTop[0].takeUnless { it.isNaN() }
+    }
+
+    /** The preview of the note a link at place [linkIndex] of [page] points to, as JSON; null when none. */
+    fun notePreviewJson(page: Int, linkIndex: Int): String? = use(null) { Native.documentNotePreviewJson(it, page, linkIndex) }
 
     private inline fun <T> use(fallback: T, f: (Long) -> T): T = lock.read { if (handle == 0L) fallback else f(handle) }
 
@@ -659,5 +706,113 @@ class Cancel : Closeable {
     override fun close() = synchronized(this) {
         if (flag != 0L) Native.cancelFree(flag)
         flag = 0L
+    }
+}
+
+/**
+ * The registered built-in formats (Native.formatsJson, reader_core's format registry): their codes,
+ * names, mask bits and type lists, and the enabled extensions, MIME types and UTIs. Parsed once and
+ * kept until [invalidate] (after the enabled mask changes).
+ */
+object Formats {
+    data class Format(
+        val id: Int,
+        val code: String,
+        val settingsId: String,
+        val name: String,
+        val bit: Int,
+        val enabled: Boolean,
+        val extensions: List<String>,
+        val mimeTypes: List<String>,
+        val utTypes: List<String>,
+    )
+
+    private class Snapshot(
+        val formats: List<Format>,
+        val enabledExtensions: List<String>,
+        val enabledMimeTypes: List<String>,
+        val enabledUtTypes: List<String>,
+    )
+
+    @Volatile private var cached: Snapshot? = null
+
+    private fun snapshot(): Snapshot = cached ?: synchronized(this) {
+        cached ?: parse().also { cached = it }
+    }
+
+    /** Every registered built-in format (PDF is implicit, always enabled). */
+    fun all(): List<Format> = snapshot().formats
+
+    /** The registered formats currently enabled. */
+    fun enabled(): List<Format> = all().filter { it.enabled }
+
+    /** Every file extension the enabled formats accept, starting with PDF's. */
+    fun enabledExtensions(): List<String> = snapshot().enabledExtensions
+
+    /** Every MIME type the enabled formats accept, starting with application/pdf. */
+    fun enabledMimeTypes(): List<String> = snapshot().enabledMimeTypes
+
+    /** Every Unix file type the enabled formats accept, starting with com.adobe.pdf. */
+    fun enabledUtTypes(): List<String> = snapshot().enabledUtTypes
+
+    fun byCode(code: String?): Format? = code?.takeIf { it.isNotEmpty() }?.let { c -> all().firstOrNull { it.code.equals(c, ignoreCase = true) || it.settingsId.equals(c, ignoreCase = true) } }
+
+    fun byExtension(ext: String?): Format? {
+        val e = ext?.trim()?.trimStart('.')?.takeIf { it.isNotEmpty() } ?: return null
+        return all().firstOrNull { f -> f.extensions.any { it.equals(e, ignoreCase = true) } }
+    }
+
+    /** The format a file name or path names by its extension, or null. */
+    fun byFilename(name: String?): Format? {
+        if (name.isNullOrBlank()) return null
+        val base = name.substringAfterLast('/').substringAfterLast('\\')
+        val ext = base.substringAfterLast('.', "")
+        return (if (ext.isNotEmpty()) byExtension(ext) else null) ?: byExtension(base.trimStart('.'))
+    }
+
+    fun byMime(mime: String?): Format? {
+        val m = mime?.substringBefore(';')?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return all().firstOrNull { f -> f.mimeTypes.any { it.equals(m, ignoreCase = true) } }
+    }
+
+    /**
+     * The format code at the start of a format error message ("epub: ..." or
+     * "format_disabled: epub: ..."), or null when the message names none.
+     */
+    fun errorCode(message: String?): String? {
+        if (message.isNullOrBlank()) return null
+        val m = message.removePrefix("format_disabled: ").removePrefix("invalid_document: ")
+        val code = m.substringBefore(':', "").trim()
+        return code.takeIf { it.isNotEmpty() && it.all { c -> c.isLetterOrDigit() || c == '-' || c == '_' || c == '.' } }
+    }
+
+    /** The next call re-reads the registry (after its enabled mask changes). */
+    fun invalidate() {
+        cached = null
+    }
+
+    private fun parse(): Snapshot {
+        val root = JSONObject(Native.formatsJson())
+        fun strings(o: JSONObject, key: String): List<String> {
+            val a = o.optJSONArray(key) ?: return emptyList()
+            return List(a.length()) { i -> a.optString(i) }.filter { it.isNotEmpty() }
+        }
+        val list = root.optJSONArray("formats") ?: JSONArray()
+        val formats = List(list.length()) { i -> list.optJSONObject(i) }.mapNotNull { o ->
+            if (o == null) return@mapNotNull null
+            val code = o.optString("code")
+            Format(
+                id = o.optInt("id"),
+                code = code,
+                settingsId = o.optString("settings_id", code),
+                name = o.optString("name", code.uppercase()),
+                bit = o.optInt("bit"),
+                enabled = o.optBoolean("enabled", true),
+                extensions = strings(o, "extensions"),
+                mimeTypes = strings(o, "mime_types"),
+                utTypes = strings(o, "ut_types"),
+            )
+        }
+        return Snapshot(formats, strings(root, "enabled_extensions"), strings(root, "enabled_mime_types"), strings(root, "enabled_ut_types"))
     }
 }

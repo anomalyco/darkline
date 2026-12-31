@@ -290,6 +290,27 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
         if let anchor { restore(anchor) }
     }
 
+    /// A reflowable document was laid out again (its text options changed, or its pagination was
+    /// settled): every page drawn from the new document, the reader at `page` and `top`.
+    func documentReflowed(page: Int, top: Float?) {
+        textEditor.close()
+        textEditor.placeLeaving()
+        markup.unpick()
+        selection.reset(document: doc)
+        store.purge { _ in false }
+        for v in views.values { recycle(v) }
+        views = [:]
+        texts = [:]
+        links = [:]
+        textOrder = []
+        linkOrder = []
+        sizes = session.sizes
+        layout()
+        guard !frames.isEmpty else { return }
+        let p = min(max(page, 0), frames.count - 1)
+        show(page: p, point: top.map { CGPoint(x: 0, y: CGFloat($0)) })
+    }
+
     /// Where the reader is: the page under the top bar, and the page point there.
     private struct Anchor {
         let page: Int
@@ -803,7 +824,7 @@ final class ReaderController: UIViewController, UIScrollViewDelegate, UIGestureR
     }
 
     private func pickRemote(_ target: RemoteDestination) {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: FileName.openPdfTypes)
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: FileName.openDocumentTypes)
         picker.allowsMultipleSelection = false
         picker.directoryURL = session.url.deletingLastPathComponent()
         let delegate = RemotePicker { [weak self] url in

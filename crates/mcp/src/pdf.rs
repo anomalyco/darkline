@@ -480,11 +480,11 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
         Tool::new(
             "export",
             format!(
-                "Convert {of} to Word, Excel, Markdown, text, JSON or PDF{}: a new file.\n{rules}\nop: convert (format, pages, {copy}: markdown (default), text, docx (Word), xlsx (Excel: the tables found, numbers as numbers), json (the reading flow: blocks in reading order with their page and rects; pages a run, \"5-9\") or pdf (a PDF copy, as op to_pdf does); scanned pages need document's ocr first){}. convert's options: tables (auto, lattice, stream or none), keep_furniture (running heads and page numbers); for markdown images (figures saved beside it, or in images_dir), page_markers, front_matter; for text text_mode (paragraphs, lines or layout), page_breaks; for xlsx sheets (table, page or document). to_pdf (pages, {copy}: converts any document to a PDF copy with its text, links, outline and metadata). greyscale (pages, include_markup: also converts markup and form fields, leaving them as they are when false; converts colour operators and raster images to greyscale, keeping text selectable; {copy}); pdfa ({copy}: PDF/A-2b archival copy with warnings for what changed).",
+                "Convert {of} to Word, Excel, Markdown, text, JSON or PDF{}: a new file.\n{rules}\nop: convert (format, pages, {copy}: markdown (default), text, docx (Word), xlsx (Excel: the tables found, numbers as numbers), json (the reading flow: blocks in reading order with their page and rects; pages a run, \"5-9\") or pdf (a PDF copy, as op to_pdf does); scanned pages need document's ocr first){}. convert's options: tables (auto, lattice, stream or none), keep_furniture (running heads and page numbers); for markdown images (figures saved beside it, or in images_dir), page_markers, front_matter; for text text_mode (paragraphs, lines or layout), page_breaks; for xlsx sheets (table, page or document); for pdf page_size (a4, a5, letter or WxH in points) and font_size (points) lay out a reflowable document. to_pdf (pages, {copy}: converts any document to a PDF copy with its text, links, outline and metadata). greyscale (pages, include_markup: also converts markup and form fields, leaving them as they are when false; converts colour operators and raster images to greyscale, keeping text selectable; {copy}); pdfa ({copy}: PDF/A-2b archival copy with warnings for what changed).",
                 if live { ", or make a smaller (compressed), encrypted, decrypted, repaired or print-ready copy" } else { "" },
                 if live { format!("; compress (level: lossless, balanced or smallest; or instead target_bytes, or target as \"2M\" or \"500K\" (binary units): the finest copy no larger, saying target_met, and when even the smallest readable copy is larger, that one with a warning; linearize: true saves a Fast Web View copy; {copy}); encrypt (password, {copy}); decrypt ({copy}); repair ({copy}); print_pdf (pages, markups: false leaves comments out, {copy})") } else { String::new() }
             ),
-            schema("export", json!({"format": {"type": "string", "enum": ["markdown", "text", "docx", "xlsx", "json", "pdf"]}, "pages": pages, "to": text, "level": text, "target_bytes": {"type": "integer"}, "target": text, "password": text, "markups": flag, "tables": text, "keep_furniture": flag, "images": flag, "images_dir": text, "page_markers": flag, "front_matter": flag, "text_mode": text, "page_breaks": flag, "sheets": text, "linearize": flag, "include_markup": flag, "dpi": number, "text_layer": flag, "outline": flag, "links": flag, "metadata": flag})),
+            schema("export", json!({"format": {"type": "string", "enum": ["markdown", "text", "docx", "xlsx", "json", "pdf"]}, "pages": pages, "to": text, "level": text, "target_bytes": {"type": "integer"}, "target": text, "password": text, "markups": flag, "tables": text, "keep_furniture": flag, "images": flag, "images_dir": text, "page_markers": flag, "front_matter": flag, "text_mode": text, "page_breaks": flag, "sheets": text, "linearize": flag, "include_markup": flag, "dpi": number, "text_layer": flag, "outline": flag, "links": flag, "metadata": flag, "page_size": text, "font_size": number})),
             true,
             false,
         ),
@@ -3332,6 +3332,16 @@ pub fn call_read(kind: Kind, name: &str, a: &Map<String, Value>, base: &Document
         return Err(format!("{name} has no op {op}: one of {}", ops.join(", ")));
     }
     const UNSUPPORTED: &str = "unsupported: this operation only works on PDF files; use export with op \"to_pdf\" (or format \"pdf\") to create an editable PDF copy";
+    // Settle provisional pagination for exact page counts, complete matches and up-to-date outline
+    // page numbers (the PDF conversion path handles its own layout).
+    let pdf_export = name == "export" && (op == "to_pdf" || a.get("format").and_then(Value::as_str) == Some("pdf"));
+    let cancel = CancelToken::new();
+    let settled = if !pdf_export && matches!(base.pagination_state(), reader_core::PaginationState::Provisional { .. }) {
+        base.settle_pagination(&cancel).map_err(|e| e.to_string())?
+    } else {
+        None
+    };
+    let base = settled.as_ref().unwrap_or(base);
     let r = ReadRun { base, host, a };
     let answer = match (name, op) {
         ("find", "find") => r.find(),

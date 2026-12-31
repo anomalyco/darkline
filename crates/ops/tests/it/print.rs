@@ -148,12 +148,142 @@ fn the_print_permission_is_honoured() {
     assert!(!std::fs::read(&out).unwrap().windows(8).any(|w| w == b"/Encrypt"), "the job is decrypted");
 }
 
+fn ap_less_printable_markups_print_like_render() {
+    let tmp = Tmp::new("print-ap_less_printable_markups");
+    // Isolated needs_rewrite checks: an /AP-less printable markup triggers rewrite, whereas an
+    // /AP-less printable Screen (media) does not.
+    let only_square = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>",
+        "<< /Type /Annot /Subtype /Square /F 4 /Rect [20 20 80 80] /IC [1 0 0] >>",
+    ]);
+    assert_eq!(print::needs_rewrite(&open(&only_square)), Some("annotations that print"));
+    let only_screen = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>",
+        "<< /Type /Annot /Subtype /Screen /F 4 /Rect [20 20 80 80] /A << /S /Rendition >> >>",
+    ]);
+    assert_eq!(print::needs_rewrite(&open(&only_screen)), None);
+
+    // Dark horizontal bar at y=150..180 covered by a borderless white /AP-less /Square (using
+    // 4-element /Border with dash array and indirect /Subtype), plus Circle, zero-height Line,
+    // Ink, Highlight (dummy zero-area /Rect), point-anchored Text note, FreeText with `\r\n` CRLF
+    // line break (direct dict in /Annots), huge-coordinate Circle/Square overflow guards, and
+    // media/non-print/empty-/AP guards.
+    let huge_1e308 = format!("1{}", "0".repeat(308));
+    let huge_15e307 = format!("15{}", "0".repeat(307));
+    let huge_1e306 = format!("1{}", "0".repeat(306));
+    let huge_2e306 = format!("2{}", "0".repeat(306));
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Annots [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R 10 0 R << /Type /Annot /Subtype /FreeText /F 4 /Rect [20 15 160 65] /Contents (LINE1\\r\\nLINE2) /DA (/Helv 12 Tf 0 0 0 rg) /BS << /W 1 >> >> 11 0 R 12 0 R 13 0 R 15 0 R 16 0 R] >>".into(),
+        stream("0 g 20 150 200 30 re f"),
+        // Printable /AP-less white borderless Square (4-element /Border with dash array, indirect /Subtype).
+        "<< /Type /Annot /Subtype 14 0 R /F 4 /Rect [20 150 220 180] /C [0 0 0] /IC [1 1 1] /Border [0 0 0 [3 2]] >>".into(),
+        // Printable /AP-less filled Circle.
+        "<< /Type /Annot /Subtype /Circle /F 4 /Rect [20 80 80 140] /C [0 0 0] /IC [1 0 0] /BS << /W 1 >> >>".into(),
+        // Printable /AP-less horizontal Line with zero-height /Rect.
+        "<< /Type /Annot /Subtype /Line /F 4 /Rect [100 105 200 105] /L [105 105 195 105] /C [0 0 1] /BS << /W 4 >> >>".into(),
+        // Printable /AP-less Ink.
+        "<< /Type /Annot /Subtype /Ink /F 4 /Rect [210 80 280 140] /InkList [[220 110 270 110]] /C [0 0.7 0] /BS << /W 4 >> >>".into(),
+        // Printable /AP-less Highlight with dummy zero-area /Rect.
+        "<< /Type /Annot /Subtype /Highlight /F 4 /Rect [0 0 0 0] /QuadPoints [20 240 140 240 20 210 140 210] /C [1 1 0] >>".into(),
+        // Printable /AP-less point-anchored sticky note (/Text) with zero-area /Rect.
+        "<< /Type /Annot /Subtype /Text /F 4 /Rect [20 285 20 285] /C [1 0.8 0] >>".into(),
+        // Non-print markup (no F=4): must NOT print.
+        "<< /Type /Annot /Subtype /Square /F 0 /Rect [240 20 280 60] /IC [1 0 1] >>".into(),
+        // /AP-less Screen media annotation (PR #150): must NOT print.
+        "<< /Type /Annot /Subtype /Screen /F 4 /Rect [240 210 280 250] /A << /S /Rendition >> >>".into(),
+        // Empty /AP dict present (matches hayro-interpret): must NOT synthesize fallback.
+        "<< /Type /Annot /Subtype /Square /F 4 /Rect [160 210 200 250] /IC [0 1 1] /AP << >> >>".into(),
+        "/Square".into(),
+        // Extreme finite coordinates that overflow ellipse midpoints or `edit::real`: must skip cleanly.
+        format!("<< /Type /Annot /Subtype /Circle /F 4 /Rect [{huge_1e308} 0 {huge_15e307} 100] /IC [1 0 0] >>"),
+        format!("<< /Type /Annot /Subtype /Square /F 4 /Rect [{huge_1e306} 0 {huge_2e306} 100] /IC [1 0 0] >>"),
+    ];
+    let raw = pdf(&objs.iter().map(String::as_str).collect::<Vec<_>>());
+    let d = open(&raw);
+
+    let (out, r) = job(&tmp, &d, &PrintOptions::all(1), "apless.pdf");
+    assert_clean(&out);
+    let out_bytes = std::fs::read(&out).unwrap();
+    assert!(!out_bytes.windows(3).any(|w| w == b"inf"), "extreme-coord annotations must not emit `inf`");
+    assert_eq!(r.annotations, 7, "all 7 printable /AP-less markups should flatten");
+    assert_eq!(r.annotations_skipped, 5, "no-print, Screen, empty-/AP, and extreme-coord markups must stay skipped");
+
+    let source = Document::from_bytes(raw, None).unwrap();
+    let printed = Document::open(&out).unwrap();
+    let rb = render(&source, 0, 1.0, true);
+    let pb = render(&printed, 0, 1.0, false);
+    // Borderless white Square covered the black bar cleanly (including its edge at y=150 -> px y=150).
+    assert_eq!(px(&pb, 100, 135), [255, 255, 255], "white Square must cover black bar on print");
+    assert_eq!(px(&pb, 100, 149), [255, 255, 255], "borderless /Border [0 0 0 [3 2]] must draw no stroke");
+    // Red Circle centre at (50, 300 - 110 = 190).
+    assert_eq!(px(&pb, 50, 190), [255, 0, 0], "red Circle must print");
+    // Blue zero-height-rect Line at (150, 300 - 105 = 195).
+    assert_eq!(px(&pb, 150, 195), [0, 0, 255], "zero-height-rect blue Line must print");
+    // Green Ink at (245, 300 - 110 = 190).
+    assert!(px(&pb, 245, 190)[1] > 150 && px(&pb, 245, 190)[0] < 30, "green Ink must print");
+    // Yellow Highlight (dummy /Rect [0 0 0 0]) at (80, 300 - 225 = 75).
+    assert_eq!(px(&pb, 80, 75), [255, 255, 0], "dummy-rect yellow Highlight must print");
+    // Point-anchored sticky note icon at [20..40, 265..285] -> pixel y 15..35.
+    let note_ink = (22..38).any(|x| (17..33).any(|y| px(&pb, x, y) != [255, 255, 255]));
+    assert!(note_ink, "point-anchored /Text note icon must print");
+    // FreeText box [20 15 160 65] -> pixel y 235..285: both `\r\n`-separated lines must paint ink
+    // in the two adjacent line bands (and NOT in the double-spaced 3rd-line band) on render & print.
+    for (label, bmp) in [("render", &rb), ("print", &pb)] {
+        let line1_ink = (23..75).any(|x| (239..249).any(|y| px(bmp, x, y) != [255, 255, 255]));
+        let line2_ink = (23..75).any(|x| (252..263).any(|y| px(bmp, x, y) != [255, 255, 255]));
+        let line3_ink = (23..75).any(|x| (266..277).any(|y| px(bmp, x, y) != [255, 255, 255]));
+        assert!(line1_ink && line2_ink && !line3_ink, "FreeText CRLF line break must render two adjacent lines on {label}");
+    }
+    // Non-print Square, Screen, and empty-/AP Square remain blank white.
+    assert_eq!(px(&pb, 260, 260), [255, 255, 255], "no-print Square must not print");
+    assert_eq!(px(&pb, 260, 70), [255, 255, 255], "AP-less Screen must not print");
+    assert_eq!(px(&pb, 180, 70), [255, 255, 255], "empty /AP Square must not synthesize fallback");
+
+    // With markups=false, none of the markups print.
+    let no_mk = PrintOptions { markups: false, ..PrintOptions::all(1) };
+    let (out_nomk, r_nomk) = job(&tmp, &d, &no_mk, "apless-nomk.pdf");
+    assert_eq!(r_nomk.annotations, 0);
+    let pb_nomk = render(&Document::open(&out_nomk).unwrap(), 0, 1.0, false);
+    assert_eq!(px(&pb_nomk, 100, 135), [0, 0, 0], "markups=false leaves underlying bar uncovered");
+
+    // Parity on degenerate/invisible markups: oversized /RD, zero-width /Line and /Ink, sub-5e-5
+    // stroke width, and FreeText border with rh <= w must draw nothing on both render and print.
+    let edge_pdf = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /DR << /Font << /MacF << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /MacRomanEncoding >> >> >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R] >>",
+        "<< /Type /Annot /Subtype /Square /F 4 /Rect [10 10 90 90] /RD [50 0 50 0] /IC [1 0 0] /BS << /W 1 >> >>",
+        "<< /Type /Annot /Subtype /Line /F 4 /Rect [10 110 90 120] /L [10 115 90 115] /C [1 0 0] /BS << /W 0 >> >>",
+        "<< /Type /Annot /Subtype /Ink /F 4 /Rect [10 130 90 140] /InkList [[10 135 90 135]] /C [1 0 0] /BS << /W 0.00001 >> >>",
+        "<< /Type /Annot /Subtype /FreeText /F 4 /Rect [10 150 90 160] /C [1 0 0] /BS << /W 10 >> >>",
+        r"<< /Type /Annot /Subtype /FreeText /F 4 /Rect [110 10 190 50] /Contents (\240) /DA (/MacF 12 Tf 0 0 0 rg) >>",
+    ]);
+    let edge_doc = open(&edge_pdf);
+    let (edge_out, edge_r) = job(&tmp, &edge_doc, &PrintOptions::all(1), "apless-edge.pdf");
+    assert_eq!(edge_r.annotations, 1, "only non-empty FreeText should flatten");
+    let edge_rb = render(&Document::from_bytes(edge_pdf, None).unwrap(), 0, 1.0, true);
+    let edge_pb = render(&Document::open(&edge_out).unwrap(), 0, 1.0, false);
+    for (label, bmp) in [("render", &edge_rb), ("print", &edge_pb)] {
+        let left_ink = (0..100).any(|x| (0..200).any(|y| px(bmp, x, y) != [255, 255, 255]));
+        assert!(!left_ink, "oversized /RD, zero/sub-5e-5 stroke, and oversized FreeText border must paint nothing on {label}");
+    }
+    // MacRoman FreeText euro must not emit raw 0x80 (which is Ä in MacRoman) on either render or print.
+    assert_eq!(edge_rb.data, edge_pb.data, "MacRoman FreeText render/print pixels must match");
+}
+
 /// Print layout: pages land on the paper turned and scaled once; the print permission is honoured.
 #[test]
 fn print_layout() {
     let cases: &[(&str, fn())] = &[
         ("pages_land_on_the_paper_turned_and_scaled_once", pages_land_on_the_paper_turned_and_scaled_once),
         ("the_print_permission_is_honoured", the_print_permission_is_honoured),
+        ("ap_less_printable_markups_print_like_render", ap_less_printable_markups_print_like_render),
     ];
     for (name, case) in cases {
         eprintln!("case: {name}");

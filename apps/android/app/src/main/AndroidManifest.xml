@@ -111,6 +111,7 @@
                 <data android:scheme="content" />
                 <data android:mimeType="application/pdf" />
                 <data android:mimeType="application/x-pdf" />
+                <data android:mimeType="application/epub+zip" />
             </intent-filter>
             <!-- Senders that give a generic type (application/octet-stream, */*) or none: a path ending
                  in .pdf. pathPattern (pathSuffix is API 31) matches the first dot it can, so the longer
@@ -133,6 +134,18 @@
                 <data android:pathPattern=".*\\..*\\.Pdf" />
                 <data android:pathPattern=".*\\..*\\..*\\.Pdf" />
                 <data android:pathPattern=".*\\..*\\..*\\..*\\.Pdf" />
+                <data android:pathPattern=".*\\.epub" />
+                <data android:pathPattern=".*\\..*\\.epub" />
+                <data android:pathPattern=".*\\..*\\..*\\.epub" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.epub" />
+                <data android:pathPattern=".*\\.EPUB" />
+                <data android:pathPattern=".*\\..*\\.EPUB" />
+                <data android:pathPattern=".*\\..*\\..*\\.EPUB" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.EPUB" />
+                <data android:pathPattern=".*\\.Epub" />
+                <data android:pathPattern=".*\\..*\\.Epub" />
+                <data android:pathPattern=".*\\..*\\..*\\.Epub" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.Epub" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -151,19 +164,33 @@
                 <data android:pathPattern=".*\\..*\\.Pdf" />
                 <data android:pathPattern=".*\\..*\\..*\\.Pdf" />
                 <data android:pathPattern=".*\\..*\\..*\\..*\\.Pdf" />
+                <data android:pathPattern=".*\\.epub" />
+                <data android:pathPattern=".*\\..*\\.epub" />
+                <data android:pathPattern=".*\\..*\\..*\\.epub" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.epub" />
+                <data android:pathPattern=".*\\.EPUB" />
+                <data android:pathPattern=".*\\..*\\.EPUB" />
+                <data android:pathPattern=".*\\..*\\..*\\.EPUB" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.EPUB" />
+                <data android:pathPattern=".*\\.Epub" />
+                <data android:pathPattern=".*\\..*\\.Epub" />
+                <data android:pathPattern=".*\\..*\\..*\\.Epub" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.Epub" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="application/pdf" />
                 <data android:mimeType="application/x-pdf" />
+                <data android:mimeType="application/epub+zip" />
             </intent-filter>
-            <!-- Several PDFs shared at once: the first opens, the others join the recent list. -->
+            <!-- Several documents shared at once: the first opens, the others join the recent list. -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND_MULTIPLE" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="application/pdf" />
                 <data android:mimeType="application/x-pdf" />
+                <data android:mimeType="application/epub+zip" />
             </intent-filter>
         </activity>
     </application>

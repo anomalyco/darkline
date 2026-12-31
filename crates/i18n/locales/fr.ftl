@@ -40,6 +40,22 @@ find-no-matches = Aucun résultat
 find-hit-page = page { $page }
 previous-match = Résultat précédent
 next-match = Résultat suivant
+search-panel = Rechercher
+search-results = Résultats de recherche
+search-document = Rechercher dans le document
+search-searching = Recherche…
+search-matches-searching = { $count ->
+    [one] { $count } résultat…
+    [many] { $count } de résultats…
+   *[other] { $count } résultats…
+}
+search-sidebar-empty = Les résultats de ce document s’affichent ici. Saisissez un mot ou une phrase ci-dessus pour rechercher.
+search-no-matches-for = Aucun résultat pour « { $query } ».
+search-match-case = Respecter la casse
+search-whole-word = Mot entier
+search-regex = Utiliser une expression régulière
+search-result-row = { $page }, { $snippet }, résultat { $index }
+search-result-loading = { $page }, résultat { $index }
 replace-with = Remplacer par
 replace-match = Remplacer
 replace-all = Tout remplacer
@@ -4045,3 +4061,28 @@ cert-cloud-ca-custom = Certificat d’AC personnalisé
 cert-cloud-digest = Le PDF reste ici. Seule son empreinte est envoyée pour signature.
 cert-cloud-unverified = Non vérifié
 cert-options = Options
+open-filter-documents = Documents
+open-dialog-title-document = Ouvrir un document
+book-original = Original
+book-line-spacing = Interligne
+book-spacing-compact = Compact
+book-spacing-normal = Normal
+book-spacing-relaxed = Aéré
+book-margins-narrow = Étroites
+book-margins-normal = Normales
+book-margins-wide = Larges
+book-alignment = Alignement
+book-align-left = Gauche
+book-align-right = Droite
+book-align-justified = Justifié
+book-hyphenate = Couper les mots
+book-keep-styles = Conserver les styles du livre
+link-preview-go-to-note = Aller à la note
+
+rename-file = Renommer…
+rename-file-title = Renommer le fichier
+rename-file-reserved = « { $name } » est un nom de fichier réservé. Choisissez un autre nom.
+rename-file-trailing = Un nom de fichier ne peut pas se terminer par une espace ou un point.
+rename-file-denied = Impossible de renommer ce fichier. Vérifiez les autorisations du dossier ou enregistrez plutôt une copie.
+rename-file-failed = Impossible de renommer ce fichier. Essayez un autre nom ou enregistrez plutôt une copie.
+rename-file-done = Renommé en { $name }

@@ -100,12 +100,12 @@ impl<H: Host> Ui<'_, H> {
         let width = sheets::sheet_width(w,h,s.view_insets());
         let x = left + (w - left - right - width) / 2.;
         let height = (h - top - bottom - 12.).clamp(1., 610.);
-        let release = releases::current();
-        let version = release.version;
-        let pill = format!("v{version}");
+        let news = &s.whats_new;
+        let releases = news.releases();
+        let multiple = releases.len() > 1;
         let head = row()
             .w_full()
-            .h(56.)
+            .min_h(56.)
             .center_y()
             .gap(8.)
             .child(
@@ -114,7 +114,9 @@ impl<H: Host> Ui<'_, H> {
                     .min_w(0.)
                     .center_y()
                     .gap(8.)
-                    .child(text(t::whats_new().to_owned()).font(TextStyle::new(18., 600.)).color(k.c.text_base).truncate())
+                    .flex_wrap()
+                    .py(8.)
+                    .child(text(t::whats_new().to_owned()).font(TextStyle::new(18., 600.)).color(k.c.text_base).wrap_anywhere().role("heading").level(1))
                     .child(
                         el()
                             .shrink()
@@ -123,10 +125,10 @@ impl<H: Host> Ui<'_, H> {
                             .radius(11.)
                             .center()
                             .fill(k.c.bg_accent.alpha(0.14))
-                            .child(text(pill).font(TextStyle::new(12., 600.)).color(k.c.text_accent)),
+                            .child(text(news.badge()).font(TextStyle::new(12., 600.)).color(k.c.text_accent)),
                     ),
             )
-            .child(self.glyph(t::close(), &ic::CLOSE, MobileView::dismiss_whats_new).key("close-whats-new"))
+            .child(self.glyph(t::close(), &ic::CLOSE, MobileView::dismiss_whats_new).key("close-whats-new").focusable(true).press_on_return())
             .touch_drags_at_once()
             .on_drag(move |h: &mut H, d: &mut rune::Drag, _: &mut Tx| {
                 let s = h.mobile();
@@ -145,37 +147,77 @@ impl<H: Host> Ui<'_, H> {
             .grow(1.)
             .min_h(0.)
             .scroll(ScrollSpec::default())
+            .key_scroll(rune::KeyScroll::new().page_overlap(44.0))
+            .scroll_edge_fade(16.0)
+            .scroll_margin(16.0)
+            .focusable(true)
+            .autofocus()
+            .role("document")
+            .label(t::whats_new())
             .gap(22.)
             .pt(8.)
             .pb(12.)
             .child(text(t::web_release_scope()).font(k.ty.ui).color(k.c.text_muted).wrap().w_full());
-        for section in &release.sections {
-            let mut group = col()
-                .w_full()
-                .gap(10.)
-                .child(text(section.title.to_owned()).font(TextStyle::new(15., 600.)).color(k.c.text_base).wrap().w_full());
-            for bullet in &section.bullets {
-                group = group.child(
-                    row()
-                        .w_full()
-                        .items_start()
-                        .gap(10.)
-                        .child(el().size(6., 6.).radius(3.).fill(k.c.bg_accent).mt(8.))
-                        .child(
-                            text((*bullet).to_owned())
-                                .font(TextStyle::new(15., 440.).lh(22.))
-                                .color(k.c.text_muted)
-                                .wrap()
-                                .grow(1.)
-                                .min_w(0.),
-                        ),
+        for release in releases {
+            let version = release.version;
+            let mut notes = col().key(format!("whats-new-release-{version}")).dir(rune::Direction::Ltr).w_full().gap(14.);
+            if multiple {
+                notes = notes.child(
+                    row().w_full().center_y().gap(12.)
+                        .child(text(release.badge()).font(TextStyle::new(16., 650.)).color(k.c.text_accent).role("heading").level(2))
+                        .child(el().h(1.).grow(1.).fill(k.c.border_base).a11y_hidden()),
                 );
             }
-            body = body.child(group);
+            for section in &release.sections {
+                let mut group = col()
+                    .w_full()
+                    .gap(10.)
+                    .child(text(section.title.to_owned()).font(TextStyle::new(15., 600.)).color(k.c.text_base).wrap_anywhere().w_full().role("heading").level(if multiple { 3 } else { 2 }));
+                for bullet in &section.bullets {
+                    group = group.child(
+                        row()
+                            .w_full()
+                            .items_start()
+                            .gap(10.)
+                            .child(el().size(6., 6.).radius(3.).fill(k.c.bg_accent).mt(8.))
+                            .child(
+                                text((*bullet).to_owned())
+                                    .font(TextStyle::new(15., 440.).lh(22.))
+                                    .color(k.c.text_muted)
+                                    .wrap_anywhere()
+                                    .grow(1.)
+                                    .min_w(0.),
+                            ),
+                    );
+                }
+                notes = notes.child(group);
+            }
+            body = body.child(notes);
+        }
+        if news.has_more() {
+            let more = el()
+                .key("whats-new-more")
+                .role("button")
+                .label(t::show_all())
+                .focusable(true)
+                .press_on_return()
+                .on_press(|h: &mut H, tx: &mut Tx| {
+                    h.mobile().whats_new.show_all();
+                    tx.focus("whats-new-body", tx.by_keys());
+                })
+                .h(48.)
+                .min_w(48.)
+                .center()
+                .px(12.)
+                .child(row().gap(6.).center_y()
+                    .child(icon(&ic::CHEVRON_DOWN, 14.).color(k.c.icon_base))
+                    .child(text(t::show_all()).font(k.ty.ui_medium).color(k.c.text_base)));
+            body = body.child(row().w_full().center().child(more));
         }
         let y = if centered { top + (h-top-bottom-height) / 2. } else { h - bottom - height };
         let panel = col()
             .key("whats-new-dialog")
+            .dir(if s.rtl() { rune::Direction::Rtl } else { rune::Direction::Ltr })
             .absolute(x, y + s.sheet_offset)
             .size(width, if centered { height } else { height + bottom + 16. })
             .radius(16.)
@@ -183,7 +225,7 @@ impl<H: Host> Ui<'_, H> {
             .fill(k.c.bg_base)
             .px(16.)
             .role("dialog")
-            .label(t::whats_new_in(version))
+            .label(if multiple { t::whats_new().to_owned() } else { t::whats_new_in(releases::current().version) })
             .child(head)
             .child(body)
             .child(el().h(if centered { 12. } else { bottom + 28. }))
@@ -205,6 +247,7 @@ impl<H: Host> Ui<'_, H> {
         let version = releases::current().version;
         row()
             .key("whats-new-toast")
+            .dir(if self.s.rtl() { rune::Direction::Rtl } else { rune::Direction::Ltr })
             .w(width)
             .min_h(56.)
             .center_y()
@@ -255,6 +298,36 @@ mod tests {
         );
         rt.frame(0.);
         rt
+    }
+
+    #[test]
+    fn upgrade_sheet_scrolls_to_the_oldest_unseen_release() {
+        use rune::{Key, KeyEvent, Mods};
+        let mut rt = headless();
+        rt.state.whats_new = releases::launch(&mut Some("1.8.3".into()));
+        rt.state.open_whats_new();
+        rt.invalidate();
+        rt.frame(0.);
+        rt.settle_all();
+        let issues = rt.a11y_audit();
+        assert!(issues.is_empty(), "{issues:?}");
+        assert!(rt.presented("whats-new-release-1.8.3").is_none());
+        rt.key(KeyEvent { key: Key::End, mods: Mods::default() });
+        rt.frame(1. / 60.);
+        let [_, y, _, h] = rt.presented("whats-new-body").unwrap().0;
+        let [_, top, _, height] = rt.presented("whats-new-release-1.8.4").unwrap().0;
+        assert!(top + height > y && top + height <= y + h);
+        for key in [Key::Tab, Key::Enter] {
+            rt.key(KeyEvent { key, mods: Mods::default() });
+            rt.frame(1. / 60.);
+            rt.settle_all();
+        }
+        assert_eq!(rt.presented_focus_key(), Some("whats-new-body"));
+        assert!(rt.presented("whats-new-release-1.8.3").is_some());
+        assert!(!rt.state.whats_new.has_more());
+        rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        rt.frame(1. / 60.);
+        assert!(!rt.state.whats_new.open);
     }
 
     #[test]

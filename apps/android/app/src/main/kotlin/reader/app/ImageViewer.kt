@@ -84,6 +84,8 @@ import java.io.File
 import java.util.Locale
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -358,16 +360,35 @@ private fun picture(doc: Document, f: Figure, w: Int, h: Int, cancel: Cancel): B
         }
     }
     val fitted = min(w / max(f.width, 1f), h / max(f.height, 1f))
-    return region(doc, f, min(2f * fitted, 4096f / max(f.width, f.height)), cancel)
+    return region(doc, f, min(2f * fitted, 4096f / max(max(f.width, f.height), 1f)), 4096, cancel)
 }
 
-/** Figure [f]'s region drawn from its page at [scale] pixels a point. */
-private fun region(doc: Document, f: Figure, scale: Float, cancel: Cancel): Bitmap? {
-    val pw = max(1, (f.width * scale).roundToInt())
-    val ph = max(1, (f.height * scale).roundToInt())
+/** Figure [f]'s region drawn from its page at [scale] pixels a point, capped at [maxSide] pixels. */
+private fun region(doc: Document, f: Figure, initialScale: Float, maxSide: Int, cancel: Cancel): Bitmap? {
+    if (!initialScale.isFinite() || initialScale <= 0f ||
+        !f.x0.isFinite() || !f.y0.isFinite() || !f.x1.isFinite() || !f.y1.isFinite() ||
+        f.x1 <= f.x0 || f.y1 <= f.y0 || f.x1 <= 0f || f.y1 <= 0f
+    ) return null
+    var scale = initialScale
+    var x = 0
+    var y = 0
+    var pw = 0
+    var ph = 0
+    while (true) {
+        x = floor(f.x0 * scale).toInt().coerceAtLeast(0)
+        y = floor(f.y0 * scale).toInt().coerceAtLeast(0)
+        if (x >= Int.MAX_VALUE || y >= Int.MAX_VALUE) return null
+        pw = max(1, ceil(f.x1 * scale).toInt() - x)
+        ph = max(1, ceil(f.y1 * scale).toInt() - y)
+        val side = max(pw, ph)
+        if (side <= maxSide) break
+        val next = scale * (maxSide - 1f) / side
+        if (!(next > 0f && next < scale)) break
+        scale = next
+    }
     val bmp = runCatching { createBitmap(pw, ph) }.getOrNull() ?: return null
     bmp.eraseColor(android.graphics.Color.WHITE)
-    val ok = runCatching { doc.renderInto(f.page, scale, (f.x0 * scale).toInt(), (f.y0 * scale).toInt(), pw, ph, bmp, cancel) }.getOrDefault(-1) == 0
+    val ok = runCatching { doc.renderInto(f.page, scale, x, y, pw, ph, bmp, cancel) }.getOrDefault(-1) == 0
     return if (ok) bmp else null.also { bmp.recycle() }
 }
 
@@ -392,7 +413,7 @@ private fun shareable(context: Context, doc: Document, f: Figure, n: Int, name: 
             }
             File(dir, "$base.$ext").takeIf { runCatching { it.writeBytes(bytes) }.isSuccess }?.let { it to type }
         } ?: run {
-            val bmp = region(doc, f, min(300f / 72f, 8192f / max(f.width, f.height)), cancel) ?: return null
+            val bmp = region(doc, f, min(300f / 72f, 8192f / max(max(f.width, f.height), 1f)), 8192, cancel) ?: return null
             val file = File(dir, "$base.png")
             val ok = runCatching { file.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) } }.getOrDefault(false)
             bmp.recycle()

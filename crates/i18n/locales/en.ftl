@@ -83,6 +83,33 @@ find-hit-page = page { $page }
 previous-match = Previous match
 # Find bar tooltip.
 next-match = Next match
+# The sidebar's search panel: the segmented control's short choice.
+search-panel = Search
+# View > Sidebar menu item, command palette entry, and accessible label for the search results panel and list.
+search-results = Search results
+# The search sidebar's text field: its placeholder and accessible label.
+search-document = Search document
+# The search sidebar's status while a search is still running and has found nothing yet.
+search-searching = Searching…
+# The search sidebar's live match count while a search is still running.
+search-matches-searching = { $count ->
+    [one] { $count } match…
+   *[other] { $count } matches…
+}
+# The search sidebar when the search field is empty.
+search-sidebar-empty = Matches in this document show here. Enter a word or phrase above to search.
+# The search sidebar when a finished search finds nothing; $query is what was typed.
+search-no-matches-for = No matches for “{ $query }”.
+# Tooltip and accessible label for the case-sensitive search toggle.
+search-match-case = Match case
+# Tooltip and accessible label for the whole-word search toggle.
+search-whole-word = Match whole word
+# Tooltip and accessible label for the regular-expression search toggle.
+search-regex = Use regular expression
+# Accessible label for a search result row; $page is the page label, $snippet is the surrounding text, $index is the 1-based match number.
+search-result-row = { $page }, { $snippet }, match { $index }
+# Accessible label for a search result row while its snippet is still loading; $page is the page label, $index is the 1-based match number.
+search-result-loading = { $page }, match { $index }
 # The find bar's second field, the text each match becomes: its placeholder and label.
 replace-with = Replace with
 # Find bar button: replace the match stepped to with the replace field's text.
@@ -571,7 +598,7 @@ tools-add = Add { $name }
 tools-add-help = Drag into the toolbar, or click to add { $name }
 # The customiser's one-line note (it's cut short if too long: keep it short).
 tools-customize-note = Drag tools into the toolbar, or out of it.
-# Customiser button: back to the toolbar's tools as they come.
+# All apps: back to the default choices.
 reset-to-default = Reset to default
 # The strip of page commands beside the sidebar: how many pages are selected.
 pages-selected = { $count ->
@@ -2033,13 +2060,13 @@ mobile-scan-deleted = Scan deleted
 mobile-rename = Rename…
 # Both apps, the title and button of the prompt for a file's new name.
 mobile-rename-title = Rename
-# Both apps, the label of a file's name field (Save as PDF after a scan, Rename).
+# All apps, the label of a file's name field (Save as PDF after a scan, Rename).
 mobile-file-name = Name
-# Both apps, under a file's name field when it's empty.
+# All apps, under a file's name field when it's empty.
 mobile-name-empty = Enter a name.
-# Both apps, under a file's name field: characters a file name can't have; $chars lists the ones typed.
+# All apps, under a file's name field: characters a file name can't have; $chars lists the ones typed.
 mobile-name-characters = A name can’t have { $chars } in it.
-# Both apps, under a file's name field when another file there has that name; $name is that file's name.
+# All apps, under a file's name field when another file there has that name; $name is that file's name.
 mobile-name-taken = There’s already a file named “{ $name }”.
 # Both apps, the title when a new scan is saved under a name its folder already has; $name is the file name.
 mobile-name-taken-title = “{ $name }” already exists
@@ -3164,18 +3191,21 @@ agents-restart-failed = Couldn’t restart the OpenCode server: { $reason }
 
 # Reading mode: the document as one column of text. The command and the toolbar's control's name.
 reading-mode = Reading mode
-# View menu, in reading mode: the text a size up or down (⌘+ and ⌘− do it too).
+# All apps: the text a size up.
 reading-bigger = Bigger text
+# All apps: the text a size down.
 reading-smaller = Smaller text
 # Reading mode's toolbar button, when the tools show their words (its tooltip says Reading mode).
 reading-read = Read
 # The Aa button's tooltip, and its popover's name.
 reading-text-and-theme = Text size and theme
-# The text's size in the Aa popover; $size is a number of points.
+# All apps: the text's size; $size is a number of points.
 reading-points = { $size } pt
-# The Aa popover's typefaces, and the name of that choice.
+# All apps: a serif typeface (one short word).
 reading-serif = Serif
+# All apps: a sans-serif typeface (one short word).
 reading-sans = Sans
+# All apps: the name of the typeface choice.
 reading-face = Typeface
 # The Aa popover's reading themes, and the name of that choice. Auto follows the app's light or dark.
 reading-theme = Theme
@@ -4660,6 +4690,7 @@ impose-failed = Couldn’t arrange the pages
 
 # Page size dialog: Add margins mode.
 size-mode-paper = Paper size
+# All apps: page margins choice.
 size-mode-margins = Margins
 margin-top = Top
 margin-bottom = Bottom
@@ -4754,6 +4785,7 @@ hf-chip-tip = Inserts { $token }: { $example }
 hf-font = Font
 hf-font-sans = Sans
 hf-font-serif = Serif
+# All apps: a monospaced typeface (one short word).
 hf-font-mono = Mono
 hf-font-other = Other font…
 hf-size = Size
@@ -5646,7 +5678,7 @@ open-drm-body = This file is protected by digital rights management (DRM) and ca
 open-format-disabled = { $format } support is turned off in Settings.
 # All apps: shown when a file's built-in format is turned off in Settings and the format name is unknown.
 open-format-disabled-generic = This file format is turned off in Settings.
-# Button on the disabled-format screen to enable that format and reopen the file.
+# All apps: button on the disabled-format screen to enable that format and reopen the file.
 open-format-enable = Turn on { $format } support
 # Button on the disabled-format screen when the format must be turned on in Settings.
 open-format-settings = Open Settings
@@ -5656,9 +5688,9 @@ open-damaged-format = This { $format } file is damaged or incomplete and couldn�
 open-damaged-document = This document is damaged or incomplete and couldn’t be read.
 # All apps: heading for the built-in document formats section in Settings.
 plugins-builtin-formats = Built-in formats
-# Description under the built-in formats heading in Settings.
+# All apps: description under the built-in formats heading in Settings.
 plugins-builtin-formats-about = Built-in document formats open read-only and can be converted to PDF.
-# Description for a built-in read-only format switch row in Settings.
+# All apps: description for a built-in read-only format switch row in Settings.
 format-read-only-desc = Open and read { $format } files (read-only).
 
 ## Sign with a cloud signing provider (CSC API v2).
@@ -5931,3 +5963,46 @@ cert-cloud-ca-custom = Custom CA certificate
 cert-cloud-digest = Your PDF stays on this device. Only its hash is sent for signing.
 cert-cloud-unverified = Unverified
 cert-options = Options
+# File-open dialog: the file type filter choice that shows documents.
+open-filter-documents = Documents
+# File-open dialog title when opening a document.
+open-dialog-title-document = Open document
+# All apps, reading settings for a book: the choice for the book’s original look.
+book-original = Original
+# All apps, reading settings for a book: the label over its line spacing choices.
+book-line-spacing = Line spacing
+# All apps, reading settings for a book: line spacing choice with the least space between lines.
+book-spacing-compact = Compact
+# All apps, reading settings for a book: line spacing choice with the usual space between lines.
+book-spacing-normal = Normal
+# All apps, reading settings for a book: line spacing choice with the most space between lines.
+book-spacing-relaxed = Relaxed
+# All apps, reading settings for a book: the narrowest page margin choice, under Margins.
+book-margins-narrow = Narrow
+# All apps, reading settings for a book: the usual page margin choice, under Margins.
+book-margins-normal = Normal
+# All apps, reading settings for a book: the widest page margin choice, under Margins.
+book-margins-wide = Wide
+# All apps, reading settings for a book: the label over its text alignment choices.
+book-alignment = Alignment
+# All apps, reading settings for a book: text aligned to the left edge.
+book-align-left = Left
+# All apps, reading settings for a book: text aligned to the right edge.
+book-align-right = Right
+# All apps, reading settings for a book: text aligned to both edges.
+book-align-justified = Justified
+# All apps, reading settings for a book: a switch to hyphenate words at the end of a line.
+book-hyphenate = Hyphenate words
+# All apps, reading settings for a book: a switch to keep the book’s own styles instead of the app’s.
+book-keep-styles = Keep book styles
+# Link preview: a button that goes to the note the link points to.
+link-preview-go-to-note = Go to note
+
+# Desktop: renaming an open file in place on disk.
+rename-file = Rename…
+rename-file-title = Rename file
+rename-file-reserved = “{ $name }” is a reserved file name. Choose another name.
+rename-file-trailing = A file name can’t end with a space or a period.
+rename-file-denied = Couldn’t rename this file. Check folder permissions, or save a copy instead.
+rename-file-failed = Couldn’t rename this file. Try another name, or save a copy instead.
+rename-file-done = Renamed to { $name }

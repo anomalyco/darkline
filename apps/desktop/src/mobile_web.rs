@@ -3,7 +3,7 @@ mod recovery;
 mod recents;
 
 use crate::{boot, brand, chrome, drive, ocr, pwa};
-use reader_core::{PageAppearance, PageTheme, format_hex_rgb, parse_hex_rgb};
+use reader_core::{PageAppearance, PageTheme, ReflowOptions, format_hex_rgb, parse_hex_rgb};
 use reader_mobile_view::{Appearance, Host, MobileView, Request, WebOcrPrompt};
 use rune::{AppSpec, Cx, El, Tx};
 use std::{cell::RefCell, collections::HashSet, rc::Rc};
@@ -232,6 +232,8 @@ struct Browser {
     custom_ink: [u8; 3],
     keep_images: bool,
     keep_recents: bool,
+    book_prefs: crate::book_style::Prefs,
+    formats: Vec<(reader_core::FormatId, &'static str, bool)>,
 }
 fn is_engine_code(code: &str) -> bool {
     matches!(code, "io" | "invalid_pdf" | "truncated" | "encrypted" | "page_out_of_range" | "invalid_argument" | "cancelled" | "render_failed" | "unsupported" | "limit" | "changed" | "drm_protected" | "invalid_document" | "format_disabled")
@@ -271,6 +273,8 @@ fn init() -> Browser {
     reader.set_page_appearance(loaded_page_appearance);
     reader.set_custom_page_colours(loaded_paper, loaded_ink, true);
     reader.set_keep_images(loaded_keep);
+    let book_prefs = crate::book_style::Prefs::configured();
+    reader.set_book_prefs(book_prefs.apply_to(&ReflowOptions::default()));
     reader.whats_new = crate::whats_new::launch();
     reader.recognizes = true;
     // The desktop view's Keep recent files: off, what an earlier visit kept goes too.
@@ -288,6 +292,11 @@ fn init() -> Browser {
     let custom_paper = reader.custom_paper();
     let custom_ink = reader.custom_ink();
     let keep_images = reader.keep_images();
+    let formats: Vec<(reader_core::FormatId, &'static str, bool)> = reader_core::FormatRegistry::global()
+        .all_meta()
+        .into_iter()
+        .map(|meta| (meta.id, meta.settings_id, reader_core::FormatRegistry::global().is_enabled(meta.id)))
+        .collect();
     Browser {
         reader,
         events: Default::default(),
@@ -304,6 +313,8 @@ fn init() -> Browser {
         custom_ink,
         keep_images,
         keep_recents,
+        book_prefs,
+        formats,
     }
 }
 fn setup(_: &mut Browser, w: rune::Waker) {
@@ -366,12 +377,43 @@ fn poll(b: &mut Browser, now: f64, tx: &mut Tx) -> bool {
         crate::recents::save_enabled(b.keep_recents);
         changed = true;
     }
+    let book_prefs = crate::book_style::Prefs::from_options(s.book_prefs());
+    if book_prefs != b.book_prefs {
+        b.book_prefs = book_prefs;
+        b.book_prefs.save();
+        changed = true;
+    }
     // Settings changed in another tab (the desktop view) while this one was away.
     if came_back() && crate::config::reload() {
         b.keep_recents = crate::recents::enabled();
         if s.keep_recents() != b.keep_recents {
             s.set_keep_recents(b.keep_recents);
             changed = true;
+        }
+        let book_prefs = crate::book_style::Prefs::configured();
+        if book_prefs != b.book_prefs {
+            s.set_book_prefs(book_prefs.apply_to(&ReflowOptions::default()));
+            b.book_prefs = book_prefs;
+            changed = true;
+        }
+        b.formats = reader_core::FormatRegistry::global()
+            .all_meta()
+            .into_iter()
+            .map(|meta| (meta.id, meta.settings_id, reader_core::FormatRegistry::global().is_enabled(meta.id)))
+            .collect();
+    }
+    // Built-in format switches turned here (Settings or a disabled file's Turn on button) are
+    // saved at once, so a reload reads them back.
+    for meta in reader_core::FormatRegistry::global().all_meta() {
+        let on = reader_core::FormatRegistry::global().is_enabled(meta.id);
+        if let Some(entry) = b.formats.iter_mut().find(|(id, _, _)| *id == meta.id) {
+            if entry.2 != on {
+                entry.2 = on;
+                crate::config::set_format_enabled(meta.id, meta.settings_id, on);
+                changed = true;
+            }
+        } else {
+            b.formats.push((meta.id, meta.settings_id, on));
         }
     }
     let rev = crate::store::blobs_generation();

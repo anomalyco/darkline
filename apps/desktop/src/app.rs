@@ -255,6 +255,7 @@ pub struct App {
     pub sidebar_w: f32,
     pub search_open: bool,
     pub search_edit: TextEdit,
+    pub search_sidebar: crate::search_sidebar::State,
     pub goto_open: bool,
     pub goto_edit: TextEdit,
     /// The name typed in Save as (Drive)…, while it asks (the browser's Google Drive, src/drive).
@@ -426,6 +427,8 @@ pub struct App {
     /// Presenting the active tab's document (src/present.rs): the session, its cached pages and
     /// the machine's timing.
     pub present: crate::present::PresentState,
+    /// The open Rename file dialog (src/rename.rs), boxed to keep `App` small on the stack.
+    pub rename: Option<Box<crate::rename::State>>,
     /// A link to another document waiting for its question (outside the folder) or its file
     /// (a sandboxed name): src/nav.rs.
     pub pending_gotor: Option<crate::nav::PendingGoToR>,
@@ -634,6 +637,7 @@ fn restored(headless: bool) -> App {
         sidebar_w: crate::chrome::SIDEBAR_W,
         search_open: false,
         search_edit: TextEdit::new(""),
+        search_sidebar: Default::default(),
         goto_open: false,
         goto_edit: TextEdit::new(""),
         drive_name: None,
@@ -688,6 +692,7 @@ fn restored(headless: bool) -> App {
         zoom_since: None,
         media: Default::default(),
         present: Default::default(),
+        rename: None,
         pending_gotor: None,
         pending_gotor_pick_dest: None,
         gotor_notice: None,
@@ -728,6 +733,7 @@ fn restored(headless: bool) -> App {
     };
     mark(&app, "init");
     crate::launch::mark("app.state");
+    let state_dir = app.dirs.as_ref().map(|d| d.state().to_path_buf());
     crate::tools::load(&mut app);
     crate::edit::tool_palette::load(&mut app);
     // A normal launch: `boot` read the session and arguments in `main` and is already opening
@@ -748,6 +754,8 @@ fn restored(headless: bool) -> App {
         app.tab_groups = b.tab_groups.clone();
         let default_theme = app.default_page_theme();
         for t in b.tabs.lock().unwrap().drain(..) {
+            let restored = state_dir.as_deref().and_then(|d| crate::session::take_restored_locations(d, &t.path));
+            let second_loc = t.second.as_ref().and_then(|r| r.location.clone());
             let mut tab = Tab::new_themed(t.id, t.path.clone(), default_theme);
             tab.view.fit = t.fit;
             tab.view.restore = t.restore;
@@ -761,8 +769,12 @@ fn restored(headless: bool) -> App {
                 (v.fit, v.restore) = (Fit::parse(&r.fit), Some(r.restore()));
                 tab.second = Some(v);
             }
+            let (first_loc, restored_second) = restored.unwrap_or((None, None));
+            tab.book.restore_location = first_loc;
+            tab.book.restore_second = restored_second.or(second_loc);
             app.tabs.push(tab);
         }
+        crate::session::clear_restored_locations(state_dir.as_deref());
         app.prune_tab_groups();
         app.active = b.active.min(app.tabs.len().saturating_sub(1));
         app.sync_two = b.sync_two;
@@ -812,9 +824,12 @@ fn restored(headless: bool) -> App {
                     (v.fit, v.restore) = (Fit::parse(&r.fit), Some(r.restore()));
                     tab.second = Some(v);
                 }
+                tab.book.restore_location = t.location.clone();
+                tab.book.restore_second = t.second.as_ref().and_then(|r| r.location.clone());
                 let _ = id;
             }
         }
+        crate::session::clear_restored_locations(state_dir.as_deref());
         app.prune_tab_groups();
         app.active = sess.active.min(app.tabs.len().saturating_sub(1));
         app.sync_two = sess.sync_two;
@@ -981,7 +996,7 @@ fn announce(s: &mut App, now: f64, tx: &mut Tx) {
     if initialized && !identity_changed {
         let search_now = active.and_then(|t| {
             let q = t.search.query.trim();
-            (s.search_open && !q.is_empty() && t.search.error.is_none() && t.search.done)
+            ((s.search_open || crate::search_sidebar::visible(s)) && !q.is_empty() && t.search.error.is_none() && t.search.done)
                 .then(|| (t.search.query.as_str(), t.search.total(), t.search.position()))
         });
         match search_now {
@@ -1186,8 +1201,12 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         s.released = true;
         if !s.headless {
             // A menu command can already have opened the dialog while the first page loaded.
-            s.whats_new.notice = crate::whats_new::launch().notice && !s.whats_new.open;
-            changed |= s.whats_new.notice;
+            let mut news = crate::whats_new::launch();
+            if s.whats_new.open {
+                news.show();
+            }
+            changed |= news.notice || news.open;
+            s.whats_new = news;
         }
         crate::default_app::settle(s);
         // After the first page is up: whatever agents connection the person switched on.
@@ -1233,6 +1252,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= crate::synctex::poll(s, tx);
     changed |= crate::link_preview::poll(s, now, tx);
     changed |= crate::reading::poll(s, tx);
+    changed |= crate::book_style::poll(s);
     changed |= crate::reading::images::poll(s, tx);
     changed |= crate::media::poll(s, tx);
     // Presentation's rendered pages, its timers and its transitions (src/present.rs).
@@ -1266,6 +1286,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         s.copy_rx = None;
     }
     changed |= s.drain_search();
+    changed |= crate::search_sidebar::poll(s, tx);
     changed |= crate::print::poll(s, tx);
     changed |= crate::js::poll(s, tx);
     changed |= crate::plugins::poll(s, tx);
@@ -1770,11 +1791,13 @@ impl App {
                 t.view.stop_scroll_motion();
             }
             self.active = i;
+            self.search_open = false;
             crate::split::left(self);
         }
         crate::edit::bookmarks::clear_selection(self);
         self.start_open(id, path);
         crate::edit::sync_panel(self);
+        crate::search_sidebar::sync_input(self);
         self.mark_dirty();
     }
 
@@ -1782,7 +1805,7 @@ impl App {
     /// layout): its own document read from disk, so the two are read and edited apart.
     pub fn duplicate_tab(&mut self, id: u64) {
         let Some(t) = self.tabs.iter().find(|t| t.id == id && !t.start) else { return };
-        let mut saved = self.camera(&t.view, &t.path);
+        let mut saved = self.camera(&t.view, &t.path, t.doc.as_ref());
         if let Some((page, offset)) = crate::reading::kept_place(t) {
             (saved.page, saved.page_offset) = (page, offset);
         }
@@ -1923,8 +1946,13 @@ impl App {
                 }
                 let (is_pdf, caps) = (doc.is_pdf(), doc.capabilities());
                 tab.doc = Some(doc);
-                // A document left in reading mode reopens in it (reading::poll, once it's shown).
-                tab.reading.resume = !tab.reading.on && self.reading_docs.contains(&tab.path);
+                if caps.is_reflowable() {
+                    // Reflowable books use the book text options, not PDF Reading mode.
+                    tab.reading = Default::default();
+                } else {
+                    // A document left in reading mode reopens in it (reading::poll, once it's shown).
+                    tab.reading.resume = !tab.reading.on && self.reading_docs.contains(&tab.path);
+                }
                 if is_pdf {
                     crate::repair::check(tab);
                 }
@@ -1945,6 +1973,7 @@ impl App {
                 }
             }
         }
+        crate::book_style::on_opened(self, id);
         crate::edit::sync_panel(self);
         if self.tabs.iter().find(|t| t.id == id).and_then(|t| t.doc.as_ref()).is_some_and(|d| d.capabilities().contains(reader_core::FormatCapabilities::SYNCTEX)) {
             crate::synctex::on_doc_opened(self, id);
@@ -2130,6 +2159,7 @@ impl App {
             crate::edit::sync_panel(self);
             tiles::let_go(self);
             self.search_open = false;
+            crate::search_sidebar::sync_input(self);
             self.goto_open = false;
             // The tab's search was found with the layers as they were before a change: run it
             // again now that it's the one showing.
@@ -2138,6 +2168,15 @@ impl App {
             }
             tiles::handoff(self);
             self.mark_dirty();
+        }
+    }
+
+    /// Keep the screen-reader identity tracker aligned with an in-place rename so `announce`
+    /// does not repeat a document-opened announcement after `rename` announces the new name.
+    #[cfg(feature = "fs")]
+    pub(crate) fn note_renamed(&mut self, tab_id: u64, from: &std::path::Path, to: &std::path::Path) {
+        if self.announced.tab_id == Some(tab_id) && self.announced.path.as_deref() == Some(from) {
+            self.announced.path = Some(to.to_path_buf());
         }
     }
 
@@ -2169,6 +2208,7 @@ impl App {
             self.start.task = tab.task.take();
         }
         crate::edit::replace_pages::on_tab_closed(self, closed_id);
+        crate::rename::on_tab_closed(self, closed_id);
         tab.search.stop();
         if tab.edit.untitled {
             crate::edit::image_pages::forget(&tab.path);
@@ -2223,6 +2263,7 @@ impl App {
         }
         crate::edit::bookmarks::clear_selection(self);
         crate::edit::sync_panel(self);
+        crate::search_sidebar::sync_input(self);
         tiles::let_go(self);
         tiles::sync(self);
         self.prune_tab_groups();
@@ -2325,9 +2366,18 @@ impl App {
         }
     }
 
-    /// A view's camera: where it is, its zoom, fit and layout.
-    fn camera(&self, v: &crate::tab::View, path: &std::path::Path) -> SavedTab {
+    /// A view's camera: where it is, its zoom, fit and layout, and its flow place for a
+    /// reflowable book.
+    fn camera(&self, v: &crate::tab::View, path: &std::path::Path, doc: Option<&Document>) -> SavedTab {
         let viewport = if v.viewport[0] > 0.0 { v.viewport } else { self.viewport };
+        let location = doc.filter(|d| d.capabilities().is_reflowable()).and_then(|d| {
+            if v.layout.is_empty() || v.layout.zoom <= 0.0 {
+                return None;
+            }
+            let p = v.layout.page_at(v.scroll[1] + GAP).min(v.layout.len() - 1);
+            let top = ((v.scroll[1] - v.layout.tops[p]) / v.layout.zoom).clamp(0.0, v.layout.sizes[p].h.max(0.0));
+            Some(d.anchor_at(p, Some(top)))
+        });
         let (page, page_offset) = if v.layout.arrange.grid() {
             (v.current_page(viewport), 0.0)
         } else if !v.layout.is_empty() {
@@ -2350,7 +2400,7 @@ impl App {
             (0, Some(r)) => r.per_row_locked,
             _ => v.per_row_locked,
         };
-        SavedTab { path: path.to_path_buf(), page, page_offset, location: None, zoom, fit: fit.as_str().into(), per_row, per_row_locked, cover, r2l, group: None, second: None }
+        SavedTab { path: path.to_path_buf(), page, page_offset, location, zoom, fit: fit.as_str().into(), per_row, per_row_locked, cover, r2l, group: None, second: None }
     }
 
     fn saved_sidebar_w(&self) -> Option<f32> {
@@ -2373,7 +2423,8 @@ impl App {
         let active = self.tabs.iter().take(self.active).filter(|t| reopen && !t.edit.untitled && !t.start).count();
         let tabs: Vec<SavedTab> = kept()
             .map(|t| {
-                let mut saved = SavedTab { group: t.group, second: t.second.as_ref().map(|v| Box::new(self.camera(v, &t.path))), ..self.camera(&t.view, &t.path) };
+                let doc = t.doc.as_ref();
+                let mut saved = SavedTab { group: t.group, second: t.second.as_ref().map(|v| Box::new(self.camera(v, &t.path, doc))), ..self.camera(&t.view, &t.path, doc) };
                 if let Some((page, offset)) = crate::reading::kept_place(t) {
                     (saved.page, saved.page_offset) = (page, offset);
                 }
@@ -2531,6 +2582,7 @@ impl App {
         let preview_dismissed = crate::link_preview::dismiss(self);
         let (viewport, scale) = (self.viewport, self.scale);
         let Some(tab) = self.tab_mut() else { return preview_dismissed };
+        tab.book.clear_anchors();
         tab.view.show_bars();
         let changed = tiles::vis_key(&tab.view, viewport, scale) != tab.view.vis;
         // Split and synced: the other pane follows.
@@ -2706,6 +2758,7 @@ impl App {
         }
         let (viewport, scale) = (self.viewport, self.scale);
         if let Some(tab) = self.tab_mut() {
+            tab.book.clear_anchors();
             tab.view.go_to(page, top, viewport, scale);
         }
         crate::edit::bookmarks::clear_selection(self);
@@ -2730,6 +2783,7 @@ impl App {
             && let Some(q) = self.tab().map(|t| t.search.query.clone())
             && !q.trim().is_empty()
         {
+            self.search_sidebar.invalidate();
             self.start_search(q);
         }
     }
@@ -2805,22 +2859,38 @@ impl App {
     }
 
     pub fn start_search_in(&mut self, i: usize, query: String) {
+        let Some(opts) = self.tabs.get(i).map(|tab| tab.search.next.as_ref().map_or(tab.search.options, |(n, _)| n.options)) else { return };
+        self.start_search_in_with_options(i, query, opts);
+    }
+
+    fn start_search_in_with_options(&mut self, i: usize, query: String, opts: SearchOptions) {
         let (waker, trace, viewport) = (self.waker.clone(), self.trace, self.viewport);
         let Some(tab) = self.tabs.get_mut(i) else { return };
         let from = tab.view.current_page(viewport);
         tab.search.stop();
-        let mut shown = std::mem::replace(&mut tab.search, crate::tab::Search::new(query.clone()));
+        let mut shown = std::mem::replace(&mut tab.search, crate::tab::Search::with_options(query.clone(), opts));
         // What the old search showed runs again here, so its stale flag is cleared with it.
         shown.stale = false;
-        let Some(doc) = tab.doc.clone() else { return };
+        let Some(doc) = tab.doc.clone() else {
+            if i == self.active {
+                self.search_sidebar.invalidate();
+            }
+            return;
+        };
         if query.trim().is_empty() {
+            if i == self.active {
+                self.search_sidebar.invalidate();
+            }
             return;
         }
-        let q = match Query::new(&query, SearchOptions::default()) {
+        let q = match Query::new(&query, opts) {
             Ok(q) => q,
             Err(e) => {
                 tab.search.error = Some(e.to_string());
                 tab.search.done = true;
+                if i == self.active {
+                    self.search_sidebar.invalidate();
+                }
                 return;
             }
         };
@@ -2917,12 +2987,15 @@ impl App {
         {
             return false;
         }
+        let mut swapped = false;
         if let Some((next, _)) = tab.search.next.take() {
             tab.search = *next;
+            swapped = true;
         }
         let vis = tab.view.vis.first..=tab.view.vis.last;
         let page_count = tab.view.layout.len();
         let mut first_page = false;
+        let mut pages_changed = false;
         for m in msgs {
             match m {
                 SearchMsg::Page(p) => {
@@ -2930,7 +3003,8 @@ impl App {
                         continue;
                     }
                     first_page |= tab.search.pages.is_empty();
-                    tab.search.pages.insert(p.page, p.count);
+                    let prev = tab.search.pages.insert(p.page, p.count);
+                    pages_changed |= prev != Some(p.count);
                     if vis.contains(&p.page) {
                         tab.search.want(p.page);
                     }
@@ -2944,44 +3018,59 @@ impl App {
                 SearchMsg::Done => tab.search.done = true,
             }
         }
+        if swapped {
+            self.search_sidebar.invalidate();
+        }
+        if pages_changed {
+            self.search_sidebar.bump_pages();
+        }
         // The first hit at or after the page on screen (the search starts there).
-        if first_page && tab.search.current.is_none() {
+        if first_page && self.tab().is_some_and(|t| t.search.current.is_none()) {
             self.next_hit(true);
         }
         true
     }
 
-    /// Go to the next (or previous) hit, wrapping; its page's rectangles are resolved here if
-    /// the worker hasn't yet, to scroll to it.
-    pub fn next_hit(&mut self, forward: bool) {
+    /// Change the active tab's search options, restarting its search with the same query.
+    /// While a non-empty search is restarting, the currently displayed search keeps its own
+    /// options so its held counts, hit indices and cached snippets stay consistent until the
+    /// new search swaps in.
+    pub fn set_search_options(&mut self, opts: SearchOptions) {
+        let Some(tab) = self.tab_mut() else { return };
+        let old = tab.search.next.as_ref().map_or(tab.search.options, |(n, _)| n.options);
+        if old == opts {
+            return;
+        }
+        let q = tab.search.next.as_ref().map_or_else(|| tab.search.query.clone(), |(n, _)| n.query.clone());
+        if q.trim().is_empty() {
+            tab.search.options = opts;
+            if let Some((next, _)) = &mut tab.search.next {
+                next.options = opts;
+            }
+            crate::edit::replace::dismiss(self);
+            self.search_sidebar.invalidate();
+            return;
+        }
+        crate::edit::replace::dismiss(self);
+        self.start_search_in_with_options(self.active, q, opts);
+    }
+
+    /// Go to the match at `(page, k)` of the active tab's search.
+    pub fn go_to_hit(&mut self, page: usize, k: usize) {
         let (viewport, scale, trace) = (self.viewport, self.scale, self.trace);
         let Some(tab) = self.tab_mut() else { return };
+        if !tab.search.pages.get(&page).is_some_and(|&n| k < n) {
+            return;
+        }
         let here = tab.spot();
-        let pages = &tab.search.pages;
-        let (Some((&first, _)), Some((&last, &last_n))) = (pages.first_key_value(), pages.last_key_value()) else { return };
-        let next = match tab.search.current {
-            None => {
-                let page = tab.view.current_page(viewport);
-                (pages.range(page..).next().map_or(first, |(p, _)| *p), 0)
-            }
-            Some((p, k)) if forward => match pages.get(&p) {
-                Some(&n) if k + 1 < n => (p, k + 1),
-                _ => (pages.range(p + 1..).next().map_or(first, |(p, _)| *p), 0),
-            },
-            Some((p, k)) => match k.checked_sub(1) {
-                Some(k) if pages.contains_key(&p) => (p, k),
-                _ => pages.range(..p).next_back().map_or((last, last_n.saturating_sub(1)), |(p, n)| (*p, n.saturating_sub(1))),
-            },
-        };
-        tab.search.current = Some(next);
-        tab.search.back = !forward;
-        let (p, k) = next;
+        tab.search.current = Some((page, k));
+        let (p, k) = (page, k);
         if trace {
             eprintln!("trace: {:>7.1} ms jump to hit on page {}", process_ms(), p + 1);
         }
         let jump = Some((p, Instant::now(), false));
         if !tab.search.resolved.contains_key(&p)
-            && let (Some(doc), Ok(q)) = (tab.doc.clone(), Query::new(&tab.search.query, SearchOptions::default()))
+            && let (Some(doc), Ok(q)) = (tab.doc.clone(), Query::new(&tab.search.query, tab.search.options))
         {
             let t = Instant::now();
             let hits = doc.find_on_page(p, &q, usize::MAX).and_then(|(_, m)| doc.resolve_matches(p, &m)).unwrap_or_default();
@@ -3010,7 +3099,35 @@ impl App {
             crate::nav::searched(tab, here, trace);
         }
         self.jump = jump;
+        self.search_sidebar.reveal = Some((p, k));
         crate::split::moved(self);
         tiles::jumped(self);
+    }
+
+    /// Go to the next (or previous) hit, wrapping; its page's rectangles are resolved here if
+    /// the worker hasn't yet, to scroll to it.
+    pub fn next_hit(&mut self, forward: bool) {
+        let viewport = self.viewport;
+        let Some(tab) = self.tab() else { return };
+        let pages = &tab.search.pages;
+        let (Some((&first, _)), Some((&last, &last_n))) = (pages.first_key_value(), pages.last_key_value()) else { return };
+        let next = match tab.search.current {
+            None => {
+                let page = tab.view.current_page(viewport);
+                (pages.range(page..).next().map_or(first, |(p, _)| *p), 0)
+            }
+            Some((p, k)) if forward => match pages.get(&p) {
+                Some(&n) if k + 1 < n => (p, k + 1),
+                _ => (pages.range(p + 1..).next().map_or(first, |(p, _)| *p), 0),
+            },
+            Some((p, k)) => match k.checked_sub(1) {
+                Some(k) if pages.contains_key(&p) => (p, k),
+                _ => pages.range(..p).next_back().map_or((last, last_n.saturating_sub(1)), |(p, n)| (*p, n.saturating_sub(1))),
+            },
+        };
+        if let Some(tab) = self.tab_mut() {
+            tab.search.back = !forward;
+        }
+        self.go_to_hit(next.0, next.1);
     }
 }

@@ -4,6 +4,8 @@
 
 Darkline is engineered headless-first around shared Rust crates (`reader-core`, `reader-ops`, `reader-ocr`, `reader-export`). Every interactive capability in the desktop and web app—including in-place content-stream text editing, permanent verified redaction, offline on-device OCR, annotations, AcroForms, signatures, page assembly, document comparison, and structured export to Markdown, Word, and Excel—is also exposed through 92 `darkline` CLI commands and a built-in local Model Context Protocol (MCP) server.
 
+DRM-free EPUB 2 and EPUB 3 books open read-only through the built-in native EPUB format plugin, with reflowable and fixed-layout pages, text options, search, outline, page themes, conversion to PDF and printing. The plugin can be turned on or off in Settings.
+
 ## Product & Feature Guides
 
 - [Darkline Home & Downloads](%SITE_URL%/): desktop downloads for macOS, Windows, and Linux, terminal install scripts, and platform overview

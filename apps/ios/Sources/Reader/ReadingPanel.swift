@@ -91,6 +91,98 @@ struct ReadingPanel: View {
     }
 }
 
+/// Aa for a reflowable book: text size, typeface, line spacing, margins, alignment, hyphenation
+/// and keeping the book's own styles, with Reset while anything differs from the defaults. Every
+/// choice shows at once on the pages behind it and is kept for the next book.
+struct BookTextPanel: View {
+    @Binding var style: BookTextStyle
+    var rtl: Bool = false
+
+    var body: some View {
+        VStack(spacing: 12) {
+            size
+            picker(Strings.readingFace, selection: $style.face) {
+                ForEach(BookTextStyle.Face.allCases, id: \.self) { v in Text(v.title).tag(v) }
+            }
+            .accessibilityIdentifier("book-face")
+            picker(Strings.bookLineSpacing, selection: $style.spacing) {
+                ForEach(BookTextStyle.Spacing.allCases, id: \.self) { v in Text(v.title).tag(v) }
+            }
+            .accessibilityIdentifier("book-spacing")
+            picker(Strings.sizeModeMargins, selection: $style.margins) {
+                ForEach(BookTextStyle.Margins.allCases, id: \.self) { v in Text(v.title).tag(v) }
+            }
+            .accessibilityIdentifier("book-margins")
+            picker(Strings.bookAlignment, selection: $style.align) {
+                ForEach(BookTextStyle.Alignment.allCases, id: \.self) { v in Text(v.title(rtl: rtl)).tag(v) }
+            }
+            .accessibilityIdentifier("book-alignment")
+            Toggle(isOn: $style.hyphenate) {
+                Text(Strings.bookHyphenate)
+                    .frame(minHeight: 44)
+            }
+            .controlTint()
+            .accessibilityIdentifier("book-hyphenate")
+            Toggle(isOn: $style.keepStyles) {
+                Text(Strings.bookKeepStyles)
+                    .frame(minHeight: 44)
+            }
+            .controlTint()
+            .accessibilityIdentifier("book-keep-styles")
+            if !style.isDefault {
+                Button(Strings.resetToDefault) { style = BookTextStyle() }
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("book-reset")
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 300, idealWidth: 340)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var size: some View {
+        HStack(spacing: 12) {
+            Button { style.step(-1) } label: {
+                Image(systemName: "textformat.size.smaller")
+                    .frame(width: 44, height: 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.primary)
+            .accessibilityLabel(Strings.readingSmaller)
+            .accessibilityIdentifier("book-smaller")
+            Spacer(minLength: 8)
+            Text(Strings.readingPoints(Int(style.fontSize).formatted(.number.locale(Strings.locale))))
+                .monospacedDigit()
+                .font(.headline)
+                .accessibilityIdentifier("book-size")
+            Spacer(minLength: 8)
+            Button { style.step(1) } label: {
+                Image(systemName: "textformat.size.larger")
+                    .frame(width: 44, height: 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.primary)
+            .accessibilityLabel(Strings.readingBigger)
+            .accessibilityIdentifier("book-bigger")
+        }
+        .frame(minHeight: 44)
+    }
+
+    private func picker<Value: Hashable, Content: View>(_ title: String, selection: Binding<Value>, @ViewBuilder options: () -> Content) -> some View {
+        HStack(spacing: 12) {
+            Text(title)
+            Spacer(minLength: 8)
+            Picker(selection: selection) { options() } label: { Text(title) }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(minHeight: 44)
+        }
+        .frame(minHeight: 44)
+    }
+}
+
 /// A document's headings as reading mode finds them (for a document without an outline): the
 /// core's titles and headings, the document flowed a window at a time off the main thread, listed
 /// as they're found; kept for the session, a pass stopped when Contents closes and taken up again.

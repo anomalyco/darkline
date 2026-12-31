@@ -53,7 +53,14 @@ impl<H: Host> Ui<'_, H> {
                 bar = bar.child(self.glyph(name, glyph, action));
             }
         }
-        if s.reading {
+        if s.is_reflowable() {
+            bar = bar.child(
+                self.button(t::mobile_text_options(), |s| s.show(Some(Sheet::Read)))
+                    .key("mobile-text-options")
+                    .px(12.)
+                    .child(text("Aa".to_owned()).font(k.ty.ui_medium).color(k.c.text_base)),
+            );
+        } else if s.reading {
             bar = bar.child(self.word("Aa", |s| s.show(Some(Sheet::Read))));
         } else {
             bar = bar.child(self.glyph(t::reading_mode(), &ic::OUTLINE_TEXT, |s| s.show(Some(Sheet::Read))));

@@ -244,15 +244,71 @@ pub fn file(state_dir: &Path) -> PathBuf {
     state_dir.join("session.json")
 }
 
+struct RestoredLocation {
+    path: PathBuf,
+    primary: Option<reader_core::DocLocation>,
+    second: Option<reader_core::DocLocation>,
+}
+
+struct RestoredSession {
+    dir: PathBuf,
+    tabs: Vec<RestoredLocation>,
+}
+
+/// The flow places of the last session read from each state folder, for the app's tabs restored
+/// from it (boot starts opening before the app state exists, so the places wait here until the
+/// tabs are made).
+static RESTORED_LOCATIONS: std::sync::Mutex<Vec<RestoredSession>> = std::sync::Mutex::new(Vec::new());
+
+fn remember_locations(dir: &Path, s: &Session) {
+    let mut out = RESTORED_LOCATIONS.lock().unwrap_or_else(|e| e.into_inner());
+    out.retain(|r| r.dir.as_path() != dir);
+    let tabs = s
+        .tabs
+        .iter()
+        .map(|tab| RestoredLocation {
+            path: tab.path.clone(),
+            primary: tab.location.clone(),
+            second: tab.second.as_ref().and_then(|t| t.location.clone()),
+        })
+        .collect();
+    out.push(RestoredSession { dir: dir.to_path_buf(), tabs });
+}
+
+pub fn clear_restored_locations(dir: Option<&Path>) {
+    let mut out = RESTORED_LOCATIONS.lock().unwrap_or_else(|e| e.into_inner());
+    match dir {
+        Some(dir) => out.retain(|r| r.dir.as_path() != dir),
+        None => out.clear(),
+    }
+}
+
+/// Take the saved flow places for the tab restored for a path: the pane's and its split's.
+pub fn take_restored_locations(dir: &Path, path: &Path) -> Option<(Option<reader_core::DocLocation>, Option<reader_core::DocLocation>)> {
+    let mut out = RESTORED_LOCATIONS.lock().unwrap_or_else(|e| e.into_inner());
+    let session = out.iter_mut().find(|r| r.dir.as_path() == dir)?;
+    let i = session.tabs.iter().position(|r| r.path == path)?;
+    let r = session.tabs.remove(i);
+    Some((r.primary, r.second))
+}
+
 pub fn load(state_dir: &Path) -> Option<Session> {
-    let bytes = std::fs::read(file(state_dir)).ok()?;
+    let bytes = match std::fs::read(file(state_dir)) {
+        Ok(b) => b,
+        Err(_) => {
+            clear_restored_locations(Some(state_dir));
+            return None;
+        }
+    };
     let s: Session = match serde_json::from_slice(&bytes) {
         Ok(s) => s,
         Err(e) => {
             tracing::warn!("the saved session in {} doesn't read, starting without it: {e}", file(state_dir).display());
+            clear_restored_locations(Some(state_dir));
             return None;
         }
     };
+    remember_locations(state_dir, &s);
     tracing::debug!("restoring {} tab(s)", s.tabs.len());
     Some(s)
 }

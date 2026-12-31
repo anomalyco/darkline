@@ -9,7 +9,7 @@ use crate::keymap::{Keys, Layer, per, same};
 use crate::tab::Fit;
 use reader_core::{FormatCapabilities, PagePreset};
 use reader_i18n::{Msg, msg, t};
-use rune::{FileDialogOptions, Icon, Tx};
+use rune::{Icon, Tx};
 use rune_theme_opencode::icons as ic;
 use std::sync::{Mutex, OnceLock};
 
@@ -50,6 +50,8 @@ enum Needs {
     NativeOcr,
     /// The browser's Google Drive files (src/drive).
     Drive,
+    /// A local filesystem (not the browser's in-memory files).
+    Fs,
 }
 
 impl Needs {
@@ -63,6 +65,7 @@ impl Needs {
             Needs::Ocr => cfg!(any(feature = "ocr-native", target_arch = "wasm32")),
             Needs::NativeOcr => cfg!(feature = "ocr-native"),
             Needs::Drive => cfg!(target_arch = "wasm32"),
+            Needs::Fs => cfg!(feature = "fs"),
         }
     }
 }
@@ -681,10 +684,7 @@ pub fn tool(id: &str) -> Option<&'static Command> {
 // ---- Actions that live nowhere else ----
 
 pub fn open_dialog(tx: &mut Tx) {
-    let options = FileDialogOptions { title: t::open_dialog_title().into(), ..Default::default() }.filter("PDF", &["pdf"]);
-    // Built-in formats already enabled in Settings are offered in the picker too.
-    let enabled = reader_core::FormatRegistry::global().enabled_meta();
-    let options = enabled.iter().filter(|m| !m.id.is_pdf() && !m.extensions.is_empty()).fold(options, |o, m| o.filter(m.display_name, m.extensions));
+    let options = crate::files::open_document_options(true);
     crate::files::ask_open(tx, options, |s: &mut App, paths, _tx| {
         for p in paths {
             s.open_path(p);
@@ -697,7 +697,10 @@ pub fn open_search(s: &mut App, tx: &mut Tx) {
         return;
     }
     s.search_open = true;
-    if let Some(q) = s.tab().map(|t| t.search.query.clone()) {
+    let q = s.tab().map(|t| t.search.next.as_ref().map_or(&t.search.query, |(n, _)| &n.query).clone());
+    if let Some(q) = q
+        && s.search_edit.text != q
+    {
         s.search_edit = rune::TextEdit::new(q);
     }
     tx.focus("search", false);
@@ -706,10 +709,16 @@ pub fn open_search(s: &mut App, tx: &mut Tx) {
 pub fn close_search(s: &mut App) {
     s.search_open = false;
     crate::edit::replace::dismiss(s);
+    // The sidebar's Search panel keeps its results while the floating Find bar closes.
+    if crate::search_sidebar::visible(s) {
+        return;
+    }
     if let Some(tab) = s.tab_mut() {
         tab.search.stop();
         tab.search = Default::default();
     }
+    s.search_edit = rune::TextEdit::new("");
+    s.search_sidebar.invalidate();
 }
 
 fn active_revision(s: &App) -> Option<u64> {
@@ -963,6 +972,9 @@ fn table() -> Vec<Command> {
         // In All commands while Drive is connected: forgets its kept sign-in.
         plain("", msg::DRIVE_DISCONNECT, drive_disconnect).listed().when(drive_connected).needs(Needs::Drive),
         item("File", msg::SAVE_AS, save_as_keys(cfg!(target_arch = "wasm32")), save_as).edit_doc(),
+        // Renaming moves the file in place on disk; the browser holds opened files in page memory
+        // without a filesystem path to rename (see docs/plans.md).
+        plain("File", msg::RENAME_FILE, crate::rename::open_command).id_("rename-file").when(crate::rename::can_rename).doc().needs(Needs::Fs),
         plain("File", msg::SAVE_REPAIRED_COPY, crate::repair::save_copy_dialog).when(|s| crate::repair::is_repaired(s) && has_editable_document(s)).doc(),
         // Text recognition: the page in view whole when it draws an image (desktop), every
         // scanned page in the document, and saving a copy with the invisible text layer embedded
@@ -1049,7 +1061,8 @@ fn table() -> Vec<Command> {
         plain("Edit", msg::AGENTS_RESUME_MENU, |s, _| crate::agents::resume(s)).after_standard().when(crate::agents::stopped_now).needs(Needs::Agents),
         // Reading mode (Page | Text): the same id, reading-mode, on every platform. Off macOS
         // Ctrl+H, as on Android's hardware keyboards (Ctrl+Alt is AltGr).
-        item("View", msg::READING_MODE, per("mod+alt+r", "ctrl+h", "ctrl+h"), |s, _| crate::nav::jump(s, crate::reading::toggle)).when(has_document).doc(),
+        item("View", msg::READING_MODE, per("mod+alt+r", "ctrl+h", "ctrl+h"), |s, _| crate::nav::jump(s, crate::reading::toggle)).when(|s| has_document(s) && !has_reflowable_document(s)).doc(),
+        item("View", msg::MOBILE_TEXT_OPTIONS, Keys::NONE, crate::book_style::toggle_and_focus).id_("text-options").when(has_reflowable_document).doc(),
         item("View", msg::USE_DARK_PAGES, per("mod+shift+d", "shift+alt+d", "shift+alt+d"), |s, tx| {
             tx.instant();
             s.set_dark_pages(s.active, !s.dark_pages());
@@ -1119,6 +1132,7 @@ fn table() -> Vec<Command> {
         separator("View").sub_only(msg::SIDEBAR),
         item("View", msg::PAGES, per("mod+alt+2", "", "ctrl+alt+2"), |s, _| crate::edit::show_panel(s, crate::edit::Panel::Pages)).doc().id_("pages").sub_only(msg::SIDEBAR),
         item("View", msg::OUTLINE, per("mod+alt+3", "f12", "ctrl+alt+3"), |s, _| crate::edit::show_panel(s, crate::edit::Panel::Outline)).doc().id_("outline").sub_only(msg::SIDEBAR),
+        item("View", msg::SEARCH_RESULTS, per("mod+alt+8", "ctrl+shift+7", "ctrl+alt+8"), crate::search_sidebar::open).doc().id_("search-sidebar").sub_only(msg::SIDEBAR),
         // Only for a document with layers, as Next change only while comparing.
         item("View", msg::LAYERS, per("mod+alt+5", "ctrl+shift+6", "ctrl+alt+5"), |s, _| crate::layers::show(s)).when(crate::layers::available).doc().id_("layers").sub_only(msg::SIDEBAR),
         item("View", msg::TOOL_PALETTE_TITLE, per("mod+alt+6", "ctrl+shift+8", "ctrl+alt+6"), |s, _| crate::edit::tool_palette::toggle(s)).id_("tool-palette").edit_tool("tool-palette", &crate::edit::tool_palette::ICON).keywords_(msg::TOOL_PALETTE_KEYWORDS).doc().sub_only(msg::SIDEBAR),

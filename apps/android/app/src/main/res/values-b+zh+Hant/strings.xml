@@ -3,6 +3,7 @@
 <resources>
     <string name="cancel">取消</string>
     <string name="save">儲存</string>
+    <string name="reset_to_default">回復預設值</string>
     <string name="markup_delete_note">刪除註記</string>
     <string name="markup_remove_highlight">移除螢光標示</string>
     <string name="markup_remove_underline">移除底線</string>
@@ -503,6 +504,12 @@
     <string name="tool_options">%1$s選項</string>
     <string name="insert_failed">無法從「%1$s」加入頁面</string>
     <string name="details">詳細資料</string>
+    <string name="reading_bigger">放大文字</string>
+    <string name="reading_smaller">縮小文字</string>
+    <string name="reading_points">%1$s 點</string>
+    <string name="reading_serif">襯線</string>
+    <string name="reading_sans">無襯線</string>
+    <string name="reading_face">字體</string>
     <string name="export">匯出</string>
     <string name="export_menu">匯出…</string>
     <string name="export_word">Word</string>
@@ -722,6 +729,8 @@
     <string name="whats_new_in">版本 %1$s 的新功能</string>
     <string name="now_using">你現在使用的是版本 %1$s</string>
     <string name="see_whats_new">查看新功能</string>
+    <string name="size_mode_margins">邊界</string>
+    <string name="hf_font_mono">等寬</string>
     <string name="switch_vertical_tabs">切換為垂直標籤頁</string>
     <string name="switch_horizontal_tabs">切換為水平標籤頁</string>
     <string name="collapse_tab_rail">收合垂直標籤頁列</string>
@@ -771,9 +780,12 @@
     <string name="open_drm_body">此檔案受數位版權管理（DRM）保護，無法在此開啟。請改為開啟未受 DRM 保護的副本。</string>
     <string name="open_format_disabled">已在「設定」中關閉 %1$s 支援。</string>
     <string name="open_format_disabled_generic">已在「設定」中關閉此檔案格式。</string>
+    <string name="open_format_enable">開啟 %1$s 支援</string>
     <string name="open_damaged_format">此 %1$s 檔案已損毀或不完整，無法讀取。</string>
     <string name="open_damaged_document">此文件已損毀或不完整，無法讀取。</string>
     <string name="plugins_builtin_formats">內建格式</string>
+    <string name="plugins_builtin_formats_about">內建文件格式以唯讀方式開啟，並可轉換為 PDF。</string>
+    <string name="format_read_only_desc">開啟並讀取 %1$s 檔案（唯讀）。</string>
     <string name="sig_panel_eutl">已透過歐盟信任清單信任</string>
     <string name="sig_qual_label">資格</string>
     <string name="sig_qual_badge_qes">QES</string>
@@ -824,4 +836,18 @@
     <string name="sig_eutl_failed_cached">無法更新歐盟信任清單。正在使用已儲存的副本。</string>
     <string name="sig_eutl_try_again">再試一次</string>
     <string name="sig_view">檢視簽章</string>
+    <string name="book_original">原始</string>
+    <string name="book_line_spacing">行距</string>
+    <string name="book_spacing_compact">緊湊</string>
+    <string name="book_spacing_normal">標準</string>
+    <string name="book_spacing_relaxed">寬鬆</string>
+    <string name="book_margins_narrow">窄</string>
+    <string name="book_margins_normal">標準</string>
+    <string name="book_margins_wide">寬</string>
+    <string name="book_alignment">對齊</string>
+    <string name="book_align_left">左</string>
+    <string name="book_align_right">右</string>
+    <string name="book_align_justified">左右對齊</string>
+    <string name="book_hyphenate">單字斷字</string>
+    <string name="book_keep_styles">保留書籍樣式</string>
 </resources>

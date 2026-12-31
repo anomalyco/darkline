@@ -262,8 +262,12 @@ pub fn start(fb: &FlowBlock) -> Option<(usize, reader_core::Rect)> {
 
 // ---- Switching ----
 
-/// Page | Text, ⌥⌘R: to reading mode at the paragraph the page view shows, or back.
+/// Page | Text, ⌥⌘R: to reading mode at the paragraph the page view shows, or back. Reflowable
+/// books have their own book text options instead.
 pub fn toggle(s: &mut App) {
+    if s.tab().and_then(|t| t.doc.as_ref()).is_some_and(|d| d.capabilities().is_reflowable()) {
+        return;
+    }
     if s.tab().is_some_and(|t| t.reading.on) { to_page(s) } else { to_text(s) }
 }
 
@@ -298,6 +302,9 @@ pub fn prefetch(s: &mut App) {
     let scale = s.scale;
     let Some(tab) = s.tab_mut() else { return };
     let Some(doc) = tab.doc.clone() else { return };
+    if doc.capabilities().is_reflowable() {
+        return;
+    }
     let r = &mut tab.reading;
     if r.on {
         return;
@@ -330,6 +337,9 @@ pub fn resume_text(s: &mut App) {
 fn at(s: &mut App, Spot { page, top }: Spot) {
     let Some(tab) = s.tab() else { return };
     let Some(doc) = tab.doc.clone() else { return };
+    if doc.capabilities().is_reflowable() {
+        return;
+    }
     if s.style.is_none() {
         s.style = Some(Style::load());
     }
@@ -492,10 +502,10 @@ fn request(r: &mut Reading, doc: &Document, w: usize, scale: f32) {
             if cancel.is_cancelled() {
                 return;
             }
-            let scale = ((680.0 * scale).max(1400.0) / rect.width().max(1.0)).clamp(1.0, 4.0);
-            let mut req = RenderRequest::page(page, scale).threads(threads);
-            let px = |v: f32| (v * scale).round().max(0.0) as u32;
-            req.region = Some(reader_core::PixelRect { x: px(rect.x0), y: px(rect.y0), w: px(rect.width()).max(1), h: px(rect.height()).max(1) });
+            let want = ((680.0 * scale).max(1400.0) / rect.width().max(1.0)).clamp(1.0, 4.0);
+            let (render_scale, region) = images::render_rect_params(rect, want);
+            let mut req = RenderRequest::page(page, render_scale).threads(threads);
+            req.region = Some(region);
             if let Ok(b) = doc.render(&req, &cancel) {
                 let _ = tx.send(Done::Region(key, b));
                 wake();
@@ -513,7 +523,11 @@ pub fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
     let mut changed = false;
     copy::poll(s, tx);
     // A document left in reading mode, opened again: into it once its tab is shown and laid out.
-    if s.tab().is_some_and(|t| t.reading.resume && t.doc.is_some() && !t.view.layout.is_empty()) {
+    if s.tab().is_some_and(|t| {
+        t.reading.resume
+            && t.doc.as_ref().is_some_and(|d| !d.capabilities().is_reflowable())
+            && !t.view.layout.is_empty()
+    }) {
         if let Some(t) = s.tab_mut() {
             t.reading.resume = false;
         }
@@ -868,9 +882,10 @@ pub fn current_page(s: &App) -> Option<usize> {
     }).or_else(|| top(r).map(|(p, _)| p))
 }
 
-/// The active tab is in reading mode.
+/// The active tab is in reading mode: never for a reflowable book, which has its own text
+/// options instead.
 pub fn active(s: &App) -> bool {
-    s.tab().is_some_and(|t| t.reading.on)
+    s.tab().is_some_and(|t| t.reading.on && !t.doc.as_ref().is_some_and(|d| d.capabilities().is_reflowable()))
 }
 
 // ---- Find ----
@@ -893,7 +908,7 @@ fn follow_hit(s: &mut App, tx: &mut rune::Tx) -> bool {
         land(r, &doc, Spot { page, top: 0.0 }, scale);
         return true;
     }
-    if let Some((key, _)) = hit_row(r, &tab.search.query, page, k) {
+    if let Some((key, _)) = hit_row(r, &tab.search.query, tab.search.options, page, k) {
         tx.scroll_center_in("reading", format!("{key}/hit"));
         r.shown_hit = Some((page, k));
         return true;
@@ -902,10 +917,14 @@ fn follow_hit(s: &mut App, tx: &mut rune::Tx) -> bool {
 }
 
 /// The row holding the k-th match on `page`, and the match's byte range in its text.
-pub fn hit_row(r: &Reading, query: &str, page: usize, k: usize) -> Option<(String, std::ops::Range<usize>)> {
+pub fn hit_row(r: &Reading, query: &str, opts: reader_core::SearchOptions, page: usize, k: usize) -> Option<(String, std::ops::Range<usize>)> {
+    if query.trim().is_empty() {
+        return None;
+    }
+    let q = reader_core::Query::new(query, opts).ok()?;
     let mut n = 0;
     for row in r.rows.iter().filter(|row| start(&row.block).is_some_and(|(p, _)| p == page)) {
-        for m in matches(&row.text, query) {
+        for m in q.find_in_str(&row.text) {
             if n == k {
                 return Some((row.key.clone(), m));
             }
@@ -915,31 +934,14 @@ pub fn hit_row(r: &Reading, query: &str, page: usize, k: usize) -> Option<(Strin
     None
 }
 
-/// Where `query` is in `text`, ignoring case: byte ranges of `text` (a letter whose lower case
-/// is longer, as some are, still maps back to its own bytes).
-pub fn matches(text: &str, query: &str) -> Vec<std::ops::Range<usize>> {
-    let q = query.trim().to_lowercase();
-    if q.is_empty() {
+/// Where `query` is in `text` under `opts`, as UTF-8 byte ranges of `text`, sharing the core
+/// search engine's normalisation and options.
+pub fn matches(text: &str, query: &str, opts: reader_core::SearchOptions) -> Vec<std::ops::Range<usize>> {
+    if query.trim().is_empty() {
         return Vec::new();
     }
-    let mut lower = String::with_capacity(text.len());
-    // For each byte of `lower`, the start of the character of `text` it came from.
-    let mut back = Vec::with_capacity(text.len() + 1);
-    for (at, ch) in text.char_indices() {
-        for l in ch.to_lowercase() {
-            for _ in 0..l.len_utf8() {
-                back.push(at);
-            }
-            lower.push(l);
-        }
-    }
-    back.push(text.len());
-    // The end of the character of `text` that lower byte `b` came from.
-    let end_of = |b: usize| -> usize {
-        let s = back[b];
-        s + text[s..].chars().next().map_or(0, char::len_utf8)
-    };
-    lower.match_indices(&q).map(|(a, m)| back[a]..end_of(a + m.len() - 1)).collect()
+    let Ok(q) = reader_core::Query::new(query, opts) else { return Vec::new() };
+    q.find_in_str(text)
 }
 
 #[cfg(test)]

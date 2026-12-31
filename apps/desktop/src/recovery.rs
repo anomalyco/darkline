@@ -53,6 +53,10 @@ enum Job {
         ack: Option<AckSender>,
     },
     Remove { dir: PathBuf, path: PathBuf },
+    /// Remove a renamed file's superseded `.base` only after the preceding `Write` succeeded and
+    /// removed `old_file`.
+    #[cfg(feature = "fs")]
+    DropOldBase { old_file: PathBuf, new_file: PathBuf },
     /// A journal found at launch that's done with, and the document's bytes as opened kept
     /// beside it, when nothing else still uses them (`Journal::of_saved`).
     Delete { file: PathBuf, base: Option<PathBuf> },
@@ -176,10 +180,14 @@ fn worker(rx: Receiver<Job>, results: Sender<(u64, u64, bool)>) {
                     Ok(written_file) => {
                         if let Some(old_file) = replace
                             && old_file != *written_file
-                            && let Err(e) = std::fs::remove_file(&old_file)
-                            && e.kind() != std::io::ErrorKind::NotFound
                         {
-                            tracing::warn!("can't delete {}: {e}", old_file.display());
+                            // Drop any open handle on the superseded journal first (Windows).
+                            logs.retain(|_, open| open.file != old_file);
+                            if let Err(e) = std::fs::remove_file(&old_file)
+                                && e.kind() != std::io::ErrorKind::NotFound
+                            {
+                                tracing::warn!("can't delete {}: {e}", old_file.display());
+                            }
                         }
                     }
                     Err(e) => {
@@ -195,6 +203,19 @@ fn worker(rx: Receiver<Job>, results: Sender<(u64, u64, bool)>) {
                     if let Some(w) = waker {
                         w();
                     }
+                }
+            }
+            #[cfg(feature = "fs")]
+            Job::DropOldBase { old_file, new_file } => {
+                let old_base = journal::base_of(&old_file);
+                if old_file != new_file
+                    && old_base != journal::base_of(&new_file)
+                    && !old_file.exists()
+                    && new_file.exists()
+                    && let Err(e) = std::fs::remove_file(&old_base)
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::warn!("can't delete {}: {e}", old_base.display());
                 }
             }
             Job::Remove { dir, path } => {
@@ -344,7 +365,12 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 if ok {
                     w.written = rev;
                 } else {
-                    // Write failed: keep `written` unadvanced and retry after MOST.
+                    // Write failed: keep `written` unadvanced and retry after MOST. If an earlier
+                    // write at the same revision (e.g. before an in-place rename) had just
+                    // completed, clear `written` so the failed write is still retried.
+                    if w.written == rev {
+                        w.written = u64::MAX;
+                    }
                     w.since = Some(now);
                     w.first.get_or_insert(now);
                 }
@@ -591,6 +617,61 @@ fn remove_or_requeue(s: &mut App, id: u64, path: PathBuf) {
         s.recovery.tabs.remove(&other_id);
     } else if let Some(dir) = dir(s) {
         send(s, Job::Remove { dir, path });
+    }
+}
+
+/// The tabs in `affected` had their shared file renamed in place from `old_path` to their current
+/// `tab.path` without saving dirty edits. Re-writes any dirty recovery journal under the new path
+/// and removes the old one only after the new write succeeds; removes `old_path`'s journal only
+/// when no affected (or remaining `old_path`) tab has dirty journaled edits.
+#[cfg(feature = "fs")]
+pub fn renamed(s: &mut App, affected: &[(usize, u64)], old_path: &Path) {
+    let Some(dir) = dir(s) else {
+        for &(_, id) in affected {
+            s.recovery.tabs.remove(&id);
+        }
+        return;
+    };
+    let mut any_dirty = false;
+    let mut jobs = Vec::new();
+    for &(i, id) in affected {
+        let Some(tab) = s.tabs.get(i) else { continue };
+        let new_path = tab.path.clone();
+        if new_path == old_path {
+            continue;
+        }
+        if tab.edit.dirty()
+            && let Some(ed) = tab.edit.editor.as_ref()
+            && journal::allowed(&ed.doc)
+        {
+            any_dirty = true;
+            let rev = ed.doc.revision();
+            let old_file = dir.join(journal::file_name(old_path));
+            let new_file = dir.join(journal::file_name(&new_path));
+            jobs.push(Job::Write {
+                dir: dir.clone(),
+                doc: Box::new(ed.doc.clone()),
+                path: new_path,
+                appended: !ed.rebased,
+                replace: Some(old_file.clone()),
+                watch: Some((id, rev)),
+                #[cfg(feature = "scanner")]
+                ack: None,
+            });
+            jobs.push(Job::DropOldBase { old_file, new_file });
+            // `u64::MAX` (matching `restore_now` and `write_now`) so a failed write at revision 0
+            // is still retried on a later poll.
+            s.recovery.tabs.insert(id, Watch { written: u64::MAX, in_flight: Some(rev), seen: rev, since: None, first: None });
+        } else {
+            s.recovery.tabs.remove(&id);
+        }
+    }
+    if any_dirty {
+        for job in jobs {
+            send(s, job);
+        }
+    } else if let Some(&(_, first_id)) = affected.first() {
+        remove_or_requeue(s, first_id, old_path.to_path_buf());
     }
 }
 

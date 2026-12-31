@@ -337,7 +337,7 @@ impl Writer {
             return Ok(None);
         }
         let scale = FIGURE_SCALE.min(FIGURE_MAX_PX / wpt.max(hpt));
-        let region = PixelRect::new((rect.x0 * scale).max(0.0) as u32, (rect.y0 * scale).max(0.0) as u32, ((wpt * scale).round() as u32).max(1), ((hpt * scale).round() as u32).max(1));
+        let region = PixelRect::covering(rect, scale);
         // Drawn directly: a page's display list would be kept for one figure (progit's 186 took
         // 585 MB with them, 255 MB without).
         let bmp = match doc.render(&RenderRequest { region: Some(region), display_list: false, ..RenderRequest::page(page, scale) }, cancel) {

@@ -28,6 +28,11 @@ final class WindowModel {
         var kind: Kind = .other
         /// Its recent-documents entry, which can go if the file has.
         var entry: Library.Entry.ID?
+        /// A built-in format turned off in Settings that this file needs: its code, its name, and
+        /// the file to try again once it is turned on.
+        var disabledFormatCode: String?
+        var disabledFormatName: String?
+        var sourceURL: URL?
 
         /// Picking the file again can fix it.
         var reopens: Bool { kind == .moved || kind == .noAccess }
@@ -512,7 +517,17 @@ extension WindowModel {
         case READER_STATUS_DRM_PROTECTED:
             return Failure(name: a.name, reason: Strings.openDrmBody, kind: .other, entry: entry)
         case READER_STATUS_FORMAT_DISABLED:
-            return Failure(name: a.name, reason: Strings.openFormatDisabledGeneric, kind: .other, entry: entry)
+            // The core's message names the format ("epub: EPUB support is turned off…"): use its
+            // code and name, else the file's extension in the registry, else the generic words.
+            let info = e.disabledFormat(for: a.url)
+            let name = info?.name ?? ""
+            return Failure(name: a.name,
+                           reason: name.isEmpty ? Strings.openFormatDisabledGeneric : Strings.openFormatDisabled(name),
+                           kind: .other,
+                           entry: entry,
+                           disabledFormatCode: info?.code ?? e.formatCode,
+                           disabledFormatName: info?.name,
+                           sourceURL: a.url)
         case READER_STATUS_INVALID_DOCUMENT:
             return Failure(name: a.name, reason: Strings.openDamagedDocument, kind: .damaged, entry: entry)
         default:

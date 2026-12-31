@@ -39,7 +39,7 @@ use std::sync::{Arc, Mutex};
 
 /// The interface's version: bumped when a call or a record changes, so an app can check the
 /// library it loaded is the one it was built against.
-pub const READER_ABI_VERSION: u32 = 55;
+pub const READER_ABI_VERSION: u32 = 56;
 
 /// Don't draw annotation appearances (form fields, stamps): a render flag.
 pub const READER_RENDER_NO_ANNOTATIONS: u32 = 1;
@@ -269,9 +269,26 @@ pub(crate) fn private(file: &std::fs::File, name: &str) -> Result<Private, Fail>
 /// A document from its private copy.
 pub(crate) fn private_document(p: Private, name: &str, password: Option<&str>) -> reader_core::Result<Document> {
     match p {
-        Private::Bytes(v) => Document::from_bytes(v, password),
+        Private::Bytes(v) => Document::from_bytes_named(v, (!name.is_empty()).then_some(name), password),
         Private::File(f) => Document::open_file(f, name, password),
     }
+}
+
+/// An open descriptor's file name when the system exposes one, so a format that recognises its
+/// files by extension probes it as it does one opened by path; otherwise the descriptor as text.
+#[cfg(unix)]
+fn fd_name(fd: c_int) -> String {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if let Ok(path) = std::fs::read_link(format!("/proc/self/fd/{fd}"))
+        && let Some(name) = path.file_name()
+    {
+        let name = name.to_string_lossy();
+        let name = name.strip_suffix(" (deleted)").unwrap_or(&name);
+        if !name.is_empty() {
+            return name.to_string();
+        }
+    }
+    format!("file descriptor {fd}")
 }
 
 /// A folder of the app's own (Android's cache directory) for private copies of documents over
@@ -299,6 +316,17 @@ pub(crate) enum Origin {
     File(std::fs::File),
     /// Bytes the caller passed, or an edit session's document: nothing to edit from.
     Memory,
+}
+
+impl Origin {
+    /// The origin for a document sharing this one's bytes (reflowed or settled pagination): its
+    /// path stays for edits; anything else is memory only.
+    fn derived(&self) -> Origin {
+        match self {
+            Origin::Path(p) => Origin::Path(p.clone()),
+            Origin::File(_) | Origin::Memory => Origin::Memory,
+        }
+    }
 }
 
 /// A flag to stop renders and searches the caller no longer needs. Opaque.
@@ -721,7 +749,7 @@ pub unsafe extern "C" fn reader_open_fd(fd: c_int, password: *const u8, password
             // SAFETY: the caller's open descriptor, borrowed for this call only (duplicated here).
             let own = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned().map_err(|e| Fail(ReaderStatus::Io, format!("file descriptor {fd}: {e}")))?;
             let file = std::fs::File::from(own);
-            let name = format!("file descriptor {fd}");
+            let name = fd_name(fd);
             let copy = private(&file, &name)?;
             unsafe { opened(private_document(copy, &name, password), password, Origin::File(file), document) }
         }
@@ -804,6 +832,188 @@ pub extern "C" fn reader_enabled_formats() -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn reader_registered_formats() -> u32 {
     get(0, || reader_core::FormatRegistry::global().registered_mask())
+}
+
+/// The formats this build has, as JSON in `out` (free it with reader_string_free):
+/// `enabled_extensions`, `enabled_mime_types` and `enabled_ut_types` are what file pickers and
+/// share sheets accept now; `formats` lists each registered format's `id`, `code`, `settings_id`,
+/// `name`, mask `bit`, `enabled` state and its extensions, MIME types and Unix file types.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_formats_json(out: *mut *mut ReaderString) -> ReaderStatus {
+    call(|| unsafe {
+        let slot = out.as_mut().ok_or_else(|| bad("no out pointer"))?;
+        let registry = reader_core::FormatRegistry::global();
+        let formats: Vec<serde_json::Value> = registry
+            .all_meta()
+            .into_iter()
+            .map(|m| {
+                serde_json::json!({
+                    "id": m.id.ffi_code(),
+                    "code": m.id.code(),
+                    "settings_id": m.settings_id,
+                    "name": m.display_name,
+                    "bit": m.id.mask_bit().unwrap_or(0),
+                    "enabled": registry.is_enabled(m.id),
+                    "extensions": m.extensions,
+                    "mime_types": m.mime_types,
+                    "ut_types": m.ut_types,
+                })
+            })
+            .collect();
+        let value = serde_json::json!({
+            "enabled_extensions": registry.enabled_extensions(),
+            "enabled_mime_types": registry.enabled_mime_types(),
+            "enabled_ut_types": registry.enabled_ut_types(),
+            "formats": formats,
+        });
+        let utf8 = serde_json::to_vec(&value).map_err(|e| Fail(ReaderStatus::Internal, e.to_string()))?;
+        *slot = Box::into_raw(Box::new(ReaderString { utf8 }));
+        Ok(())
+    })
+}
+
+/// Whether the document's pagination may still change: true for a reflowable document whose pages
+/// are not all laid out yet; false for a fixed-page document, null, or settled pagination.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_document_pagination_is_provisional(document: *const ReaderDocument) -> bool {
+    get(false, || unsafe { doc(document) }.is_ok_and(|d| matches!(d.pagination_state(), reader_core::PaginationState::Provisional { .. })))
+}
+
+/// The document's current reflow options as JSON in `out` (free it with reader_string_free), or
+/// READER_STATUS_UNSUPPORTED when the document is not reflowable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_document_reflow_options_json(document: *const ReaderDocument, out: *mut *mut ReaderString) -> ReaderStatus {
+    call(|| unsafe {
+        let d = doc(document)?;
+        let slot = out.as_mut().ok_or_else(|| bad("no out pointer"))?;
+        let options = d.reflow_options().ok_or_else(|| Fail(ReaderStatus::Unsupported, "reflow is not supported for this document".into()))?;
+        let utf8 = serde_json::to_vec(options).map_err(|e| Fail(ReaderStatus::Internal, e.to_string()))?;
+        *slot = Box::into_raw(Box::new(ReaderString { utf8 }));
+        Ok(())
+    })
+}
+
+/// A reflowed copy of a reflowable document from `options_len` bytes of UTF-8 JSON at
+/// `options_json` (reader_core::ReflowOptions), in `out` (close it with reader_close). The copy
+/// shares the document's bytes and gets a fresh handle; the original stays open. Off the main
+/// thread; `cancel` may be null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_document_reflow(
+    document: *const ReaderDocument,
+    options_json: *const u8,
+    options_len: usize,
+    cancel: *const ReaderCancel,
+    out: *mut *mut ReaderDocument,
+) -> ReaderStatus {
+    call(|| unsafe {
+        let d = document.as_ref().ok_or_else(|| bad("no document"))?;
+        let slot = out.as_mut().ok_or_else(|| bad("no out pointer"))?;
+        if options_json.is_null() {
+            return Err(bad("no reflow options"));
+        }
+        // SAFETY: `options_len` readable bytes at `options_json`, the caller's.
+        let bytes = std::slice::from_raw_parts(options_json, options_len);
+        let options: reader_core::ReflowOptions = serde_json::from_slice(bytes).map_err(|e| Fail(ReaderStatus::InvalidArgument, format!("reflow options: {e}")))?;
+        let cancel = token(cancel);
+        let next = d.doc.reflow(&options, &cancel)?;
+        let origin = d.origin.derived();
+        memory::opened(&next);
+        *slot = Box::into_raw(Box::new(ReaderDocument::new(next, origin)));
+        Ok(())
+    })
+}
+
+/// A copy of the document with its pagination settled (every page laid out), in `out` (close it
+/// with reader_close). Sets `*out` null and returns READER_STATUS_OK when pagination is already
+/// exact. Off the main thread; `cancel` may be null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_document_settle_pagination(document: *const ReaderDocument, cancel: *const ReaderCancel, out: *mut *mut ReaderDocument) -> ReaderStatus {
+    call(|| unsafe {
+        let d = document.as_ref().ok_or_else(|| bad("no document"))?;
+        let slot = out.as_mut().ok_or_else(|| bad("no out pointer"))?;
+        *slot = std::ptr::null_mut();
+        let cancel = token(cancel);
+        let Some(next) = d.doc.settle_pagination(&cancel)? else { return Ok(()) };
+        let origin = d.origin.derived();
+        memory::opened(&next);
+        *slot = Box::into_raw(Box::new(ReaderDocument::new(next, origin)));
+        Ok(())
+    })
+}
+
+/// A place to return to at page `page` (0-based) and `top` (when `has_top`; points from the
+/// page's top), as JSON in `out` (free it with reader_string_free): serde JSON of
+/// reader_core::DocLocation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_document_anchor_at_json(document: *const ReaderDocument, page: u32, has_top: bool, top: f32, out: *mut *mut ReaderString) -> ReaderStatus {
+    call(|| unsafe {
+        let d = doc(document)?;
+        let slot = out.as_mut().ok_or_else(|| bad("no out pointer"))?;
+        let page = page_of(d, page)?;
+        let location = d.anchor_at(page, has_top.then_some(top));
+        let utf8 = serde_json::to_vec(&location).map_err(|e| Fail(ReaderStatus::Internal, e.to_string()))?;
+        *slot = Box::into_raw(Box::new(ReaderString { utf8 }));
+        Ok(())
+    })
+}
+
+/// Where a location is now: `location_json` is `location_len` bytes of UTF-8 JSON of
+/// reader_core::DocLocation. Writes its 0-based page into `out_page`, whether it names a top into
+/// `out_has_top`, and the top (NaN when none) into `out_top`. When the document has no such
+/// place, writes `u32::MAX` into `out_page` and returns READER_STATUS_OK.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_document_locate_json(
+    document: *const ReaderDocument,
+    location_json: *const u8,
+    location_len: usize,
+    out_page: *mut u32,
+    out_has_top: *mut bool,
+    out_top: *mut f32,
+) -> ReaderStatus {
+    call(|| unsafe {
+        let d = doc(document)?;
+        let page = out_page.as_mut().ok_or_else(|| bad("no out pointer"))?;
+        *page = u32::MAX;
+        if let Some(h) = out_has_top.as_mut() {
+            *h = false;
+        }
+        if let Some(t) = out_top.as_mut() {
+            *t = f32::NAN;
+        }
+        if location_json.is_null() {
+            return Err(bad("no location"));
+        }
+        // SAFETY: `location_len` readable bytes at `location_json`, the caller's.
+        let bytes = std::slice::from_raw_parts(location_json, location_len);
+        let location: reader_core::DocLocation = serde_json::from_slice(bytes).map_err(|e| Fail(ReaderStatus::InvalidArgument, format!("location: {e}")))?;
+        if let Some((at, top)) = d.locate(&location) {
+            *page = at.min(u32::MAX as usize) as u32;
+            if let Some(h) = out_has_top.as_mut() {
+                *h = top.is_some();
+            }
+            if let Some(t) = out_top.as_mut() {
+                *t = top.unwrap_or(f32::NAN);
+            }
+        }
+        Ok(())
+    })
+}
+
+/// A note's preview at `link_index` on `page` (0-based), as JSON in `out` (free it with
+/// reader_string_free): serde JSON of reader_core::NotePreview. Sets `*out` null and returns
+/// READER_STATUS_OK when the page has no such note preview.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn reader_document_note_preview_json(document: *const ReaderDocument, page: u32, link_index: u32, out: *mut *mut ReaderString) -> ReaderStatus {
+    call(|| unsafe {
+        let d = doc(document)?;
+        let slot = out.as_mut().ok_or_else(|| bad("no out pointer"))?;
+        *slot = std::ptr::null_mut();
+        let page = page_of(d, page)?;
+        let Some(preview) = d.note_preview(page, link_index as usize) else { return Ok(()) };
+        let utf8 = serde_json::to_vec(&preview).map_err(|e| Fail(ReaderStatus::Internal, e.to_string()))?;
+        *slot = Box::into_raw(Box::new(ReaderString { utf8 }));
+        Ok(())
+    })
 }
 
 /// What reading the file needed repairing: the kind (READER_REPAIR_*) and how much (objects found

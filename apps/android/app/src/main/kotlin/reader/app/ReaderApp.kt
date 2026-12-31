@@ -11,6 +11,9 @@ import androidx.camera.core.CameraXConfig
 class ReaderApp : Application(), CameraXConfig.Provider {
     override fun onCreate() {
         super.onCreate()
+        // Built-in formats the person switched off (new formats start on), before any file opens:
+        // the registry is process-wide, so this is set once here and whenever Settings changes it.
+        FormatPrefs.apply(this)
         // Debug builds stop at disk or network work on the main thread (JNI calls into the core
         // read the file, so they'd show up here too).
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {

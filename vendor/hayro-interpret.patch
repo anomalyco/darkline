@@ -4347,7 +4347,7 @@ diff -ruN a/src/gradient.rs b/src/gradient.rs
 diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 --- a/src/interpret/appearance.rs
 +++ b/src/interpret/appearance.rs
-@@ -0,0 +1,773 @@
+@@ -0,0 +1,794 @@
 +//! Appearances for annotations that have none (no `/AP`), drawn as PDFium and pdf.js draw them:
 +//! the basic markup annotations from their geometry and colors (square, circle, line, polyline,
 +//! polygon, ink, highlight, underline, strikeout, squiggly, a note's icon, free text), and form
@@ -4406,8 +4406,11 @@ diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 +        b"Square" | b"Circle" => shape(annot, rect, subtype.as_ref() == b"Circle", &mut out.s),
 +        b"Line" => {
 +            if let Some(l) = numbers(annot, b"L") && l.len() >= 4 {
-+                stroke_setup(annot, &mut out.s, false);
-+                let _ = write!(out.s, "{} {} m {} {} l S\n", l[0], l[1], l[2], l[3]);
++                if stroke_setup(annot, &mut out.s, false) {
++                    let _ = write!(out.s, "{} {} m {} {} l S\n", l[0], l[1], l[2], l[3]);
++                } else {
++                    out.s.clear();
++                }
 +            }
 +        }
 +        b"PolyLine" | b"Polygon" => {
@@ -4415,25 +4418,37 @@ diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 +                let closed = subtype.as_ref() == b"Polygon";
 +                let fill = closed && color(annot, b"IC", true, &mut out.s);
 +                let stroke = stroke_setup(annot, &mut out.s, false);
-+                polyline(&v, &mut out.s);
-+                out.s.push_str(match (closed, fill, stroke) {
-+                    (true, true, true) => "b\n",
-+                    (true, true, false) => "f\n",
-+                    (true, false, _) => "s\n",
-+                    _ => "S\n",
-+                });
++                if !fill && !stroke {
++                    out.s.clear();
++                } else {
++                    polyline(&v, &mut out.s);
++                    out.s.push_str(match (closed, fill, stroke) {
++                        (true, true, true) => "b\n",
++                        (true, true, false) => "f\n",
++                        (true, false, _) => "s\n",
++                        _ => "S\n",
++                    });
++                }
 +            }
 +        }
 +        b"Ink" => {
 +            if let Some(list) = annot.get::<Array<'_>>(b"InkList".as_slice()) {
-+                stroke_setup(annot, &mut out.s, true);
-+                for stroke in list.iter::<Array<'_>>() {
-+                    let v: Vec<f32> = stroke.iter::<f32>().collect();
-+                    if v.len() >= 2 {
-+                        let v = if v.len() == 2 { [v[0], v[1], v[0], v[1]].to_vec() } else { v };
-+                        polyline(&v, &mut out.s);
-+                        out.s.push_str("S\n");
++                if stroke_setup(annot, &mut out.s, true) {
++                    let mut drew = false;
++                    for stroke in list.iter::<Array<'_>>() {
++                        let v: Vec<f32> = stroke.iter::<f32>().collect();
++                        if v.len() >= 2 {
++                            let v = if v.len() == 2 { [v[0], v[1], v[0], v[1]].to_vec() } else { v };
++                            polyline(&v, &mut out.s);
++                            out.s.push_str("S\n");
++                            drew = true;
++                        }
 +                    }
++                    if !drew {
++                        out.s.clear();
++                    }
++                } else {
++                    out.s.clear();
 +                }
 +            }
 +        }
@@ -4540,6 +4555,9 @@ diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 +    let mut r = rect;
 +    if let Some(rd) = numbers(d, b"RD") && rd.len() == 4 {
 +        r = kurbo::Rect::new(r.x0 + rd[0] as f64, r.y0 + rd[3] as f64, r.x1 - rd[2] as f64, r.y1 - rd[1] as f64);
++    }
++    if r.width() <= 0.0 || r.height() <= 0.0 {
++        return;
 +    }
 +    let r = r.inset(-w / 2.0);
 +    if r.width() <= 0.0 || r.height() <= 0.0 {
@@ -4886,7 +4904,7 @@ diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 +// before any of it was drawn (one line of 40000 words: still going after 10 s; now 22 ms).
 +fn wrap(text: &str, width: f32, m: &Measure<'_>) -> Vec<String> {
 +    let mut lines = Vec::new();
-+    for para in text.split(['\r', '\n']) {
++    for para in text.replace("\r\n", "\n").split(['\r', '\n']) {
 +        let mut line = String::new();
 +        let mut advances = 0.0;
 +        for word in para.split(' ') {
@@ -4912,9 +4930,12 @@ diff -ruN a/src/interpret/appearance.rs b/src/interpret/appearance.rs
 +}
 +
 +fn free_text<'a>(d: &Dict<'a>, r: kurbo::Rect, context: &mut Context<'a>, out: &mut Out<'a>) {
++    if !(r.width() > 1e-9 && r.height() > 1e-9) {
++        return;
++    }
 +    let s = &mut out.s;
-+    let w = d.get::<Dict<'_>>(b"BS".as_slice()).and_then(|bs| bs.get::<f32>(b"W".as_slice())).unwrap_or(0.0);
-+    if w > 0.0 {
++    let w = d.get::<Dict<'_>>(b"BS".as_slice()).and_then(|bs| bs.get::<f32>(b"W".as_slice())).unwrap_or(0.0).max(0.0);
++    if w > 0.0 && r.width() as f32 > w && r.height() as f32 > w {
 +        if !color(d, b"C", false, s) {
 +            s.push_str("0 G\n");
 +        }

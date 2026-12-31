@@ -14,7 +14,7 @@
     { "src": "icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ],
   "file_handlers": [
-    { "action": "./", "accept": { "application/pdf": [".pdf"] } }
+    { "action": "./", "accept": { "application/pdf": [".pdf"], "application/epub+zip": [".epub"] } }
   ],
   "launch_handler": { "client_mode": ["focus-existing", "auto"] }
 }

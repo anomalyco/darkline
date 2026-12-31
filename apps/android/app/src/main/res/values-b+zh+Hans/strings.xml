@@ -3,6 +3,7 @@
 <resources>
     <string name="cancel">取消</string>
     <string name="save">保存</string>
+    <string name="reset_to_default">恢复默认</string>
     <string name="markup_delete_note">删除备注</string>
     <string name="markup_remove_highlight">移除高亮</string>
     <string name="markup_remove_underline">移除下划线</string>
@@ -503,6 +504,12 @@
     <string name="tool_options">%1$s选项</string>
     <string name="insert_failed">无法从“%1$s”添加页面</string>
     <string name="details">详细信息</string>
+    <string name="reading_bigger">放大文字</string>
+    <string name="reading_smaller">缩小文字</string>
+    <string name="reading_points">%1$s 磅</string>
+    <string name="reading_serif">衬线</string>
+    <string name="reading_sans">无衬线</string>
+    <string name="reading_face">字体</string>
     <string name="export">导出</string>
     <string name="export_menu">导出…</string>
     <string name="export_word">Word</string>
@@ -722,6 +729,8 @@
     <string name="whats_new_in">版本 %1$s 的新功能</string>
     <string name="now_using">您当前使用的是版本 %1$s</string>
     <string name="see_whats_new">查看新功能</string>
+    <string name="size_mode_margins">页边距</string>
+    <string name="hf_font_mono">等宽</string>
     <string name="switch_vertical_tabs">切换到垂直标签页</string>
     <string name="switch_horizontal_tabs">切换到水平标签页</string>
     <string name="collapse_tab_rail">折叠垂直标签栏</string>
@@ -771,9 +780,12 @@
     <string name="open_drm_body">此文件受数字版权管理（DRM）保护，无法在此打开。请改为打开不含 DRM 的副本。</string>
     <string name="open_format_disabled">已在“设置”中关闭 %1$s 支持。</string>
     <string name="open_format_disabled_generic">已在“设置”中关闭此文件格式。</string>
+    <string name="open_format_enable">开启 %1$s 支持</string>
     <string name="open_damaged_format">此 %1$s 文件已损坏或不完整，无法读取。</string>
     <string name="open_damaged_document">此文档已损坏或不完整，无法读取。</string>
     <string name="plugins_builtin_formats">内置格式</string>
+    <string name="plugins_builtin_formats_about">内置文档格式以只读方式打开，可转换为 PDF。</string>
+    <string name="format_read_only_desc">打开并读取 %1$s 文件（只读）。</string>
     <string name="sig_panel_eutl">已通过 EU Trusted List 验证为可信</string>
     <string name="sig_qual_label">合格状态</string>
     <string name="sig_qual_badge_qes">QES</string>
@@ -824,4 +836,18 @@
     <string name="sig_eutl_failed_cached">无法更新 EU Trusted List。正在使用已保存的副本。</string>
     <string name="sig_eutl_try_again">重试</string>
     <string name="sig_view">查看签名</string>
+    <string name="book_original">原始</string>
+    <string name="book_line_spacing">行距</string>
+    <string name="book_spacing_compact">紧凑</string>
+    <string name="book_spacing_normal">标准</string>
+    <string name="book_spacing_relaxed">宽松</string>
+    <string name="book_margins_narrow">窄</string>
+    <string name="book_margins_normal">标准</string>
+    <string name="book_margins_wide">宽</string>
+    <string name="book_alignment">对齐</string>
+    <string name="book_align_left">左</string>
+    <string name="book_align_right">右</string>
+    <string name="book_align_justified">两端对齐</string>
+    <string name="book_hyphenate">单词断字</string>
+    <string name="book_keep_styles">保留书籍样式</string>
 </resources>

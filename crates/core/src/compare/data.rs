@@ -40,14 +40,7 @@ fn page_pair(a: &Document, b: &Document, x: usize, y: usize, mask: &[Rect], canc
         // A page that can't be drawn isn't compared by its pixels.
         _ => return Ok(Vec::new()),
     };
-    let px: Vec<PixelRect> = mask
-        .iter()
-        .map(|r| {
-            let r = r.inflate(1.0, 1.0);
-            let (x0, y0) = (r.x0.max(0.0).floor() as u32, r.y0.max(0.0).floor() as u32);
-            PixelRect::new(x0, y0, (r.x1.max(0.0).ceil() as u32).saturating_sub(x0), (r.y1.max(0.0).ceil() as u32).saturating_sub(y0))
-        })
-        .collect();
+    let px: Vec<PixelRect> = mask.iter().map(|r| PixelRect::covering(r.inflate(1.0, 1.0), 1.0)).collect();
     let (_, regions) = visual::diff(&ga, &gb, visual::THRESHOLD, visual::TOLERANCE, visual::MIN_PIXELS, &px);
     Ok(regions
         .iter()

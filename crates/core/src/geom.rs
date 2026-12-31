@@ -186,4 +186,27 @@ impl PixelRect {
     pub const fn new(x: u32, y: u32, w: u32, h: u32) -> Self {
         Self { x, y, w, h }
     }
+    /// The device pixels covering `rect` at `scale`: start edges round down and far edges round up
+    /// from `x1`/`y1`, matching [`crate::RenderRequest::full_pixels`] so a fractional origin never
+    /// clips the trailing column or row.
+    pub fn covering(rect: Rect, scale: f32) -> Self {
+        fn span(a: f32, b: f32, scale: f32) -> (u32, u32) {
+            if !scale.is_finite() || scale <= 0.0 || !a.is_finite() || !b.is_finite() || b <= a || b <= 0.0 {
+                return (0, 0);
+            }
+            let lo = (a * scale).floor().max(0.0);
+            let hi = (b * scale).ceil().max(lo);
+            if lo >= u32::MAX as f32 {
+                return (u32::MAX, 0);
+            }
+            let x0 = lo as u32;
+            let x1 = hi as u32;
+            // `b > a` and `b > 0`: a non-empty positive span covers at least one pixel even when
+            // `b - a` is sub-ULP at `scale`.
+            (x0, x1.saturating_sub(x0).max(1))
+        }
+        let (x, w) = span(rect.x0, rect.x1, scale);
+        let (y, h) = span(rect.y0, rect.y1, scale);
+        Self::new(x, y, w, h)
+    }
 }
