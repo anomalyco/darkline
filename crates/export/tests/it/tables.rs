@@ -3623,3 +3623,141 @@ fn xlsx_does_not_join_headerless_table_into_next_page_headed_table() {
     assert!(s2.contains("state=\"frozen\""), "sheet 2 has a header: {s2}");
     assert!(!c1[&(1, "B".into())].0, "sheet 1 B1 must be numeric");
 }
+
+/// Two ruled tables with footnotes and a title between them (#1173): both keep their rows, each
+/// group's heading is over all of its years, and the notes stay in the text.
+#[test]
+fn footnotes_between_ruled_tables_keep_both_tables_rows() {
+    let col_right = [245.0_f32, 305.0, 365.0, 425.0, 485.0, 545.0];
+    let table = |c: &mut String, top: f32, body: [(&str, [&str; 6]); 2]| {
+        for k in 0..7 {
+            let y = top - 12.0 * k as f32;
+            *c += &format!("40 {y} m 560 {y} l S\n");
+        }
+        for (x, head) in [(305.0, "Associated"), (425.0, "Joint"), (545.0, "Total")] {
+            text_right_size(c, 7.5, x, top - 9.0, head);
+        }
+        for (x, year) in col_right.iter().zip(["2024", "2023"].into_iter().cycle()) {
+            text_right_size(c, 7.5, *x, top - 21.0, year);
+        }
+        text_at_size(c, 7.5, 44.0, top - 33.0, "In millions");
+        // The fourth band is an empty spacer.
+        for (k, (label, values)) in body.into_iter().enumerate() {
+            let y = top - 57.0 - 12.0 * k as f32;
+            text_at_size(c, 7.5, 44.0, y, label);
+            for (x, v) in col_right.iter().zip(values) {
+                text_right_size(c, 7.5, *x, y, v);
+            }
+        }
+    };
+    let first = [
+        ("Carrying amount", ["12,322", "12,378", "464", "726", "12,786", "13,104"]),
+        ("Gains/losses", ["1,653", "2,271", "-515", "-142", "1,138", "2,129"]),
+    ];
+    let second = [
+        ("Market price", ["9,099", "8,401", "31", "49", "9,130", "8,450"]),
+        ("Dividends", ["711", "797", "73", "57", "784", "854"]),
+    ];
+    let mut c = String::new();
+    table(&mut c, 740.0, first);
+    for (y, mark, note) in [(655.0, "1", "Including investor-level adjustments."), (647.0, "2", "Impairments of 526 million are included.")] {
+        text_at_size(&mut c, 5.5, 44.0, y, mark);
+        text_at_size(&mut c, 5.5, 51.0, y, note);
+    }
+    text_at_size(&mut c, 5.5, 51.0, 639.0, "The first segment accounts for 485 million.");
+    text_at_size(&mut c, 7.5, 44.0, 600.0, "Key figures on associated companies");
+    table(&mut c, 591.0, second);
+
+    let doc = Document::from_bytes(page_pdf(&c), None).unwrap();
+    let cancel = CancelToken::new();
+    let pass = Pass::sample(&doc, &cancel).unwrap();
+    let f = flow(&doc, &[0], &pass, &cancel).unwrap();
+    let want_head = ["In millions", "Associated 2024", "Associated 2023", "Joint 2024", "Joint 2023", "Total 2024", "Total 2023"];
+    let tables: Vec<_> = f.blocks.iter().filter_map(|b| match &b.block {
+        Block::Table { rows, header_rows, method, spans, .. } => Some((*header_rows, *method, rows, spans)),
+        _ => None,
+    }).collect();
+    assert_eq!(tables.len(), 2, "{tables:?}");
+    for ((hr, method, rows, spans), body) in tables.iter().zip([first, second]) {
+        assert_eq!(*hr, 1, "expected 1 collapsed header row: {rows:?}");
+        assert_eq!(*method, TableMethod::Hybrid, "expected hybrid table: {rows:?}");
+        assert!(spans.is_empty(), "expanded group headers should not leave header spans: {spans:?}");
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert_eq!(rows[0], want_head);
+        for (row, (label, values)) in rows[1..].iter().zip(body) {
+            assert_eq!(row[0], label);
+            assert_eq!(row[1..], values);
+        }
+    }
+    let text: String = f.blocks.iter().filter_map(|b| match &b.block {
+        Block::Para(s) | Block::Heading { text: s, .. } => Some(plain(s) + "\n"),
+        _ => None,
+    }).collect();
+    for kept in ["investor-level adjustments", "Impairments of 526 million", "485 million", "Key figures on associated"] {
+        assert!(text.contains(kept), "{kept:?} not in the text: {text}");
+    }
+
+    #[cfg(feature = "json")]
+    {
+        let jv = f.to_json();
+        let j_tables: Vec<&serde_json::Value> = jv["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|b| b["kind"] == "table")
+            .collect();
+        assert_eq!(j_tables.len(), 2, "json must keep both tables: {jv}");
+        for (jt, body) in j_tables.iter().zip([first, second]) {
+            assert_eq!(jt["method"], "hybrid");
+            assert_eq!(jt["header_rows"], 1);
+            let rows = jt["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), 3);
+            assert_eq!(rows[0], serde_json::json!(want_head));
+            for (r, (label, values)) in rows[1..].iter().zip(body) {
+                let mut want = vec![label];
+                want.extend(values);
+                assert_eq!(*r, serde_json::json!(want));
+            }
+        }
+    }
+
+    #[cfg(feature = "xlsx")]
+    {
+        let mut xlsx = Vec::new();
+        let report = export(
+            &doc,
+            &[0],
+            &Options { format: Format::Xlsx, sheets: Sheets::Table, ..Default::default() },
+            None,
+            &cancel,
+            &mut xlsx,
+        )
+        .unwrap();
+        assert_eq!(report.tables.len(), 2, "xlsx must emit two table sheets");
+        let cols = ["A", "B", "C", "D", "E", "F", "G"];
+        let want_nums = [
+            [[12322.0_f64, 12378.0, 464.0, 726.0, 12786.0, 13104.0], [1653.0, 2271.0, -515.0, -142.0, 1138.0, 2129.0]],
+            [[9099.0_f64, 8401.0, 31.0, 49.0, 9130.0, 8450.0], [711.0, 797.0, 73.0, 57.0, 784.0, 854.0]],
+        ];
+        for (idx, (body, nums)) in [first, second].into_iter().zip(want_nums).enumerate() {
+            let (sheet_xml, _, cells) = xlsx_sheet_cells(&xlsx, idx + 1);
+            assert!(sheet_xml.contains("state=\"frozen\""), "sheet {} must freeze its header row", idx + 1);
+            for (col, head) in cols.iter().zip(want_head) {
+                let (is_str, val) = &cells[&(1, (*col).to_string())];
+                assert!(*is_str && val == head, "sheet {} {col}1 = ({is_str}, {val:?}), want {head:?}", idx + 1);
+            }
+            for (ri, ((label, _), row_nums)) in body.into_iter().zip(nums).enumerate() {
+                let r = (ri + 2) as u32;
+                let (is_str, val) = &cells[&(r, "A".to_string())];
+                assert!(*is_str && val == label, "sheet {} A{r} = ({is_str}, {val:?}), want {label:?}", idx + 1);
+                for (ci, want_v) in row_nums.into_iter().enumerate() {
+                    let col = cols[ci + 1];
+                    let (is_str, val) = &cells[&(r, col.to_string())];
+                    assert!(!*is_str, "sheet {} {col}{r} must be numeric, got string {val:?}", idx + 1);
+                    let got_v: f64 = val.parse().unwrap_or_else(|e| panic!("sheet {} {col}{r} non-float {val:?}: {e}", idx + 1));
+                    assert!((got_v - want_v).abs() < 1e-6, "sheet {} {col}{r} = {got_v}, want {want_v}", idx + 1);
+                }
+            }
+        }
+    }
+}
