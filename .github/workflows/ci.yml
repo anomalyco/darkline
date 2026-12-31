@@ -1,13 +1,9 @@
 name: CI
 
 on:
-  pull_request:
-    branches: [dev]
-  push:
-    branches: [dev]
-    paths-ignore:
-      - "docs/**"
-      - "**/*.md"
+  schedule:
+    - cron: "49 */2 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -26,7 +22,39 @@ env:
   CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
+  dedup:
+    name: Check if HEAD was already run
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      run: ${{ steps.check.outputs.run }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "schedule" ]; then
+            seen=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?branch=dev&per_page=50" \
+              --jq "[.workflow_runs[] | select(.id != $RUN_ID and .status == \"completed\" and .conclusion != \"cancelled\" and .conclusion != \"skipped\" and .head_sha == \"$SHA\")][0].head_sha // empty" || true)
+            if [ "$seen" = "$SHA" ]; then
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              echo "dev is still at ${SHA:0:9}, already handled by a prior run." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
+
   guardrails:
+    needs: dedup
+    if: needs.dedup.outputs.run == 'true'
     name: Guardrails & site build
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 10
@@ -71,6 +99,8 @@ jobs:
           done
 
   check-linux:
+    needs: dedup
+    if: needs.dedup.outputs.run == 'true'
     name: Clippy (Linux)
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 30
