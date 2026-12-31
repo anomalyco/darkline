@@ -521,6 +521,7 @@ fn panel_name(p: Panel) -> String {
     match p {
         Panel::Pages => "pages",
         Panel::Outline => "outline",
+        Panel::Search => "search",
         Panel::Changes => "changes",
         Panel::Layers => "layers",
         Panel::ToolPalette => "tool-palette",
@@ -3829,6 +3830,7 @@ mod print_orientation;
 mod page_output;
 mod present_frame;
 mod scripted_tabs;
+mod search_sidebar;
 mod shortcut_scopes;
 mod signatures;
 pub mod synctex;
@@ -3842,5 +3844,5 @@ mod handoff;
 mod wheel_glide;
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
-    vec![Box::new(DesktopUi), Box::new(menus::Menus), Box::new(direct_editing::DirectEditing), Box::new(ocr_page::OcrPage), Box::new(ocr_parity::OcrParity), Box::new(print_orientation::Printing), Box::new(page_output::Output), Box::new(page_frames::PageFrames), Box::new(present_frame::PresentFrame), Box::new(present_frame::PresentCycle), Box::new(signatures::Signatures), Box::new(TabSwitch), Box::new(ReadingFonts), Box::new(TilePreservation), Box::new(SplitClip), Box::new(tile_cache::TileCacheConvergence), Box::new(image_paste::ImagePaste), Box::new(launch_prefs::LaunchPrefs), Box::new(outline_picks::OutlinePicks), Box::new(pages_ui::PagesUi), Box::new(wheel_glide::WheelGlide), Box::new(linux_touchpad_scroll::LinuxTouchpadScroll), Box::new(autosave::AutoSave), Box::new(markup_ux::MarkupUx), Box::new(context_menus::ContextMenus), Box::new(markups_list::MarkupsList), Box::new(memory_trim::MemoryTrim), Box::new(scripted_tabs::ScriptedTabs), Box::new(shortcut_scopes::ShortcutScopes), Box::new(synctex::SyncTex), Box::new(fit_width::FitWidth), Box::new(fitr_dest::FitRDest), Box::new(text_scale::TextScale), Box::new(a11y::A11y), Box::new(tool_palette::ToolPaletteUi), Box::new(tools_surface::ToolsSurface), Box::new(handoff::Handoff)]
+    vec![Box::new(DesktopUi), Box::new(menus::Menus), Box::new(direct_editing::DirectEditing), Box::new(ocr_page::OcrPage), Box::new(ocr_parity::OcrParity), Box::new(print_orientation::Printing), Box::new(page_output::Output), Box::new(page_frames::PageFrames), Box::new(present_frame::PresentFrame), Box::new(present_frame::PresentCycle), Box::new(signatures::Signatures), Box::new(TabSwitch), Box::new(ReadingFonts), Box::new(TilePreservation), Box::new(SplitClip), Box::new(tile_cache::TileCacheConvergence), Box::new(image_paste::ImagePaste), Box::new(launch_prefs::LaunchPrefs), Box::new(outline_picks::OutlinePicks), Box::new(pages_ui::PagesUi), Box::new(wheel_glide::WheelGlide), Box::new(linux_touchpad_scroll::LinuxTouchpadScroll), Box::new(autosave::AutoSave), Box::new(markup_ux::MarkupUx), Box::new(context_menus::ContextMenus), Box::new(markups_list::MarkupsList), Box::new(memory_trim::MemoryTrim), Box::new(scripted_tabs::ScriptedTabs), Box::new(shortcut_scopes::ShortcutScopes), Box::new(synctex::SyncTex), Box::new(fit_width::FitWidth), Box::new(fitr_dest::FitRDest), Box::new(search_sidebar::SearchSidebar), Box::new(text_scale::TextScale), Box::new(a11y::A11y), Box::new(tool_palette::ToolPaletteUi), Box::new(tools_surface::ToolsSurface), Box::new(handoff::Handoff)]
 }

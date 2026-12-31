@@ -551,3 +551,105 @@ fn search_page_transient_respects_max_matches_and_does_not_fill_page_caches() {
     assert!(doc.ocr_regions_known(0).is_some());
     assert!(doc.cached_analysis(0).is_some());
 }
+
+#[test]
+fn snippets_cover_utf8_line_breaks_truncation_and_search_options() {
+    let a70 = "a".repeat(70);
+    let doc = Document::from_bytes(
+        unicode_lines_pdf(&[
+            "We use self-",
+            "attention and naïve café",
+            "alpha bravo charlie delta echo foxtrot golf hotel india juliet",
+            "kilo lima mike november oscar papa quebec romeo sierra tango uniform",
+            "victor whiskey xray yankee zulu",
+            a70.as_str(),
+            a70.as_str(),
+            "Hello Hello world hello",
+        ]),
+        None,
+    )
+    .unwrap();
+    let tp = doc.text_page(0).unwrap();
+    let def = SearchOptions::default();
+
+    // Multi-byte UTF-8 match on a line, with context crossing a line break: no newline survives
+    // and the highlight is an exact slice of the snippet text on char boundaries.
+    let hits = tp.find("naïve café", def);
+    assert_eq!(hits.len(), 1);
+    let s = tp.snippet(hits[0].start..hits[0].end, 30);
+    assert_eq!(&s.text[s.highlight.clone()], "naïve café");
+    assert!(!s.text.contains('\n'));
+    assert!(s.text.contains("attention and naïve café"), "got: {:?}", s.text);
+    assert!(s.text.is_char_boundary(s.highlight.start) && s.text.is_char_boundary(s.highlight.end));
+
+    // Mid-text context clips at a word boundary and marks both ends with an ellipsis.
+    let hits = tp.find("kilo", def);
+    assert_eq!(hits.len(), 1);
+    let s = tp.snippet(hits[0].start..hits[0].end, 12);
+    assert_eq!(&s.text[s.highlight.clone()], "kilo");
+    assert!(s.text.starts_with('…') && s.text.ends_with('…'));
+    let before = &s.text[..s.highlight.start];
+    assert!(before == "…" || before.ends_with(' '), "mid-word start: {before:?}");
+    let after = &s.text[s.highlight.end..];
+    assert!(after == "…" || after.starts_with(' '), "mid-word end: {after:?}");
+
+    // Zero context keeps ellipses on both sides without extra words.
+    let s0 = tp.snippet(hits[0].start..hits[0].end, 0);
+    assert_eq!(s0.text, "…kilo…");
+    assert_eq!(&s0.text[s0.highlight.clone()], "kilo");
+
+    // A match longer than 120 characters truncates cleanly to 119 chars plus an ellipsis.
+    let re = SearchOptions { regex: true, ..Default::default() };
+    let hits = tp.find("a+ a+", re);
+    assert_eq!(hits.len(), 1);
+    let s = tp.snippet(hits[0].start..hits[0].end, 4);
+    assert!(s.text.chars().count() > 120, "expected surrounding context: {:?}", s.text);
+    assert!(s.text.ends_with('…'));
+    let matched = &s.text[s.highlight.clone()];
+    assert_eq!(matched.chars().count(), 120);
+    assert!(matched.starts_with("aaaa") && matched.ends_with('…'));
+    assert!(s.text.is_char_boundary(s.highlight.start) && s.text.is_char_boundary(s.highlight.end));
+
+    // Case-sensitive, whole-word and regex options are honored by snippets_for and search_snippets.
+    let cased = SearchOptions { case_sensitive: true, ..Default::default() };
+    let whole = SearchOptions { whole_word: true, ..Default::default() };
+
+    let q = Query::new("Hello", def).unwrap();
+    let (_, raw) = doc.find_on_page(0, &q, usize::MAX).unwrap();
+    let snips = tp.snippets_for(&raw, 5);
+    assert_eq!(snips.len(), 3);
+    assert_eq!(snips.iter().map(|s| &s.text[s.highlight.clone()]).collect::<Vec<_>>(), vec!["Hello", "Hello", "hello"]);
+
+    let q = Query::new("Hello", cased).unwrap();
+    let snips = doc.search_snippets(0, &q, 5).unwrap();
+    assert_eq!(snips.len(), 2);
+    assert!(snips.iter().all(|s| &s.text[s.highlight.clone()] == "Hello"));
+    let expect = tp.find_query(&q).iter().map(|h| tp.snippet(h.start..h.end, 5)).collect::<Vec<_>>();
+    assert_eq!(snips, expect);
+
+    assert!(tp.find("hell", whole).is_empty());
+    let q = Query::new("hell", whole).unwrap();
+    assert!(doc.search_snippets(0, &q, 5).unwrap().is_empty());
+    let q = Query::new("hello", whole).unwrap();
+    assert_eq!(doc.search_snippets(0, &q, 5).unwrap().len(), 3);
+
+    let q = Query::new("w[a-z]+d", re).unwrap();
+    let snips = doc.search_snippets(0, &q, 5).unwrap();
+    assert_eq!(snips.len(), 1);
+    assert_eq!(&snips[0].text[snips[0].highlight.clone()], "world");
+
+    // No match, an out-of-range page, and out-of-range or reversed snippet ranges.
+    let q = Query::new("nowhere", def).unwrap();
+    assert!(doc.search_snippets(0, &q, 5).unwrap().is_empty());
+    assert!(doc.search_snippets(99, &q, 5).is_err());
+
+    let len = tp.chars.len();
+    let s = tp.snippet(len + 50..len + 100, 8);
+    assert_eq!(s.highlight.start, s.highlight.end);
+    assert_eq!(&s.text[s.highlight.clone()], "");
+    assert!(s.text.is_char_boundary(s.highlight.start));
+    #[allow(clippy::reversed_empty_ranges)]
+    let s = tp.snippet(5..2, 4);
+    assert!(s.highlight.start <= s.highlight.end);
+    assert_eq!(&s.text[s.highlight.clone()], "");
+}

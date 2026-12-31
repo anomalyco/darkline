@@ -694,7 +694,10 @@ pub fn open_search(s: &mut App, tx: &mut Tx) {
         return;
     }
     s.search_open = true;
-    if let Some(q) = s.tab().map(|t| t.search.query.clone()) {
+    let q = s.tab().map(|t| t.search.next.as_ref().map_or(&t.search.query, |(n, _)| &n.query).clone());
+    if let Some(q) = q
+        && s.search_edit.text != q
+    {
         s.search_edit = rune::TextEdit::new(q);
     }
     tx.focus("search", false);
@@ -703,10 +706,16 @@ pub fn open_search(s: &mut App, tx: &mut Tx) {
 pub fn close_search(s: &mut App) {
     s.search_open = false;
     crate::edit::replace::dismiss(s);
+    // The sidebar's Search panel keeps its results while the floating Find bar closes.
+    if crate::search_sidebar::visible(s) {
+        return;
+    }
     if let Some(tab) = s.tab_mut() {
         tab.search.stop();
         tab.search = Default::default();
     }
+    s.search_edit = rune::TextEdit::new("");
+    s.search_sidebar.invalidate();
 }
 
 fn active_revision(s: &App) -> Option<u64> {
@@ -1117,6 +1126,7 @@ fn table() -> Vec<Command> {
         separator("View").sub_only(msg::SIDEBAR),
         item("View", msg::PAGES, per("mod+alt+2", "", "ctrl+alt+2"), |s, _| crate::edit::show_panel(s, crate::edit::Panel::Pages)).doc().id_("pages").sub_only(msg::SIDEBAR),
         item("View", msg::OUTLINE, per("mod+alt+3", "f12", "ctrl+alt+3"), |s, _| crate::edit::show_panel(s, crate::edit::Panel::Outline)).doc().id_("outline").sub_only(msg::SIDEBAR),
+        item("View", msg::SEARCH_RESULTS, per("mod+alt+8", "ctrl+shift+7", "ctrl+alt+8"), crate::search_sidebar::open).doc().id_("search-sidebar").sub_only(msg::SIDEBAR),
         // Only for a document with layers, as Next change only while comparing.
         item("View", msg::LAYERS, per("mod+alt+5", "ctrl+shift+6", "ctrl+alt+5"), |s, _| crate::layers::show(s)).when(crate::layers::available).doc().id_("layers").sub_only(msg::SIDEBAR),
         item("View", msg::TOOL_PALETTE_TITLE, per("mod+alt+6", "ctrl+shift+8", "ctrl+alt+6"), |s, _| crate::edit::tool_palette::toggle(s)).id_("tool-palette").edit_tool("tool-palette", &crate::edit::tool_palette::ICON).keywords_(msg::TOOL_PALETTE_KEYWORDS).doc().sub_only(msg::SIDEBAR),

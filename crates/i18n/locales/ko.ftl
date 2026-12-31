@@ -40,6 +40,20 @@ find-no-matches = 일치 항목 없음
 find-hit-page = { $page }페이지
 previous-match = 이전 일치
 next-match = 다음 일치
+search-panel = 검색
+search-results = 검색 결과
+search-document = 문서 검색
+search-searching = 검색 중…
+search-matches-searching = { $count ->
+   *[other] 일치 항목 { $count }개…
+}
+search-sidebar-empty = 이 문서의 일치 항목이 여기에 표시됩니다. 위에 단어나 구문을 입력하면 검색할 수 있습니다.
+search-no-matches-for = ‘{ $query }’와(과) 일치하는 결과가 없습니다.
+search-match-case = 대/소문자 구분
+search-whole-word = 전체 단어 일치
+search-regex = 정규식 사용
+search-result-row = { $page }, { $snippet }, 일치 항목 { $index }
+search-result-loading = { $page }, 일치 항목 { $index }
 replace-with = 바꿀 내용
 replace-match = 바꾸기
 replace-all = 모두 바꾸기

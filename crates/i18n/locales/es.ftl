@@ -40,6 +40,22 @@ find-no-matches = Sin coincidencias
 find-hit-page = página { $page }
 previous-match = Coincidencia anterior
 next-match = Coincidencia siguiente
+search-panel = Buscar
+search-results = Resultados de búsqueda
+search-document = Buscar en el documento
+search-searching = Buscando…
+search-matches-searching = { $count ->
+    [one] { $count } coincidencia…
+    [many] { $count } de coincidencias…
+   *[other] { $count } coincidencias…
+}
+search-sidebar-empty = Las coincidencias de este documento se muestran aquí. Escribe una palabra o frase arriba para buscar.
+search-no-matches-for = Sin coincidencias para «{ $query }».
+search-match-case = Coincidir mayúsculas y minúsculas
+search-whole-word = Coincidir palabra completa
+search-regex = Usar expresión regular
+search-result-row = { $page }, { $snippet }, coincidencia { $index }
+search-result-loading = { $page }, coincidencia { $index }
 replace-with = Reemplazar por
 replace-match = Reemplazar
 replace-all = Reemplazar todo

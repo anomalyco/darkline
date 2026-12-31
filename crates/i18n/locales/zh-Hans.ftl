@@ -40,6 +40,20 @@ find-no-matches = 无匹配项
 find-hit-page = 第 { $page } 页
 previous-match = 上一个匹配项
 next-match = 下一个匹配项
+search-panel = 搜索
+search-results = 搜索结果
+search-document = 搜索文稿
+search-searching = 正在搜索…
+search-matches-searching = { $count ->
+   *[other] { $count } 个匹配项…
+}
+search-sidebar-empty = 此文稿中的匹配项会显示在这里。在上方输入单词或短语以搜索。
+search-no-matches-for = 没有与“{ $query }”匹配的结果。
+search-match-case = 区分大小写
+search-whole-word = 全词匹配
+search-regex = 使用正则表达式
+search-result-row = { $page }，{ $snippet }，第 { $index } 个匹配项
+search-result-loading = { $page }，第 { $index } 个匹配项
 replace-with = 替换为
 replace-match = 替换
 replace-all = 全部替换

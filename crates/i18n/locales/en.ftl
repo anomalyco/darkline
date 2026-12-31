@@ -83,6 +83,33 @@ find-hit-page = page { $page }
 previous-match = Previous match
 # Find bar tooltip.
 next-match = Next match
+# The sidebar's search panel: the segmented control's short choice.
+search-panel = Search
+# View > Sidebar menu item, command palette entry, and accessible label for the search results panel and list.
+search-results = Search results
+# The search sidebar's text field: its placeholder and accessible label.
+search-document = Search document
+# The search sidebar's status while a search is still running and has found nothing yet.
+search-searching = Searching…
+# The search sidebar's live match count while a search is still running.
+search-matches-searching = { $count ->
+    [one] { $count } match…
+   *[other] { $count } matches…
+}
+# The search sidebar when the search field is empty.
+search-sidebar-empty = Matches in this document show here. Enter a word or phrase above to search.
+# The search sidebar when a finished search finds nothing; $query is what was typed.
+search-no-matches-for = No matches for “{ $query }”.
+# Tooltip and accessible label for the case-sensitive search toggle.
+search-match-case = Match case
+# Tooltip and accessible label for the whole-word search toggle.
+search-whole-word = Match whole word
+# Tooltip and accessible label for the regular-expression search toggle.
+search-regex = Use regular expression
+# Accessible label for a search result row; $page is the page label, $snippet is the surrounding text, $index is the 1-based match number.
+search-result-row = { $page }, { $snippet }, match { $index }
+# Accessible label for a search result row while its snippet is still loading; $page is the page label, $index is the 1-based match number.
+search-result-loading = { $page }, match { $index }
 # The find bar's second field, the text each match becomes: its placeholder and label.
 replace-with = Replace with
 # Find bar button: replace the match stepped to with the replace field's text.

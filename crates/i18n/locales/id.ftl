@@ -40,6 +40,20 @@ find-no-matches = Tidak ada hasil
 find-hit-page = halaman { $page }
 previous-match = Hasil sebelumnya
 next-match = Hasil berikutnya
+search-panel = Cari
+search-results = Hasil pencarian
+search-document = Cari dokumen
+search-searching = Mencari…
+search-matches-searching = { $count ->
+   *[other] { $count } hasil…
+}
+search-sidebar-empty = Hasil pencarian di dokumen ini ditampilkan di sini. Masukkan kata atau frasa di atas untuk mencari.
+search-no-matches-for = Tidak ada hasil untuk “{ $query }”.
+search-match-case = Cocokkan huruf besar/kecil
+search-whole-word = Cocokkan seluruh kata
+search-regex = Gunakan ekspresi reguler
+search-result-row = { $page }, { $snippet }, hasil { $index }
+search-result-loading = { $page }, hasil { $index }
 replace-with = Ganti dengan
 replace-match = Ganti
 replace-all = Ganti semua

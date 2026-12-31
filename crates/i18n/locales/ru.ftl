@@ -40,6 +40,23 @@ find-no-matches = Нет совпадений
 find-hit-page = стр. { $page }
 previous-match = Предыдущее совпадение
 next-match = Следующее совпадение
+search-panel = Поиск
+search-results = Результаты поиска
+search-document = Поиск в документе
+search-searching = Идёт поиск…
+search-matches-searching = { $count ->
+    [one] { $count } совпадение…
+    [few] { $count } совпадения…
+    [many] { $count } совпадений…
+   *[other] { $count } совпадения…
+}
+search-sidebar-empty = Совпадения в этом документе отобразятся здесь. Введите слово или фразу выше для поиска.
+search-no-matches-for = Нет совпадений по запросу «{ $query }».
+search-match-case = Учитывать регистр
+search-whole-word = Только слово целиком
+search-regex = Использовать регулярное выражение
+search-result-row = { $page }, { $snippet }, совпадение { $index }
+search-result-loading = { $page }, совпадение { $index }
 replace-with = Заменить на
 replace-match = Заменить
 replace-all = Заменить все

@@ -40,6 +40,21 @@ find-no-matches = Keine Treffer
 find-hit-page = Seite { $page }
 previous-match = Vorheriger Treffer
 next-match = Nächster Treffer
+search-panel = Suchen
+search-results = Suchergebnisse
+search-document = Dokument durchsuchen
+search-searching = Suche läuft …
+search-matches-searching = { $count ->
+    [one] { $count } Treffer …
+   *[other] { $count } Treffer …
+}
+search-sidebar-empty = Treffer in diesem Dokument erscheinen hier. Oben ein Wort oder einen Ausdruck eingeben, um zu suchen.
+search-no-matches-for = Keine Treffer für „{ $query }“.
+search-match-case = Groß-/Kleinschreibung beachten
+search-whole-word = Ganzes Wort
+search-regex = Regulären Ausdruck verwenden
+search-result-row = { $page }, { $snippet }, Treffer { $index }
+search-result-loading = { $page }, Treffer { $index }
 replace-with = Ersetzen durch
 replace-match = Ersetzen
 replace-all = Alle ersetzen

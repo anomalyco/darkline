@@ -40,6 +40,21 @@ find-no-matches = कोई मिलान नहीं
 find-hit-page = पृष्ठ { $page }
 previous-match = पिछला मिलान
 next-match = अगला मिलान
+search-panel = खोजें
+search-results = खोज परिणाम
+search-document = दस्तावेज़ खोजें
+search-searching = खोज की जा रही है…
+search-matches-searching = { $count ->
+    [one] { $count } मिलान…
+   *[other] { $count } मिलान…
+}
+search-sidebar-empty = इस दस्तावेज़ के मिलान यहाँ दिखाई देते हैं। खोजने के लिए ऊपर एक शब्द या वाक्यांश दर्ज करें।
+search-no-matches-for = “{ $query }” से कोई मिलान नहीं।
+search-match-case = केस का मिलान करें
+search-whole-word = पूरे शब्द का मिलान करें
+search-regex = रेगुलर एक्सप्रेशन का उपयोग करें
+search-result-row = { $page }, { $snippet }, मिलान { $index }
+search-result-loading = { $page }, मिलान { $index }
 replace-with = इससे बदलें
 replace-match = बदलें
 replace-all = सभी बदलें

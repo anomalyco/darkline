@@ -6,7 +6,7 @@
 
 use reader_i18n::t;
 use crate::app::App;
-use reader_core::{Query, SearchOptions};
+use reader_core::Query;
 use reader_ops::edit::{Op, OpResult, redact};
 use rune::{El, Tx, el, row, text};
 use rune_kit::{Button, ButtonVariant, Checkbox, ControlSize, Dialog, Kit};
@@ -91,7 +91,7 @@ fn mark_hit(s: &mut App) {
 fn mark_all(s: &mut App) {
     let Some(tab) = s.tab() else { return };
     let Some(doc) = tab.doc.clone() else { return };
-    let Ok(q) = Query::new(&tab.search.query, SearchOptions::default()) else { return };
+    let Ok(q) = Query::new(&tab.search.query, tab.search.options) else { return };
     let pages: Vec<usize> = tab.search.pages.keys().copied().collect();
     for p in pages {
         let hits = doc.find_on_page(p, &q, usize::MAX).and_then(|(_, m)| doc.resolve_matches(p, &m)).unwrap_or_default();

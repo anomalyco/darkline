@@ -40,6 +40,22 @@ find-no-matches = Sem resultados
 find-hit-page = página { $page }
 previous-match = Ocorrência anterior
 next-match = Próxima ocorrência
+search-panel = Pesquisar
+search-results = Resultados da pesquisa
+search-document = Pesquisar no documento
+search-searching = Pesquisando…
+search-matches-searching = { $count ->
+    [one] { $count } ocorrência…
+    [many] { $count } de ocorrências…
+   *[other] { $count } ocorrências…
+}
+search-sidebar-empty = As ocorrências deste documento aparecem aqui. Digite uma palavra ou frase acima para pesquisar.
+search-no-matches-for = Nenhum resultado para “{ $query }”.
+search-match-case = Diferenciar maiúsculas de minúsculas
+search-whole-word = Palavra inteira
+search-regex = Usar expressão regular
+search-result-row = { $page }, { $snippet }, ocorrência { $index }
+search-result-loading = { $page }, ocorrência { $index }
 replace-with = Substituir por
 replace-match = Substituir
 replace-all = Substituir tudo

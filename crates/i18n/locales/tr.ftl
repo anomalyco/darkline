@@ -40,6 +40,21 @@ find-no-matches = Eşleşme yok
 find-hit-page = sayfa { $page }
 previous-match = Önceki eşleşme
 next-match = Sonraki eşleşme
+search-panel = Ara
+search-results = Arama sonuçları
+search-document = Belgede ara
+search-searching = Aranıyor…
+search-matches-searching = { $count ->
+    [one] { $count } eşleşme…
+   *[other] { $count } eşleşme…
+}
+search-sidebar-empty = Bu belgedeki eşleşmeler burada görünür. Aramak için yukarıya bir sözcük veya ifade girin.
+search-no-matches-for = “{ $query }” için eşleşme yok.
+search-match-case = Büyük/küçük harf eşleştir
+search-whole-word = Tam sözcük eşleştir
+search-regex = Düzenli ifade kullan
+search-result-row = { $page }, { $snippet }, eşleşme { $index }
+search-result-loading = { $page }, eşleşme { $index }
 replace-with = Şununla değiştir
 replace-match = Değiştir
 replace-all = Tümünü değiştir

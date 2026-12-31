@@ -101,6 +101,7 @@ pub mod repair;
 pub mod rest;
 // A page's 3D viewport: its model, camera and the decode behind it.
 pub mod scene3d;
+pub mod search_sidebar;
 pub mod session;
 pub mod settings;
 #[cfg_attr(not(feature = "fs"), path = "web_sign.rs")]

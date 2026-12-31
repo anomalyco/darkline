@@ -40,6 +40,20 @@ find-no-matches = 該当なし
 find-hit-page = { $page } ページ
 previous-match = 前を検索
 next-match = 次を検索
+search-panel = 検索
+search-results = 検索結果
+search-document = 書類を検索
+search-searching = 検索中…
+search-matches-searching = { $count ->
+   *[other] { $count }件一致…
+}
+search-sidebar-empty = この書類の一致はここに表示されます。検索するには、上に単語またはフレーズを入力してください。
+search-no-matches-for = 「{ $query }」に一致する結果はありません。
+search-match-case = 大文字と小文字を区別
+search-whole-word = 単語単位で検索
+search-regex = 正規表現を使用
+search-result-row = { $page }、{ $snippet }、一致 { $index }
+search-result-loading = { $page }、一致 { $index }
 replace-with = 置換後の文字列
 replace-match = 置換
 replace-all = すべて置換

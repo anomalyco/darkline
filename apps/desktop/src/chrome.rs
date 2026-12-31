@@ -1848,6 +1848,22 @@ pub fn find_bar(s: &App, k: &Kit) -> Option<El> {
         let side = ck.metrics.icon_button.unwrap_or_else(|| rune_kit::IconButtonMetrics::kit(ck)).get(ControlSize::Regular).size;
         vec![el().w(side), el().w(side)]
     };
+    let show_all = (!tab.reading.on).then(|| {
+        if hits {
+            IconButton::new(&ic::BULLET_LIST)
+                .variant(IconButtonVariant::GhostMuted)
+                .pressed(crate::search_sidebar::visible(s))
+                .help(t::mobile_show_matches())
+                .shortcut(crate::keymap::label("search-sidebar"))
+                .on_press(crate::search_sidebar::toggle_from_find)
+                .build(ck)
+                .key("find-show-all")
+                .preserve_focus_on_press(true)
+        } else {
+            let side = ck.metrics.icon_button.unwrap_or_else(|| rune_kit::IconButtonMetrics::kit(ck)).get(ControlSize::Regular).size;
+            el().w(side)
+        }
+    });
     let find = row()
         .h(32.0)
         .pl(if chevron.is_some() { 4.0 } else { 10.0 })
@@ -1869,6 +1885,7 @@ pub fn find_bar(s: &App, k: &Kit) -> Option<El> {
         })
         .children(recognise)
         .children(steps)
+        .children(show_all)
         .child(
             IconButton::new(&ic::XMARK_SMALL)
                 .variant(IconButtonVariant::GhostMuted)
@@ -2424,6 +2441,10 @@ fn sidebar_at(s: &App, k: &Kit, dark: bool, side_w: f32) -> Option<El> {
     // The tool palette.
     if crate::edit::tool_palette::shows(s) {
         return Some(crate::edit::sidebar(s, k, dark, Some(crate::edit::tool_palette::panel(s, k, side_w)), side_w));
+    }
+    // The document's search results.
+    if crate::search_sidebar::shows(s) {
+        return Some(crate::edit::sidebar(s, k, dark, Some(crate::search_sidebar::panel(s, k, dark)), side_w));
     }
     if !crate::edit::shows_outline(s) {
         return Some(crate::edit::sidebar(s, k, dark, None, side_w));

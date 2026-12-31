@@ -255,6 +255,7 @@ pub struct App {
     pub sidebar_w: f32,
     pub search_open: bool,
     pub search_edit: TextEdit,
+    pub search_sidebar: crate::search_sidebar::State,
     pub goto_open: bool,
     pub goto_edit: TextEdit,
     /// The name typed in Save as (Drive)…, while it asks (the browser's Google Drive, src/drive).
@@ -634,6 +635,7 @@ fn restored(headless: bool) -> App {
         sidebar_w: crate::chrome::SIDEBAR_W,
         search_open: false,
         search_edit: TextEdit::new(""),
+        search_sidebar: Default::default(),
         goto_open: false,
         goto_edit: TextEdit::new(""),
         drive_name: None,
@@ -991,7 +993,7 @@ fn announce(s: &mut App, now: f64, tx: &mut Tx) {
     if initialized && !identity_changed {
         let search_now = active.and_then(|t| {
             let q = t.search.query.trim();
-            (s.search_open && !q.is_empty() && t.search.error.is_none() && t.search.done)
+            ((s.search_open || crate::search_sidebar::visible(s)) && !q.is_empty() && t.search.error.is_none() && t.search.done)
                 .then(|| (t.search.query.as_str(), t.search.total(), t.search.position()))
         });
         match search_now {
@@ -1281,6 +1283,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         s.copy_rx = None;
     }
     changed |= s.drain_search();
+    changed |= crate::search_sidebar::poll(s, tx);
     changed |= crate::print::poll(s, tx);
     changed |= crate::js::poll(s, tx);
     changed |= crate::plugins::poll(s, tx);
@@ -1785,11 +1788,13 @@ impl App {
                 t.view.stop_scroll_motion();
             }
             self.active = i;
+            self.search_open = false;
             crate::split::left(self);
         }
         crate::edit::bookmarks::clear_selection(self);
         self.start_open(id, path);
         crate::edit::sync_panel(self);
+        crate::search_sidebar::sync_input(self);
         self.mark_dirty();
     }
 
@@ -2151,6 +2156,7 @@ impl App {
             crate::edit::sync_panel(self);
             tiles::let_go(self);
             self.search_open = false;
+            crate::search_sidebar::sync_input(self);
             self.goto_open = false;
             // The tab's search was found with the layers as they were before a change: run it
             // again now that it's the one showing.
@@ -2244,6 +2250,7 @@ impl App {
         }
         crate::edit::bookmarks::clear_selection(self);
         crate::edit::sync_panel(self);
+        crate::search_sidebar::sync_input(self);
         tiles::let_go(self);
         tiles::sync(self);
         self.prune_tab_groups();
@@ -2763,6 +2770,7 @@ impl App {
             && let Some(q) = self.tab().map(|t| t.search.query.clone())
             && !q.trim().is_empty()
         {
+            self.search_sidebar.invalidate();
             self.start_search(q);
         }
     }
@@ -2838,22 +2846,38 @@ impl App {
     }
 
     pub fn start_search_in(&mut self, i: usize, query: String) {
+        let Some(opts) = self.tabs.get(i).map(|tab| tab.search.next.as_ref().map_or(tab.search.options, |(n, _)| n.options)) else { return };
+        self.start_search_in_with_options(i, query, opts);
+    }
+
+    fn start_search_in_with_options(&mut self, i: usize, query: String, opts: SearchOptions) {
         let (waker, trace, viewport) = (self.waker.clone(), self.trace, self.viewport);
         let Some(tab) = self.tabs.get_mut(i) else { return };
         let from = tab.view.current_page(viewport);
         tab.search.stop();
-        let mut shown = std::mem::replace(&mut tab.search, crate::tab::Search::new(query.clone()));
+        let mut shown = std::mem::replace(&mut tab.search, crate::tab::Search::with_options(query.clone(), opts));
         // What the old search showed runs again here, so its stale flag is cleared with it.
         shown.stale = false;
-        let Some(doc) = tab.doc.clone() else { return };
+        let Some(doc) = tab.doc.clone() else {
+            if i == self.active {
+                self.search_sidebar.invalidate();
+            }
+            return;
+        };
         if query.trim().is_empty() {
+            if i == self.active {
+                self.search_sidebar.invalidate();
+            }
             return;
         }
-        let q = match Query::new(&query, SearchOptions::default()) {
+        let q = match Query::new(&query, opts) {
             Ok(q) => q,
             Err(e) => {
                 tab.search.error = Some(e.to_string());
                 tab.search.done = true;
+                if i == self.active {
+                    self.search_sidebar.invalidate();
+                }
                 return;
             }
         };
@@ -2950,12 +2974,15 @@ impl App {
         {
             return false;
         }
+        let mut swapped = false;
         if let Some((next, _)) = tab.search.next.take() {
             tab.search = *next;
+            swapped = true;
         }
         let vis = tab.view.vis.first..=tab.view.vis.last;
         let page_count = tab.view.layout.len();
         let mut first_page = false;
+        let mut pages_changed = false;
         for m in msgs {
             match m {
                 SearchMsg::Page(p) => {
@@ -2963,7 +2990,8 @@ impl App {
                         continue;
                     }
                     first_page |= tab.search.pages.is_empty();
-                    tab.search.pages.insert(p.page, p.count);
+                    let prev = tab.search.pages.insert(p.page, p.count);
+                    pages_changed |= prev != Some(p.count);
                     if vis.contains(&p.page) {
                         tab.search.want(p.page);
                     }
@@ -2977,44 +3005,59 @@ impl App {
                 SearchMsg::Done => tab.search.done = true,
             }
         }
+        if swapped {
+            self.search_sidebar.invalidate();
+        }
+        if pages_changed {
+            self.search_sidebar.bump_pages();
+        }
         // The first hit at or after the page on screen (the search starts there).
-        if first_page && tab.search.current.is_none() {
+        if first_page && self.tab().is_some_and(|t| t.search.current.is_none()) {
             self.next_hit(true);
         }
         true
     }
 
-    /// Go to the next (or previous) hit, wrapping; its page's rectangles are resolved here if
-    /// the worker hasn't yet, to scroll to it.
-    pub fn next_hit(&mut self, forward: bool) {
+    /// Change the active tab's search options, restarting its search with the same query.
+    /// While a non-empty search is restarting, the currently displayed search keeps its own
+    /// options so its held counts, hit indices and cached snippets stay consistent until the
+    /// new search swaps in.
+    pub fn set_search_options(&mut self, opts: SearchOptions) {
+        let Some(tab) = self.tab_mut() else { return };
+        let old = tab.search.next.as_ref().map_or(tab.search.options, |(n, _)| n.options);
+        if old == opts {
+            return;
+        }
+        let q = tab.search.next.as_ref().map_or_else(|| tab.search.query.clone(), |(n, _)| n.query.clone());
+        if q.trim().is_empty() {
+            tab.search.options = opts;
+            if let Some((next, _)) = &mut tab.search.next {
+                next.options = opts;
+            }
+            crate::edit::replace::dismiss(self);
+            self.search_sidebar.invalidate();
+            return;
+        }
+        crate::edit::replace::dismiss(self);
+        self.start_search_in_with_options(self.active, q, opts);
+    }
+
+    /// Go to the match at `(page, k)` of the active tab's search.
+    pub fn go_to_hit(&mut self, page: usize, k: usize) {
         let (viewport, scale, trace) = (self.viewport, self.scale, self.trace);
         let Some(tab) = self.tab_mut() else { return };
+        if !tab.search.pages.get(&page).is_some_and(|&n| k < n) {
+            return;
+        }
         let here = tab.spot();
-        let pages = &tab.search.pages;
-        let (Some((&first, _)), Some((&last, &last_n))) = (pages.first_key_value(), pages.last_key_value()) else { return };
-        let next = match tab.search.current {
-            None => {
-                let page = tab.view.current_page(viewport);
-                (pages.range(page..).next().map_or(first, |(p, _)| *p), 0)
-            }
-            Some((p, k)) if forward => match pages.get(&p) {
-                Some(&n) if k + 1 < n => (p, k + 1),
-                _ => (pages.range(p + 1..).next().map_or(first, |(p, _)| *p), 0),
-            },
-            Some((p, k)) => match k.checked_sub(1) {
-                Some(k) if pages.contains_key(&p) => (p, k),
-                _ => pages.range(..p).next_back().map_or((last, last_n.saturating_sub(1)), |(p, n)| (*p, n.saturating_sub(1))),
-            },
-        };
-        tab.search.current = Some(next);
-        tab.search.back = !forward;
-        let (p, k) = next;
+        tab.search.current = Some((page, k));
+        let (p, k) = (page, k);
         if trace {
             eprintln!("trace: {:>7.1} ms jump to hit on page {}", process_ms(), p + 1);
         }
         let jump = Some((p, Instant::now(), false));
         if !tab.search.resolved.contains_key(&p)
-            && let (Some(doc), Ok(q)) = (tab.doc.clone(), Query::new(&tab.search.query, SearchOptions::default()))
+            && let (Some(doc), Ok(q)) = (tab.doc.clone(), Query::new(&tab.search.query, tab.search.options))
         {
             let t = Instant::now();
             let hits = doc.find_on_page(p, &q, usize::MAX).and_then(|(_, m)| doc.resolve_matches(p, &m)).unwrap_or_default();
@@ -3043,7 +3086,35 @@ impl App {
             crate::nav::searched(tab, here, trace);
         }
         self.jump = jump;
+        self.search_sidebar.reveal = Some((p, k));
         crate::split::moved(self);
         tiles::jumped(self);
+    }
+
+    /// Go to the next (or previous) hit, wrapping; its page's rectangles are resolved here if
+    /// the worker hasn't yet, to scroll to it.
+    pub fn next_hit(&mut self, forward: bool) {
+        let viewport = self.viewport;
+        let Some(tab) = self.tab() else { return };
+        let pages = &tab.search.pages;
+        let (Some((&first, _)), Some((&last, &last_n))) = (pages.first_key_value(), pages.last_key_value()) else { return };
+        let next = match tab.search.current {
+            None => {
+                let page = tab.view.current_page(viewport);
+                (pages.range(page..).next().map_or(first, |(p, _)| *p), 0)
+            }
+            Some((p, k)) if forward => match pages.get(&p) {
+                Some(&n) if k + 1 < n => (p, k + 1),
+                _ => (pages.range(p + 1..).next().map_or(first, |(p, _)| *p), 0),
+            },
+            Some((p, k)) => match k.checked_sub(1) {
+                Some(k) if pages.contains_key(&p) => (p, k),
+                _ => pages.range(..p).next_back().map_or((last, last_n.saturating_sub(1)), |(p, n)| (*p, n.saturating_sub(1))),
+            },
+        };
+        if let Some(tab) = self.tab_mut() {
+            tab.search.back = !forward;
+        }
+        self.go_to_hit(next.0, next.1);
     }
 }

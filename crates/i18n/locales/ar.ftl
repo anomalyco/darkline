@@ -40,6 +40,25 @@ find-no-matches = لا توجد مطابقات
 find-hit-page = صفحة { $page }
 previous-match = المطابقة السابقة
 next-match = المطابقة التالية
+search-panel = بحث
+search-results = نتائج البحث
+search-document = البحث في المستند
+search-searching = جارٍ البحث…
+search-matches-searching = { $count ->
+    [zero] لا توجد مطابقات…
+    [one] مطابقة واحدة…
+    [two] مطابقتان…
+    [few] { $count } مطابقات…
+    [many] { $count } مطابقة…
+   *[other] { $count } مطابقة…
+}
+search-sidebar-empty = تظهر مطابقات هذا المستند هنا. اكتب كلمة أو عبارة أعلاه للبحث.
+search-no-matches-for = لا توجد نتائج للبحث "{ $query }".
+search-match-case = مطابقة حالة الأحرف
+search-whole-word = مطابقة الكلمة كاملة
+search-regex = استخدام تعبير نمطي
+search-result-row = { $page }، { $snippet }، المطابقة { $index }
+search-result-loading = { $page }، المطابقة { $index }
 replace-with = استبدال بـ
 replace-match = استبدال
 replace-all = استبدال الكل

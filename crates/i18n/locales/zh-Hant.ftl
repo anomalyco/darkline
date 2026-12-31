@@ -40,6 +40,20 @@ find-no-matches = 沒有符合項目
 find-hit-page = 第 { $page } 頁
 previous-match = 上一個符合項目
 next-match = 下一個符合項目
+search-panel = 搜尋
+search-results = 搜尋結果
+search-document = 搜尋文件
+search-searching = 正在搜尋…
+search-matches-searching = { $count ->
+   *[other] { $count } 個符合項目…
+}
+search-sidebar-empty = 此文件中的符合項目會顯示在這裡。在上方輸入單字或詞組以搜尋。
+search-no-matches-for = 沒有符合「{ $query }」的結果。
+search-match-case = 區分大小寫
+search-whole-word = 符合全字
+search-regex = 使用正規表示式
+search-result-row = { $page }，{ $snippet }，第 { $index } 個符合項目
+search-result-loading = { $page }，第 { $index } 個符合項目
 replace-with = 取代為
 replace-match = 取代
 replace-all = 全部取代
