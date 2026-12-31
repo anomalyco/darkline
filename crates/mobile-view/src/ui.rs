@@ -133,16 +133,25 @@ impl<H: Host> Ui<'_, H> {
                         .py(8.),
                 );
                 if s.error.is_some() {
-                    if let Some(retry) = s.retry {
+                    if let Some(pending) = &s.pending_enable {
+                        let label = t::open_format_enable(reader_core::FormatRegistry::global().display_name(pending.format));
+                        pill = pill.child(
+                            self.primary(&label, |s| s.enable_pending_format())
+                                .key("mobile-enable-format")
+                                .shrink(),
+                        );
+                    } else if let Some(retry) = s.retry {
                         pill = pill.child(self.word(t::drive_try_again(), move |s| {
                             s.error = None;
                             s.retry = None;
+                            s.pending_enable = None;
                             retry(s);
                         }));
                     }
                     pill = pill.child(self.glyph(t::close(), &ic::CLOSE, |s| {
                         s.error = None;
                         s.retry = None;
+                        s.pending_enable = None;
                     }));
                 }
                 pills = pills.child(pill);

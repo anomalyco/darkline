@@ -4,7 +4,7 @@
 use crate::{app::App, chrome, groups, own_menu::{Item, Rows}};
 use reader_core::tabs::{TabGroup, TabLayout};
 use reader_i18n::t;
-use rune::{Cursor, Direction, Drag, El, FileDialogOptions, Icon, Phase, PointerPress, Tx, col, el, icon, row, text};
+use rune::{Cursor, Direction, Drag, El, Icon, Phase, PointerPress, Tx, col, el, icon, row, text};
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, Kit, shell};
 use rune_theme_opencode::icons as ic;
 use std::collections::HashMap;
@@ -77,7 +77,7 @@ pub fn context(s: &mut App, p: PointerPress, _: &mut Tx) {
 }
 
 pub fn open_in(_: &mut App, group: u64, tx: &mut Tx) {
-    let options = FileDialogOptions { title: t::open_dialog_title().into(), ..Default::default() }.filter("PDF", &["pdf"]);
+    let options = crate::files::open_document_options(true);
     crate::files::ask_open(tx, options, move |s: &mut App, paths, _| {
         if paths.is_empty() { return; }
         for path in paths {

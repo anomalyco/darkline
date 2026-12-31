@@ -16,10 +16,10 @@
 
 use crate::app::App;
 use crate::background::Lane;
-use reader_core::{CancelToken, DestFrame, DestPlace, Document, PageTheme, PixelRect, RenderRequest, Size};
+use reader_core::{CancelToken, DestFrame, DestPlace, Document, NotePreview, PageTheme, PixelRect, RenderRequest, Size};
 use reader_i18n::t;
-use rune::{Color, Cursor, Direction, Drag, El, Live, MagnifyEvent, Phase, Pixels, Tx, WheelEvent, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit};
+use rune::{Color, Cursor, Direction, Drag, El, Live, MagnifyEvent, Phase, Pixels, ScrollSpec, Tx, WheelEvent, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar};
 use rune_theme_opencode::icons as ic;
 use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, channel};
@@ -82,12 +82,18 @@ const WHEEL_GUARD: Duration = Duration::from_millis(250);
 /// 2×, 16 at 1×) while keeping memory tightly capped. What moving and zooming renders isn't kept.
 const CACHE_MAX_ENTRIES: usize = 16;
 const CACHE_MAX_BYTES: usize = 24 << 20;
+/// A note preview card: about 300 points wide and at most 440 high including its footer.
+const NOTE_W: f32 = 300.0;
+const NOTE_MAX_H: f32 = 440.0;
+const NOTE_PAD: f32 = 12.0;
 
 /// Copyable summary of a hovered internal link passed from `nav::hover` without cloning
 /// `LinkTarget` or querying destination page sizes on the UI thread.
 #[derive(Clone, Copy, Debug)]
 pub struct InternalLink {
     pub src_page: usize,
+    /// Its place in the source page's links, for note previews.
+    pub link_index: usize,
     pub link_rect: [f32; 4],
     pub dest_page: usize,
     pub dest_top: Option<f32>,
@@ -99,6 +105,7 @@ struct PreviewKey {
     doc_id: u64,
     layers: u64,
     page: usize,
+    link_index: usize,
     /// The destination's top, left and rectangle in whole points (`u32::MAX` where it has none).
     dest: [u32; 6],
     theme: PageTheme,
@@ -404,18 +411,24 @@ struct RenderJob {
     seq: u64,
     doc: Document,
     page: usize,
+    src_page: usize,
     theme: PageTheme,
     display_scale: f32,
     cancel: CancelToken,
     work: Work,
 }
 
+enum Outcome {
+    Note(NotePreview),
+    /// `None` on render failure or invalid dimensions so `poll()` always clears `in_flight`.
+    Bitmap(Option<(Bitmap, Camera, Option<String>)>),
+}
+
 struct RenderResult {
     seq: u64,
     /// The preview it opens, to keep it by.
     key: Option<PreviewKey>,
-    /// `None` on render failure or invalid dimensions so `poll()` always clears `in_flight`.
-    opened: Option<(Bitmap, Camera, Option<String>)>,
+    outcome: Outcome,
 }
 
 struct Bitmap {
@@ -445,6 +458,8 @@ struct ActiveHover {
     key: PreviewKey,
     /// Waiting for `HOVER_DELAY` before showing a cached preview or dispatching a render job.
     pending: Option<PendingRender>,
+    /// A note's text preview, shown instead of a page bitmap when the link names a note.
+    note: Option<NotePreview>,
     /// Present only once the bitmap has landed (from cache or worker).
     ready: Option<Ready>,
     /// Currently running render job, cancelled if the hover moves or clears.
@@ -460,6 +475,10 @@ impl ActiveHover {
         if let Some((_, cancel)) = self.in_flight.take() {
             cancel.cancel();
         }
+    }
+
+    fn shown(&self) -> bool {
+        self.ready.is_some() || self.note.is_some()
     }
 }
 
@@ -519,7 +538,7 @@ impl State {
         self.next = None;
         let Some(mut active) = self.active.take() else { return false };
         active.cancel_render();
-        active.ready.is_some()
+        active.shown()
     }
 
     /// Release cached previews and cancel any active hover for a closed or replaced document.
@@ -558,7 +577,7 @@ impl State {
                 if job.cancel.is_cancelled() {
                     return true;
                 }
-                let opened = render_job(&job);
+                let outcome = render_job(&job);
                 // Release per-thread decoded page streams and font caches so the preview worker
                 // doesn't pin heavy page data after the render finishes.
                 // Without threads these are the pages' own.
@@ -571,9 +590,9 @@ impl State {
                     Work::Open { key, .. } => Some(*key),
                     Work::More(_) => None,
                 };
-                // Always send a completion message for non-cancelled jobs (even when `opened` is
+                // Always send a completion message for non-cancelled jobs (even when a bitmap is
                 // `None`) so `poll()` clears `active.in_flight` instead of staying stuck.
-                if tx.send(RenderResult { seq: job.seq, key, opened }).is_err() {
+                if tx.send(RenderResult { seq: job.seq, key, outcome }).is_err() {
                     return false;
                 }
                 if let Some(w) = &waker {
@@ -597,7 +616,7 @@ impl State {
         let cancel = CancelToken::new();
         let Some(active) = &mut self.active else { return };
         active.cancel_render();
-        let job = RenderJob { seq, doc: active.doc.clone(), page: active.key.page, theme: active.key.theme, display_scale: active.display_scale, cancel: cancel.clone(), work };
+        let job = RenderJob { seq, doc: active.doc.clone(), page: active.key.page, src_page: active.link.src_page, theme: active.key.theme, display_scale: active.display_scale, cancel: cancel.clone(), work };
         if let Some(lane) = self.ensure_worker(waker) {
             lane.send(job);
             if let Some(active) = &mut self.active {
@@ -694,6 +713,7 @@ fn blocked(s: &App) -> bool {
         || s.edit.page_menu.is_some()
         || s.layout_open
         || s.aa_open
+        || crate::book_style::popover_open(s)
         || crate::edit::markup::popover_open(s)
         || crate::edit::measure::popover_open(s)
         || crate::edit::sign::menu_open(s)
@@ -802,8 +822,21 @@ fn quantize(v: Option<f32>) -> u32 {
     }
 }
 
-/// Finds what to show, for a link's preview, and renders it on the worker thread.
-fn render_job(job: &RenderJob) -> Option<(Bitmap, Camera, Option<String>)> {
+/// Finds what to show, for a link's preview, on the worker thread: a note's own words, or its
+/// rendered page.
+fn render_job(job: &RenderJob) -> Outcome {
+    if job.cancel.is_cancelled() {
+        return Outcome::Bitmap(None);
+    }
+    if let Work::Open { key, .. } = &job.work
+        && let Some(note) = job.doc.note_preview(job.src_page, key.link_index)
+    {
+        return Outcome::Note(note);
+    }
+    Outcome::Bitmap(render_bitmap(job))
+}
+
+fn render_bitmap(job: &RenderJob) -> Option<(Bitmap, Camera, Option<String>)> {
     if job.page >= job.doc.page_count() || job.cancel.is_cancelled() {
         return None;
     }
@@ -907,6 +940,7 @@ pub fn hover(s: &mut App, side: Option<usize>, hovered: Option<InternalLink>, pr
             doc_id: doc.id(),
             layers: doc.layer_generation(),
             page: link.dest_page,
+            link_index: link.link_index,
             dest: [link.dest_top, link.dest_place.left, x0, y0, x1, y1].map(quantize),
             theme: tab.view.page_theme,
             room: room.map(|v| v as u16),
@@ -925,6 +959,7 @@ pub fn hover(s: &mut App, side: Option<usize>, hovered: Option<InternalLink>, pr
             display_scale,
             key,
             pending: Some(PendingRender { due_at: tx.clock() + HOVER_DELAY, work }),
+            note: None,
             ready: None,
             in_flight: None,
             over_card: false,
@@ -945,7 +980,7 @@ pub fn hover(s: &mut App, side: Option<usize>, hovered: Option<InternalLink>, pr
     tx.wake_after(Duration::from_secs_f64(HOVER_DELAY));
     // A card that's up has its grace here too, so a link crossed on the way to it doesn't take it
     // away.
-    if let Some(active) = s.link_preview.active.as_mut().filter(|a| a.ready.is_some()) {
+    if let Some(active) = s.link_preview.active.as_mut().filter(|a| a.shown()) {
         active.leave_at.get_or_insert(tx.clock() + LEAVE_GRACE);
         tx.wake_after(Duration::from_secs_f64(LEAVE_GRACE));
         s.link_preview.next = Some(Box::new(hover));
@@ -964,7 +999,7 @@ fn link_id(side: Option<usize>, tab_id: u64, link: &InternalLink) -> LinkId {
 /// one that isn't yet never shows.
 fn leave(s: &mut App, tx: &mut Tx) -> bool {
     let state = &mut s.link_preview;
-    let Some(active) = state.active.as_mut().filter(|a| a.ready.is_some()) else { return state.cancel_active() };
+    let Some(active) = state.active.as_mut().filter(|a| a.shown()) else { return state.cancel_active() };
     let at = tx.clock() + LEAVE_GRACE;
     state.next = None;
     if active.leave_at.is_none() {
@@ -983,7 +1018,7 @@ pub fn dismiss(s: &mut App) -> bool {
 /// A press at a point of the window: the card closes unless it's the card's own.
 pub fn pressed(s: &mut App, [x, y]: [f32; 2]) {
     let [cx, cy, w, h] = s.link_preview.card_at;
-    let up = s.link_preview.active.as_ref().is_some_and(|a| a.ready.is_some());
+    let up = s.link_preview.active.as_ref().is_some_and(ActiveHover::shown);
     if !(up && x >= cx && x < cx + w && y >= cy && y < cy + h) {
         s.link_preview.cancel_active();
     }
@@ -991,7 +1026,7 @@ pub fn pressed(s: &mut App, [x, y]: [f32; 2]) {
 
 /// Esc: closes the card, for as long as the pointer stays on its link. True when one was up.
 pub fn escape(s: &mut App) -> bool {
-    let Some(id) = s.link_preview.active.as_ref().filter(|a| a.ready.is_some() && active_valid(s, a).is_some()).map(|a| link_id(a.side, a.tab_id, &a.link)) else { return false };
+    let Some(id) = s.link_preview.active.as_ref().filter(|a| a.shown() && active_valid(s, a).is_some()).map(|a| link_id(a.side, a.tab_id, &a.link)) else { return false };
     s.link_preview.closed = Some(id);
     s.link_preview.cancel_active()
 }
@@ -1094,12 +1129,23 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         if keep.is_none() && !wanted {
             continue;
         }
-        let opened = res.opened.map(|(b, camera, page_label)| Opened { shot: Shot { pixels: Pixels::from_rgba(b.size[0], b.size[1], b.data), crop: b.crop }, camera, page_label });
+        let (note, opened) = match res.outcome {
+            Outcome::Note(note) => (Some(note), None),
+            Outcome::Bitmap(opened) => (
+                None,
+                opened.map(|(b, camera, page_label)| Opened { shot: Shot { pixels: Pixels::from_rgba(b.size[0], b.size[1], b.data), crop: b.crop }, camera, page_label }),
+            ),
+        };
         if let (Some(key), Some(opened)) = (keep, &opened) {
             s.link_preview.cache_insert(key, opened.clone());
         }
         let Some(active) = s.link_preview.active.as_mut().filter(|a| a.in_flight.as_ref().is_some_and(|(seq, _)| *seq == res.seq)) else { continue };
         active.in_flight = None;
+        if let Some(note) = note {
+            active.note = Some(note);
+            changed = true;
+            continue;
+        }
         match (&mut active.ready, opened) {
             (Some(ready), Some(opened)) => {
                 ready.shot = opened.shot;
@@ -1304,19 +1350,142 @@ fn drag(s: &mut App, side: Option<usize>, d: &mut Drag, tx: &mut Tx) {
 
 /// Goes to the link's destination, as a click on the link does.
 fn go(s: &mut App, side: Option<usize>) {
-    let Some(link) = s.link_preview.active.as_ref().map(|a| a.link) else { return };
+    let Some((link, note)) = s.link_preview.active.as_ref().map(|a| (a.link, a.note.clone())) else { return };
+    let (page, top) = note.map_or((link.dest_page, link.dest_top), |n| (n.page.unwrap_or(link.dest_page), n.top.or(link.dest_top)));
     dismiss(s);
     crate::split::pressed(s, side);
-    crate::nav::jump(s, |s| s.go_to_page(link.dest_page, link.dest_top));
+    crate::nav::jump(s, |s| s.go_to_page(page, top));
 }
 
-/// Floating link preview card for pane `side`, when a rendered bitmap is ready and valid.
+/// Wrapped line count for the note card's height estimate.
+fn wrapped_lines(t: &str, font: rune::TextStyle, max_w: f32) -> usize {
+    let space = rune::text::measure(" ", &[], font, None).0;
+    let mut lines = 0usize;
+    for para in t.split('\n') {
+        if para.trim().is_empty() {
+            lines += 1;
+            continue;
+        }
+        let mut cur = 0.0;
+        let mut count = 1usize;
+        for word in para.split_whitespace() {
+            let w = rune::text::measure(word, &[], font, None).0;
+            if cur > 0.0 && cur + space + w > max_w {
+                count += 1;
+                cur = w;
+            } else if cur > 0.0 {
+                cur += space + w;
+            } else {
+                cur = w;
+            }
+        }
+        lines += count;
+    }
+    lines.max(1)
+}
+
+fn line_height(font: rune::TextStyle) -> f32 {
+    if font.line_height > 0.0 { font.line_height } else { font.size * 1.25 }
+}
+
+fn note_height(note: &NotePreview, k: &Kit) -> f32 {
+    let body_font = k.ty.ui;
+    let title_font = k.ty.ui_medium;
+    let max_w = NOTE_W - 2.0 * NOTE_PAD;
+    let title = note.title.as_deref().filter(|t| !t.trim().is_empty());
+    let mut h = 2.0 * NOTE_PAD;
+    if let Some(t) = title {
+        h += wrapped_lines(t, title_font, max_w) as f32 * line_height(title_font);
+        if !note.text.trim().is_empty() {
+            h += 4.0;
+        }
+    }
+    if !note.text.trim().is_empty() {
+        h += wrapped_lines(&note.text, body_font, max_w) as f32 * line_height(body_font);
+    } else if title.is_none() {
+        h += line_height(body_font);
+    }
+    let max_content = (NOTE_MAX_H - FOOTER_H - 2.0).max(80.0);
+    h.clamp(80.0, max_content)
+}
+
+fn note_overlay(k: &Kit, active: &ActiveHover, note: &NotePreview, viewport: [f32; 2]) -> Option<El> {
+    let c = &k.c;
+    let w = NOTE_W;
+    let h = note_height(note, k);
+    let [x, y] = place_card(active.link_rect, [w, h], viewport)?;
+    let title = note
+        .title
+        .as_deref()
+        .filter(|t| !t.trim().is_empty())
+        .map(|t| text(t.to_string()).key("link-preview-note-title").font(k.ty.ui_medium).color(c.text_base).wrap().w_full());
+    let words = text(note.text.clone()).key("link-preview-note-text").font(k.ty.ui).color(c.text_base).wrap().w_full().selectable(true);
+    let body = col().w_full().px(NOTE_PAD).py(NOTE_PAD).gap(4.0).children(title).child(words);
+    let content = col().key("link-preview-note-scroll").w(w).h(h).scroll(ScrollSpec::default()).scroll_bar(k).child(body);
+    let side = active.side;
+    let footer = row()
+        .key("link-preview-footer")
+        .w(w)
+        .h(FOOTER_H)
+        .px(FOOTER_INSET)
+        .center_y()
+        .fill(c.bg_base)
+        .border_sides([1.0, 0.0, 0.0, 0.0], c.border_muted)
+        .child(
+            row().grow(1.0).justify_end().child(
+                Button::new(t::link_preview_go_to_note())
+                    .variant(ButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |s: &mut App| go(s, side))
+                    .build(k)
+                    .key("link-preview-go-note")
+                    .preserve_focus_on_press(true),
+            ),
+        );
+    let inner = col().w(w).radius((k.radius.md - 1.0).max(0.0)).clip_soft(0.0).fill(c.bg_base).child(content).child(footer);
+    let label = note.title.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| t::notes().to_string());
+    let card = col()
+        .key("link-preview")
+        .absolute(x, y)
+        .unmirrored()
+        .w(w + 2.0)
+        .padding(1.0)
+        .radius(k.radius.md)
+        .fill(c.bg_base)
+        .border(1.0, c.border_base)
+        .hit()
+        .on_wheel(|_: &mut App, _: WheelEvent, tx: &mut Tx| {
+            tx.live_only();
+            true
+        })
+        .on_magnify(|_: &mut App, _: MagnifyEvent, tx: &mut Tx| {
+            tx.live_only();
+            true
+        })
+        .on_hover_change(|s: &mut App, inside: bool, tx: &mut Tx| over_card(s, inside, tx))
+        .on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
+            s.link_preview.card_at = r;
+            tx.live_only();
+        })
+        .on_press(|_: &mut App| {})
+        .role("dialog")
+        .label(label)
+        .transition(rune::Transition::none())
+        .child(inner);
+    Some(k.elevate(card, &k.elevation.floating))
+}
+
+/// Floating link preview card for pane `side`, when a rendered bitmap or note preview is ready
+/// and valid.
 pub fn overlay(s: &App, k: &Kit, side: Option<usize>) -> Option<El> {
     let active = s.link_preview.active.as_ref()?;
     if active.side != side {
         return None;
     }
     let viewport = active_valid(s, active)?;
+    if let Some(note) = &active.note {
+        return note_overlay(k, active, note, viewport);
+    }
     let ready = active.ready.as_ref()?;
     let [w, h] = ready.camera.card;
     let [x, y] = place_card(active.link_rect, [w, h], viewport)?;

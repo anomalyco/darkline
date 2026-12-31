@@ -40,7 +40,7 @@ struct TabbedReader: View {
         layout
             .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
             .sheet(item: $renamingGroup) { RenameGroupSheet(request: $0, tabs: tabs) }
-            .fileImporter(isPresented: $tabs.picking, allowedContentTypes: FileName.openPdfTypes) { r in
+            .fileImporter(isPresented: $tabs.picking, allowedContentTypes: FileName.openDocumentTypes) { r in
                 if case let .success(url) = r { window.open(url: url) } else { tabs.openGroup = nil }
             }
             // Closing a tab with unsaved changes (×, ⌘W, Close other tabs once a tab, Back with one):

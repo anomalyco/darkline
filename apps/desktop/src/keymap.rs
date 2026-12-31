@@ -267,6 +267,7 @@ impl Layer {
                     || crate::scan::popover_open(s)
                     || crate::scene3d::popover_open(s)
                     || crate::overlay::popover_open(s)
+                    || crate::book_style::popover_open(s)
             }
             Palette => s.palette.open,
             ImageViewer => s.viewer.open.is_some(),

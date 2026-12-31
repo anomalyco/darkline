@@ -9,7 +9,7 @@ use crate::keymap::{Keys, Layer, per, same};
 use crate::tab::Fit;
 use reader_core::{FormatCapabilities, PagePreset};
 use reader_i18n::{Msg, msg, t};
-use rune::{FileDialogOptions, Icon, Tx};
+use rune::{Icon, Tx};
 use rune_theme_opencode::icons as ic;
 use std::sync::{Mutex, OnceLock};
 
@@ -681,10 +681,7 @@ pub fn tool(id: &str) -> Option<&'static Command> {
 // ---- Actions that live nowhere else ----
 
 pub fn open_dialog(tx: &mut Tx) {
-    let options = FileDialogOptions { title: t::open_dialog_title().into(), ..Default::default() }.filter("PDF", &["pdf"]);
-    // Built-in formats already enabled in Settings are offered in the picker too.
-    let enabled = reader_core::FormatRegistry::global().enabled_meta();
-    let options = enabled.iter().filter(|m| !m.id.is_pdf() && !m.extensions.is_empty()).fold(options, |o, m| o.filter(m.display_name, m.extensions));
+    let options = crate::files::open_document_options(true);
     crate::files::ask_open(tx, options, |s: &mut App, paths, _tx| {
         for p in paths {
             s.open_path(p);
@@ -1049,7 +1046,8 @@ fn table() -> Vec<Command> {
         plain("Edit", msg::AGENTS_RESUME_MENU, |s, _| crate::agents::resume(s)).after_standard().when(crate::agents::stopped_now).needs(Needs::Agents),
         // Reading mode (Page | Text): the same id, reading-mode, on every platform. Off macOS
         // Ctrl+H, as on Android's hardware keyboards (Ctrl+Alt is AltGr).
-        item("View", msg::READING_MODE, per("mod+alt+r", "ctrl+h", "ctrl+h"), |s, _| crate::nav::jump(s, crate::reading::toggle)).when(has_document).doc(),
+        item("View", msg::READING_MODE, per("mod+alt+r", "ctrl+h", "ctrl+h"), |s, _| crate::nav::jump(s, crate::reading::toggle)).when(|s| has_document(s) && !has_reflowable_document(s)).doc(),
+        item("View", msg::MOBILE_TEXT_OPTIONS, Keys::NONE, crate::book_style::toggle_and_focus).id_("text-options").when(has_reflowable_document).doc(),
         item("View", msg::USE_DARK_PAGES, per("mod+shift+d", "shift+alt+d", "shift+alt+d"), |s, tx| {
             tx.instant();
             s.set_dark_pages(s.active, !s.dark_pages());

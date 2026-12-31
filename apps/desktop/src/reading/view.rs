@@ -788,6 +788,9 @@ pub fn aa_button(s: &App, k: &Kit) -> El {
 }
 
 pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
+    // The book text options popover shares this window layer, and is open while PDF Reading
+    // mode is not active.
+    crate::book_style::layers(s, k, layer);
     if !super::active(s) {
         return;
     }

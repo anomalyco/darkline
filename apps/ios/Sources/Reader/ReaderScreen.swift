@@ -93,6 +93,9 @@ struct ReaderScreen: View {
     @State private var readingStyle = ReadingStyle.saved
     @State private var readingPanelShown = false
     @State private var readingPanelHeight: CGFloat = 300
+    /// A reflowable book's Aa panel and its height.
+    @State private var bookPanelShown = false
+    @State private var bookPanelHeight: CGFloat = 380
     @State private var contentsShown = false
     @State private var photo: PhotosPickerItem?
     /// The screen's width, for whether the iPad's tools fit with their words.
@@ -103,7 +106,7 @@ struct ReaderScreen: View {
     /// (Page ⇄ text on the phone, Share on the iPad), which goes into ⋯ where the other has it: with
     /// one more, iOS drops the title from the bar instead of cutting it short.
     private var muteInBar: Bool { session.media.enabled && session.hasMedia && !(tabs?.stripShown ?? false) }
-    private var readingInBar: Bool { !regular && !muteInBar }
+    private var readingInBar: Bool { !regular && !muteInBar && !session.isReflowable }
     private var shareInBar: Bool { regular && !muteInBar }
     private var sidebarWidth: CGFloat { DocumentSidebar.width(sidebarAsked, screen: width) }
     /// Back asks first: edited, and the only document (with more tabs it goes Home, the edits kept).
@@ -138,7 +141,7 @@ struct ReaderScreen: View {
             .onChange(of: readingStyle) { _, s in s.save() }
             // Another tab's document: what this screen had open over the last one goes.
             .onChange(of: ObjectIdentifier(session)) {
-                (asking, renaming, pagesShown, readingPanelShown, contentsShown, goToText) = (false, false, false, false, false, "")
+                (asking, renaming, pagesShown, readingPanelShown, bookPanelShown, contentsShown, goToText) = (false, false, false, false, false, false, "")
             }
             // The iPad's screen goes on from tab to tab: only a nudge of the same document's counts.
             .onChange(of: Nudge(session: ObjectIdentifier(session), nudge: session.readingSizeNudge)) { old, n in
@@ -251,7 +254,7 @@ struct ReaderScreen: View {
                 // Over the pages, under the bar: it moves nothing as it comes and goes.
                 VStack(spacing: 8) {
                     if ownTitle, !session.searchShown, !session.chromeHidden { Menu { renameItem } label: { ReaderTitle(session: session) }.buttonStyle(.plain) }
-                    if session.searchShown, !session.chromeHidden { SearchPanel(session: session, covered: readingPanelShown) { searchHeight = $0 }.frame(maxWidth: 560) }
+                    if session.searchShown, !session.chromeHidden { SearchPanel(session: session, covered: readingPanelShown || bookPanelShown) { searchHeight = $0 }.frame(maxWidth: 560) }
                     if session.repaired, !session.chromeHidden { RepairedBanner(session: session) }
                     if !session.isEditable, !session.isPdf, !session.readOnlyDismissed, !session.chromeHidden {
                         ReadOnlyBanner(session: session) { session.readOnlyDismissed = true }
@@ -342,12 +345,17 @@ struct ReaderScreen: View {
         // button there hid the bar's whole group of buttons while it was up (iOS 26 turns the
         // button into what it presents). Sideways a sheet from the screen fills it, its height
         // ignored, where the button's stays a card under the bar.
-        if session.readingText {
+        // Aa while reading or for a reflowable book (its text options, never PDF reading mode).
+        if session.readingText || session.isReflowable {
             ToolbarItem(placement: .topBarTrailing) {
-                Button(Strings.textOptions, systemImage: "textformat") { readingPanelShown = true }
-                    .accessibilityLabel(Strings.textOptions)
-                    .accessibilityIdentifier("reading-options")
-                    .popover(isPresented: readingPanelOn(popover: true)) { readingPanel }
+                Button(Strings.textOptions, systemImage: "textformat") {
+                    if session.isReflowable { bookPanelShown = true } else { readingPanelShown = true }
+                }
+                .accessibilityLabel(Strings.textOptions)
+                .accessibilityIdentifier(session.isReflowable ? "book-options" : "reading-options")
+                .popover(isPresented: session.isReflowable ? bookPanelOn(popover: true) : readingPanelOn(popover: true)) {
+                    if session.isReflowable { bookPanel } else { readingPanel }
+                }
             }
         }
         // With the iPad's strip, each tab's speaker mutes it instead.
@@ -475,6 +483,7 @@ struct ReaderScreen: View {
             }
             .sheet(isPresented: $contentsShown) { ContentsSheet(session: session) }
             .sheet(isPresented: readingPanelOn(popover: false)) { readingPanel }
+            .sheet(isPresented: bookPanelOn(popover: false)) { bookPanel }
             // A page's media on the web: asked before the browser opens it (never fetched here).
             .alert(Strings.mediaExternalTitle, isPresented: Binding(get: { session.media.remote != nil }, set: { if !$0 { session.media.remote = nil } }), presenting: session.media.remote) { _ in
                 Button(Strings.mediaExternalOpen) { session.media.openRemote() }
@@ -523,6 +532,21 @@ struct ReaderScreen: View {
             .presentationCompactAdaptation(.sheet)
             .presentationDetents([.height(readingPanelHeight)])
             .presentationBackgroundInteraction(.enabled(upThrough: .height(readingPanelHeight)))
+    }
+
+    /// A book's Aa panel shown, as the button's popover or the upright phone's sheet.
+    private func bookPanelOn(popover: Bool) -> Binding<Bool> {
+        Binding(get: { (regular || heightClass == .compact) == popover && bookPanelShown }, set: { bookPanelShown = $0 })
+    }
+
+    /// A book's Aa panel, as tall as what it holds, the pages live above it to see each change.
+    private var bookPanel: some View {
+        BookTextPanel(style: Binding(get: { session.bookStyle }, set: { session.setBookStyle($0) }),
+                      rtl: session.document.layoutHints.rightToLeft)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { bookPanelHeight = max($0 + 16, 240) }
+            .presentationCompactAdaptation(.sheet)
+            .presentationDetents([.height(bookPanelHeight)])
+            .presentationBackgroundInteraction(.enabled(upThrough: .height(bookPanelHeight)))
     }
 
     /// Reading mode on or off, the same on every platform: one toggle with the reader's icon (a page
@@ -612,7 +636,7 @@ struct ReaderScreen: View {
             }
             if !readingInBar || !session.readingText {
                 ControlGroup {
-                    if !readingInBar {
+                    if !readingInBar, !session.isReflowable {
                         Toggle(isOn: readingOn) { Label(Strings.readingMode, systemImage: "doc.plaintext") }
                     }
                     if !session.readingText {
@@ -718,16 +742,18 @@ private struct ToolGroup: ViewModifier {
                             tool(Strings.watermark, "drop") { session.stamping = StampEntry() }
                         }
                     }
-                    ToolbarItem(id: "reading", placement: .secondaryAction, showsByDefault: false) {
-                        Toggle(isOn: Binding(get: { session.readingText }, set: { session.setReadingText($0) })) {
-                            HStack(spacing: 6) {
-                                Image(systemName: "doc.plaintext")
-                                if labels { Text(Strings.readingMode).lineLimit(1) }
+                    if !session.isReflowable {
+                        ToolbarItem(id: "reading", placement: .secondaryAction, showsByDefault: false) {
+                            Toggle(isOn: Binding(get: { session.readingText }, set: { session.setReadingText($0) })) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "doc.plaintext")
+                                    if labels { Text(Strings.readingMode).lineLimit(1) }
+                                }
+                                .padding(.horizontal, labels ? 4 : 0)
                             }
-                            .padding(.horizontal, labels ? 4 : 0)
+                            .toggleStyle(.button)
+                            .accessibilityLabel(Strings.readingMode)
                         }
-                        .toggleStyle(.button)
-                        .accessibilityLabel(Strings.readingMode)
                     }
                     if !session.readingText, session.isEditable {
                         ToolbarItem(id: "scan", placement: .secondaryAction, showsByDefault: false) {

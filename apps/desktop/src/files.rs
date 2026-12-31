@@ -93,7 +93,13 @@ pub fn is_document_candidate(name: &str, head: &[u8]) -> bool {
     if registry.probe_bytes(head, Some(name)).is_some() {
         return true;
     }
-    Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|ext| registry.has_extension(ext, false))
+    registry.accepts_path(Path::new(name), false)
+}
+
+/// The registered format owning `name`'s extension, if any (PDF is built in, not a plugin format).
+pub fn registered_format_for_name(name: &str) -> Option<&'static reader_core::FormatMeta> {
+    let ext = Path::new(name).extension().and_then(|e| e.to_str())?;
+    reader_core::FormatRegistry::global().find_by_extension(ext).map(|(meta, _)| meta)
 }
 
 /// Ensure a suggested save filename ends with `.pdf` without doubling an existing `.pdf` suffix
@@ -111,6 +117,19 @@ fn is_pdf_filter_entry(raw: &str) -> bool {
     s.eq_ignore_ascii_case("application/pdf") || s.trim_start_matches(['*', '.']).eq_ignore_ascii_case("pdf")
 }
 
+fn is_document_filter_entry(raw: &str) -> bool {
+    if is_pdf_filter_entry(raw) {
+        return true;
+    }
+    let s = raw.trim();
+    let registry = reader_core::FormatRegistry::global();
+    if registry.find_by_mime(s).is_some() {
+        return true;
+    }
+    let ext = s.trim_start_matches(['*', '.']);
+    registry.has_extension(ext, false)
+}
+
 /// Whether every filter entry in `options` is a PDF filter (and at least one entry is present).
 pub fn is_pdf_only_options(options: &rune::FileDialogOptions) -> bool {
     let mut any = false;
@@ -125,6 +144,42 @@ pub fn is_pdf_only_options(options: &rune::FileDialogOptions) -> bool {
     any
 }
 
+/// Whether every filter entry in `options` names a document this reader opens (a PDF filter or a
+/// registered format's extension or MIME type) and at least one entry is present.
+pub fn is_document_only_options(options: &rune::FileDialogOptions) -> bool {
+    let mut any = false;
+    for (_, exts) in &options.filters {
+        for raw in exts {
+            any = true;
+            if !is_document_filter_entry(raw) {
+                return false;
+            }
+        }
+    }
+    any
+}
+
+/// Options for the system's Open dialog: PDF only while no built-in format is enabled, else a
+/// leading Documents filter holding every enabled format's extensions (PDFs and EPUBs together on
+/// Windows and Linux by default), then PDF and one filter per enabled format. Rune's
+/// `FileDialogOptions` has no multiple-selection flag (that comes from `Tx::open_files` /
+/// `Tx::pick_files`), so `_multiple` is unused here.
+pub fn open_document_options(_multiple: bool) -> rune::FileDialogOptions {
+    let registry = reader_core::FormatRegistry::global();
+    let enabled = registry.enabled_meta();
+    if enabled.is_empty() {
+        return rune::FileDialogOptions { title: reader_i18n::t::open_dialog_title().into(), ..Default::default() }
+            .filter("PDF", &["pdf"]);
+    }
+    let options = rune::FileDialogOptions { title: reader_i18n::t::open_dialog_title_document().into(), ..Default::default() }
+        .filter(reader_i18n::t::open_filter_documents(), &registry.enabled_extensions())
+        .filter("PDF", &["pdf"]);
+    enabled
+        .iter()
+        .filter(|meta| !meta.id.is_pdf() && !meta.extensions.is_empty())
+        .fold(options, |o, meta| o.filter(meta.display_name, meta.extensions))
+}
+
 fn accepts_pdf(options: &rune::FileDialogOptions) -> bool {
     options.filters.iter().any(|(_, exts)| exts.iter().any(|raw| is_pdf_filter_entry(raw)))
 }
@@ -134,9 +189,10 @@ fn has_wildcard_filter(options: &rune::FileDialogOptions) -> bool {
 }
 
 /// On desktop native open dialogs, append a wildcard (`"*"`) filter whenever the dialog accepts
-/// PDFs so extensionless PDF files remain selectable across every OS: macOS `NSOpenPanel` lifts
-/// its strict extension filter, while Windows (`*.*`) and Linux's XDG portal (`*`) keep PDF as
-/// the default filter and expose an all-files fallback in the format menu.
+/// PDFs (including document dialogs that also list registered formats) so extensionless PDF files
+/// remain selectable across every OS: macOS `NSOpenPanel` lifts its strict extension filter, while
+/// Windows (`*.*`) and Linux's XDG portal (`*`) keep PDF as the default filter and expose an
+/// all-files fallback in the format menu.
 pub fn native_open_options(mut options: rune::FileDialogOptions) -> rune::FileDialogOptions {
     if accepts_pdf(&options) && !has_wildcard_filter(&options) {
         options = options.filter("", &["*"]);
@@ -146,8 +202,9 @@ pub fn native_open_options(mut options: rune::FileDialogOptions) -> rune::FileDi
 
 /// On macOS browsers, `<input type="file" accept=".pdf">` configures `NSOpenPanel` to grey out
 /// PDF files that have no `.pdf` extension, and Rune's web bridge drops wildcard entries so adding
-/// `"*"` still emits `accept=".pdf"`. Drop the filter on web open dialogs that accept PDFs so
-/// extensionless PDFs remain selectable; non-PDFs are still rejected cleanly on open.
+/// `"*"` still emits `accept=".pdf"`. Drop the filter on web open dialogs that accept PDFs
+/// (including registered document formats) so extensionless PDFs remain selectable; non-documents
+/// are still rejected cleanly on open.
 pub fn web_open_options(mut options: rune::FileDialogOptions) -> rune::FileDialogOptions {
     if accepts_pdf(&options) {
         options.filters.clear();

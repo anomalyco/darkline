@@ -3,6 +3,7 @@
 <resources>
     <string name="cancel">キャンセル</string>
     <string name="save">保存</string>
+    <string name="reset_to_default">デフォルトに戻す</string>
     <string name="markup_delete_note">ノートを削除</string>
     <string name="markup_remove_highlight">ハイライトを解除</string>
     <string name="markup_remove_underline">下線を解除</string>
@@ -503,6 +504,12 @@
     <string name="tool_options">%1$sのオプション</string>
     <string name="insert_failed">「%1$s」からページを追加できませんでした</string>
     <string name="details">詳細</string>
+    <string name="reading_bigger">文字を大きく</string>
+    <string name="reading_smaller">文字を小さく</string>
+    <string name="reading_points">%1$s pt</string>
+    <string name="reading_serif">明朝体</string>
+    <string name="reading_sans">ゴシック体</string>
+    <string name="reading_face">書体</string>
     <string name="export">書き出す</string>
     <string name="export_menu">書き出す…</string>
     <string name="export_word">Word</string>
@@ -722,6 +729,8 @@
     <string name="whats_new_in">バージョン%1$sの新機能</string>
     <string name="now_using">現在バージョン%1$sを使用しています</string>
     <string name="see_whats_new">新機能を見る</string>
+    <string name="size_mode_margins">余白</string>
+    <string name="hf_font_mono">等幅</string>
     <string name="switch_vertical_tabs">縦タブに切り替え</string>
     <string name="switch_horizontal_tabs">横タブに切り替え</string>
     <string name="collapse_tab_rail">縦タブバーを折りたたむ</string>
@@ -771,9 +780,12 @@
     <string name="open_drm_body">このファイルはデジタル著作権管理（DRM）で保護されているため、ここでは開けません。代わりにDRMのないコピーを開いてください。</string>
     <string name="open_format_disabled">%1$sのサポートは設定でオフになっています。</string>
     <string name="open_format_disabled_generic">このファイル形式は設定でオフになっています。</string>
+    <string name="open_format_enable">%1$sのサポートをオンにする</string>
     <string name="open_damaged_format">この%1$sファイルは破損または不完全なため、読み込めませんでした。</string>
     <string name="open_damaged_document">この書類は破損または不完全なため、読み込めませんでした。</string>
     <string name="plugins_builtin_formats">組み込み形式</string>
+    <string name="plugins_builtin_formats_about">組み込みの書類形式は読み取り専用で開かれ、PDFに変換できます。</string>
+    <string name="format_read_only_desc">%1$sファイルを開いて閲覧します（読み取り専用）。</string>
     <string name="sig_panel_eutl">EU 信頼リストで信頼済み</string>
     <string name="sig_qual_label">適格性</string>
     <string name="sig_qual_badge_qes">QES</string>
@@ -824,4 +836,18 @@
     <string name="sig_eutl_failed_cached">EU 信頼リストを更新できませんでした。保存済みのコピーを使用しています。</string>
     <string name="sig_eutl_try_again">もう一度試す</string>
     <string name="sig_view">署名を表示</string>
+    <string name="book_original">オリジナル</string>
+    <string name="book_line_spacing">行間</string>
+    <string name="book_spacing_compact">コンパクト</string>
+    <string name="book_spacing_normal">標準</string>
+    <string name="book_spacing_relaxed">ゆったり</string>
+    <string name="book_margins_narrow">狭い</string>
+    <string name="book_margins_normal">標準</string>
+    <string name="book_margins_wide">広い</string>
+    <string name="book_alignment">配置</string>
+    <string name="book_align_left">左</string>
+    <string name="book_align_right">右</string>
+    <string name="book_align_justified">両端揃え</string>
+    <string name="book_hyphenate">単語をハイフンで区切る</string>
+    <string name="book_keep_styles">書籍のスタイルを保持</string>
 </resources>

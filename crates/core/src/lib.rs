@@ -18,7 +18,7 @@ pub mod display;
 pub mod document;
 pub mod error;
 pub mod format;
-#[cfg(any(test, feature = "test-format"))]
+#[cfg(any(test, feature = "test-format", feature = "format-epub"))]
 pub mod formats;
 #[cfg(any(test, feature = "test-format"))]
 pub use formats::test_format;

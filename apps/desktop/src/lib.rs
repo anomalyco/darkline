@@ -19,6 +19,7 @@ pub mod scan;
 pub mod arrange;
 pub mod background;
 pub mod boot;
+mod book_style;
 pub mod brand;
 pub mod chrome;
 pub mod commands;

@@ -196,19 +196,21 @@ pub fn run(a: &TextArgs, g: &Global) -> Result<(), Fail> {
     }
     let mut first_file = true;
     let r = a.common.each(g.json, |input| {
-        let pages = a.common.pages(input)?;
-        let doc = input.doc_for_ocr(a.ocr)?;
-        crate::cmd::ocr::prepare(&doc, &pages, a.ocr, &a.ocr_opts)?;
+        let doc_ref = input.doc_for_ocr(a.ocr)?;
+        let settled = crate::input::settle_ref(&doc_ref)?;
+        let doc = settled.as_ref().unwrap_or(&*doc_ref);
+        let pages = crate::input::parse_pages(&a.common.pages, doc.page_count(), false)?;
+        crate::cmd::ocr::prepare(doc, &pages, a.ocr, &a.ocr_opts)?;
         if many && matches!(format, Format::Plain | Format::Markdown) {
             line(format!("{}==> {} <==", if first_file { "" } else { "\n" }, input.name))?;
         }
         first_file = false;
         if format == Format::Markdown {
-            return crate::cmd::export::markdown_pages(&doc, &pages, g.threads);
+            return crate::cmd::export::markdown_pages(doc, &pages, g.threads);
         }
         // The document's words, for the hyphens at lines' ends (plain text only).
-        let vocab = if format == Format::Plain && !a.layout { reader_export::Vocabulary::sample(&doc) } else { reader_export::Vocabulary::default() };
-        stream_pages(&doc, &pages, g.threads, |i, tp| match format {
+        let vocab = if format == Format::Plain && !a.layout { reader_export::Vocabulary::sample(doc) } else { reader_export::Vocabulary::default() };
+        stream_pages(doc, &pages, g.threads, |i, tp| match format {
             Format::Json => {
                 let text = if a.layout { layout(&tp) } else { tp.text() };
                 print_json(&page_json(&input.name, &tp, a.detail, text))
@@ -265,13 +267,15 @@ pub struct PageWords {
 
 pub fn words(a: &WordsArgs, g: &Global) -> Result<(), Fail> {
     a.common.each(g.json, |input| {
-        let pages = a.common.pages(input)?;
-        let doc = input.doc_for_ocr(a.ocr)?;
-        crate::cmd::ocr::prepare(&doc, &pages, a.ocr, &a.ocr_opts)?;
+        let doc_ref = input.doc_for_ocr(a.ocr)?;
+        let settled = crate::input::settle_ref(&doc_ref)?;
+        let doc = settled.as_ref().unwrap_or(&*doc_ref);
+        let pages = crate::input::parse_pages(&a.common.pages, doc.page_count(), false)?;
+        crate::cmd::ocr::prepare(doc, &pages, a.ocr, &a.ocr_opts)?;
         if !g.json {
             line("page\tx0\ty0\tx1\ty1\tline\ttext")?;
         }
-        stream_pages(&doc, &pages, g.threads, |_, tp| {
+        stream_pages(doc, &pages, g.threads, |_, tp| {
             let mut words = Vec::new();
             for (li, l) in tp.lines.iter().enumerate() {
                 for w in &tp.words[l.words.clone()] {
@@ -324,11 +328,14 @@ pub struct PageChars {
 
 pub fn chars(a: &CharsArgs, g: &Global) -> Result<(), Fail> {
     a.common.each(g.json, |input| {
-        let pages = a.common.pages(input)?;
+        let base = input.doc()?;
+        let settled = crate::input::settle_ref(base)?;
+        let doc = settled.as_ref().unwrap_or(base);
+        let pages = crate::input::parse_pages(&a.common.pages, doc.page_count(), false)?;
         if !g.json {
             line("page\tx0\ty0\tx1\ty1\tsize\tchar")?;
         }
-        stream_pages(input.doc()?, &pages, g.threads, |_, tp| {
+        stream_pages(doc, &pages, g.threads, |_, tp| {
             let chars: Vec<CharBox> = tp
                 .chars
                 .iter()
@@ -397,8 +404,10 @@ pub struct PageHidden {
 
 pub fn hidden(a: &HiddenArgs, g: &Global) -> Result<(), Fail> {
     a.common.each(g.json, |input| {
-        let pages = a.common.pages(input)?;
-        let doc = input.doc()?;
+        let base = input.doc()?;
+        let settled = crate::input::settle_ref(base)?;
+        let doc = settled.as_ref().unwrap_or(base);
+        let pages = crate::input::parse_pages(&a.common.pages, doc.page_count(), false)?;
         if !g.json {
             line("page\tx0\ty0\tx1\ty1\treason\ttext")?;
         }

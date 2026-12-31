@@ -3,6 +3,7 @@
 <resources>
     <string name="cancel">Abbrechen</string>
     <string name="save">Speichern</string>
+    <string name="reset_to_default">Auf Standard zurücksetzen</string>
     <string name="markup_delete_note">Notiz löschen</string>
     <string name="markup_remove_highlight">Hervorhebung entfernen</string>
     <string name="markup_remove_underline">Unterstreichung entfernen</string>
@@ -524,6 +525,12 @@
     <string name="tool_options">Optionen für %1$s</string>
     <string name="insert_failed">Seiten aus „%1$s“ konnten nicht hinzugefügt werden</string>
     <string name="details">Details</string>
+    <string name="reading_bigger">Größerer Text</string>
+    <string name="reading_smaller">Kleinerer Text</string>
+    <string name="reading_points">%1$s pt</string>
+    <string name="reading_serif">Serif</string>
+    <string name="reading_sans">Serifenlos</string>
+    <string name="reading_face">Schrift</string>
     <string name="export">Exportieren</string>
     <string name="export_menu">Exportieren …</string>
     <string name="export_word">Word</string>
@@ -744,6 +751,8 @@
     <string name="whats_new_in">Was ist neu in Version %1$s</string>
     <string name="now_using">Jetzt wird Version %1$s verwendet</string>
     <string name="see_whats_new">Neuigkeiten ansehen</string>
+    <string name="size_mode_margins">Ränder</string>
+    <string name="hf_font_mono">Mono</string>
     <string name="switch_vertical_tabs">Zu vertikalen Tabs wechseln</string>
     <string name="switch_horizontal_tabs">Zu horizontalen Tabs wechseln</string>
     <string name="collapse_tab_rail">Vertikale Tab-Leiste einklappen</string>
@@ -793,9 +802,12 @@
     <string name="open_drm_body">Diese Datei ist durch digitale Rechteverwaltung (DRM) geschützt und kann hier nicht geöffnet werden. Stattdessen eine DRM-freie Kopie öffnen.</string>
     <string name="open_format_disabled">Die %1$s-Unterstützung ist in den Einstellungen ausgeschaltet.</string>
     <string name="open_format_disabled_generic">Dieses Dateiformat ist in den Einstellungen ausgeschaltet.</string>
+    <string name="open_format_enable">%1$s-Unterstützung einschalten</string>
     <string name="open_damaged_format">Diese %1$s-Datei ist beschädigt oder unvollständig und konnte nicht gelesen werden.</string>
     <string name="open_damaged_document">Dieses Dokument ist beschädigt oder unvollständig und konnte nicht gelesen werden.</string>
     <string name="plugins_builtin_formats">Integrierte Formate</string>
+    <string name="plugins_builtin_formats_about">Integrierte Dokumentformate werden schreibgeschützt geöffnet und können in PDF umgewandelt werden.</string>
+    <string name="format_read_only_desc">%1$s-Dateien öffnen und lesen (schreibgeschützt).</string>
     <string name="sig_panel_eutl">Über die EU-Vertrauensliste als vertrauenswürdig bestätigt</string>
     <string name="sig_qual_label">Qualifizierung</string>
     <string name="sig_qual_badge_qes">QES</string>
@@ -846,4 +858,18 @@
     <string name="sig_eutl_failed_cached">Die EU-Vertrauensliste konnte nicht aktualisiert werden. Die gespeicherte Kopie wird verwendet.</string>
     <string name="sig_eutl_try_again">Erneut versuchen</string>
     <string name="sig_view">Signaturen anzeigen</string>
+    <string name="book_original">Original</string>
+    <string name="book_line_spacing">Zeilenabstand</string>
+    <string name="book_spacing_compact">Kompakt</string>
+    <string name="book_spacing_normal">Normal</string>
+    <string name="book_spacing_relaxed">Locker</string>
+    <string name="book_margins_narrow">Schmal</string>
+    <string name="book_margins_normal">Normal</string>
+    <string name="book_margins_wide">Breit</string>
+    <string name="book_alignment">Ausrichtung</string>
+    <string name="book_align_left">Links</string>
+    <string name="book_align_right">Rechts</string>
+    <string name="book_align_justified">Blocksatz</string>
+    <string name="book_hyphenate">Silbentrennung</string>
+    <string name="book_keep_styles">Buchstile beibehalten</string>
 </resources>

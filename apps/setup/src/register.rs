@@ -1,7 +1,7 @@
 //! What makes the install the user's app: the Start menu shortcut, the Apps & features entry
-//! (whose uninstall runs `uninstall.exe`), the CLI's folder on the user's PATH, and PDF files:
-//! "Open with" and a capable handler in Default apps (`RegisteredApplications`). Nothing is
-//! made the default: Windows leaves that to the user, and the app offers it once.
+//! (whose uninstall runs `uninstall.exe`), the CLI's folder on the user's PATH, and PDF and EPUB
+//! files: "Open with" and a capable handler in Default apps (`RegisteredApplications`). Nothing
+//! is made the default: Windows leaves that to the user, and the app offers it once.
 // Shell links, known folders and the environment broadcast are COM and Win32; each block says
 // what it relies on.
 #![allow(unsafe_code)]
@@ -113,6 +113,10 @@ fn uninstall_key() -> String {
 
 fn progid() -> String {
     format!("{ID}.pdf")
+}
+
+fn epub_progid() -> String {
+    format!("{ID}.epub")
 }
 
 fn shortcut_name() -> String {
@@ -269,17 +273,26 @@ pub fn register(root: &Path) -> Result<(), String> {
         key.set_u32(name, value).map_err(r)?;
     }
     add_to_path(&root.join("bin")).map_err(r)?;
-    // PDF files: "Open with", and a capable handler Default apps lists.
+    // PDF and EPUB files: "Open with", and capable handlers Default apps lists.
+    let icon = default_icon_value(&exe.display().to_string());
+    let command = open_command(&exe);
     let classes = format!(r"Software\Classes\{}", progid());
     CURRENT_USER.create(&classes).and_then(|k| k.set_string("", "PDF document")).map_err(r)?;
-    CURRENT_USER.create(format!(r"{classes}\DefaultIcon")).and_then(|k| k.set_string("", default_icon_value(&exe.display().to_string()))).map_err(r)?;
-    CURRENT_USER.create(format!(r"{classes}\shell\open\command")).and_then(|k| k.set_string("", open_command(&exe))).map_err(r)?;
+    CURRENT_USER.create(format!(r"{classes}\DefaultIcon")).and_then(|k| k.set_string("", icon.as_str())).map_err(r)?;
+    CURRENT_USER.create(format!(r"{classes}\shell\open\command")).and_then(|k| k.set_string("", command.as_str())).map_err(r)?;
     CURRENT_USER.create(r"Software\Classes\.pdf\OpenWithProgids").and_then(|k| k.set_string(progid(), "")).map_err(r)?;
+    let epub_classes = format!(r"Software\Classes\{}", epub_progid());
+    CURRENT_USER.create(&epub_classes).and_then(|k| k.set_string("", "EPUB publication")).map_err(r)?;
+    CURRENT_USER.create(format!(r"{epub_classes}\DefaultIcon")).and_then(|k| k.set_string("", icon.as_str())).map_err(r)?;
+    CURRENT_USER.create(format!(r"{epub_classes}\shell\open\command")).and_then(|k| k.set_string("", command.as_str())).map_err(r)?;
+    CURRENT_USER.create(r"Software\Classes\.epub\OpenWithProgids").and_then(|k| k.set_string(epub_progid(), "")).map_err(r)?;
     let caps = format!(r"Software\{ID}\Capabilities");
     let k = CURRENT_USER.create(&caps).map_err(r)?;
     k.set_string("ApplicationName", NAME).map_err(r)?;
     k.set_string("ApplicationDescription", reader_i18n::t::setup_tagline()).map_err(r)?;
-    CURRENT_USER.create(format!(r"{caps}\FileAssociations")).and_then(|k| k.set_string(".pdf", progid())).map_err(r)?;
+    let assoc = CURRENT_USER.create(format!(r"{caps}\FileAssociations")).map_err(r)?;
+    assoc.set_string(".pdf", progid()).map_err(r)?;
+    assoc.set_string(".epub", epub_progid()).map_err(r)?;
     CURRENT_USER.create(r"Software\RegisteredApplications").and_then(|k| k.set_string(NAME, &caps)).map_err(r)?;
     // Explorer PDF thumbnail provider and preview handler (per-user HKCU, isolated in
     // dllhost.exe / prevhost.exe). Only registered when the DLL is present in the install.
@@ -323,8 +336,11 @@ pub fn unregister(root: &Path) -> Vec<String> {
             note("Shell handlers", Err(e));
         }
     }
-    note("PDF files", gone(CURRENT_USER.remove_tree(format!(r"Software\Classes\{}", progid()))));
-    note("Open with", CURRENT_USER.create(r"Software\Classes\.pdf\OpenWithProgids").map_or(Ok(()), |k| gone(k.remove_value(progid()))));
+    for (what, ext, pid) in [("PDF files", ".pdf", progid()), ("EPUB files", ".epub", epub_progid())] {
+        note(what, gone(CURRENT_USER.remove_tree(format!(r"Software\Classes\{pid}"))));
+        let key = format!(r"Software\Classes\{ext}\OpenWithProgids");
+        note("Open with", gone(CURRENT_USER.options().read().write().open(&key).and_then(|k| k.remove_value(pid.as_str()))));
+    }
     // The app's own key holds only the setup's Capabilities: all of it goes.
     note("Default apps", gone(CURRENT_USER.remove_tree(format!(r"Software\{ID}"))));
     note("Default apps", CURRENT_USER.create(r"Software\RegisteredApplications").map_or(Ok(()), |k| gone(k.remove_value(NAME))));
@@ -401,7 +417,7 @@ fn make_shortcut(path: &Path, target: &Path, workdir: &Path) -> Result<(), Strin
     Ok(())
 }
 
-/// PDF files' open command: the file after `--`, so a name starting with `-` isn't an option.
+/// PDF and EPUB files' open command: the file after `--`, so a name starting with `-` isn't an option.
 fn open_command(exe: &Path) -> String {
     format!("\"{}\" -- \"%1\"", exe.display())
 }

@@ -56,7 +56,7 @@
  * The interface's version: bumped when a call or a record changes, so an app can check the
  * library it loaded is the one it was built against.
  */
-#define READER_ABI_VERSION 55
+#define READER_ABI_VERSION 56
 
 /**
  * Don't draw annotation appearances (form fields, stamps): a render flag.
@@ -2808,6 +2808,82 @@ uint32_t reader_enabled_formats(void);
  * The registered built-in format bits (READER_FORMAT_BIT_*).
  */
 uint32_t reader_registered_formats(void);
+
+/**
+ * The formats this build has, as JSON in `out` (free it with reader_string_free):
+ * `enabled_extensions`, `enabled_mime_types` and `enabled_ut_types` are what file pickers and
+ * share sheets accept now; `formats` lists each registered format's `id`, `code`, `settings_id`,
+ * `name`, mask `bit`, `enabled` state and its extensions, MIME types and Unix file types.
+ */
+enum ReaderStatus reader_formats_json(struct ReaderString **out);
+
+/**
+ * Whether the document's pagination may still change: true for a reflowable document whose pages
+ * are not all laid out yet; false for a fixed-page document, null, or settled pagination.
+ */
+bool reader_document_pagination_is_provisional(const struct ReaderDocument *document);
+
+/**
+ * The document's current reflow options as JSON in `out` (free it with reader_string_free), or
+ * READER_STATUS_UNSUPPORTED when the document is not reflowable.
+ */
+enum ReaderStatus reader_document_reflow_options_json(const struct ReaderDocument *document,
+                                                      struct ReaderString **out);
+
+/**
+ * A reflowed copy of a reflowable document from `options_len` bytes of UTF-8 JSON at
+ * `options_json` (reader_core::ReflowOptions), in `out` (close it with reader_close). The copy
+ * shares the document's bytes and gets a fresh handle; the original stays open. Off the main
+ * thread; `cancel` may be null.
+ */
+enum ReaderStatus reader_document_reflow(const struct ReaderDocument *document,
+                                         const uint8_t *options_json,
+                                         size_t options_len,
+                                         const struct ReaderCancel *cancel,
+                                         struct ReaderDocument **out);
+
+/**
+ * A copy of the document with its pagination settled (every page laid out), in `out` (close it
+ * with reader_close). Sets `*out` null and returns READER_STATUS_OK when pagination is already
+ * exact. Off the main thread; `cancel` may be null.
+ */
+enum ReaderStatus reader_document_settle_pagination(const struct ReaderDocument *document,
+                                                    const struct ReaderCancel *cancel,
+                                                    struct ReaderDocument **out);
+
+/**
+ * A place to return to at page `page` (0-based) and `top` (when `has_top`; points from the
+ * page's top), as JSON in `out` (free it with reader_string_free): serde JSON of
+ * reader_core::DocLocation.
+ */
+enum ReaderStatus reader_document_anchor_at_json(const struct ReaderDocument *document,
+                                                 uint32_t page,
+                                                 bool has_top,
+                                                 float top,
+                                                 struct ReaderString **out);
+
+/**
+ * Where a location is now: `location_json` is `location_len` bytes of UTF-8 JSON of
+ * reader_core::DocLocation. Writes its 0-based page into `out_page`, whether it names a top into
+ * `out_has_top`, and the top (NaN when none) into `out_top`. When the document has no such
+ * place, writes `u32::MAX` into `out_page` and returns READER_STATUS_OK.
+ */
+enum ReaderStatus reader_document_locate_json(const struct ReaderDocument *document,
+                                              const uint8_t *location_json,
+                                              size_t location_len,
+                                              uint32_t *out_page,
+                                              bool *out_has_top,
+                                              float *out_top);
+
+/**
+ * A note's preview at `link_index` on `page` (0-based), as JSON in `out` (free it with
+ * reader_string_free): serde JSON of reader_core::NotePreview. Sets `*out` null and returns
+ * READER_STATUS_OK when the page has no such note preview.
+ */
+enum ReaderStatus reader_document_note_preview_json(const struct ReaderDocument *document,
+                                                    uint32_t page,
+                                                    uint32_t link_index,
+                                                    struct ReaderString **out);
 
 /**
  * What reading the document has needed repairing so far, in memory (none for a sound file; the

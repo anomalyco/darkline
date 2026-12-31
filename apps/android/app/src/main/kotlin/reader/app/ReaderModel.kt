@@ -32,6 +32,7 @@ import androidx.lifecycle.viewModelScope
 import java.io.File
 import java.nio.ByteBuffer
 import kotlin.concurrent.thread
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
@@ -53,8 +54,10 @@ import org.json.JSONArray
 import reader.engine.Annot
 import reader.engine.Cancel
 import reader.engine.Change
+import reader.engine.Dirty
 import reader.engine.Document
 import reader.engine.Edit
+import reader.engine.Formats
 import reader.engine.PageNote
 import reader.engine.EditState
 import reader.engine.EngineException
@@ -95,7 +98,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     sealed interface State {
         data object Opening : State
         data class Ready(val name: String, val pages: Pages) : State
-        data class Failed(val name: String, val failure: Failure, val detail: String) : State
+        data class Failed(val name: String, val failure: Failure, val detail: String, val formatCode: String? = null, val formatName: String? = null) : State
         /**
          * Encrypted: asking for the password; [wrong] once one didn't open it ([tries] counts them, so each is news).
          * [changes]: the file's gone, and it's its unsaved edits, sealed with its password, that it opens.
@@ -134,6 +137,22 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     private val _fitPage = MutableStateFlow(false)
     /** Whole pages fit the screen (true), or the pages fill its width (remembered for every document). */
     val fitPage: StateFlow<Boolean> = _fitPage
+
+    // A reflowable book's text options (persisted under book.* prefs), and a counter bumped whenever
+    // the document is laid out again (reflow or settled pagination), so the screen re-reads its page count.
+    private val _bookStyle = MutableStateFlow(BookStyle())
+    val bookStyle: StateFlow<BookStyle> = _bookStyle
+    private val _docRevision = MutableStateFlow(0L)
+    val docRevision: StateFlow<Long> = _docRevision
+    private val _bookJump = MutableStateFlow<PagePlace?>(null)
+    /** A place a reflow or settled layout moved the pages to show at once, once the new layout is in. */
+    val bookJump: StateFlow<PagePlace?> = _bookJump
+    // Reflow and settling run one at a time, off the main thread.
+    private val bookOps = Dispatchers.IO.limitedParallelism(1)
+    private var reflowJob: Job? = null
+    private var reflowCancel: Cancel? = null
+    private var settleJob: Job? = null
+    private var settleCancel: Cancel? = null
 
     /** This document's page preset override (null: use the global default); set from the reader's More menu. */
     private val _pageThemeOverride = MutableStateFlow<PagePreset?>(null)
@@ -201,6 +220,8 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     val canConvertToPdf: Boolean get() = doc?.canConvertToPdf == true
     /** The open document's format name for messages. */
     val formatName: String get() = doc?.formatName ?: ""
+    /** Whether the open document reflows (an EPUB book), with text options instead of PDF reading mode. */
+    val isReflowable: Boolean get() = doc?.isReflowable == true
     private var pages: Pages? = null
     private var searchJob: Job? = null
 
@@ -376,6 +397,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         val remoteTarget = pendingRemote
         viewModelScope.launch(Dispatchers.IO) {
             val app = getApplication<Application>()
+            val bookStyle = BookStyle.load(app)
             // The provider's name for the file (a call to another process) comes while it opens.
             val named = name?.let { CompletableDeferred(it) } ?: async { displayName(uri) }
             val file = async { fileOf(uri) }
@@ -401,7 +423,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                     Document.setTempDir(app.cacheDir.path)
                     // The file out of reach with unsaved edits on it: their session, from the copy their journal
                     // keeps, shown with them from its first frame (recovered before any page is drawn).
-                    val d = openDocument(uri, password, camera?.page ?: last?.page ?: 0)?.let { (o, c) -> o.also { copy = c } }
+                    var d = openDocument(uri, password, camera?.page ?: last?.page ?: 0)?.let { (o, c) -> o.also { copy = c } }
                         ?: run {
                             journal = true
                             Edit.beginJournal(journalDir().path, uri.toString(), password)
@@ -414,20 +436,47 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                     val previewWidth = min(480, min(metrics.widthPixels, metrics.heightPixels) / 3)
                     val dark = AppAppearance.isDark(app, (app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES)
                     val theme = PageThemePrefs.get(app).resolve(presetOverride, dark)
-                    val p = Pages(d, previewWidth, tileBudget(), previewBudget(previewWidth), pageTheme = theme)
-                    opened = p
                     // A /GoToR link's file opens at the place the link names (a named destination in
                     // it, or a page and a top), not where it was read last.
                     val remote = remoteTarget?.let { t -> d.resolveRemoteDest(t.destPage, t.destTop, t.destName) }
                     linked = remote != null
-                    start = (remote?.page ?: camera?.page ?: last?.page ?: 0).coerceIn(0, d.pageCount - 1)
+                    var openPage = (remote?.page ?: camera?.page ?: last?.page ?: 0).coerceIn(0, d.pageCount - 1)
                     // The exact spot, not just the page: points down the page where reading stopped.
-                    down = when {
+                    var openDown = when {
                         remote != null -> max(0f, remote.topOrNull ?: 0f)
-                        camera != null && camera.page == start -> camera.offset * (d.pageSizes.getOrNull(start)?.height ?: 0f)
-                        last != null && last.page == start -> last.offset
+                        camera != null && camera.page == openPage -> camera.offset * (d.pageSizes.getOrNull(openPage)?.height ?: 0f)
+                        last != null && last.page == openPage -> last.offset
                         else -> 0f
                     }
+                    // Saved book text options are laid out before the first page shows, at the same place.
+                    if (d.isReflowable && bookStyle != BookStyle()) {
+                        val anchor = d.anchorAtJson(openPage, openDown.takeIf { it > 0f })
+                        val base = d.reflowOptionsJson()
+                        if (base != null) {
+                            val cancel = Cancel()
+                            var next: Document? = null
+                            try {
+                                val made = d.reflow(bookStyle.optionsJson(base), cancel)
+                                next = made
+                                val loc = anchor?.let { made.locateJson(it) }
+                                val placed = loc ?: (openPage to null)
+                                openPage = placed.first.coerceIn(0, made.pageCount - 1)
+                                openDown = max(0f, placed.second ?: 0f)
+                                d.close()
+                                d = made
+                                next = null
+                            } catch (e: Exception) {
+                                Log.w(TAG, "reflow on open: ${e.message}")
+                            } finally {
+                                next?.close()
+                                cancel.close()
+                            }
+                        }
+                    }
+                    val p = Pages(d, previewWidth, tileBudget(), previewBudget(previewWidth), pageTheme = theme)
+                    opened = p
+                    start = openPage
+                    down = openDown
                     firstTiles(p, start, down)
                     p
                 }
@@ -446,6 +495,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                     if (camera != null && !linked) zoom = camera.zoom
                     encrypted = password != null
                     _offerPresent.value = offer
+                    _bookStyle.value = bookStyle
                     _state.value = State.Ready(name, p)
                 }
                 if (!shown) return@launch
@@ -474,6 +524,8 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                 // Another app's file, copied while its grant lives: once its recent is in the list, whose recents
                 // alone keep their copies (one copied first was pruned before its recent was there).
                 if (copy) launch { runCatching { recents.keepCopy(uri) } }
+                // A reflowable book's pagination is provisional until every chapter is laid out: settle in the background.
+                if (d.isReflowable && d.isPaginationProvisional) settleInBackground(d, p, start, down)
             } catch (e: NeedsPassword) {
                 val n = named.await()
                 ifCurrent(gen) {
@@ -495,7 +547,8 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
                     else -> Failure.Other
                 }
                 val n = named.await()
-                ifCurrent(gen) { _state.value = State.Failed(n, failure, e.message.orEmpty()) }
+                val format = if (failure == Failure.FormatDisabled || failure == Failure.DamagedDocument) resolveFormat(uri, n, e.message.orEmpty()) else null
+                ifCurrent(gen) { _state.value = State.Failed(n, failure, e.message.orEmpty(), format?.code, format?.name) }
             } finally {
                 // Opened but never shown (a later load came first, or this one failed past opening): the render
                 // threads stop, then the document closes.
@@ -919,6 +972,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
 
     private fun restart(uri: Uri) {
         savePosition()
+        cancelBookWork()
         // The clip playing is the document's: it stops before the document goes.
         playback.close()
         stopSearch()
@@ -984,6 +1038,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         across = 0f
         snippets.clear()
         _search.value = Search()
+        _bookJump.value = null
         _outline.value = null
         _hasLayers.value = null
         _hasMedia.value = false
@@ -1030,6 +1085,12 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
         load(u, null)
     }
 
+    /** Turns [code]'s built-in format on (saved in prefs, applied to the core), then opens the file again. */
+    fun enableFormatAndRetry(code: String) {
+        FormatPrefs.setEnabled(getApplication(), code, true)
+        retry()
+    }
+
     /** Drops the document from the recent list: it's gone, and another pick replaces it. */
     fun forget() {
         val u = uri ?: return
@@ -1044,6 +1105,165 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
     fun setShowNotes(on: Boolean) {
         _showNotes.value = on
         viewModelScope.launch(Dispatchers.IO) { settings.edit { putBoolean(SHOW_NOTES, on) } }
+    }
+
+    /** A book text option changed (or Reset): kept under book.* prefs and laid out again at the same place. */
+    fun setBookStyle(style: BookStyle) {
+        if (style == _bookStyle.value) return
+        _bookStyle.value = style
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) { style.save(app) }
+        val (pg, top) = where?.invoke() ?: (page to offset)
+        reflowTo(style, pg, top)
+    }
+
+    fun resetBookStyle() = setBookStyle(BookStyle())
+
+    /** The place a reflow or settled layout moved the pages to was shown. */
+    fun bookJumped() {
+        _bookJump.value = null
+    }
+
+    /**
+     * Lays the open reflowable document out again with [style], keeping the reading place through
+     * anchorAtJson on the old layout and locateJson on the new one. Off the main thread.
+     */
+    private fun reflowTo(style: BookStyle, fromPage: Int, fromTop: Float) {
+        val p = pages ?: return
+        val d = p.doc
+        if (!d.isReflowable) return
+        cancelBookWork()
+        val cancel = Cancel().also { reflowCancel = it }
+        val job = viewModelScope.launch(bookOps) {
+            var next: Document? = null
+            try {
+                val anchor = d.anchorAtJson(fromPage, fromTop.takeIf { it > 0f })
+                val base = d.reflowOptionsJson() ?: return@launch
+                val options = style.optionsJson(base)
+                ensureActive()
+                val made = try {
+                    d.reflow(options, cancel)
+                } catch (e: Exception) {
+                    if (e !is CancellationException) Log.w(TAG, "reflow: ${e.message}")
+                    return@launch
+                }
+                next = made
+                ensureActive()
+                val loc = anchor?.let { made.locateJson(it) }
+                var swapped = false
+                withContext(Dispatchers.Main) {
+                    if (pages !== p || p.doc !== d) return@withContext
+                    next = null
+                    swapDocument(p, made, loc)
+                    swapped = true
+                }
+                if (swapped) settleInBackground(made, p, loc?.first ?: fromPage, loc?.second ?: fromTop)
+            } catch (e: CancellationException) {
+                // A newer option change or closing the document cancelled this layout.
+            } catch (e: Exception) {
+                Log.w(TAG, "reflow: ${e.message}")
+            } finally {
+                next?.close()
+                cancel.close()
+            }
+        }
+        reflowJob = job
+    }
+
+    /**
+     * Lays out every page of [d] in the background when its pagination is provisional, swapping the
+     * settled document in at the place being read when done. Off the main thread.
+     */
+    private fun settleInBackground(d: Document, p: Pages, fallbackPage: Int, fallbackTop: Float) {
+        if (!d.isReflowable || !d.isPaginationProvisional) return
+        settleCancel?.cancel()
+        settleJob?.cancel()
+        val cancel = Cancel().also { settleCancel = it }
+        val job = viewModelScope.launch(bookOps) {
+            var next: Document? = null
+            try {
+                val got = try {
+                    d.settlePagination(cancel)
+                } catch (e: Exception) {
+                    if (e !is CancellationException) Log.w(TAG, "settle pagination: ${e.message}")
+                    return@launch
+                }
+                val settled = got ?: return@launch
+                next = settled
+                ensureActive()
+                val at = withContext(Dispatchers.Main) {
+                    if (pages !== p || p.doc !== d) return@withContext null
+                    where?.invoke() ?: (page to offset)
+                } ?: return@launch
+                val anchor = d.anchorAtJson(at.first.coerceIn(0, max(0, d.pageCount - 1)), at.second.takeIf { it > 0f })
+                val loc = anchor?.let { settled.locateJson(it) }
+                val placed = loc ?: (at.first to at.second)
+                var taken = false
+                try {
+                    withContext(Dispatchers.Main) {
+                        if (pages !== p || p.doc !== d) return@withContext
+                        taken = true
+                        next = null
+                        swapDocument(p, settled, placed)
+                    }
+                } finally {
+                    if (!taken) {
+                        next = null
+                        settled.close()
+                    }
+                }
+            } catch (e: CancellationException) {
+                // Cancelled by a newer layout or closing the document.
+            } catch (e: Exception) {
+                Log.w(TAG, "settle pagination: ${e.message}")
+            } finally {
+                next?.close()
+                cancel.close()
+            }
+        }
+        settleJob = job
+    }
+
+    /** Puts [next] in place of the pages' document, keeping its place [place] and starting its tiles afresh. */
+    private fun swapDocument(p: Pages, next: Document, place: Pair<Int, Float?>?) {
+        val old = p.doc
+        val dirty = List(max(old.pageCount, next.pageCount)) { i -> Dirty(i, true, FloatArray(0)) }
+        p.swap(next, dirty)
+        p.useSizes(next.pageSizes)
+        _outline.value = null
+        _hasMedia.value = next.hasMedia()
+        rereadLayers()
+        val pg = (place?.first ?: page).coerceIn(0, max(0, next.pageCount - 1))
+        val top = if (place != null) max(0f, place.second ?: 0f) else max(0f, offset)
+        page = pg
+        offset = top
+        stopSearch()
+        val q = _search.value.query
+        if (q.isNotBlank()) search(q, pg)
+        _docRevision.value++
+        _bookJump.value = PagePlace(pg, top)
+        onChanged?.invoke()
+    }
+
+    /** Cancels any reflow or settling under way (a new document, a newer option, or leaving). */
+    private fun cancelBookWork() {
+        reflowCancel?.cancel()
+        reflowCancel = null
+        reflowJob?.cancel()
+        reflowJob = null
+        settleCancel?.cancel()
+        settleCancel = null
+        settleJob?.cancel()
+        settleJob = null
+    }
+
+    /** The built-in format an open failure concerns: from its error message, or the file's name or MIME type. */
+    private fun resolveFormat(uri: Uri, name: String?, detail: String): Formats.Format? {
+        Formats.errorCode(detail)?.let { code -> Formats.byCode(code) }?.let { return it }
+        Formats.byFilename(name)?.let { return it }
+        Formats.byFilename(uri.lastPathSegment)?.let { return it }
+        val mime = runCatching { getApplication<Application>().contentResolver.getType(uri) }.getOrNull()
+        return Formats.byMime(mime)
     }
 
     /** Re-reads Settings' page theme and the effective app dark mode, keeping this tab's override. */
@@ -1098,6 +1318,7 @@ class ReaderModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         scripts.closing()
+        cancelBookWork()
         playback.close()
         stopSearch()
         exportCancel?.cancel()

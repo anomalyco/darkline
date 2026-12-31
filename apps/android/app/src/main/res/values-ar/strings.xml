@@ -3,6 +3,7 @@
 <resources>
     <string name="cancel">إلغاء</string>
     <string name="save">حفظ</string>
+    <string name="reset_to_default">إعادة تعيين إلى الافتراضي</string>
     <string name="markup_delete_note">حذف الملاحظة</string>
     <string name="markup_remove_highlight">إزالة التظليل</string>
     <string name="markup_remove_underline">إزالة التسطير</string>
@@ -608,6 +609,12 @@
     <string name="tool_options">خيارات ⁨%1$s⁩</string>
     <string name="insert_failed">تعذرت إضافة صفحات من «⁨%1$s⁩»</string>
     <string name="details">التفاصيل</string>
+    <string name="reading_bigger">تكبير النص</string>
+    <string name="reading_smaller">تصغير النص</string>
+    <string name="reading_points">⁨%1$s⁩ نقطة</string>
+    <string name="reading_serif">بزوائد</string>
+    <string name="reading_sans">بلا زوائد</string>
+    <string name="reading_face">الخط</string>
     <string name="export">تصدير</string>
     <string name="export_menu">تصدير…</string>
     <string name="export_word">Word</string>
@@ -832,6 +839,8 @@
     <string name="whats_new_in">ما الجديد في الإصدار ⁨%1$s⁩</string>
     <string name="now_using">أنت الآن على الإصدار ⁨%1$s⁩</string>
     <string name="see_whats_new">اطّلع على الجديد</string>
+    <string name="size_mode_margins">الهوامش</string>
+    <string name="hf_font_mono">أحادي المسافة</string>
     <string name="switch_vertical_tabs">التبديل إلى علامات التبويب العمودية</string>
     <string name="switch_horizontal_tabs">التبديل إلى علامات التبويب الأفقية</string>
     <string name="collapse_tab_rail">طي شريط علامات التبويب العمودي</string>
@@ -881,9 +890,12 @@
     <string name="open_drm_body">هذا الملف محمي بإدارة الحقوق الرقمية (DRM) ولا يمكن فتحه هنا. افتح نسخة خالية من DRM بدلاً من ذلك.</string>
     <string name="open_format_disabled">تم إيقاف دعم ⁨%1$s⁩ في الإعدادات.</string>
     <string name="open_format_disabled_generic">تم إيقاف صيغة الملف هذه في الإعدادات.</string>
+    <string name="open_format_enable">تفعيل دعم ⁨%1$s⁩</string>
     <string name="open_damaged_format">هذا الملف بصيغة ⁨%1$s⁩ تالف أو غير مكتمل وتعذّرت قراءته.</string>
     <string name="open_damaged_document">هذا المستند تالف أو غير مكتمل وتعذّرت قراءته.</string>
     <string name="plugins_builtin_formats">الصيغ المدمجة</string>
+    <string name="plugins_builtin_formats_about">تُفتح صيغ المستندات المدمجة للقراءة فقط ويمكن تحويلها إلى PDF.</string>
+    <string name="format_read_only_desc">فتح ملفات ⁨%1$s⁩ وقراءتها (للقراءة فقط).</string>
     <string name="sig_panel_eutl">موثوق به عبر قائمة الثقة في الاتحاد الأوروبي</string>
     <string name="sig_qual_label">التأهيل</string>
     <string name="sig_qual_badge_qes">QES</string>
@@ -934,4 +946,18 @@
     <string name="sig_eutl_failed_cached">تعذّر تحديث قائمة الثقة في الاتحاد الأوروبي. يُستخدم النسخ المحفوظ.</string>
     <string name="sig_eutl_try_again">حاول مرة أخرى</string>
     <string name="sig_view">عرض التوقيعات</string>
+    <string name="book_original">الأصلي</string>
+    <string name="book_line_spacing">تباعد الأسطر</string>
+    <string name="book_spacing_compact">مدمج</string>
+    <string name="book_spacing_normal">عادي</string>
+    <string name="book_spacing_relaxed">مريح</string>
+    <string name="book_margins_narrow">ضيقة</string>
+    <string name="book_margins_normal">عادية</string>
+    <string name="book_margins_wide">واسعة</string>
+    <string name="book_alignment">المحاذاة</string>
+    <string name="book_align_left">يسار</string>
+    <string name="book_align_right">يمين</string>
+    <string name="book_align_justified">ضبط</string>
+    <string name="book_hyphenate">فصل الكلمات بشرطات</string>
+    <string name="book_keep_styles">الإبقاء على أنماط الكتاب</string>
 </resources>

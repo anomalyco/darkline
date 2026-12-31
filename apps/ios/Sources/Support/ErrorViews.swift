@@ -136,17 +136,35 @@ struct CantOpenView: View {
             Text(failure.reason)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            Button { picking = true } label: {
-                Text(failure.reopens ? Strings.openFromFiles : Strings.openAnother)
-                    .onPrimaryInk()
-                    .frame(minHeight: 34)
-                    .padding(.horizontal, 6)
+            if let code = failure.disabledFormatCode, let name = failure.disabledFormatName {
+                // Turn the built-in format on, save the choice, and try the file again.
+                Button {
+                    Core.setFormatEnabled(code: code, enabled: true)
+                    if let url = failure.sourceURL { open(url) }
+                } label: {
+                    Text(Strings.openFormatEnable(name))
+                        .onPrimaryInk()
+                        .frame(minHeight: 34)
+                        .padding(.horizontal, 6)
+                }
+                .buttonStyle(.glassProminent)
+                .primaryTint()
+                .controlSize(.large)
+                .padding(.top, 16)
+                .accessibilityIdentifier("cant-open-action")
+            } else {
+                Button { picking = true } label: {
+                    Text(failure.reopens ? Strings.openFromFiles : Strings.openAnother)
+                        .onPrimaryInk()
+                        .frame(minHeight: 34)
+                        .padding(.horizontal, 6)
+                }
+                .buttonStyle(.glassProminent)
+                .primaryTint()
+                .controlSize(.large)
+                .padding(.top, 16)
+                .accessibilityIdentifier("cant-open-action")
             }
-            .buttonStyle(.glassProminent)
-            .primaryTint()
-            .controlSize(.large)
-            .padding(.top, 16)
-            .accessibilityIdentifier("cant-open-action")
         }
         .frame(maxWidth: 480, alignment: .leading)
         .padding(.horizontal, 24)
@@ -155,7 +173,7 @@ struct CantOpenView: View {
         .navigationBarTitleDisplayMode(.inline)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("cant-open")
-        .fileImporter(isPresented: $picking, allowedContentTypes: FileName.openPdfTypes) { result in
+        .fileImporter(isPresented: $picking, allowedContentTypes: FileName.openDocumentTypes) { result in
             if case let .success(url) = result { open(url) }
         }
     }

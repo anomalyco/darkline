@@ -406,6 +406,7 @@ pub struct FormatMeta {
     pub display_name: &'static str,
     pub extensions: &'static [&'static str],
     pub mime_types: &'static [&'static str],
+    pub ut_types: &'static [&'static str],
     pub capabilities: FormatCapabilities,
 }
 
@@ -506,6 +507,8 @@ impl FormatRegistry {
 
     pub fn with_builtins() -> Self {
         let registry = Self::new();
+        #[cfg(feature = "format-epub")]
+        registry.register(Box::new(crate::formats::epub::EpubFormatPlugin::new()));
         #[cfg(any(test, feature = "test-format"))]
         registry.register(Box::new(crate::formats::test_format::TestFormatPlugin::new()));
         registry
@@ -632,6 +635,98 @@ impl FormatRegistry {
         })
     }
 
+    /// Every file extension the enabled formats accept, starting with PDF's.
+    pub fn enabled_extensions(&self) -> Vec<&'static str> {
+        let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let mut out = vec!["pdf"];
+        for plugin in &inner.plugins {
+            let meta = plugin.meta();
+            if inner.enabled.is_enabled(meta.id) {
+                for &ext in meta.extensions {
+                    push_unique(&mut out, ext);
+                }
+            }
+        }
+        out
+    }
+
+    /// Every registered format's file extensions, enabled or not, starting with PDF's.
+    pub fn all_extensions(&self) -> Vec<&'static str> {
+        let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let mut out = vec!["pdf"];
+        for plugin in &inner.plugins {
+            for &ext in plugin.meta().extensions {
+                push_unique(&mut out, ext);
+            }
+        }
+        out
+    }
+
+    /// Every MIME type the enabled formats accept, starting with PDF's.
+    pub fn enabled_mime_types(&self) -> Vec<&'static str> {
+        let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let mut out = vec!["application/pdf"];
+        for plugin in &inner.plugins {
+            let meta = plugin.meta();
+            if inner.enabled.is_enabled(meta.id) {
+                for &mime in meta.mime_types {
+                    push_unique(&mut out, mime);
+                }
+            }
+        }
+        out
+    }
+
+    /// Every Unix file type the enabled formats accept, starting with PDF's.
+    pub fn enabled_ut_types(&self) -> Vec<&'static str> {
+        let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let mut out = vec!["com.adobe.pdf"];
+        for plugin in &inner.plugins {
+            let meta = plugin.meta();
+            if inner.enabled.is_enabled(meta.id) {
+                for &ut in meta.ut_types {
+                    push_unique(&mut out, ut);
+                }
+            }
+        }
+        out
+    }
+
+    /// The format owning an extension (a leading dot ignored, ASCII case-insensitive), and
+    /// whether it is enabled.
+    pub fn find_by_extension(&self, ext: &str) -> Option<(&'static FormatMeta, bool)> {
+        let ext = ext.trim_start_matches('.');
+        let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        inner
+            .plugins
+            .iter()
+            .map(|p| p.meta())
+            .find(|m| m.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext)))
+            .map(|m| (m, inner.enabled.is_enabled(m.id)))
+    }
+
+    /// The format owning a MIME type (parameters after `;` ignored, ASCII case-insensitive), and
+    /// whether it is enabled.
+    pub fn find_by_mime(&self, mime: &str) -> Option<(&'static FormatMeta, bool)> {
+        let mime = mime.split(';').next().unwrap_or("").trim();
+        let inner = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        inner
+            .plugins
+            .iter()
+            .map(|p| p.meta())
+            .find(|m| m.mime_types.iter().any(|t| t.eq_ignore_ascii_case(mime)))
+            .map(|m| (m, inner.enabled.is_enabled(m.id)))
+    }
+
+    /// Whether a path's extension is a PDF, or one a registered format owns (an enabled one
+    /// when `enabled_only`).
+    pub fn accepts_path(&self, path: &Path, enabled_only: bool) -> bool {
+        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+            return false;
+        };
+        ext.eq_ignore_ascii_case("pdf") || self.has_extension(ext, enabled_only)
+    }
+
     fn probe_with_ext(&self, bytes: &[u8], ext: Option<&str>) -> Option<(&'static FormatMeta, bool)> {
         if !self.has_plugins.load(Ordering::Acquire) {
             return None;
@@ -678,15 +773,31 @@ impl FormatRegistry {
                     best = Some((confidence, i));
                 }
             }
-            let (_, index) = best?;
-            let plugin = inner.plugins[index].clone();
-            let meta = plugin.meta();
-            let enabled = inner.enabled.is_enabled(meta.id);
-            (plugin, meta, enabled)
+            if let Some((_, index)) = best {
+                let plugin = inner.plugins[index].clone();
+                let meta = plugin.meta();
+                let enabled = inner.enabled.is_enabled(meta.id);
+                (Some(plugin), meta, enabled)
+            } else {
+                // Unrecognised bytes with a known format's extension: report that format's
+                // error instead of falling through to the PDF engine.
+                let meta = ext.and_then(|ext| {
+                    inner
+                        .plugins
+                        .iter()
+                        .map(|p| p.meta())
+                        .find(|m| m.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext)))
+                })?;
+                let enabled = inner.enabled.is_enabled(meta.id);
+                (None, meta, enabled)
+            }
         };
         if !enabled {
             return Some(Err(Error::format_disabled(meta.id)));
         }
+        let Some(plugin) = plugin else {
+            return Some(Err(Error::invalid_document(meta.id, "file is damaged or incomplete")));
+        };
         Some(crate::error::contained(ErrorKind::InvalidDocument, "reading the document", || plugin.open(source, opts)))
     }
 }
@@ -694,5 +805,12 @@ impl FormatRegistry {
 impl Default for FormatRegistry {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Append `value` when no entry matches it ASCII case-insensitively.
+fn push_unique(list: &mut Vec<&'static str>, value: &'static str) {
+    if !list.iter().any(|v| v.eq_ignore_ascii_case(value)) {
+        list.push(value);
     }
 }

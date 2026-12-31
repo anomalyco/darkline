@@ -156,7 +156,14 @@ fn fresh(s: &App, k: &Kit, w: f32, dark: bool) -> El {
     let hint = match task {
         Some(t) if t.on_document => Some(t::start_or_press(crate::keymap::label("open"))),
         Some(_) => None,
-        None => Some(t::start_drop_hint_media(crate::keymap::label("open"))),
+        None => {
+            let keys = crate::keymap::label("open");
+            if reader_core::FormatRegistry::global().enabled_meta().is_empty() {
+                Some(t::start_drop_hint_media(keys))
+            } else {
+                Some(t::start_drop_hint(keys))
+            }
+        }
     };
     let card = col()
         .key("drop")

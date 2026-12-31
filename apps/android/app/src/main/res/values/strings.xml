@@ -5,6 +5,8 @@
     <string name="cancel">Cancel</string>
     <!-- All apps, saves the changes into the file: the desktop's File menu item; the phones' More menu item (iOS: also ⌘S); and the button of the question on closing a document with unsaved changes. -->
     <string name="save">Save</string>
+    <!-- All apps: back to the default choices. -->
+    <string name="reset_to_default">Reset to default</string>
     <!-- All apps, the trash button for a sticky note. -->
     <string name="markup_delete_note">Delete note</string>
     <!-- All apps, the selected object’s menu. -->
@@ -984,6 +986,18 @@
     <string name="insert_failed">Couldn’t add pages from “%1$s”</string>
     <!-- Android, an error pill's button: shows what went wrong, in the engine's words. -->
     <string name="details">Details</string>
+    <!-- All apps: the text a size up. -->
+    <string name="reading_bigger">Bigger text</string>
+    <!-- All apps: the text a size down. -->
+    <string name="reading_smaller">Smaller text</string>
+    <!-- All apps: the text's size; $size is a number of points. -->
+    <string name="reading_points">%1$s pt</string>
+    <!-- All apps: a serif typeface (one short word). -->
+    <string name="reading_serif">Serif</string>
+    <!-- All apps: a sans-serif typeface (one short word). -->
+    <string name="reading_sans">Sans</string>
+    <!-- All apps: the name of the typeface choice. -->
+    <string name="reading_face">Typeface</string>
     <!-- Both apps, the reader's More menu: opens the Export sheet, which writes the document as a Word or Excel file to share or save. -->
     <string name="export">Export</string>
     <!-- Both apps, the reader's More menu: opens the Export sheet (Word or Excel). -->
@@ -1421,6 +1435,10 @@
     <string name="now_using">You’re now using v%1$s</string>
     <!-- All apps, the button or menu item that opens what's new. -->
     <string name="see_whats_new">See what’s new</string>
+    <!-- All apps: page margins choice. -->
+    <string name="size_mode_margins">Margins</string>
+    <!-- All apps: a monospaced typeface (one short word). -->
+    <string name="hf_font_mono">Mono</string>
     <!-- All apps, tab layout and groups. -->
     <string name="switch_vertical_tabs">Switch to vertical tabs</string>
     <!-- All apps, tab layout and groups. -->
@@ -1519,12 +1537,18 @@
     <string name="open_format_disabled">%1$s support is turned off in Settings.</string>
     <!-- All apps: shown when a file's built-in format is turned off in Settings and the format name is unknown. -->
     <string name="open_format_disabled_generic">This file format is turned off in Settings.</string>
+    <!-- All apps: button on the disabled-format screen to enable that format and reopen the file. -->
+    <string name="open_format_enable">Turn on %1$s support</string>
     <!-- All apps: shown when a non-PDF document of a known format is damaged or incomplete. -->
     <string name="open_damaged_format">This %1$s file is damaged or incomplete and couldn’t be read.</string>
     <!-- All apps: shown when a non-PDF document is damaged or incomplete. -->
     <string name="open_damaged_document">This document is damaged or incomplete and couldn’t be read.</string>
     <!-- All apps: heading for the built-in document formats section in Settings. -->
     <string name="plugins_builtin_formats">Built-in formats</string>
+    <!-- All apps: description under the built-in formats heading in Settings. -->
+    <string name="plugins_builtin_formats_about">Built-in document formats open read-only and can be converted to PDF.</string>
+    <!-- All apps: description for a built-in read-only format switch row in Settings. -->
+    <string name="format_read_only_desc">Open and read %1$s files (read-only).</string>
     <!-- All apps, shown under a signature verified through the EU Trusted List. -->
     <string name="sig_panel_eutl">Trusted through the EU Trusted List</string>
     <!-- All apps, the qualification group's heading in signature details. -->
@@ -1625,4 +1649,32 @@
     <string name="sig_eutl_try_again">Try again</string>
     <!-- Both apps, opens the Signature details sheet. -->
     <string name="sig_view">View signatures</string>
+    <!-- All apps, reading settings for a book: the choice for the book’s original look. -->
+    <string name="book_original">Original</string>
+    <!-- All apps, reading settings for a book: the label over its line spacing choices. -->
+    <string name="book_line_spacing">Line spacing</string>
+    <!-- All apps, reading settings for a book: line spacing choice with the least space between lines. -->
+    <string name="book_spacing_compact">Compact</string>
+    <!-- All apps, reading settings for a book: line spacing choice with the usual space between lines. -->
+    <string name="book_spacing_normal">Normal</string>
+    <!-- All apps, reading settings for a book: line spacing choice with the most space between lines. -->
+    <string name="book_spacing_relaxed">Relaxed</string>
+    <!-- All apps, reading settings for a book: the narrowest page margin choice, under Margins. -->
+    <string name="book_margins_narrow">Narrow</string>
+    <!-- All apps, reading settings for a book: the usual page margin choice, under Margins. -->
+    <string name="book_margins_normal">Normal</string>
+    <!-- All apps, reading settings for a book: the widest page margin choice, under Margins. -->
+    <string name="book_margins_wide">Wide</string>
+    <!-- All apps, reading settings for a book: the label over its text alignment choices. -->
+    <string name="book_alignment">Alignment</string>
+    <!-- All apps, reading settings for a book: text aligned to the left edge. -->
+    <string name="book_align_left">Left</string>
+    <!-- All apps, reading settings for a book: text aligned to the right edge. -->
+    <string name="book_align_right">Right</string>
+    <!-- All apps, reading settings for a book: text aligned to both edges. -->
+    <string name="book_align_justified">Justified</string>
+    <!-- All apps, reading settings for a book: a switch to hyphenate words at the end of a line. -->
+    <string name="book_hyphenate">Hyphenate words</string>
+    <!-- All apps, reading settings for a book: a switch to keep the book’s own styles instead of the app’s. -->
+    <string name="book_keep_styles">Keep book styles</string>
 </resources>

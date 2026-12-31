@@ -1285,6 +1285,10 @@ pub fn notify_models_changed() {
 /// scrolled away. Does nothing (and drains any leftover automatic work) while `auto-ocr` is off;
 /// manual jobs (`recognize_page`, `recognize_all`, `save_searchable_pdf`) are never cancelled here.
 pub fn visible(s: &mut App, doc: &Document, vis: std::ops::Range<usize>) {
+    if !doc.capabilities().supports_ocr() {
+        s.ocr.cancel_auto();
+        return;
+    }
     if vis.is_empty() {
         return;
     }

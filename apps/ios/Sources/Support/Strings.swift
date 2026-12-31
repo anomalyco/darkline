@@ -15,6 +15,8 @@ enum Strings {
     static var cancel: String { NSLocalizedString("cancel", comment: "") }
     /// All apps, saves the changes into the file: the desktop's File menu item; the phones' More menu item (iOS: also ⌘S); and the button of the question on closing a document with unsaved changes.
     static var save: String { NSLocalizedString("save", comment: "") }
+    /// All apps: back to the default choices.
+    static var resetToDefault: String { NSLocalizedString("reset-to-default", comment: "") }
     /// All apps, the trash button for a sticky note.
     static var markupDeleteNote: String { NSLocalizedString("markup-delete-note", comment: "") }
     /// All apps, the selected object’s menu.
@@ -1217,6 +1219,20 @@ enum Strings {
     }
     /// Android, an error pill's button: shows what went wrong, in the engine's words.
     static var details: String { NSLocalizedString("mobile-details", comment: "") }
+    /// All apps: the text a size up.
+    static var readingBigger: String { NSLocalizedString("reading-bigger", comment: "") }
+    /// All apps: the text a size down.
+    static var readingSmaller: String { NSLocalizedString("reading-smaller", comment: "") }
+    /// All apps: the text's size; $size is a number of points.
+    static func readingPoints(_ size: String) -> String {
+        String(format: NSLocalizedString("reading-points", comment: ""), locale: locale, size)
+    }
+    /// All apps: a serif typeface (one short word).
+    static var readingSerif: String { NSLocalizedString("reading-serif", comment: "") }
+    /// All apps: a sans-serif typeface (one short word).
+    static var readingSans: String { NSLocalizedString("reading-sans", comment: "") }
+    /// All apps: the name of the typeface choice.
+    static var readingFace: String { NSLocalizedString("reading-face", comment: "") }
     /// Both apps, the reader's More menu: opens the Export sheet, which writes the document as a Word or Excel file to share or save.
     static var export: String { NSLocalizedString("mobile-export", comment: "") }
     /// Both apps, the reader's More menu: opens the Export sheet (Word or Excel).
@@ -1751,6 +1767,10 @@ enum Strings {
     }
     /// All apps, the button or menu item that opens what's new.
     static var seeWhatsNew: String { NSLocalizedString("see-whats-new", comment: "") }
+    /// All apps: page margins choice.
+    static var sizeModeMargins: String { NSLocalizedString("size-mode-margins", comment: "") }
+    /// All apps: a monospaced typeface (one short word).
+    static var hfFontMono: String { NSLocalizedString("hf-font-mono", comment: "") }
     /// All apps, tab layout and groups.
     static var switchVerticalTabs: String { NSLocalizedString("switch-vertical-tabs", comment: "") }
     /// All apps, tab layout and groups.
@@ -1853,6 +1873,10 @@ enum Strings {
     }
     /// All apps: shown when a file's built-in format is turned off in Settings and the format name is unknown.
     static var openFormatDisabledGeneric: String { NSLocalizedString("open-format-disabled-generic", comment: "") }
+    /// All apps: button on the disabled-format screen to enable that format and reopen the file.
+    static func openFormatEnable(_ format: String) -> String {
+        String(format: NSLocalizedString("open-format-enable", comment: ""), locale: locale, format)
+    }
     /// All apps: shown when a non-PDF document of a known format is damaged or incomplete.
     static func openDamagedFormat(_ format: String) -> String {
         String(format: NSLocalizedString("open-damaged-format", comment: ""), locale: locale, format)
@@ -1861,6 +1885,12 @@ enum Strings {
     static var openDamagedDocument: String { NSLocalizedString("open-damaged-document", comment: "") }
     /// All apps: heading for the built-in document formats section in Settings.
     static var pluginsBuiltinFormats: String { NSLocalizedString("plugins-builtin-formats", comment: "") }
+    /// All apps: description under the built-in formats heading in Settings.
+    static var pluginsBuiltinFormatsAbout: String { NSLocalizedString("plugins-builtin-formats-about", comment: "") }
+    /// All apps: description for a built-in read-only format switch row in Settings.
+    static func formatReadOnlyDesc(_ format: String) -> String {
+        String(format: NSLocalizedString("format-read-only-desc", comment: ""), locale: locale, format)
+    }
     /// All apps, shown under a signature verified through the EU Trusted List.
     static var sigPanelEutl: String { NSLocalizedString("sig-panel-eutl", comment: "") }
     /// All apps, the qualification group's heading in signature details.
@@ -1979,4 +2009,32 @@ enum Strings {
     static var sigEutlTryAgain: String { NSLocalizedString("sig-eutl-try-again", comment: "") }
     /// Both apps, opens the Signature details sheet.
     static var sigView: String { NSLocalizedString("mobile-sig-view", comment: "") }
+    /// All apps, reading settings for a book: the choice for the book’s original look.
+    static var bookOriginal: String { NSLocalizedString("book-original", comment: "") }
+    /// All apps, reading settings for a book: the label over its line spacing choices.
+    static var bookLineSpacing: String { NSLocalizedString("book-line-spacing", comment: "") }
+    /// All apps, reading settings for a book: line spacing choice with the least space between lines.
+    static var bookSpacingCompact: String { NSLocalizedString("book-spacing-compact", comment: "") }
+    /// All apps, reading settings for a book: line spacing choice with the usual space between lines.
+    static var bookSpacingNormal: String { NSLocalizedString("book-spacing-normal", comment: "") }
+    /// All apps, reading settings for a book: line spacing choice with the most space between lines.
+    static var bookSpacingRelaxed: String { NSLocalizedString("book-spacing-relaxed", comment: "") }
+    /// All apps, reading settings for a book: the narrowest page margin choice, under Margins.
+    static var bookMarginsNarrow: String { NSLocalizedString("book-margins-narrow", comment: "") }
+    /// All apps, reading settings for a book: the usual page margin choice, under Margins.
+    static var bookMarginsNormal: String { NSLocalizedString("book-margins-normal", comment: "") }
+    /// All apps, reading settings for a book: the widest page margin choice, under Margins.
+    static var bookMarginsWide: String { NSLocalizedString("book-margins-wide", comment: "") }
+    /// All apps, reading settings for a book: the label over its text alignment choices.
+    static var bookAlignment: String { NSLocalizedString("book-alignment", comment: "") }
+    /// All apps, reading settings for a book: text aligned to the left edge.
+    static var bookAlignLeft: String { NSLocalizedString("book-align-left", comment: "") }
+    /// All apps, reading settings for a book: text aligned to the right edge.
+    static var bookAlignRight: String { NSLocalizedString("book-align-right", comment: "") }
+    /// All apps, reading settings for a book: text aligned to both edges.
+    static var bookAlignJustified: String { NSLocalizedString("book-align-justified", comment: "") }
+    /// All apps, reading settings for a book: a switch to hyphenate words at the end of a line.
+    static var bookHyphenate: String { NSLocalizedString("book-hyphenate", comment: "") }
+    /// All apps, reading settings for a book: a switch to keep the book’s own styles instead of the app’s.
+    static var bookKeepStyles: String { NSLocalizedString("book-keep-styles", comment: "") }
 }

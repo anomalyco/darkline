@@ -91,6 +91,14 @@
 //!     external fun setEnabledFormats(mask: Int)
 //!     external fun enabledFormats(): Int
 //!     external fun registeredFormats(): Int
+//!     external fun formatsJson(): String   // enabled extensions, MIME types, UTIs and formats
+//!     external fun documentPaginationIsProvisional(doc: Long): Boolean
+//!     external fun documentReflowOptionsJson(doc: Long): String?
+//!     external fun documentReflow(doc: Long, optionsJson: String, cancel: Long): Long
+//!     external fun documentSettlePagination(doc: Long, cancel: Long): Long
+//!     external fun documentAnchorAtJson(doc: Long, page: Int, hasTop: Boolean, top: Float): String?
+//!     external fun documentLocateJson(doc: Long, locationJson: String, outTop: FloatArray): Int
+//!     external fun documentNotePreviewJson(doc: Long, page: Int, linkIndex: Int): String?
 //!     // Layers (src/layers.rs): layersOpen fills state with [count, hasLayers, isDefault, generation]
 //!     external fun documentHasLayers(doc: Long): Boolean
 //!     external fun documentLayerGeneration(doc: Long): Long
@@ -359,6 +367,18 @@ unsafe fn jstr(env: *mut JNIEnv, s: &str) -> jstring {
     }
 }
 
+/// A result string's UTF-8 as a Java string and frees the result (null when there is none).
+unsafe fn take_string(env: *mut JNIEnv, t: *mut ReaderString) -> jstring {
+    if t.is_null() {
+        return ptr::null_mut();
+    }
+    let mut n = 0;
+    let p = unsafe { reader_string_utf8(t, &mut n) };
+    let out = if p.is_null() { ptr::null_mut() } else { unsafe { new_string(env, &String::from_utf8_lossy(std::slice::from_raw_parts(p, n))) } };
+    unsafe { reader_string_free(t) };
+    out
+}
+
 /// A Java array's length (0 for null): checked before a region is written into it, which past its
 /// end throws from inside the native call.
 unsafe fn len(env: *mut JNIEnv, a: jobject) -> usize {
@@ -483,6 +503,117 @@ extern "system" fn enabled_formats(_: *mut JNIEnv, _: jclass) -> jint {
 /// The registered built-in format bits (READER_FORMAT_BIT_*).
 extern "system" fn registered_formats(_: *mut JNIEnv, _: jclass) -> jint {
     guard(0, || reader_registered_formats() as jint)
+}
+
+/// reader_formats_json: what file pickers and share sheets accept now, and every format.
+extern "system" fn formats_json(env: *mut JNIEnv, _: jclass) -> jstring {
+    guard(ptr::null_mut(), || unsafe {
+        let mut t = ptr::null_mut();
+        let s = reader_formats_json(&mut t);
+        status(s);
+        let out = take_string(env, t);
+        if out.is_null() { jstr(env, "") } else { out }
+    })
+}
+
+extern "system" fn document_pagination_is_provisional(_: *mut JNIEnv, _: jclass, doc: jlong) -> jboolean {
+    guard(0, || u8::from(unsafe { reader_document_pagination_is_provisional(doc as *const ReaderDocument) }))
+}
+
+/// reader_document_reflow_options_json, or null with lastStatus (UNSUPPORTED when not reflowable).
+extern "system" fn document_reflow_options_json(env: *mut JNIEnv, _: jclass, doc: jlong) -> jstring {
+    guard(ptr::null_mut(), || unsafe {
+        let mut t = ptr::null_mut();
+        let s = reader_document_reflow_options_json(doc as *const ReaderDocument, &mut t);
+        status(s);
+        if s != ReaderStatus::Ok {
+            reader_string_free(t);
+            return ptr::null_mut();
+        }
+        take_string(env, t)
+    })
+}
+
+/// reader_document_reflow: a new document handle, or 0 with lastStatus.
+extern "system" fn document_reflow(env: *mut JNIEnv, _: jclass, doc: jlong, options_json: jstring, cancel: jlong) -> jlong {
+    guard(0, || unsafe {
+        let Some(options) = string(env, options_json) else {
+            return handle(ReaderStatus::InvalidArgument, ptr::null_mut::<ReaderDocument>());
+        };
+        let mut out = ptr::null_mut();
+        let s = reader_document_reflow(doc as *const ReaderDocument, options.as_ptr(), options.len(), cancel as *const ReaderCancel, &mut out);
+        handle(s, out)
+    })
+}
+
+/// reader_document_settle_pagination: a new handle when pagination changed, else 0 with lastStatus
+/// OK when it was already exact.
+extern "system" fn document_settle_pagination(_: *mut JNIEnv, _: jclass, doc: jlong, cancel: jlong) -> jlong {
+    guard(0, || unsafe {
+        let mut out = ptr::null_mut();
+        let s = reader_document_settle_pagination(doc as *const ReaderDocument, cancel as *const ReaderCancel, &mut out);
+        handle(s, out)
+    })
+}
+
+/// reader_document_anchor_at_json, or null on failure (lastStatus).
+extern "system" fn document_anchor_at_json(env: *mut JNIEnv, _: jclass, doc: jlong, page: jint, has_top: jboolean, top: jfloat) -> jstring {
+    guard(ptr::null_mut(), || unsafe {
+        if page < 0 {
+            status(ReaderStatus::InvalidArgument);
+            return ptr::null_mut();
+        }
+        let mut t = ptr::null_mut();
+        let s = reader_document_anchor_at_json(doc as *const ReaderDocument, page as u32, has_top != 0, top, &mut t);
+        status(s);
+        if s != ReaderStatus::Ok {
+            reader_string_free(t);
+            return ptr::null_mut();
+        }
+        take_string(env, t)
+    })
+}
+
+/// reader_document_locate_json: 0-based page, or -1 when not found or on failure (lastStatus);
+/// outTop[0] is the top or NaN.
+extern "system" fn document_locate_json(env: *mut JNIEnv, _: jclass, doc: jlong, location_json: jstring, out_top: jfloatArray) -> jint {
+    guard(-1, || unsafe {
+        let Some(location) = string(env, location_json) else {
+            status(ReaderStatus::InvalidArgument);
+            return -1;
+        };
+        if out_top.is_null() || len(env, out_top) < 1 {
+            status(ReaderStatus::InvalidArgument);
+            return -1;
+        }
+        let (mut page, mut has_top, mut top) = (u32::MAX, false, f32::NAN);
+        let s = reader_document_locate_json(doc as *const ReaderDocument, location.as_ptr(), location.len(), &mut page, &mut has_top, &mut top);
+        status(s);
+        if s != ReaderStatus::Ok {
+            return -1;
+        }
+        let t = [if has_top { top } else { f32::NAN }];
+        (**env).SetFloatArrayRegion.unwrap()(env, out_top, 0, 1, t.as_ptr());
+        if page == u32::MAX { -1 } else { page.min(i32::MAX as u32) as jint }
+    })
+}
+
+/// reader_document_note_preview_json, or null with lastStatus OK when there is no preview.
+extern "system" fn document_note_preview_json(env: *mut JNIEnv, _: jclass, doc: jlong, page: jint, link_index: jint) -> jstring {
+    guard(ptr::null_mut(), || unsafe {
+        if page < 0 || link_index < 0 {
+            status(ReaderStatus::InvalidArgument);
+            return ptr::null_mut();
+        }
+        let mut t = ptr::null_mut();
+        let s = reader_document_note_preview_json(doc as *const ReaderDocument, page as u32, link_index as u32, &mut t);
+        status(s);
+        if s != ReaderStatus::Ok {
+            reader_string_free(t);
+            return ptr::null_mut();
+        }
+        take_string(env, t)
+    })
 }
 
 extern "system" fn page_sizes(env: *mut JNIEnv, _: jclass, doc: jlong, flags: jint, exact_pages: jintArray, sizes: jfloatArray) -> jint {
@@ -2670,6 +2801,14 @@ pub extern "system" fn JNI_OnLoad(vm: *mut JavaVM, _reserved: *mut c_void) -> ji
             method(c"setEnabledFormats", c"(I)V", set_enabled_formats as *mut c_void),
             method(c"enabledFormats", c"()I", enabled_formats as *mut c_void),
             method(c"registeredFormats", c"()I", registered_formats as *mut c_void),
+            method(c"formatsJson", c"()Ljava/lang/String;", formats_json as *mut c_void),
+            method(c"documentPaginationIsProvisional", c"(J)Z", document_pagination_is_provisional as *mut c_void),
+            method(c"documentReflowOptionsJson", c"(J)Ljava/lang/String;", document_reflow_options_json as *mut c_void),
+            method(c"documentReflow", c"(JLjava/lang/String;J)J", document_reflow as *mut c_void),
+            method(c"documentSettlePagination", c"(JJ)J", document_settle_pagination as *mut c_void),
+            method(c"documentAnchorAtJson", c"(JIZF)Ljava/lang/String;", document_anchor_at_json as *mut c_void),
+            method(c"documentLocateJson", c"(JLjava/lang/String;[F)I", document_locate_json as *mut c_void),
+            method(c"documentNotePreviewJson", c"(JII)Ljava/lang/String;", document_note_preview_json as *mut c_void),
             method(c"documentHasLayers", c"(J)Z", layers::document_has_layers as *mut c_void),
             method(c"documentLayerGeneration", c"(J)J", layers::document_layer_generation as *mut c_void),
             method(c"layersOpen", c"(J[J)J", layers::layers_open as *mut c_void),

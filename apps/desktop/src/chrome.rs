@@ -1363,14 +1363,14 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
         }
         // Reading mode, beside where the pages are (hidden while the revision overlay replaces the pages).
         let overlaying = crate::overlay::active(s);
-        if !narrow && !overlaying {
+        if !narrow && !overlaying && !caps.is_reflowable() {
             lead = lead.child(crate::reading::view::toggle(s, tk, crate::tools::labels(s, tk)));
         }
         // Undo and Redo, each only while there's a step to take (no greyed-out buttons). They live
         // at the leading end of the left flex spacer (mirroring `width_btn` on the right) so they
         // leave no blank gap on clean documents and don't shift the centered tool group when they
         // appear; with only Redo left, Undo's place stays so Redo never slides under the pointer.
-        let reading = tab.reading.on;
+        let reading = tab.reading.on && !caps.is_reflowable();
         if !reading && editable {
             use reader_view_core::icons;
 
@@ -1463,6 +1463,9 @@ pub fn toolbar(s: &App, k: &Kit) -> El {
             }));
         }
         if !overlaying {
+            if caps.is_reflowable() && !reading {
+                trail = trail.child(crate::book_style::button(s, tk));
+            }
             trail = trail
                 .child(
                     tool(&ic::MAGNIFYING_GLASS, t::find(), crate::keymap::label("find"))
@@ -2919,7 +2922,11 @@ impl Failure {
             crate::files::Probe::Denied => Failure::Denied,
             crate::files::Probe::Folder => Failure::Folder,
             crate::files::Probe::Empty => Failure::Empty,
-            crate::files::Probe::NotPdf => Failure::NotPdf,
+            crate::files::Probe::NotPdf => path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(crate::files::registered_format_for_name)
+                .map_or(Failure::NotPdf, |meta| Failure::DamagedFormat(Some(meta.id))),
             crate::files::Probe::Unreadable => Failure::Unreadable,
             crate::files::Probe::Pdf if error.starts_with("io:") => Failure::Unreadable,
             crate::files::Probe::Pdf if error.starts_with("truncated:") => Failure::Truncated,

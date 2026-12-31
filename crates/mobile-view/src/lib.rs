@@ -20,8 +20,9 @@ mod ui;
 pub use gesture::Phase;
 use reader_core::tabs::{TabGroup, TabLayout};
 use reader_core::{
-    Document, PageAppearance, PagePreset, PageTheme, Point, Rect, Selection, contrast_ratio, format_contrast_floor,
-    format_hex_rgb, improve_ink_contrast, is_hex_draft_valid, parse_hex_rgb, parse_hex_rgb_exact,
+    Document, FormatId, PageAppearance, PagePreset, PageTheme, Point, Rect, ReflowAlign, ReflowFont, ReflowOptions,
+    Selection, contrast_ratio, format_contrast_floor, format_hex_rgb, improve_ink_contrast, is_hex_draft_valid,
+    parse_hex_rgb, parse_hex_rgb_exact,
 };
 use reader_ops::edit::{EditDoc, Op};
 use reader_view_core::layout::Layout;
@@ -140,6 +141,40 @@ impl Host for MobileView {
     }
 }
 
+/// A document whose built-in format is turned off, kept so one press can enable the format and
+/// open the same bytes again.
+struct PendingEnable {
+    format: FormatId,
+    name: String,
+    bytes: Vec<u8>,
+}
+
+/// Whether the book's typography controls are at their defaults.
+pub(crate) fn book_options_are_default(opts: &ReflowOptions) -> bool {
+    let defaults = ReflowOptions::default();
+    opts.font == defaults.font
+        && (opts.font_size_pt - defaults.font_size_pt).abs() < 0.001
+        && (opts.line_height - defaults.line_height).abs() < 0.001
+        && (opts.margin_horizontal_pt - defaults.margin_horizontal_pt).abs() < 0.001
+        && (opts.margin_vertical_pt - defaults.margin_vertical_pt).abs() < 0.001
+        && opts.align == defaults.align
+        && opts.hyphenate == defaults.hyphenate
+        && opts.publisher_styles == defaults.publisher_styles
+}
+
+/// Copy the person's book typography onto a document's reflow options, keeping its page size and
+/// pagination.
+fn apply_book_typography(opts: &mut ReflowOptions, prefs: &ReflowOptions) {
+    opts.font = prefs.font.clone();
+    opts.font_size_pt = prefs.font_size_pt;
+    opts.line_height = prefs.line_height;
+    opts.margin_horizontal_pt = prefs.margin_horizontal_pt;
+    opts.margin_vertical_pt = prefs.margin_vertical_pt;
+    opts.align = prefs.align;
+    opts.hyphenate = prefs.hyphenate;
+    opts.publisher_styles = prefs.publisher_styles;
+}
+
 /// One tab's document state while it is not the active tab. The active tab lives in
 /// `MobileView`'s own document fields; switching moves the two sets of fields across.
 struct Stashed {
@@ -170,6 +205,7 @@ struct Stashed {
     choice: Option<forms::Choice>,
     error: Option<String>,
     retry: Option<fn(&mut MobileView)>,
+    pending_enable: Option<PendingEnable>,
     page_theme_override: Option<PagePreset>,
     reading: bool,
     search: search::Search,
@@ -210,6 +246,7 @@ impl Default for Stashed {
             choice: None,
             error: None,
             retry: None,
+            pending_enable: None,
             page_theme_override: None,
             reading: false,
             search: Default::default(),
@@ -231,6 +268,8 @@ struct TabSlot {
 pub struct MobileView {
     doc: Option<Document>,
     base: Option<Document>,
+    /// The person's book typography, kept across documents for the browser's settings file.
+    book_opts: ReflowOptions,
     edit: Option<EditDoc>,
     page_keys: Vec<u64>,
     /// `page_keys` without annotations: recognised words stay good while a page's key does.
@@ -260,6 +299,7 @@ pub struct MobileView {
     choice: Option<forms::Choice>,
     error: Option<String>,
     retry: Option<fn(&mut MobileView)>,
+    pending_enable: Option<PendingEnable>,
     pub dark: bool,
     pub appearance: Appearance,
     system_dark: bool,
@@ -327,6 +367,7 @@ impl MobileView {
         Self {
             doc: None,
             base: None,
+            book_opts: ReflowOptions::default(),
             edit: None,
             page_keys: Vec::new(),
             content_keys: Vec::new(),
@@ -355,6 +396,7 @@ impl MobileView {
             choice: None,
             error: None,
             retry: None,
+            pending_enable: None,
             dark: false,
             appearance: Appearance::System,
             system_dark: false,
@@ -443,6 +485,7 @@ impl MobileView {
             choice: self.choice.take(),
             error: self.error.take(),
             retry: self.retry.take(),
+            pending_enable: self.pending_enable.take(),
             page_theme_override: self.page_theme_override.take(),
             reading: std::mem::take(&mut self.reading),
             search: std::mem::take(&mut self.search),
@@ -482,6 +525,7 @@ impl MobileView {
         self.choice = st.choice;
         self.error = st.error;
         self.retry = st.retry;
+        self.pending_enable = st.pending_enable;
         self.page_theme_override = st.page_theme_override;
         self.reading = st.reading;
         self.search = st.search;
@@ -1152,10 +1196,51 @@ impl MobileView {
     pub fn open(&mut self, name: impl Into<String>, bytes: Arc<[u8]>) -> Result<(), String> {
         self.open_bytes(name, bytes.to_vec())
     }
+    fn disabled_format(name: &str, bytes: &[u8]) -> Option<&'static reader_core::FormatMeta> {
+        if reader_core::format::has_pdf_header(bytes) {
+            return None;
+        }
+        let registry = reader_core::FormatRegistry::global();
+        if registry.is_empty() {
+            return None;
+        }
+        if let Some((meta, on)) = registry.probe_bytes(bytes, Some(name)) {
+            return (!on && !meta.id.is_pdf()).then_some(meta);
+        }
+        let ext = std::path::Path::new(name).extension().and_then(|e| e.to_str())?;
+        registry
+            .all_meta()
+            .into_iter()
+            .find(|meta| meta.extensions.iter().any(|e| e.eq_ignore_ascii_case(ext)))
+            .filter(|meta| !registry.is_enabled(meta.id) && !meta.id.is_pdf())
+    }
     pub fn open_bytes(&mut self, name: impl Into<String>, bytes: Vec<u8>) -> Result<(), String> {
         let name = name.into();
+        self.pending_enable = None;
+        if let Some(meta) = Self::disabled_format(&name, &bytes) {
+            let message = reader_i18n::t::open_format_disabled(meta.display_name);
+            self.retry = None;
+            self.pending_enable = Some(PendingEnable {
+                format: meta.id,
+                name,
+                bytes,
+            });
+            self.error = Some(message.clone());
+            return Err(message);
+        }
         let doc = Document::from_bytes_named(bytes, Some(&name), None).map_err(|e| Self::open_error(&e))?;
         self.open_document(name, doc)
+    }
+    fn enable_pending_format(&mut self) {
+        let Some(pending) = self.pending_enable.take() else {
+            return;
+        };
+        reader_core::FormatRegistry::global().set_enabled(pending.format, true);
+        self.error = None;
+        self.retry = None;
+        if let Err(e) = self.open_bytes(pending.name, pending.bytes) {
+            self.report(e);
+        }
     }
     fn open_error(e: &reader_core::Error) -> String {
         use reader_core::{ErrorKind, FormatId, FormatRegistry, parse_format_error_code};
@@ -1199,6 +1284,24 @@ impl MobileView {
             self.select_tab(index);
             return Ok(());
         }
+        let doc = if doc.capabilities().is_reflowable() && !book_options_are_default(&self.book_opts) {
+            match doc.reflow_options().cloned() {
+                Some(mut opts) => {
+                    apply_book_typography(&mut opts, &self.book_opts);
+                    if doc.reflow_options() == Some(&opts) {
+                        doc
+                    } else {
+                        match doc.reflow(&opts, &reader_core::CancelToken::new()) {
+                            Ok(next) => next,
+                            Err(_) => doc,
+                        }
+                    }
+                }
+                None => doc,
+            }
+        } else {
+            doc
+        };
         if !tablet && self.dirty() {
             return Err("Save your changes before opening another document".into());
         }
@@ -1299,6 +1402,108 @@ impl MobileView {
     pub fn is_editable(&self) -> bool {
         self.doc.as_ref().is_some_and(Document::is_editable)
     }
+    pub fn is_reflowable(&self) -> bool {
+        self.doc.as_ref().is_some_and(|d| d.capabilities().is_reflowable())
+    }
+    pub fn book_options(&self) -> Option<ReflowOptions> {
+        self.doc.as_ref().and_then(Document::reflow_options).cloned()
+    }
+    /// The book typography the person chose, kept across documents.
+    pub fn book_prefs(&self) -> &ReflowOptions {
+        &self.book_opts
+    }
+    /// Load stored book preferences, applying them to the open reflowable document.
+    pub fn set_book_prefs(&mut self, prefs: ReflowOptions) {
+        if self.book_opts == prefs {
+            return;
+        }
+        self.book_opts = prefs;
+        self.apply_book_prefs();
+    }
+    /// Re-lay out the reflowable document, keeping the reading position across the new layout.
+    pub fn reflow(&mut self, opts: &ReflowOptions) -> Result<(), String> {
+        let Some(doc) = self.doc.clone() else {
+            return Ok(());
+        };
+        if !doc.capabilities().is_reflowable() {
+            return Ok(());
+        }
+        let page = self.page();
+        let anchor = doc.anchor_at(page, None);
+        let new_doc = doc.reflow(opts, &reader_core::CancelToken::new()).map_err(|e| e.to_string())?;
+        let located = new_doc.locate(&anchor);
+        self.refresh(new_doc);
+        if let Some((target, top)) = located.filter(|(target, _)| *target < self.layout.len()) {
+            self.goto(target);
+            if let Some(top) = top
+                && top.is_finite()
+                && top > 0.0
+                && let Some(&page_top) = self.layout.tops.get(target)
+            {
+                let header = if self.horizontal_tabs() { 112. } else { 64. };
+                let top_scroll = page_top - header - self.insets[0] + top * self.zoom();
+                self.scroll[1] = top_scroll;
+                self.pan(0., 0.);
+            }
+        } else if page < self.layout.len() {
+            self.goto(page);
+        }
+        Ok(())
+    }
+    fn apply_book_prefs(&mut self) {
+        let Some(mut opts) = self.book_options() else {
+            return;
+        };
+        apply_book_typography(&mut opts, &self.book_opts);
+        if self.doc.as_ref().and_then(Document::reflow_options) == Some(&opts) {
+            return;
+        }
+        if let Err(e) = self.reflow(&opts) {
+            self.report(e);
+        }
+    }
+    fn update_book_options(&mut self, change: impl FnOnce(&mut ReflowOptions)) {
+        change(&mut self.book_opts);
+        self.apply_book_prefs();
+    }
+    pub fn set_book_font(&mut self, font: ReflowFont) {
+        self.update_book_options(|opts| opts.font = font);
+    }
+    pub fn set_book_font_size(&mut self, size: f32) {
+        if !size.is_finite() {
+            return;
+        }
+        let size = size.clamp(9.0, 24.0);
+        self.update_book_options(|opts| opts.font_size_pt = size);
+    }
+    pub fn set_book_line_height(&mut self, line_height: f32) {
+        if !line_height.is_finite() || line_height <= 0.0 {
+            return;
+        }
+        self.update_book_options(|opts| opts.line_height = line_height);
+    }
+    pub fn set_book_margins(&mut self, horizontal: f32, vertical: f32) {
+        if !horizontal.is_finite() || !vertical.is_finite() || horizontal < 0.0 || vertical < 0.0 {
+            return;
+        }
+        self.update_book_options(|opts| {
+            opts.margin_horizontal_pt = horizontal;
+            opts.margin_vertical_pt = vertical;
+        });
+    }
+    pub fn set_book_align(&mut self, align: ReflowAlign) {
+        self.update_book_options(|opts| opts.align = align);
+    }
+    pub fn set_book_hyphenate(&mut self, on: bool) {
+        self.update_book_options(|opts| opts.hyphenate = on);
+    }
+    pub fn set_book_publisher_styles(&mut self, on: bool) {
+        self.update_book_options(|opts| opts.publisher_styles = on);
+    }
+    pub fn reset_book_options(&mut self) {
+        self.book_opts = ReflowOptions::default();
+        self.apply_book_prefs();
+    }
     pub fn can_convert_to_pdf(&self) -> bool {
         self.doc.as_ref().is_some_and(|d| d.capabilities().can_convert_to_pdf())
     }
@@ -1387,7 +1592,7 @@ impl MobileView {
         if sheet == Some(Sheet::Read) {
             self.sign.pending = None;
             self.read_page = self.page();
-            self.reading = true;
+            self.reading = !self.is_reflowable();
             self.selection = None;
             self.tool = None;
         }

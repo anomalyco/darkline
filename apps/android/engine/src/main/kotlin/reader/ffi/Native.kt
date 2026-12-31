@@ -14,7 +14,7 @@ import reader.engine.BuildConfig
  */
 object Native {
     /** The C interface version this app reads (READER_ABI_VERSION). */
-    const val ABI = 55
+    const val ABI = 56
     /** Per-tab audio indicator states (READER_TAB_AUDIO_*). */
     const val TAB_AUDIO_NONE = 0
     const val TAB_AUDIO_PLAYING = 1
@@ -256,6 +256,25 @@ object Native {
     external fun setEnabledFormats(mask: Int)
     external fun enabledFormats(): Int
     external fun registeredFormats(): Int
+    /**
+     * The built-in formats as reader_core JSON: enabled extensions, MIME types and UTIs, and each
+     * registered format's id, code, settings id, name, mask bit, enabled state and type lists.
+     */
+    external fun formatsJson(): String
+    /** Whether not every page of a reflowable document has been laid out yet. */
+    external fun documentPaginationIsProvisional(doc: Long): Boolean
+    /** The document's current reflow options as JSON (null when it isn't reflowable). */
+    external fun documentReflowOptionsJson(doc: Long): String?
+    /** Re-lays out a reflowable document with options JSON: a fresh document handle (0 on error). */
+    external fun documentReflow(doc: Long, optionsJson: String, cancel: Long): Long
+    /** Lays out every page of a provisional reflowable document: a fresh handle, or 0 when already exact or on error. */
+    external fun documentSettlePagination(doc: Long, cancel: Long): Long
+    /** The place at [page], [top] as JSON (reader_core::DocLocation), or null on error. */
+    external fun documentAnchorAtJson(doc: Long, page: Int, hasTop: Boolean, top: Float): String?
+    /** The page at [locationJson] (0-based, or -1 when not found); [outTop] gets its top or NaN. */
+    external fun documentLocateJson(doc: Long, locationJson: String, outTop: FloatArray): Int
+    /** A link's note preview as JSON, or null when it has none. */
+    external fun documentNotePreviewJson(doc: Long, page: Int, linkIndex: Int): String?
     /** Whether the document declares layers the panel can show. Cheap: nothing is built. */
     external fun documentHasLayers(doc: Long): Boolean
     /** Bumped on every change to the layer state: tiles of another generation are stale. */

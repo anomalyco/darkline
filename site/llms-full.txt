@@ -77,6 +77,7 @@ brew install darkline-cli
 ### Reading, Navigation & Rich Media (%SITE_URL%/features/)
 - Fast native GPU and CPU tile rendering (`READER_GPU=0` forces CPU tiles), multi-document tabs, bookmarks/outline tree, named destinations, custom page labels, Optional Content Groups (PDF layers), presentation transitions, and print-ready layout previews.
 - Reflowed Read Mode reconstructing headings, paragraphs, lists, tables, figures, and footnotes (`reader.flow/1`).
+- DRM-free EPUB 2 and EPUB 3 books open read-only through the built-in native EPUB format plugin (on by default, toggleable in Settings): reflowable and fixed-layout pages, text options, search, outline, page themes, conversion to PDF and printing.
 - Literal, regex, and structured pattern search (`email`, `phone`, `iban`, `card`, `date`, `url`) in one file or across folders (`darkline grep`).
 - Interactive ISO 32000 3D annotations supporting ECMA-363 U3D and ISO 14739-1 PRC (PDF 2.0) decoded lazily, plus embedded audio, video, and file attachments.
 

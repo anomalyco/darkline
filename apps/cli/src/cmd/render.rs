@@ -1,5 +1,5 @@
 use crate::Global;
-use crate::input::{Common, Input};
+use crate::input::{Common, Input, parse_pages};
 use crate::out::{Fail, line, par_map, par_stream, print_json, r2, schema};
 use clap::{Args, ValueEnum};
 use reader_core::layers::LayerId;
@@ -313,6 +313,7 @@ pub fn run(a: &RenderArgs, g: &Global) -> Result<(), Fail> {
     };
     struct Plan {
         input: std::sync::Arc<Input>,
+        doc: Document,
         pages: Vec<usize>,
         on_ids: Vec<LayerId>,
         off_ids: Vec<LayerId>,
@@ -324,9 +325,13 @@ pub fn run(a: &RenderArgs, g: &Global) -> Result<(), Fail> {
     for name in &files {
         let plan = (|| -> Result<Plan, Fail> {
             let input = Input::open(name, password)?;
-            let doc = input.doc()?;
-            let pages = common.pages(&input)?;
-            let (on_ids, off_ids) = resolve_layers(doc, &a.layer_on, &a.layer_off, &input.name)?;
+            let base = input.doc()?;
+            // Rendering page 1 alone does not need every later page laid out.
+            let fast_first = a.common.pages == "1" && base.page_count() > 0;
+            let settled = if fast_first { None } else { crate::input::settle_ref(base)? };
+            let doc = settled.as_ref().unwrap_or(base).clone();
+            let pages = parse_pages(&a.common.pages, doc.page_count(), false)?;
+            let (on_ids, off_ids) = resolve_layers(&doc, &a.layer_on, &a.layer_off, &input.name)?;
             let stem = stem(&input.name);
             let page_path = |o: &str, p: usize| o.replace("{page}", &(p + 1).to_string()).replace("{stem}", &stem);
             let mut page_paths = Vec::new();
@@ -350,7 +355,7 @@ pub fn run(a: &RenderArgs, g: &Global) -> Result<(), Fail> {
                     page_paths.push(path);
                 }
             }
-            Ok(Plan { input, pages, on_ids, off_ids, page_paths })
+            Ok(Plan { input, doc, pages, on_ids, off_ids, page_paths })
         })();
         match plan {
             Ok(plan) => {
@@ -431,7 +436,7 @@ pub fn run(a: &RenderArgs, g: &Global) -> Result<(), Fail> {
             let tiles = encode_sheet_png_with_bufs(out, layout, thumb_px, sheet_back, bufs, |sink| {
                 for plan in &plans {
                     let r = (|| -> Result<(), Fail> {
-                        let doc = plan.input.doc()?;
+                        let doc = &plan.doc;
                         let raster = plan_raster(plan);
                         let workers = if plan.pages.len() == 1 { 1 } else { g.threads };
                         let mut err: Option<Fail> = None;
@@ -475,7 +480,7 @@ pub fn run(a: &RenderArgs, g: &Global) -> Result<(), Fail> {
     } else {
         for plan in &plans {
             let r = (|| -> Result<(), Fail> {
-                let doc = plan.input.doc()?;
+                let doc = &plan.doc;
                 let raster = plan_raster(plan);
                 let results = par_map(&plan.pages, if plan.pages.len() == 1 { 1 } else { g.threads }, |&p| render_one(plan, doc, raster, p));
                 for r in results {

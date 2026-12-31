@@ -262,8 +262,12 @@ pub fn start(fb: &FlowBlock) -> Option<(usize, reader_core::Rect)> {
 
 // ---- Switching ----
 
-/// Page | Text, ⌥⌘R: to reading mode at the paragraph the page view shows, or back.
+/// Page | Text, ⌥⌘R: to reading mode at the paragraph the page view shows, or back. Reflowable
+/// books have their own book text options instead.
 pub fn toggle(s: &mut App) {
+    if s.tab().and_then(|t| t.doc.as_ref()).is_some_and(|d| d.capabilities().is_reflowable()) {
+        return;
+    }
     if s.tab().is_some_and(|t| t.reading.on) { to_page(s) } else { to_text(s) }
 }
 
@@ -298,6 +302,9 @@ pub fn prefetch(s: &mut App) {
     let scale = s.scale;
     let Some(tab) = s.tab_mut() else { return };
     let Some(doc) = tab.doc.clone() else { return };
+    if doc.capabilities().is_reflowable() {
+        return;
+    }
     let r = &mut tab.reading;
     if r.on {
         return;
@@ -330,6 +337,9 @@ pub fn resume_text(s: &mut App) {
 fn at(s: &mut App, Spot { page, top }: Spot) {
     let Some(tab) = s.tab() else { return };
     let Some(doc) = tab.doc.clone() else { return };
+    if doc.capabilities().is_reflowable() {
+        return;
+    }
     if s.style.is_none() {
         s.style = Some(Style::load());
     }
@@ -513,7 +523,11 @@ pub fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
     let mut changed = false;
     copy::poll(s, tx);
     // A document left in reading mode, opened again: into it once its tab is shown and laid out.
-    if s.tab().is_some_and(|t| t.reading.resume && t.doc.is_some() && !t.view.layout.is_empty()) {
+    if s.tab().is_some_and(|t| {
+        t.reading.resume
+            && t.doc.as_ref().is_some_and(|d| !d.capabilities().is_reflowable())
+            && !t.view.layout.is_empty()
+    }) {
         if let Some(t) = s.tab_mut() {
             t.reading.resume = false;
         }
@@ -868,9 +882,10 @@ pub fn current_page(s: &App) -> Option<usize> {
     }).or_else(|| top(r).map(|(p, _)| p))
 }
 
-/// The active tab is in reading mode.
+/// The active tab is in reading mode: never for a reflowable book, which has its own text
+/// options instead.
 pub fn active(s: &App) -> bool {
-    s.tab().is_some_and(|t| t.reading.on)
+    s.tab().is_some_and(|t| t.reading.on && !t.doc.as_ref().is_some_and(|d| d.capabilities().is_reflowable()))
 }
 
 // ---- Find ----

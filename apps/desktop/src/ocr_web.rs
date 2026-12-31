@@ -700,6 +700,10 @@ impl Ocr {
     /// [`visible`] for a host without tabs (the touch surface, `src/mobile_web.rs`). Only a page
     /// that turns out to be a scan loads the bridge: a text PDF fetches nothing.
     pub(crate) fn view(&mut self, doc: &Document, vis: std::ops::Range<usize>) {
+        if !doc.capabilities().supports_ocr() {
+            self.cancel_auto();
+            return;
+        }
         if vis.is_empty() {
             return;
         }

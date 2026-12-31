@@ -571,7 +571,7 @@ tools-add = Add { $name }
 tools-add-help = Drag into the toolbar, or click to add { $name }
 # The customiser's one-line note (it's cut short if too long: keep it short).
 tools-customize-note = Drag tools into the toolbar, or out of it.
-# Customiser button: back to the toolbar's tools as they come.
+# All apps: back to the default choices.
 reset-to-default = Reset to default
 # The strip of page commands beside the sidebar: how many pages are selected.
 pages-selected = { $count ->
@@ -3164,18 +3164,21 @@ agents-restart-failed = Couldn’t restart the OpenCode server: { $reason }
 
 # Reading mode: the document as one column of text. The command and the toolbar's control's name.
 reading-mode = Reading mode
-# View menu, in reading mode: the text a size up or down (⌘+ and ⌘− do it too).
+# All apps: the text a size up.
 reading-bigger = Bigger text
+# All apps: the text a size down.
 reading-smaller = Smaller text
 # Reading mode's toolbar button, when the tools show their words (its tooltip says Reading mode).
 reading-read = Read
 # The Aa button's tooltip, and its popover's name.
 reading-text-and-theme = Text size and theme
-# The text's size in the Aa popover; $size is a number of points.
+# All apps: the text's size; $size is a number of points.
 reading-points = { $size } pt
-# The Aa popover's typefaces, and the name of that choice.
+# All apps: a serif typeface (one short word).
 reading-serif = Serif
+# All apps: a sans-serif typeface (one short word).
 reading-sans = Sans
+# All apps: the name of the typeface choice.
 reading-face = Typeface
 # The Aa popover's reading themes, and the name of that choice. Auto follows the app's light or dark.
 reading-theme = Theme
@@ -4660,6 +4663,7 @@ impose-failed = Couldn’t arrange the pages
 
 # Page size dialog: Add margins mode.
 size-mode-paper = Paper size
+# All apps: page margins choice.
 size-mode-margins = Margins
 margin-top = Top
 margin-bottom = Bottom
@@ -4754,6 +4758,7 @@ hf-chip-tip = Inserts { $token }: { $example }
 hf-font = Font
 hf-font-sans = Sans
 hf-font-serif = Serif
+# All apps: a monospaced typeface (one short word).
 hf-font-mono = Mono
 hf-font-other = Other font…
 hf-size = Size
@@ -5646,7 +5651,7 @@ open-drm-body = This file is protected by digital rights management (DRM) and ca
 open-format-disabled = { $format } support is turned off in Settings.
 # All apps: shown when a file's built-in format is turned off in Settings and the format name is unknown.
 open-format-disabled-generic = This file format is turned off in Settings.
-# Button on the disabled-format screen to enable that format and reopen the file.
+# All apps: button on the disabled-format screen to enable that format and reopen the file.
 open-format-enable = Turn on { $format } support
 # Button on the disabled-format screen when the format must be turned on in Settings.
 open-format-settings = Open Settings
@@ -5656,9 +5661,9 @@ open-damaged-format = This { $format } file is damaged or incomplete and couldn�
 open-damaged-document = This document is damaged or incomplete and couldn’t be read.
 # All apps: heading for the built-in document formats section in Settings.
 plugins-builtin-formats = Built-in formats
-# Description under the built-in formats heading in Settings.
+# All apps: description under the built-in formats heading in Settings.
 plugins-builtin-formats-about = Built-in document formats open read-only and can be converted to PDF.
-# Description for a built-in read-only format switch row in Settings.
+# All apps: description for a built-in read-only format switch row in Settings.
 format-read-only-desc = Open and read { $format } files (read-only).
 
 ## Sign with a cloud signing provider (CSC API v2).
@@ -5931,3 +5936,37 @@ cert-cloud-ca-custom = Custom CA certificate
 cert-cloud-digest = Your PDF stays on this device. Only its hash is sent for signing.
 cert-cloud-unverified = Unverified
 cert-options = Options
+# File-open dialog: the file type filter choice that shows documents.
+open-filter-documents = Documents
+# File-open dialog title when opening a document.
+open-dialog-title-document = Open document
+# All apps, reading settings for a book: the choice for the book’s original look.
+book-original = Original
+# All apps, reading settings for a book: the label over its line spacing choices.
+book-line-spacing = Line spacing
+# All apps, reading settings for a book: line spacing choice with the least space between lines.
+book-spacing-compact = Compact
+# All apps, reading settings for a book: line spacing choice with the usual space between lines.
+book-spacing-normal = Normal
+# All apps, reading settings for a book: line spacing choice with the most space between lines.
+book-spacing-relaxed = Relaxed
+# All apps, reading settings for a book: the narrowest page margin choice, under Margins.
+book-margins-narrow = Narrow
+# All apps, reading settings for a book: the usual page margin choice, under Margins.
+book-margins-normal = Normal
+# All apps, reading settings for a book: the widest page margin choice, under Margins.
+book-margins-wide = Wide
+# All apps, reading settings for a book: the label over its text alignment choices.
+book-alignment = Alignment
+# All apps, reading settings for a book: text aligned to the left edge.
+book-align-left = Left
+# All apps, reading settings for a book: text aligned to the right edge.
+book-align-right = Right
+# All apps, reading settings for a book: text aligned to both edges.
+book-align-justified = Justified
+# All apps, reading settings for a book: a switch to hyphenate words at the end of a line.
+book-hyphenate = Hyphenate words
+# All apps, reading settings for a book: a switch to keep the book’s own styles instead of the app’s.
+book-keep-styles = Keep book styles
+# Link preview: a button that goes to the note the link points to.
+link-preview-go-to-note = Go to note

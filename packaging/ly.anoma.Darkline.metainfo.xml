@@ -22,6 +22,10 @@
     <p>The interface is translated into 15 languages.</p>
   </description>
   <launchable type="desktop-id">ly.anoma.Darkline.desktop</launchable>
+  <provides>
+    <mediatype>application/pdf</mediatype>
+    <mediatype>application/epub+zip</mediatype>
+  </provides>
   <url type="homepage">https://anoma.ly/darkline</url>
   <url type="bugtracker">https://github.com/anomalyco/darkline/issues</url>
   <url type="vcs-browser">https://github.com/anomalyco/darkline</url>

@@ -3,6 +3,7 @@
 <resources>
     <string name="cancel">रद्द करें</string>
     <string name="save">सहेजें</string>
+    <string name="reset_to_default">डिफ़ॉल्ट पर रीसेट करें</string>
     <string name="markup_delete_note">नोट हटाएँ</string>
     <string name="markup_remove_highlight">हाइलाइट हटाएँ</string>
     <string name="markup_remove_underline">अंडरलाइन हटाएँ</string>
@@ -524,6 +525,12 @@
     <string name="tool_options">%1$s विकल्प</string>
     <string name="insert_failed">“%1$s” से पृष्ठ नहीं जोड़े जा सके</string>
     <string name="details">विवरण</string>
+    <string name="reading_bigger">टेक्स्ट बड़ा करें</string>
+    <string name="reading_smaller">टेक्स्ट छोटा करें</string>
+    <string name="reading_points">%1$s pt</string>
+    <string name="reading_serif">सेरिफ़</string>
+    <string name="reading_sans">सैन्स</string>
+    <string name="reading_face">टाइपफ़ेस</string>
     <string name="export">निर्यात करें</string>
     <string name="export_menu">निर्यात करें…</string>
     <string name="export_word">Word</string>
@@ -744,6 +751,8 @@
     <string name="whats_new_in">संस्करण %1$s में नया क्या है</string>
     <string name="now_using">अब आप संस्करण %1$s का उपयोग कर रहे हैं</string>
     <string name="see_whats_new">नया क्या है देखें</string>
+    <string name="size_mode_margins">मार्जिन</string>
+    <string name="hf_font_mono">मोनो</string>
     <string name="switch_vertical_tabs">लंबवत टैब पर स्विच करें</string>
     <string name="switch_horizontal_tabs">क्षैतिज टैब पर स्विच करें</string>
     <string name="collapse_tab_rail">लंबवत टैब बार संकुचित करें</string>
@@ -793,9 +802,12 @@
     <string name="open_drm_body">यह फ़ाइल डिजिटल अधिकार प्रबंधन (DRM) द्वारा सुरक्षित है और यहाँ नहीं खोली जा सकती। इसके बजाय DRM-मुक्त प्रति खोलें।</string>
     <string name="open_format_disabled">सेटिंग्स में %1$s समर्थन बंद है।</string>
     <string name="open_format_disabled_generic">सेटिंग्स में यह फ़ाइल प्रारूप बंद है।</string>
+    <string name="open_format_enable">%1$s समर्थन चालू करें</string>
     <string name="open_damaged_format">यह %1$s फ़ाइल क्षतिग्रस्त या अधूरी है और पढ़ी नहीं जा सकी।</string>
     <string name="open_damaged_document">यह दस्तावेज़ क्षतिग्रस्त या अधूरा है और पढ़ा नहीं जा सका।</string>
     <string name="plugins_builtin_formats">अंतर्निहित प्रारूप</string>
+    <string name="plugins_builtin_formats_about">अंतर्निहित दस्तावेज़ प्रारूप केवल पढ़ने के लिए खुलते हैं और PDF में बदले जा सकते हैं।</string>
+    <string name="format_read_only_desc">%1$s फ़ाइलें खोलें और पढ़ें (केवल पढ़ने के लिए)।</string>
     <string name="sig_panel_eutl">EU ट्रस्टेड सूची के ज़रिए भरोसेमंद</string>
     <string name="sig_qual_label">योग्यता</string>
     <string name="sig_qual_badge_qes">QES</string>
@@ -846,4 +858,18 @@
     <string name="sig_eutl_failed_cached">EU ट्रस्टेड सूची अपडेट नहीं हो सकी। सहेजी गई कॉपी का उपयोग किया जा रहा है।</string>
     <string name="sig_eutl_try_again">फिर से कोशिश करें</string>
     <string name="sig_view">हस्ताक्षर देखें</string>
+    <string name="book_original">मूल</string>
+    <string name="book_line_spacing">पंक्ति अंतराल</string>
+    <string name="book_spacing_compact">सघन</string>
+    <string name="book_spacing_normal">सामान्य</string>
+    <string name="book_spacing_relaxed">खुला</string>
+    <string name="book_margins_narrow">संकरा</string>
+    <string name="book_margins_normal">सामान्य</string>
+    <string name="book_margins_wide">चौड़ा</string>
+    <string name="book_alignment">संरेखण</string>
+    <string name="book_align_left">बाएँ</string>
+    <string name="book_align_right">दाएँ</string>
+    <string name="book_align_justified">दोनों ओर संरेखित</string>
+    <string name="book_hyphenate">शब्दों में हाइफ़न लगाएँ</string>
+    <string name="book_keep_styles">पुस्तक की शैलियाँ रखें</string>
 </resources>

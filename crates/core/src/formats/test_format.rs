@@ -44,6 +44,7 @@ static META: FormatMeta = FormatMeta {
     display_name: DISPLAY_NAME,
     extensions: &[EXTENSION],
     mime_types: &[MIME],
+    ut_types: &[],
     capabilities: FormatCapabilities::FIXED_PAGE.union(FormatCapabilities::REFLOWABLE).union(BASE_CAPS),
 };
 

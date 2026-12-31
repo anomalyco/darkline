@@ -12,7 +12,7 @@ test = false
 doctest = false
 
 [features]
-default = ["threads"]
+default = ["threads", "format-epub"]
 # Work on threads: tiles drawn by a pool of workers, the text index built in the background, pages
 # read in parallel, rasteriser threads within one render. Without it (the browser build, which has
 # no threads) the same work runs on the calling thread, and PageRenderer hands each tile to the
@@ -31,6 +31,8 @@ ocr = ["dep:reader-ocr", "store", "serde"]
 system-fonts = ["dep:fontique"]
 # The deterministic test document format (src/formats/test_format.rs), for tests and tear.
 test-format = []
+# The EPUB format plugin (src/formats/epub.rs).
+format-epub = ["dep:reader-format-epub"]
 
 [dependencies]
 # The PDF engine: hayro's interpreter, and its renderer vendored in src/hayro/render
@@ -62,6 +64,8 @@ serde = { version = "1", features = ["derive"], optional = true }
 # 3D annotations: U3D/PRC scene decoding, the viewer state machine and the
 # software poster rasteriser (crates/pdf3d).
 reader-3d = { path = "../pdf3d" }
+# The native EPUB parser, typesetter and paginator (crates/format-epub).
+reader-format-epub = { path = "../format-epub", default-features = false, features = ["hyphenation"], optional = true }
 reader-ocr = { path = "../ocr", optional = true }
 blake3 = { version = "1", default-features = false, features = ["std", "pure"], optional = true }
 serde_json = { version = "1", optional = true }
@@ -75,6 +79,8 @@ libc = "0.2"
 # Native: the interpreter's standard fonts and cmaps stay compiled in.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 hayro-interpret = { version = "0.9", default-features = false, features = ["embed-fonts", "embed-cmaps"] }
+# Native EPUB gets full SVG vector decoding and every hyphenation dictionary.
+reader-format-epub = { path = "../format-epub", default-features = false, features = ["svg", "hyphenation", "hyphenation-extra"], optional = true }
 
 [dev-dependencies]
 # A JPEG with a scan per component, as the scanner's colour pages are (tests/it/jpeg.rs).

@@ -43,15 +43,16 @@ impl Tab {
         };
         let (page, pt) = self.view.layout.to_page(reader_core::Point::new(self.view.scroll[0] + x, self.view.scroll[1] + y));
         let links = self.view.nav.links_for(doc, page);
-        let found = links.iter().find(|l| {
+        let found = links.iter().enumerate().find(|(_, l)| {
             pt.x as f64 >= l.rect[0] as f64
                 && pt.x as f64 <= l.rect[2] as f64
                 && pt.y as f64 >= l.rect[1] as f64
                 && pt.y as f64 <= l.rect[3] as f64
         });
-        let internal = found.and_then(|l| match l.target {
+        let internal = found.and_then(|(link_index, l)| match l.target {
             LinkTarget::Page { page: dest_page, top: dest_top } => Some(crate::link_preview::InternalLink {
                 src_page: page,
+                link_index,
                 link_rect: l.rect,
                 dest_page,
                 dest_top,
@@ -59,7 +60,7 @@ impl Tab {
             }),
             _ => None,
         });
-        let target_ref = found.map(|l| &l.target);
+        let target_ref = found.map(|(_, l)| &l.target);
         if target_ref == self.view.nav.over_link.as_ref() {
             return (internal, false);
         }

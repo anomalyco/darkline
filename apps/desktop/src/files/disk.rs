@@ -78,7 +78,9 @@ pub(crate) fn open_tab_with_limit(path: &Path, password: Option<&str>, require_e
         let bytes = read_exact_file(file, len).map_err(io)?;
         if require_eof
             && !bytes.trim_ascii_end().ends_with(b"%%EOF")
-            && (super::has_pdf_header(&bytes) || reader_core::FormatRegistry::global().probe_bytes(&bytes, file_name).is_none())
+            && (super::has_pdf_header(&bytes)
+                || (reader_core::FormatRegistry::global().probe_bytes(&bytes, file_name).is_none()
+                    && file_name.and_then(super::registered_format_for_name).is_none()))
         {
             return Err(reader_core::Error::new(reader_core::ErrorKind::InvalidPdf, "missing %%EOF trailer"));
         }
@@ -90,7 +92,9 @@ pub(crate) fn open_tab_with_limit(path: &Path, password: Option<&str>, require_e
         if !registry.is_empty() {
             let mut head = vec![0u8; super::PDF_HEADER_SNIFF_LEN];
             let n = file.read(&mut head).map_err(io)?;
-            if !super::has_pdf_header(&head[..n]) && registry.probe_bytes(&head[..n], file_name).is_some() {
+            if !super::has_pdf_header(&head[..n])
+                && (registry.probe_bytes(&head[..n], file_name).is_some() || file_name.and_then(super::registered_format_for_name).is_some())
+            {
                 skip_eof = true;
             }
         }
@@ -128,10 +132,16 @@ pub fn probe(path: &Path) -> super::Probe {
         Err(_) => super::Probe::Unreadable,
         Ok(0) => super::Probe::Empty,
         Ok(n) if super::has_pdf_header(&head[..n]) => super::Probe::Pdf,
-        Ok(n) => match reader_core::FormatRegistry::global().probe_bytes(&head[..n], path.file_name().and_then(|n| n.to_str())) {
-            Some((meta, _)) => super::Probe::Document(meta.id),
-            None => super::Probe::NotPdf,
-        },
+        Ok(n) => {
+            let name = path.file_name().and_then(|n| n.to_str());
+            if let Some((meta, _)) = reader_core::FormatRegistry::global().probe_bytes(&head[..n], name) {
+                super::Probe::Document(meta.id)
+            } else if let Some(meta) = name.and_then(super::registered_format_for_name) {
+                super::Probe::Document(meta.id)
+            } else {
+                super::Probe::NotPdf
+            }
+        }
     }
 }
 
