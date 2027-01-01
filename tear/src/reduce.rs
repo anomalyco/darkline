@@ -208,10 +208,11 @@ fn file_notes(path: &Path, password: Option<&str>) -> Result<Pages, String> {
 fn fixture(encrypted: bool) -> Result<Vec<u8>, Failure> {
     // Hex, so the fixture is text: unfiltered pixels, as far as reducing is concerned.
     let hex: String = (0..150 * 150).flat_map(|i| [(i % 150) as u8, (i / 150) as u8, 128]).map(|b| format!("{b:02x}")).collect();
-    let content = "q 25 0 0 25 120 300 cm /Im1 Do Q\nq 50 0 0 50 50 300 cm /Im1 Do Q";
+    // At 2.5 points per user unit the two drawings are 25 and 50 points wide.
+    let content = "q 10 0 0 10 120 300 cm /Im1 Do Q\nq 20 0 0 20 50 300 cm /Im1 Do Q";
     let mut objs = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string(), "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".to_string()];
     for (i, w) in WIDTHS.iter().enumerate() {
-        let extra = if i == 0 { "/Contents 6 0 R /Resources << /XObject << /Im1 7 0 R >> >>" } else { "" };
+        let extra = if i == 0 { "/UserUnit 2.5 /Contents 6 0 R /Resources << /XObject << /Im1 7 0 R >> >>" } else { "" };
         objs.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} 500] {extra} >>"));
     }
     objs.push(format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()));
@@ -309,11 +310,11 @@ impl Phone {
             let mut min: Option<f32> = None;
             for p in 0..insp.page_count() {
                 let r = insp.page_images(p, None, &none).ok()?;
-                for pl in r.placements {
-                    let d = pl.dpi[0].min(pl.dpi[1]);
-                    if d > 0.0 && d.is_finite() {
-                        min = Some(min.map_or(d, |cur| cur.min(d)));
-                    }
+                // Check the stored pixels against the known 50 pt drawing independently of
+                // the inspector's DPI, which the compressor itself uses to choose the size.
+                for im in r.images {
+                    let d = im.width.min(im.height) as f32 * 72.0 / 50.0;
+                    min = Some(min.map_or(d, |cur| cur.min(d)));
                 }
             }
             min

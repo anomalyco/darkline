@@ -6,6 +6,7 @@
 //! walking PDF structures or doing geometry themselves, and bounded to the plugin protocol's
 //! context budget.
 
+use crate::inspect::{image_dpi, page_user_unit, round_dpi, transform_has_area};
 use crate::util::{decode_text, r2};
 use hayro_interpret::font::{Glyph, GlyphRun};
 use hayro_interpret::hayro_cmap::BfString;
@@ -494,6 +495,7 @@ struct ImageOut {
 
 #[derive(Default)]
 struct Collected {
+    user_unit: f64,
     paths: Vec<Vec<[f32; 2]>>,
     vertices: Vec<[f32; 2]>,
     colors: BTreeSet<u32>,
@@ -728,27 +730,30 @@ impl<'a> Device<'a> for Collected {
             x1 = x1.max(x);
             y1 = y1.max(y);
         }
-        let dist = |a: (f64, f64), b: (f64, f64)| ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt();
-        let len_x = dist(corners[0], corners[1]);
-        let len_y = dist(corners[0], corners[3]);
-        let dpi_x = if len_x > 1e-6 { w as f64 * 72.0 / len_x } else { 0.0 };
-        let dpi_y = if len_y > 1e-6 { h as f64 * 72.0 / len_y } else { 0.0 };
+        let [dpi_x, dpi_y] = image_dpi(t, self.user_unit);
         let dpi = match (dpi_x > 0.0, dpi_y > 0.0) {
             (true, true) => dpi_x.min(dpi_y),
             (true, false) => dpi_x,
             (false, true) => dpi_y,
             (false, false) => 0.0,
         };
-        if x0.is_finite() && y0.is_finite() && x1 > x0 && y1 > y0 && self.images.len() < MAX_IMAGES {
+        if transform_has_area(t)
+            && x0.is_finite()
+            && y0.is_finite()
+            && x1.is_finite()
+            && y1.is_finite()
+            && x1 > x0
+            && y1 > y0
+            && self.images.len() < MAX_IMAGES
+        {
             let rect = round4(x0, y0, x1, y1);
-            self.images.push(ImageOut {
-                rect,
-                dpi: (dpi * 100.0).round() / 100.0,
-            });
+            let dpi = round_dpi(dpi);
+            self.images.push(ImageOut { rect, dpi });
             if dpi > 0.0 && dpi < LOW_DPI && self.issues.len() < MAX_ISSUES {
+                let label = if dpi < 0.01 { format!("{dpi:.2e}") } else { format!("{dpi}") };
                 self.issues.push(Issue {
                     rect,
-                    message: format!("Low resolution image: {:.0} dpi (below {:.0} dpi)", dpi, LOW_DPI),
+                    message: format!("Low resolution image: {label} dpi (below {LOW_DPI:.0} dpi)"),
                 });
             }
         }
@@ -784,7 +789,7 @@ fn collect_page(doc: &Document, pdf: &Pdf, page: usize) -> Collected {
         p.xref(),
         settings,
     );
-    let mut dev = Collected::default();
+    let mut dev = Collected { user_unit: page_user_unit(&p), ..Default::default() };
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| interpret_page(&p, &mut ctx, &mut dev)));
     dev
 }
