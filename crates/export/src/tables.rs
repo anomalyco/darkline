@@ -1897,7 +1897,12 @@ fn closing_total(region: &Rect, size: f32, ctx: &HybridCtx<'_>, scan: &mut Scan<
     }
     row.sort_by(|a, b| a.bbox.x0.total_cmp(&b.bbox.x0));
     let label = row[0].bbox.x0 < region.x0 + 0.3 * region.width() && row[0].text.chars().any(char::is_alphabetic);
-    let total = row.last().is_some_and(|w| is_data_number(&w.text));
+    // A closing total under the table's last rule and over its closing underline may be an
+    // unformatted 4-digit amount in 1900..=2199 (e.g. "$ 2100"), unlike top-of-table year headers.
+    let total = row.last().is_some_and(|w| {
+        let t = strip_trailing_footnote_marks(w.text.trim());
+        !t.is_empty() && !is_dash_placeholder(t) && is_numeric_cell(t) && t.chars().any(|c| c.is_ascii_digit())
+    });
     Ok((label && total).then_some((mine, close)))
 }
 

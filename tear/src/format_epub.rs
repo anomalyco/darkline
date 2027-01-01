@@ -12,7 +12,8 @@
 //! - `epub-theme-keep-images-ignored` renders the keep-images night theme as inverted night;
 //! - `epub-gpu-theme-mismatch` draws the GPU scene with Original while the CPU uses the theme;
 //! - `epub-convert-loses-text` converts to PDF with the text layer off;
-//! - `epub-note-preview-dropped` returns no preview for a footnote link.
+//! - `epub-note-preview-dropped` returns no preview for a footnote link;
+//! - `epub-box-margin-dropped` drops child bottom margins inside bordered quote boxes.
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use reader_core::formats::epub::EpubFormatPlugin;
@@ -49,6 +50,7 @@ const THEME_KEEP_BUG: &str = "epub-theme-keep-images-ignored";
 const GPU_THEME_BUG: &str = "epub-gpu-theme-mismatch";
 const CONVERT_BUG: &str = "epub-convert-loses-text";
 const NOTE_BUG: &str = "epub-note-preview-dropped";
+const BOX_MARGIN_BUG: &str = "epub-box-margin-dropped";
 const MAX_STEPS: usize = 8;
 const SCALES: [f32; 3] = [1.0, 1.5, 2.0];
 const CONTAINER_XML: &str = "<?xml version=\"1.0\"?>\n<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>";
@@ -66,6 +68,7 @@ enum Bug {
     GpuThemeMismatch,
     ConvertLosesText,
     NotePreviewDropped,
+    BoxMarginDropped,
 }
 
 impl Bug {
@@ -81,6 +84,7 @@ impl Bug {
             Some(GPU_THEME_BUG) => Self::GpuThemeMismatch,
             Some(CONVERT_BUG) => Self::ConvertLosesText,
             Some(NOTE_BUG) => Self::NotePreviewDropped,
+            Some(BOX_MARGIN_BUG) => Self::BoxMarginDropped,
             _ => Self::None,
         }
     }
@@ -156,6 +160,7 @@ enum Action {
     SecurityDrm,
     DisabledFormat,
     SecurityBounds,
+    BoxMargins { variant: u8 },
 }
 
 // ---- In-memory archive, raster and font builders --------------------------------------------
@@ -2214,6 +2219,7 @@ impl Worker {
             Action::SecurityDrm => self.security_drm(),
             Action::DisabledFormat => self.disabled_format(),
             Action::SecurityBounds => self.security_bounds(),
+            Action::BoxMargins { variant } => self.box_margins(variant),
         }
     }
 
@@ -3147,6 +3153,292 @@ impl Worker {
         Ok(())
     }
 
+    fn box_margins(&self, variant: u8) -> Result<(), String> {
+        let h = mix64(
+            self.seed ^ (u64::from(variant) + 1).wrapping_mul(0xD6E8_FEB8_6659_FD93),
+        );
+        let quote_margin_pt = [14.0f32, 18.0, 22.0][(h as usize) % 3];
+        let wrap_margin_pt = [16.0f32, 20.0][((h >> 4) as usize) % 2];
+        let big_bottom_pt = wrap_margin_pt + 12.0;
+        let quote_bottom_pt = if self.bug == Bug::BoxMarginDropped {
+            0.0
+        } else {
+            quote_margin_pt
+        };
+        let scale = 2.0f32;
+        let page_w = 420.0f32;
+        let page_h = 595.0f32;
+        let mh = 48.0f32;
+        let mv = 42.0f32;
+        // Percentage margins resolve against the page width (420 * 0.15 = 63pt -> box_x0 = 111pt),
+        // while centered 6-char markers sit around x = 188..232pt; probing at 130pt stays inside
+        // the bordered/shaded box and clear of the text glyphs.
+        let probe_x_pt = mh + page_w * 0.15 + 19.0;
+
+        let css = format!(
+            r#"@font-face {{ font-family: "BoxFace"; src: url("fonts/plain.ttf"); }}
+body {{ margin: 0; padding: 0; font-family: "BoxFace"; font-size: 12pt; line-height: 1.5; }}
+div {{ margin: 0; padding: 0; }}
+div.prosequotecol {{
+  background-color: #d8d8d8;
+  border-top: solid 2pt #101010;
+  border-bottom: solid 2pt #101010;
+  margin: 12pt 15% 12pt 15%;
+  page-break-inside: avoid;
+}}
+div.prosequotecol p.prosequote {{
+  font-size: 12pt;
+  line-height: 1.5;
+  margin-top: {quote_margin_pt}pt;
+  margin-bottom: {quote_bottom_pt}pt;
+  margin-left: 12pt;
+  margin-right: 12pt;
+  text-align: center;
+  text-indent: 0;
+}}
+p.flat {{ margin: 0; text-indent: 0; }}
+p.prose {{ margin: 12pt 0; text-indent: 0; }}
+p.wrap {{ margin: {wrap_margin_pt}pt 0; text-indent: 0; }}
+p.wrapbig {{ margin: {wrap_margin_pt}pt 0 {big_bottom_pt}pt 0; text-indent: 0; }}
+p.spacer {{ margin: 0; text-indent: 0; line-height: 1.5; }}
+"#
+        );
+        let ch1 = xhtml_doc(
+            "BoxMargins",
+            "",
+            r#"<link rel="stylesheet" type="text/css" href="book.css"/>"#,
+            r#"<div class="prosequotecol"><p class="prosequote">qtop01</p></div>
+<p class="flat">flat01</p>
+<p class="prose">mid01</p>
+<div class="prosequotecol"><p class="prosequote">qmid02</p></div>
+<div><p class="wrap">wrap01</p></div>
+<div><p class="wrap">wrap02</p></div>
+<div><div><p class="wrapbig">wrap03</p></div></div>
+<p class="flat">wrap04</p>"#,
+        );
+        let mut ch2_body = String::new();
+        for i in 0..27 {
+            ch2_body.push_str(&format!("<p class=\"spacer\">sp{i:02}</p>"));
+        }
+        ch2_body.push_str(
+            r#"<div class="prosequotecol"><p class="prosequote">qbot03</p></div>"#,
+        );
+        let ch2 = xhtml_doc(
+            "NearBottomBox",
+            "",
+            r#"<link rel="stylesheet" type="text/css" href="book.css"/>"#,
+            &ch2_body,
+        );
+        let metadata = format!(
+            "<dc:identifier id=\"pub-id\">{}</dc:identifier><dc:title>Box Margins</dc:title><dc:language>en</dc:language>",
+            uuid_from_seed(self.seed ^ 0x4242 ^ u64::from(variant))
+        );
+        let manifest = r#"<item id="css" href="book.css" media-type="text/css"/><item id="font" href="fonts/plain.ttf" media-type="font/ttf"/><item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>"#;
+        let opf = opf_doc(
+            "3.0",
+            &metadata,
+            manifest,
+            "",
+            r#"<itemref idref="ch1"/><itemref idref="ch2"/>"#,
+        );
+        let bytes = zip_book(vec![
+            ("OEBPS/content.opf".into(), opf.into_bytes()),
+            ("OEBPS/book.css".into(), css.into_bytes()),
+            ("OEBPS/fonts/plain.ttf".into(), synthetic_font().to_vec()),
+            ("OEBPS/ch1.xhtml".into(), ch1.into_bytes()),
+            ("OEBPS/ch2.xhtml".into(), ch2.into_bytes()),
+        ]);
+
+        let opts = ReflowOptions {
+            page_width_pt: page_w,
+            page_height_pt: page_h,
+            font: ReflowFont::Publisher,
+            font_size_pt: 12.0,
+            line_height: 1.5,
+            margin_horizontal_pt: mh,
+            margin_vertical_pt: mv,
+            align: ReflowAlign::Publisher,
+            hyphenate: false,
+            publisher_styles: true,
+            pagination: PaginationMode::Paginated,
+            eager: true,
+        };
+        let doc = self
+            .open(
+                bytes,
+                "box-margins.epub",
+                &OpenOptions {
+                    reflow: Some(opts),
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| format!("open box-margins EPUB: {e}"))?;
+        let cancel = CancelToken::new();
+
+        // Scan rendered RGBA pixels along `probe_x_pt` (inside the quote box, clear of
+        // the centered text) to locate the top and bottom border rules of each shaded box.
+        let scan_boxes = |bmp: &Bitmap| -> Vec<(f32, f32, f32, f32)> {
+            let px = (f64::from(probe_x_pt) * f64::from(scale)).round() as i64;
+            let mut dark_runs: Vec<(u32, u32)> = Vec::new();
+            let mut run_start: Option<u32> = None;
+            for y in 0..bmp.height {
+                let c = pixel_at(&bmp.data, bmp.width, bmp.height, px, i64::from(y));
+                let dark = c[0] < 60 && c[1] < 60 && c[2] < 60;
+                match (run_start, dark) {
+                    (None, true) => run_start = Some(y),
+                    (Some(s), false) => {
+                        dark_runs.push((s, y));
+                        run_start = None;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(s) = run_start {
+                dark_runs.push((s, bmp.height));
+            }
+            let mut boxes = Vec::new();
+            let mut i = 0usize;
+            while i + 1 < dark_runs.len() {
+                let top = dark_runs[i];
+                let bot = dark_runs[i + 1];
+                if bot.0 > top.1 + 4 {
+                    let mid = (top.1 + bot.0) / 2;
+                    let mc = pixel_at(&bmp.data, bmp.width, bmp.height, px, i64::from(mid));
+                    let shaded = (180..=240).contains(&mc[0])
+                        && (180..=240).contains(&mc[1])
+                        && (180..=240).contains(&mc[2]);
+                    if shaded {
+                        boxes.push((
+                            top.0 as f32 / scale,
+                            top.1 as f32 / scale,
+                            bot.0 as f32 / scale,
+                            bot.1 as f32 / scale,
+                        ));
+                        i += 2;
+                        continue;
+                    }
+                }
+                i += 1;
+            }
+            boxes
+        };
+
+        let find_word_bbox = |page: usize, marker: &str| -> Result<reader_core::Rect, String> {
+            let tp = doc.text_page(page).map_err(|e| e.to_string())?;
+            for w in &tp.words {
+                if tp.text_range(w.chars.clone()).trim() == marker {
+                    return Ok(w.bbox);
+                }
+            }
+            Err(format!("marker {marker:?} not found on page {page}"))
+        };
+
+        let check_quote_box = |page: usize,
+                               marker: &str,
+                               boxes: &[(f32, f32, f32, f32)]|
+         -> Result<(f32, f32, f32, f32), String> {
+            let wb = find_word_bbox(page, marker)?;
+            let Some(&bx) = boxes
+                .iter()
+                .find(|&&(_, top_y1, bot_y0, _)| top_y1 <= wb.y0 + 0.5 && wb.y1 <= bot_y0 + 0.5)
+            else {
+                return Err(format!(
+                    "{marker} bbox {wb:?} on page {page} not enclosed by any rendered bordered box: {boxes:?}"
+                ));
+            };
+            let gap_above = wb.y0 - bx.1;
+            let gap_below = bx.2 - wb.y1;
+            if gap_above < quote_margin_pt - 2.5 || gap_below < quote_margin_pt - 2.5 {
+                return Err(format!(
+                    "{marker} on page {page} lost vertical margin inside bordered box (want ~{quote_margin_pt}pt, got above={gap_above:.2}pt below={gap_below:.2}pt, box={bx:?}, text={wb:?})"
+                ));
+            }
+            if (gap_above - gap_below).abs() > 2.5 {
+                return Err(format!(
+                    "{marker} on page {page} is not vertically centered between rendered rules (above={gap_above:.2}pt, below={gap_below:.2}pt, diff={:.2}pt)",
+                    (gap_above - gap_below).abs()
+                ));
+            }
+            Ok(bx)
+        };
+
+        // Page 0: top-of-page quote box, mid-page quote box, and plain wrapper collapse.
+        let bmp0 = render_cpu(
+            &doc,
+            0,
+            scale,
+            PageTheme::Original,
+            Bug::None,
+            None,
+            &cancel,
+        )?;
+        let boxes0 = scan_boxes(&bmp0);
+        if boxes0.len() != 2 {
+            return Err(format!(
+                "expected 2 rendered bordered quote boxes on page 0, found {}: {boxes0:?}",
+                boxes0.len()
+            ));
+        }
+        let top_box = check_quote_box(0, "qtop01", &boxes0)?;
+        let _mid_box = check_quote_box(0, "qmid02", &boxes0)?;
+
+        // Top box starts at the page's top margin (no spurious margin above it).
+        if (top_box.0 - mv).abs() > 1.5 {
+            return Err(format!(
+                "top-of-page quote box started at {:.2}pt, expected {mv}pt",
+                top_box.0
+            ));
+        }
+        // `flat01` has margin-top: 0 immediately after `div.prosequotecol` (margin-bottom: 12pt),
+        // so `qtop01`'s bottom margin must stay inside the box and not leak into the gap below it.
+        let flat1 = find_word_bbox(0, "flat01")?;
+        let after_box_gap = flat1.y0 - top_box.3;
+        if (after_box_gap - 12.0).abs() > 4.5 {
+            return Err(format!(
+                "gap below top quote box ({after_box_gap:.2}pt) disagrees with box margin-bottom 12pt (box={top_box:?}, flat01={flat1:?})"
+            ));
+        }
+
+        // Plain nested wrappers collapse adjacent margins (no doubling) and preserve larger
+        // child bottom margins through nested wrappers.
+        let w1 = find_word_bbox(0, "wrap01")?;
+        let w2 = find_word_bbox(0, "wrap02")?;
+        let w3 = find_word_bbox(0, "wrap03")?;
+        let w4 = find_word_bbox(0, "wrap04")?;
+        let line_h = 18.0f32;
+        let step_12 = w2.y0 - w1.y0;
+        let step_23 = w3.y0 - w2.y0;
+        let step_34 = w4.y0 - w3.y0;
+        let want_collapsed = line_h + wrap_margin_pt;
+        let want_big = line_h + big_bottom_pt;
+        if (step_12 - want_collapsed).abs() > 1.5 || (step_23 - want_collapsed).abs() > 1.5 {
+            return Err(format!(
+                "plain wrapper margins did not collapse cleanly: step_12={step_12:.2}pt, step_23={step_23:.2}pt, want {want_collapsed:.2}pt"
+            ));
+        }
+        if (step_34 - want_big).abs() > 1.5 {
+            return Err(format!(
+                "larger child bottom margin dropped through nested plain wrappers: step_34={step_34:.2}pt, want {want_big:.2}pt"
+            ));
+        }
+
+        // Chapter 2 near-bottom bordered box that breaks onto a fresh page keeps symmetric margins.
+        let bot_page = marker_page(&doc, "qbot03")?;
+        let bmp_bot = render_cpu(
+            &doc,
+            bot_page,
+            scale,
+            PageTheme::Original,
+            Bug::None,
+            None,
+            &cancel,
+        )?;
+        let boxes_bot = scan_boxes(&bmp_bot);
+        let _bot_box = check_quote_box(bot_page, "qbot03", &boxes_bot)?;
+
+        Ok(())
+    }
+
     fn security_bounds(&self) -> Result<(), String> {
         match self.open_plain(self.traversal.clone(), "traversal.epub") {
             Ok(_) => return Err("ZIP path traversal EPUB opened".into()),
@@ -3540,6 +3832,9 @@ impl Test for Suite {
         out.push(Choice::exact(Action::SecurityDrm).weight(5));
         out.push(Choice::exact(Action::DisabledFormat).weight(5));
         out.push(Choice::exact(Action::SecurityBounds).weight(3));
+        for variant in 0..3u8 {
+            out.push(Choice::exact(Action::BoxMargins { variant }).weight(4));
+        }
         out
     }
 

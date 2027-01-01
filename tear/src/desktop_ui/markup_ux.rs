@@ -11,9 +11,12 @@
 //! edge: still inside, gentle then smoothly faster past it, never past its cap, and still again
 //! the frame the pointer comes back or lets go. Text boxes are set in Helvetica, Times or Courier,
 //! picked from Add text's ▾ for the boxes to come or from a picked box's menu for it, and keep
-//! their font when pasted. Undo and Redo also go through the toolbar's buttons, which show only
-//! while there's a step to take, and pressed while a box is typed in: Undo keeps the words as one
-//! edit and takes it back, Redo keeps them as a new edit (nothing left to redo), never drops them.
+//! their font when pasted. Double-clicking a word in an open text box selects that word,
+//! right-clicking over it opens the box's typing menu without losing the selection, and dropped
+//! text is declined; the box is then cleared and closed without an edit. Undo and Redo also go
+//! through the toolbar's buttons, which show only while there's a step to take, and pressed
+//! while a box is typed in: Undo keeps the words as one edit and takes it back, Redo keeps them
+//! as a new edit (nothing left to redo), never drops them.
 //! After every step each document's text boxes, their fonts, stamps and edits are checked against
 //! the model, the picked box's font, the toolbar's Undo and Redo, and every box that fits its
 //! rectangle against what saving writes, in its font.
@@ -26,7 +29,10 @@
 //! `markup-ux-stale-picked-on-close`: closing a duplicate tab leaves `mk.picked` pointing at the
 //! shared annotation so Backspace or recolor mutates the surviving tab;
 //! `annotation-pill-square-corners`: annotation mode pill buttons keep square corners instead of
-//! concentric capsule corners.
+//! concentric capsule corners; `text-box-double-click-dropped`: the planted fault advances 1.0 s
+//! between the two clicks of a double-click in an open Add-text box, exceeding Rune's 0.5 s
+//! multi-click interval, so the presses register as separate single clicks that only move the
+//! caret instead of selecting the word.
 
 use super::{FRAME, Pdf, Rt, Snap, primary_mod, settle, stream};
 use crate::common;
@@ -45,6 +51,7 @@ const BUG_WATERMARK: &str = "watermark-image-dialog-cancelled";
 const BUG_STAMP_PRESSED: &str = "stamp-toolbar-pressed";
 const BUG_STALE_PICKED: &str = "markup-ux-stale-picked-on-close";
 const BUG_PILL_CORNERS: &str = super::invariants::BUG_PILL_CORNERS;
+const BUG_DOUBLE_CLICK: &str = "text-box-double-click-dropped";
 /// What the Watermark dialog's file picker is answered with, in the trial's folder: an image, and
 /// a file named like one that isn't.
 const LOGO: &str = "logo.png";
@@ -147,6 +154,9 @@ pub(super) enum Action {
     /// Arm Draw (Pen or Rectangle), verify concentric capsule corners on every button in the
     /// floating annotation pill, then close with Done (#1087).
     AnnotationPillCorners { rect: bool },
+    /// Open an Add-text box on page 0, double-click words in it, right-click over the selected
+    /// word, drop external text on it, then clear and close it without an edit (#1133).
+    DoubleClickTextBoxWord,
 }
 
 /// One document as a person sees it: its text boxes and stamps, and the edits made (what undo
@@ -840,8 +850,125 @@ fn check_markup_pill_concentric(rt: &Rt, keys: &[&str], edge_keys: Option<(&str,
     Ok(())
 }
 
+/// #1133: an open text box selects the word under a double-click, keeps it through the
+/// right-click typing menu, and declines external text drops; the temporary box is then cleared
+/// and closed without committing an annotation.
+fn double_click_text_box(rt: &mut Rt, double_click_bug: bool) -> Result<(), String> {
+    let annot_count = |rt: &Rt| -> Result<usize, String> {
+        let Some(ed) = rt.state.tab().and_then(|t| t.edit.editor.as_ref()) else { return Ok(0) };
+        let mut n = 0;
+        for p in 0..ed.doc.page_count() {
+            n += annots::list(&ed.doc, p).map_err(|e| e.to_string())?.len();
+        }
+        Ok(n)
+    };
+    let annots_before = annot_count(rt)?;
+    // On page 0 with Add text: a click opens a growing box on an empty area of the page.
+    reveal(rt, 0, [0.0, 0.0]);
+    command(rt, "text-box")?;
+    let (x, y) = window_at(rt, 0, [80.0, 40.0])?;
+    rt.pointer_down(x, y);
+    rt.frame(FRAME);
+    rt.pointer_up(x, y);
+    settle(rt);
+    if rt.state.edit.tb.open.is_none() {
+        return Err("a click with Add text opened no box to type in".into());
+    }
+    type_text(rt, "Hello wide world");
+    press(rt, Key::Enter, Mods::default());
+    type_text(rt, "second line");
+    let typed = "Hello wide world\nsecond line";
+    if rt.state.edit.tb.text.text != typed {
+        return Err(format!("typed {typed:?}, the box holds {:?}", rt.state.edit.tb.text.text));
+    }
+    // Where a character is drawn in the window, from the box's glyph preview on page 0. Its lines
+    // are in page points, so `window_at` maps the point as the page is drawn, without touching the
+    // preview cache.
+    let at = |rt: &Rt, c: usize| -> Result<(f32, f32), String> {
+        let s = &rt.state;
+        let o = s.edit.tb.open.as_ref().ok_or("the typed box closed")?;
+        let page_w = s.tab().and_then(|t| t.view.layout.sizes.get(o.page)).map_or(612.0, |z| z.w as f64);
+        let r = o.rect;
+        let rect = [r[0], r[1], (page_w - 8.0).max(r[0] + o.size * 2.0), r[3]];
+        let text = &s.edit.tb.text.text;
+        let size = text_box::set_size(text, rect, o.size, o.fit, o.font.as_ref());
+        let preview = annots::text_box_preview_with_font(text, rect, size, o.font.as_ref()).map_err(|e| e.to_string())?;
+        let l = preview.lines.iter().find(|l| c < l.end).ok_or("no line for the character")?;
+        let (gx, gy) = ((l.carets[c - l.start] + l.carets[c - l.start + 1]) / 2.0, (l.top + l.bottom) / 2.0);
+        window_at(rt, 0, [gx, gy])
+    };
+    let mut last = (0.0, 0.0);
+    for (c, word) in [(7, "wide"), (13, "world"), (19, "second")] {
+        let (x, y) = at(rt, c)?;
+        // Two presses with no frame between them are one double-click; the planted fault advances
+        // 1.0 s between them, past Rune's 0.5 s multi-click interval, so they register as separate
+        // single clicks that only move the caret instead of selecting the word.
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        if double_click_bug {
+            rt.frame(1.0);
+        }
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle(rt);
+        if !(text_box::typing(&rt.state) && rt.state.edit.tb.text.focused) {
+            return Err(format!("double-clicking {word:?} left the box unfocused or closed"));
+        }
+        let got = rt.state.edit.tb.text.selected().trim_end().to_string();
+        if got != word {
+            return Err(format!("double-clicking {word:?} selected {got:?}"));
+        }
+        last = (x, y);
+    }
+    // Right-clicking over the selected word opens the box's typing menu without collapsing its
+    // selection.
+    let (rx, ry) = last;
+    rt.secondary_down(rx, ry);
+    rt.secondary_up(rx, ry);
+    settle(rt);
+    if !text_box::typing(&rt.state) {
+        return Err("right-clicking the selected word closed the text box".into());
+    }
+    if rt.state.own_menu.is_none() {
+        return Err("right-clicking the selected word opened no typing menu".into());
+    }
+    if rt.state.edit.tb.text.selected().trim_end() != "second" {
+        return Err(format!("right-clicking the selected word changed selection to {:?}", rt.state.edit.tb.text.selected()));
+    }
+    rt.update(|s, _| reader_desktop::own_menu::close(s));
+    settle(rt);
+    // External text drops are declined so dropped text never lands at the hidden layout's offset.
+    let text_before = rt.state.edit.tb.text.text.clone();
+    let (dx, dy) = at(rt, 7)?;
+    rt.drag_text(Some((dx, dy)));
+    rt.drop_text("X", Some((dx, dy)));
+    settle(rt);
+    if rt.state.edit.tb.text.text != text_before {
+        return Err(format!("dropping text into the open box changed it from {text_before:?} to {:?}", rt.state.edit.tb.text.text));
+    }
+    // Select all and clear the temporary box with real keys, then press Esc: an empty new box is
+    // not kept, so no annotation or edit is committed.
+    press(rt, Key::Text("a".into()), primary_mod());
+    settle(rt);
+    press(rt, Key::Backspace, Mods::default());
+    settle(rt);
+    if !text_box::typing(&rt.state) || !rt.state.edit.tb.text.text.is_empty() {
+        return Err(format!("Select all and Backspace left the box open: {}, holding {:?}", text_box::typing(&rt.state), rt.state.edit.tb.text.text));
+    }
+    press(rt, Key::Escape, Mods::default());
+    settle(rt);
+    if text_box::typing(&rt.state) {
+        return Err("Esc on the emptied box left it open".into());
+    }
+    let annots_after = annot_count(rt)?;
+    if annots_after != annots_before {
+        return Err(format!("closing the emptied box added annotations: {annots_before} -> {annots_after}"));
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
-fn perform(rt: &mut Rt, a: Action, m: &Model, dir: &std::path::Path, planted: bool, drops_typing: bool, cancels: bool, planted_stamp: bool, stale_picked: bool) -> Result<(), String> {
+fn perform(rt: &mut Rt, a: Action, m: &Model, dir: &std::path::Path, planted: bool, drops_typing: bool, cancels: bool, planted_stamp: bool, stale_picked: bool, double_click_bug: bool) -> Result<(), String> {
     match a {
         Action::Switch => {
             let to = 1 - rt.state.active;
@@ -1190,6 +1317,7 @@ fn perform(rt: &mut Rt, a: Action, m: &Model, dir: &std::path::Path, planted: bo
                 check_markup_pill_concentric(rt, &["redact-clear", "redact-apply"], None)?;
             }
         }
+        Action::DoubleClickTextBoxWord => double_click_text_box(rt, double_click_bug)?,
     }
     Ok(())
 }
@@ -1290,10 +1418,11 @@ impl Host for MarkupUxHost {
         let cancels = ctx.bug.as_deref() == Some(BUG_WATERMARK);
         let planted_stamp = ctx.bug.as_deref() == Some(BUG_STAMP_PRESSED);
         let stale_picked = ctx.bug.as_deref() == Some(BUG_STALE_PICKED);
+        let double_click_bug = ctx.bug.as_deref() == Some(BUG_DOUBLE_CLICK);
         let dir = app.dir.clone();
         *PICKED_FONT.lock().unwrap_or_else(|e| e.into_inner()) = None;
         app.run(move |rt| {
-            perform(rt, action, &m, &dir, planted, drops_typing, cancels, planted_stamp, stale_picked)?;
+            perform(rt, action, &m, &dir, planted, drops_typing, cancels, planted_stamp, stale_picked, double_click_bug)?;
             check(rt, &m)?;
             Ok(Snap::default())
         })
@@ -1311,7 +1440,7 @@ impl Test for MarkupUx {
     fn info(&self) -> TestInfo {
         TestInfo {
             id: HOST.into(),
-            description: Some("Text boxes drawn, fitted, in their fonts, copied and pasted across documents; the toolbar's Undo and Redo, also while a box is typed in; stamps put down with Return and repeated on every page; image watermarks from the Watermark dialog's file picker; the pages scrolling at their edge while dragging".into()),
+            description: Some("Text boxes drawn, fitted, in their fonts, copied and pasted across documents; double-click word selection in an open text box through the right-click typing menu and declined text drops; the toolbar's Undo and Redo, also while a box is typed in; stamps put down with Return and repeated on every page; image watermarks from the Watermark dialog's file picker; the pages scrolling at their edge while dragging".into()),
             max_steps: Some(16),
             bug: Some(BUG.into()),
             ..Default::default()
@@ -1345,6 +1474,9 @@ impl Test for MarkupUx {
             Choice::exact(DuplicateClosePick { recolor: true }).weight(2),
             Choice::exact(AnnotationPillCorners { rect: false }).weight(2),
             Choice::exact(AnnotationPillCorners { rect: true }).weight(2),
+            // No modal dialog is left open between steps, so the active page is ready for the
+            // real Add-text double-click flow.
+            Choice::exact(DoubleClickTextBoxWord).weight(10),
         ];
         for drag in 0..3 {
             c.push(Choice::exact(TextBox { drag, long: drag == 2 }).weight(2));
@@ -1477,6 +1609,12 @@ impl Test for MarkupUx {
             // Returning to the start window point after edge-scrolling can release over a placed box
             // with an empty text selection (picking it), so leave `picked` unconstrained there.
             EdgeSelect { back: true, .. } => m.picked = None,
+            // The Add-text tool arms and opens a box on the page, clearing what was picked; the
+            // temporary box is emptied and closed without an edit.
+            DoubleClickTextBoxWord => {
+                m.picked = Some(Picked::Nothing);
+                m.picked_font = None;
+            }
             // A press on the pages, off anything placed, lets go of what was picked.
             EdgeSelect { back: false, .. } | EdgeRedact { .. } | DuplicateClosePick { .. } | AnnotationPillCorners { .. } => m.picked = Some(Picked::Nothing),
         }

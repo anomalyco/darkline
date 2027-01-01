@@ -4,10 +4,10 @@
 //! against valid and adversarial options.
 
 use crate::common;
-use reader_core::Document;
+use reader_core::{Bitmap, CancelToken, Document, RenderRequest};
 use reader_ops::Bytes;
 use reader_ops::edit::{self, EncryptOptions, SaveOptions};
-use reader_ops::print::Sheet;
+use reader_ops::print::{self, PrintOptions, Sheet};
 use reader_ops::print::batch::{BatchItem, BatchOptions, BatchOutcome, BatchSource, prepare_batch};
 use reader_ops::print::spool::cups::{self, CupsCaps};
 use reader_ops::print::spool::devmode::{
@@ -27,6 +27,9 @@ const HOST: &str = "print-batch";
 /// Planted in the host: batch preparation ignores the caller's cancellation flag while the
 /// progress callback still sets it. Proves the cancellation checks can fail.
 const BUG: &str = "batch-print-ignores-cancel";
+/// Planted in the host: the markups pass drops `/AP`-less markup annotations instead of
+/// synthesizing their printable appearances. Proves the rendered-print checks can fail.
+const BUG_APLESS_PRINT: &str = "apless-markup-dropped-on-print";
 const MAX_TABS: usize = 6;
 const PASSWORD: &str = "user";
 const SCRATCH: &str = "scratch";
@@ -113,6 +116,7 @@ pub enum Action {
     Reorder { from: usize, to: usize },
     RunBatch { cancel_after: Option<usize> },
     PlanSpool(SpoolCase),
+    AplessMarkupPrint,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,10 +178,32 @@ pub struct SpoolReply {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MarkupView {
+    pub square: [u8; 3],
+    pub ink: [u8; 3],
+    pub highlight: [u8; 3],
+    pub ap_square: [u8; 3],
+    pub hidden: [u8; 3],
+    pub freetext_nonwhite: usize,
+    pub freetext_dark: usize,
+    pub freetext_line1_dark: usize,
+    pub freetext_line2_dark: usize,
+    pub freetext_line3_dark: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AplessReply {
+    pub original: MarkupView,
+    pub printed_markups: MarkupView,
+    pub printed_no_markups: MarkupView,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Reply {
     Tabs { tabs: Vec<TabView> },
     Batch { batch: BatchReply, tabs_before: Vec<TabView>, tabs_after: Vec<TabView> },
     Spool(SpoolReply),
+    Apless(AplessReply),
 }
 
 struct HostTab {
@@ -188,6 +214,14 @@ struct HostTab {
 impl HostTab {
     fn view(&self) -> TabView {
         TabView { id: self.id, title: tab_title(self.kind, self.id) }
+    }
+}
+
+struct ScratchDir(PathBuf);
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -266,6 +300,88 @@ fn pdf_pages(sizes: &[(u32, u32)]) -> Vec<u8> {
     }
     objs.push("<< /Length 0 >>\nstream\n\nendstream".to_string());
     common::pdf(&objs)
+}
+
+fn apless_markup_pdf() -> Vec<u8> {
+    apless_markup_pdf_variant(true)
+}
+
+fn apless_markup_pdf_variant(include_apless: bool) -> Vec<u8> {
+    let annots = if include_apless {
+        "[4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 9 0 R]"
+    } else {
+        "[8 0 R 9 0 R]"
+    };
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Annots {annots} >>"),
+        "<< /Type /Annot /Subtype /Square /F 4 /Rect [20 200 100 260] /IC [1 0 0] >>".into(),
+        "<< /Type /Annot /Subtype /Ink /F 4 /Rect [120 200 200 260] /InkList [[130 230 190 230]] /C [0 0.7 0] /BS << /W 6 >> >>".into(),
+        "<< /Type /Annot /Subtype /Highlight /F 4 /Rect [0 0 0 0] /QuadPoints [20 150 140 150 20 120 140 120] /C [1 1 0] >>".into(),
+        "<< /Type /Annot /Subtype /FreeText /F 4 /Rect [20 30 180 90] /Contents (LINE1\\r\\nLINE2) /DA (/Helv 14 Tf 0 0 0 rg) /BS << /W 1 >> >>".into(),
+        "<< /Type /Annot /Subtype /Square /F 0 /Rect [220 20 280 80] /IC [1 0 1] >>".into(),
+        "<< /Type /Annot /Subtype /Square /F 4 /Rect [220 200 260 240] /AP << /N 10 0 R >> >>".into(),
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 40 40] /Resources << >> /Length 24 >>\nstream\n0 0 1 rg 0 0 40 40 re f\nendstream".into(),
+    ];
+    common::pdf(&objs)
+}
+
+fn pixel3(b: &Bitmap, x: u32, y: u32) -> [u8; 3] {
+    let i = ((y * b.width + x) * 4) as usize;
+    [b.data[i], b.data[i + 1], b.data[i + 2]]
+}
+
+fn render_annotations(doc: &Document, annotations: bool) -> Result<Bitmap, Failure> {
+    let mut req = RenderRequest::page(0, 1.0);
+    req.annotations = annotations;
+    doc.render(&req, &CancelToken::new()).map_err(|e| Failure::assert("apless-render", e.message))
+}
+
+fn dark_pixel(p: [u8; 3]) -> bool {
+    p[0] < 100 && p[1] < 100 && p[2] < 100
+}
+
+fn dark_band(b: &Bitmap, y0: u32, y1: u32) -> usize {
+    let mut count = 0usize;
+    for y in y0..y1 {
+        for x in 23..177u32 {
+            if dark_pixel(pixel3(b, x, y)) {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+fn markup_view(b: &Bitmap) -> Result<MarkupView, Failure> {
+    if b.width < 300 || b.height < 300 {
+        return Err(Failure::assert("apless-bitmap-size", format!("{}x{}", b.width, b.height)));
+    }
+    let (mut freetext_nonwhite, mut freetext_dark) = (0usize, 0usize);
+    for y in 210..270u32 {
+        for x in 20..180u32 {
+            let p = pixel3(b, x, y);
+            if p != [255, 255, 255] {
+                freetext_nonwhite += 1;
+            }
+            if dark_pixel(p) {
+                freetext_dark += 1;
+            }
+        }
+    }
+    Ok(MarkupView {
+        square: pixel3(b, 60, 70),
+        ink: pixel3(b, 160, 70),
+        highlight: pixel3(b, 80, 165),
+        ap_square: pixel3(b, 240, 80),
+        hidden: pixel3(b, 250, 250),
+        freetext_nonwhite,
+        freetext_dark,
+        freetext_line1_dark: dark_band(b, 212, 226),
+        freetext_line2_dark: dark_band(b, 227, 242),
+        freetext_line3_dark: dark_band(b, 246, 262),
+    })
 }
 
 fn encrypted_pdf(print: bool, high: bool, user: &str) -> Result<Vec<u8>, Failure> {
@@ -556,6 +672,33 @@ impl Host for BatchHost {
                 Ok(Reply::Batch { batch, tabs_before, tabs_after })
             }
             Action::PlanSpool(case) => Ok(Reply::Spool(run_spool(&case))),
+            Action::AplessMarkupPrint => {
+                let planted = ctx.bug.as_deref() == Some(BUG_APLESS_PRINT);
+                let src_bytes = apless_markup_pdf();
+                let scratch_guard = ScratchDir(app.scratch());
+                let scratch = &scratch_guard.0;
+                let _ = std::fs::remove_dir_all(scratch);
+                std::fs::create_dir_all(scratch).map_err(|e| Failure::assert("apless-scratch", e.to_string()))?;
+                let src_path = scratch.join("apless-source.pdf");
+                let out_markups = scratch.join("apless-markups.pdf");
+                let out_no_markups = scratch.join("apless-no-markups.pdf");
+                std::fs::write(&src_path, &src_bytes).map_err(|e| Failure::assert("apless-write", e.to_string()))?;
+                let doc = edit::open(Arc::new(Bytes::Owned(src_bytes.clone())), None, None).map_err(|e| Failure::assert("apless-open", e.message))?;
+                let print_bytes = if planted { apless_markup_pdf_variant(false) } else { src_bytes };
+                let print_doc = edit::open(Arc::new(Bytes::Owned(print_bytes)), None, None).map_err(|e| Failure::assert("apless-print-open", e.message))?;
+                print::print_document(&print_doc, &PrintOptions::all(1), &out_markups).map_err(|e| Failure::assert("apless-print-markups", e.message))?;
+                let no_markups = PrintOptions { markups: false, ..PrintOptions::all(1) };
+                print::print_document(&doc, &no_markups, &out_no_markups).map_err(|e| Failure::assert("apless-print-no-markups", e.message))?;
+                let source = Document::open(&src_path).map_err(|e| Failure::assert("apless-source-open", e.message))?;
+                let printed_markups = Document::open(&out_markups).map_err(|e| Failure::assert("apless-markups-open", e.message))?;
+                let printed_no_markups = Document::open(&out_no_markups).map_err(|e| Failure::assert("apless-no-markups-open", e.message))?;
+                let reply = AplessReply {
+                    original: markup_view(&render_annotations(&source, true)?)?,
+                    printed_markups: markup_view(&render_annotations(&printed_markups, false)?)?,
+                    printed_no_markups: markup_view(&render_annotations(&printed_no_markups, false)?)?,
+                };
+                Ok(Reply::Apless(reply))
+            }
         }
     }
 
@@ -611,6 +754,83 @@ fn expected_sizes(kind: TabKind) -> Vec<[f64; 2]> {
         TabKind::ValidMixed2 => vec![[300.0, 500.0], [500.0, 300.0]],
         _ => Vec::new(),
     }
+}
+
+fn check_apless(a: &AplessReply) -> Result<(), Failure> {
+    let orig = &a.original;
+    let printed = &a.printed_markups;
+    let no_mk = &a.printed_no_markups;
+    let is_red = |p: [u8; 3]| p[0] > 200 && p[1] < 40 && p[2] < 40;
+    let is_green = |p: [u8; 3]| p[1] > 120 && p[0] < 40;
+    let is_yellow = |p: [u8; 3]| p[0] > 200 && p[1] > 200 && p[2] < 40;
+    let is_blue = |p: [u8; 3]| p[2] > 200 && p[0] < 40 && p[1] < 40;
+    let white = [255u8, 255, 255];
+
+    if !is_red(orig.square) {
+        return Err(Failure::assert("apless-original-square", format!("{:?}", orig.square)));
+    }
+    if !is_blue(orig.ap_square) {
+        return Err(Failure::assert("apless-original-ap-square", format!("{:?}", orig.ap_square)));
+    }
+    if !is_green(orig.ink) {
+        return Err(Failure::assert("apless-original-ink", format!("{:?}", orig.ink)));
+    }
+    if !is_yellow(orig.highlight) {
+        return Err(Failure::assert("apless-original-highlight", format!("{:?}", orig.highlight)));
+    }
+    if orig.freetext_dark == 0 {
+        return Err(Failure::assert("apless-original-freetext", format!("{orig:?}")));
+    }
+    if orig.freetext_line1_dark == 0 || orig.freetext_line2_dark == 0 || orig.freetext_line3_dark != 0 {
+        return Err(Failure::assert("apless-original-freetext-crlf", format!("{orig:?}")));
+    }
+
+    // The /AP-bearing blue Square prints from its own /AP form stream.
+    expect_eq!("apless-ap-square-matches-render", printed.ap_square, orig.ap_square);
+    if !is_blue(printed.ap_square) {
+        return Err(Failure::assert("apless-ap-square-blue", format!("{:?}", printed.ap_square)));
+    }
+    expect_eq!("apless-hidden-not-printed", printed.hidden, white);
+
+    // All four /AP-less printable markups print from synthesized appearances.
+    expect_eq!("apless-square-matches-render", printed.square, orig.square);
+    expect_eq!("apless-ink-matches-render", printed.ink, orig.ink);
+    expect_eq!("apless-highlight-matches-render", printed.highlight, orig.highlight);
+    if !is_red(printed.square) {
+        return Err(Failure::assert("apless-square-red", format!("{:?}", printed.square)));
+    }
+    if !is_green(printed.ink) {
+        return Err(Failure::assert("apless-ink-green", format!("{:?}", printed.ink)));
+    }
+    if !is_yellow(printed.highlight) {
+        return Err(Failure::assert("apless-highlight-yellow", format!("{:?}", printed.highlight)));
+    }
+    if printed.freetext_dark == 0 || printed.freetext_nonwhite == 0 {
+        return Err(Failure::assert("apless-freetext-ink", format!("{printed:?}")));
+    }
+    if printed.freetext_dark.abs_diff(orig.freetext_dark) > (orig.freetext_dark / 10).max(20) {
+        return Err(Failure::assert("apless-freetext-matches-render", format!("{} vs {}", printed.freetext_dark, orig.freetext_dark)));
+    }
+    if printed.freetext_nonwhite.abs_diff(orig.freetext_nonwhite) > (orig.freetext_nonwhite / 10).max(20) {
+        return Err(Failure::assert("apless-freetext-nonwhite-matches-render", format!("{} vs {}", printed.freetext_nonwhite, orig.freetext_nonwhite)));
+    }
+    if printed.freetext_line1_dark == 0 || printed.freetext_line2_dark == 0 || printed.freetext_line3_dark != 0 {
+        return Err(Failure::assert("apless-printed-freetext-crlf", format!("{printed:?}")));
+    }
+
+    // markups=false omits every markup, including the /AP-bearing blue Square and the
+    // non-print magenta Square, and leaves no FreeText ink in any band.
+    expect_eq!("apless-nomk-square-white", no_mk.square, white);
+    expect_eq!("apless-nomk-ap-square-white", no_mk.ap_square, white);
+    expect_eq!("apless-nomk-ink-white", no_mk.ink, white);
+    expect_eq!("apless-nomk-highlight-white", no_mk.highlight, white);
+    expect_eq!("apless-nomk-hidden-white", no_mk.hidden, white);
+    expect_eq!("apless-nomk-freetext-nonwhite", no_mk.freetext_nonwhite, 0);
+    expect_eq!("apless-nomk-freetext-dark", no_mk.freetext_dark, 0);
+    expect_eq!("apless-nomk-freetext-line1-dark", no_mk.freetext_line1_dark, 0);
+    expect_eq!("apless-nomk-freetext-line2-dark", no_mk.freetext_line2_dark, 0);
+    expect_eq!("apless-nomk-freetext-line3-dark", no_mk.freetext_line3_dark, 0);
+    Ok(())
 }
 
 fn check_batch(state: &State, cancel_after: Option<usize>, batch: &BatchReply, tabs_before: &[TabView], tabs_after: &[TabView]) -> Result<(), Failure> {
@@ -1068,6 +1288,7 @@ impl Test for PrintBatchTest {
         for case in invalid_cases() {
             c.push(Choice::exact(Action::PlanSpool(case)));
         }
+        c.push(Choice::exact(Action::AplessMarkupPrint).weight(30));
         c
     }
 
@@ -1095,7 +1316,7 @@ impl Test for PrintBatchTest {
                 let tab = s.tabs.remove(*from);
                 s.tabs.insert(*to, tab);
             }
-            Action::RunBatch { .. } | Action::PlanSpool(_) => {}
+            Action::RunBatch { .. } | Action::PlanSpool(_) | Action::AplessMarkupPrint => {}
         }
         w.send(HOST, action);
         Ok(())
@@ -1112,6 +1333,7 @@ impl Test for PrintBatchTest {
             }
             (Action::RunBatch { cancel_after }, Reply::Batch { batch, tabs_before, tabs_after }) => check_batch(s, cancel_after, &batch, &tabs_before, &tabs_after),
             (Action::PlanSpool(case), Reply::Spool(sp)) => check_spool(&case, &sp),
+            (Action::AplessMarkupPrint, Reply::Apless(a)) => check_apless(&a),
             (action, reply) => Err(Failure::assert("reply-to-action", format!("{action:?}: {reply:?}"))),
         }
     }

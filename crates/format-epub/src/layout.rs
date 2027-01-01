@@ -1535,6 +1535,31 @@ fn page_content_bottom(page: &PageLayout) -> f32 {
     for (_, y) in &page.anchors {
         bottom = bottom.max(*y);
     }
+    for cmd in &page.cmds {
+        match cmd {
+            DrawCmd::FillRect {
+                rect,
+                is_text: false,
+                ..
+            } if rect.y1.is_finite() => {
+                bottom = bottom.max(rect.y1);
+            }
+            DrawCmd::FillPath {
+                path,
+                transform,
+                is_text: false,
+                ..
+            } => {
+                let mut tr_path = path.clone();
+                tr_path.apply_affine(*transform);
+                let y1 = tr_path.bounding_box().y1 as f32;
+                if y1.is_finite() {
+                    bottom = bottom.max(y1);
+                }
+            }
+            _ => {}
+        }
+    }
     bottom
 }
 
@@ -1675,6 +1700,13 @@ struct Flow<'e, 'o, 'a> {
     anchors: FxHashMap<String, (usize, f32)>,
     budget: Budget<'a>,
     pending_margin: f32,
+    /// Margin already applied directly above the cursor, as (page, y, margin). It only
+    /// counts while the cursor is still there: a first child's top margin then collapses
+    /// into it, and any border, padding or content in between ends the collapse.
+    margin_above: (usize, f32, f32),
+    /// A visible box's top border or padding is on the current page, so margins below it
+    /// aren't at the page's top edge and apply even before any content.
+    edge_above: bool,
     pending_break_after: bool,
     after_heading: bool,
     opacity_stack: Vec<f32>,
@@ -1709,6 +1741,8 @@ impl<'e, 'o, 'a> Flow<'e, 'o, 'a> {
             anchors: FxHashMap::default(),
             budget: Budget::new(env.limits, env.cancel),
             pending_margin: 0.0,
+            margin_above: (0, 0.0, 0.0),
+            edge_above: false,
             pending_break_after: false,
             after_heading: false,
             opacity_stack: Vec::new(),
@@ -1786,6 +1820,7 @@ impl<'e, 'o, 'a> Flow<'e, 'o, 'a> {
         }
         self.cur = Some(pb);
         self.pending_margin = 0.0;
+        self.edge_above = false;
         self.after_heading = false;
         Ok(())
     }
@@ -1815,6 +1850,16 @@ impl<'e, 'o, 'a> Flow<'e, 'o, 'a> {
         }
     }
 
+    /// What `margin` still adds at the cursor after collapsing with the margin already there.
+    fn margin_gap(&self, margin: f32) -> f32 {
+        let (page, y, applied) = self.margin_above;
+        if page == self.page_seq() && y == self.cur_y() {
+            (margin - applied).max(0.0)
+        } else {
+            margin.max(0.0)
+        }
+    }
+
     fn add_anchor(&mut self, name: &str, y: f32) {
         let page_idx = self.pages.len();
         self.anchors
@@ -1837,17 +1882,29 @@ impl<'e, 'o, 'a> Flow<'e, 'o, 'a> {
             self.request_break()?;
         }
         let scale = self.mode.font_scale;
-        if let Some(cur) = self.cur.as_ref()
-            && cur.has_content
-        {
-            let gap = self.pending_margin.max(style.margin.top * scale);
-            if cur.y + gap > self.y_bot - 0.5 {
-                self.new_page()?;
-            } else if gap > 0.0
-                && let Some(cur) = self.cur.as_mut()
-            {
-                cur.y += gap;
+        let has_content = self.cur_has_content();
+        let raw_margin = self.pending_margin.max(style.margin.top * scale);
+        // With nothing on the page yet there's no breaking to a fresh one, so cap the
+        // collapsed top margin before computing the incremental gap and keep `cur.y`
+        // within the page's content area.
+        let margin = if has_content {
+            raw_margin
+        } else {
+            raw_margin.min(self.content_h * 0.15)
+        };
+        let gap = self.margin_gap(margin);
+        if has_content && self.cur_y() + gap > self.y_bot - 0.5 {
+            self.new_page()?;
+        } else if gap > 0.0 && (has_content || self.edge_above) {
+            let room = if has_content {
+                gap
+            } else {
+                gap.min(self.remaining_h())
+            };
+            if let Some(cur) = self.cur.as_mut() {
+                cur.y += room;
             }
+            self.margin_above = (self.page_seq(), self.cur_y(), margin);
         }
         self.pending_margin = 0.0;
         self.ensure_page()?;
@@ -1902,8 +1959,13 @@ impl<'e, 'o, 'a> Flow<'e, 'o, 'a> {
         let inner_x = box_x + bw.left + pad.left;
         let inner_w = (box_w - bw.left - bw.right - pad.left - pad.right).max(1.0);
         let outer_top = self.cur_y();
-        if let Some(cur) = self.cur.as_mut() {
-            cur.y += bw.top + pad.top;
+        let top_edge = bw.top + pad.top;
+        if top_edge > 0.0 {
+            if let Some(cur) = self.cur.as_mut() {
+                cur.y += top_edge;
+            }
+            self.edge_above = true;
+            self.margin_above = (0, 0.0, 0.0);
         }
         let opacity = style.opacity;
         let mut opacity_started = false;
@@ -1930,11 +1992,11 @@ impl<'e, 'o, 'a> Flow<'e, 'o, 'a> {
             cur.start_set = true;
         }
         let start_page = self.page_seq();
-        let have_decor = style.background_color.is_some()
+        let have_decor = style.background_color.is_some_and(|c| !c.is_transparent())
             || style.background_image.is_some()
             || !borders_blank(&style.border);
         if have_decor {
-            self.open_box_pad_top += bw.top + pad.top;
+            self.open_box_pad_top += top_edge;
         }
         let (start_block_len, start_glyph_len, start_image_len, start_rule_len) =
             match self.cur.as_ref() {
@@ -1982,9 +2044,22 @@ impl<'e, 'o, 'a> Flow<'e, 'o, 'a> {
 
     fn end_box(&mut self, bx: BlockBox) -> Result<()> {
         self.ensure_page()?;
-        if let Some(cur) = self.cur.as_mut() {
-            cur.y += bx.border_bottom + bx.pad_bottom;
-        }
+        let edge = bx.border_bottom + bx.pad_bottom;
+        // The last child's bottom margin stays inside a box with a bottom border or padding,
+        // cut short at the page's end; otherwise it collapses with the box's own (CSS 2.1
+        // 8.3.1). A background alone doesn't keep it inside.
+        let margin_bottom = if edge > 0.0 {
+            let room = (self.y_bot - self.cur_y() - edge).max(0.0);
+            let gap = self.margin_gap(self.pending_margin).min(room);
+            if let Some(cur) = self.cur.as_mut() {
+                cur.y += gap + edge;
+            }
+            self.edge_above = true;
+            self.margin_above = (0, 0.0, 0.0);
+            bx.margin_bottom
+        } else {
+            self.pending_margin.max(bx.margin_bottom)
+        };
         let outer_bottom = self.cur_y();
         if bx.opacity_started {
             if let Some(cur) = self.cur.as_mut() {
@@ -1997,7 +2072,7 @@ impl<'e, 'o, 'a> Flow<'e, 'o, 'a> {
         let mut decor_cmds: Vec<DrawCmd> = Vec::new();
         let mut decor_rules: Vec<Rect> = Vec::new();
         let mut decor_images: Vec<Rect> = Vec::new();
-        let have_decor = bx.decor.bg_color.is_some()
+        let have_decor = bx.decor.bg_color.is_some_and(|c| !c.is_transparent())
             || bx.decor.bg_image.is_some()
             || !borders_blank(&bx.decor.border);
         if bx.open_pad_pushed {
@@ -2095,7 +2170,7 @@ impl<'e, 'o, 'a> Flow<'e, 'o, 'a> {
                 cur.images.extend(decor_images);
             }
         }
-        self.pending_margin = bx.margin_bottom;
+        self.pending_margin = margin_bottom;
         if bx.break_after == BreakRule::Page {
             self.pending_break_after = true;
         }
@@ -2384,14 +2459,155 @@ impl<'e, 'o, 'a> Flow<'e, 'o, 'a> {
         if needed > self.content_h {
             needed = self.content_h;
         }
-        let gap = self
-            .pending_margin
-            .max(first.style.margin.top * self.mode.font_scale);
+        let gap = self.margin_gap(
+            self.pending_margin
+                .max(first.style.margin.top * self.mode.font_scale),
+        );
         let y = self.cur_y() + gap;
         if y + needed > self.y_bot + 0.01 && needed <= self.content_h + 0.01 {
             self.request_break()?;
         }
         Ok(())
+    }
+
+    /// Minimum height needed on the current page so a container with a top border or padding
+    /// does not open empty near a page bottom and lose its first child's top margin after the
+    /// child breaks to the next page.
+    fn container_first_need(
+        &mut self,
+        block: &Block,
+        effective: &ComputedStyle,
+        w: f32,
+        allow_align: bool,
+    ) -> Result<Option<f32>> {
+        let children: &[Block] = match &block.kind {
+            BlockKind::Container { blocks } | BlockKind::Blockquote { blocks } => blocks,
+            BlockKind::Figure { blocks, caption } => {
+                if !blocks.is_empty() {
+                    blocks
+                } else {
+                    caption
+                }
+            }
+            BlockKind::List { items, .. } => {
+                if let Some(item) = items.iter().find(|it| it.style.display != Display::None) {
+                    &item.blocks
+                } else {
+                    return Ok(None);
+                }
+            }
+            _ => return Ok(None),
+        };
+        let scale = self.mode.font_scale;
+        let bw = border_widths(&effective.border, scale);
+        let pad = scaled_edges(effective.padding, scale);
+        let top_edge = bw.top + pad.top;
+        if top_edge <= 0.0 {
+            return Ok(None);
+        }
+        let w = w.max(0.0);
+        let mut ml = if effective.margin_left_auto {
+            0.0
+        } else {
+            (effective.margin.left * scale).max(0.0)
+        };
+        let mut mr = if effective.margin_right_auto {
+            0.0
+        } else {
+            (effective.margin.right * scale).max(0.0)
+        };
+        let min_remaining = if w < 40.0 { w } else { (w * 0.4).max(40.0) };
+        let max_margins = (w - min_remaining).max(0.0);
+        let margins_total = ml + mr;
+        if margins_total > max_margins && margins_total > 0.0 {
+            let factor = max_margins / margins_total;
+            ml *= factor;
+            mr *= factor;
+        }
+        let avail_w = (w - ml - mr).max(0.0);
+        let mut box_w = avail_w;
+        if let Some(width) = effective.width {
+            let val = width.resolve(avail_w);
+            if val.is_finite() && val > 0.0 {
+                box_w = val;
+            }
+        }
+        if let Some(min_w) = effective.min_width {
+            let val = min_w.resolve(avail_w);
+            if val.is_finite() {
+                box_w = box_w.max(val);
+            }
+        }
+        if let Some(max_w) = effective.max_width {
+            let val = max_w.resolve(avail_w);
+            if val.is_finite() {
+                box_w = box_w.min(val);
+            }
+        }
+        box_w = box_w.clamp(0.0, avail_w);
+        let inner_w = (box_w - bw.left - bw.right - pad.left - pad.right).max(1.0);
+
+        let mut child_mt = 0.0f32;
+        let mut cur_blocks = children;
+        let mut target: Option<&Block> = None;
+        for _ in 0..16 {
+            let Some(first) = cur_blocks.iter().find(|b| b.style.display != Display::None) else {
+                break;
+            };
+            child_mt = child_mt.max((first.style.margin.top * scale).max(0.0));
+            let f_bw = border_widths(&first.style.border, scale);
+            let f_pad = scaled_edges(first.style.padding, scale);
+            if f_bw.top + f_pad.top == 0.0
+                && let BlockKind::Container { blocks } = &first.kind
+                && !blocks.is_empty()
+            {
+                cur_blocks = blocks;
+                continue;
+            }
+            target = Some(first);
+            break;
+        }
+        let Some(first) = target else {
+            return Ok(None);
+        };
+        let min_h = match &first.kind {
+            BlockKind::Paragraph { inlines } => {
+                let align = effective_align(&first.style, allow_align, self.opts, &self.mode);
+                let shaped = shape_inlines(
+                    inlines,
+                    &first.style,
+                    self.opts,
+                    self.env,
+                    &self.mode,
+                    inner_w,
+                    align,
+                    false,
+                    false,
+                    &mut self.budget,
+                )?;
+                let orphans = usize::from(first.style.orphans.clamp(1, 8));
+                let widows = usize::from(first.style.widows.clamp(1, 8));
+                let take = if shaped.lines.len() < orphans + widows {
+                    shaped.lines.len()
+                } else {
+                    orphans
+                };
+                let lines_h: f32 = shaped
+                    .lines
+                    .iter()
+                    .take(take)
+                    .map(|l| l.line_height.max(0.1))
+                    .sum();
+                let fpad = (first.style.padding.top + first.style.padding.bottom) * scale;
+                let fbw = border_widths(&first.style.border, scale);
+                lines_h + fpad + fbw.top + fbw.bottom
+            }
+            _ => self.estimate_min_block(first, inner_w)?,
+        };
+        if min_h <= 0.0 {
+            return Ok(None);
+        }
+        Ok(Some(top_edge + child_mt + min_h))
     }
 
     fn render_block(&mut self, block: &Block, x: f32, w: f32, allow_align: bool) -> Result<()> {
@@ -2412,6 +2628,20 @@ impl<'e, 'o, 'a> Flow<'e, 'o, 'a> {
             _ => None,
         };
         let effective = owned.as_ref().unwrap_or(style);
+        if effective.break_before != BreakRule::Page
+            && !self.pending_break_after
+            && self.cur_has_content()
+            && let Some(need) = self.container_first_need(block, effective, w, allow_align)?
+            && need <= self.content_h + 0.01
+        {
+            let gap = self.margin_gap(
+                self.pending_margin
+                    .max(effective.margin.top * self.mode.font_scale),
+            );
+            if self.cur_y() + gap + need > self.y_bot + 0.01 {
+                self.request_break()?;
+            }
+        }
         let bx = self.begin_box(effective, x, w, block.id, &block.anchors)?;
         let after_heading = self.after_heading;
         let is_heading = matches!(block.kind, BlockKind::Heading { .. });
@@ -2693,6 +2923,8 @@ impl<'e, 'o, 'a> Flow<'e, 'o, 'a> {
         let scale = self.mode.font_scale;
         let pad_v = (style.padding.top + style.padding.bottom) * scale;
         let border_v = border_widths(&style.border, scale);
+        let top_edge = style.padding.top * scale + border_v.top;
+        let bot_edge = style.padding.bottom * scale + border_v.bottom;
         let mut total = pad_v + border_v.top + border_v.bottom;
         let mut prev_bottom = 0.0f32;
         let mut any = false;
@@ -2700,7 +2932,6 @@ impl<'e, 'o, 'a> Flow<'e, 'o, 'a> {
             if child.style.display == Display::None {
                 continue;
             }
-            any = true;
             let h = match &child.kind {
                 BlockKind::Paragraph { inlines }
                 | BlockKind::Heading { inlines, .. }
@@ -2726,17 +2957,24 @@ impl<'e, 'o, 'a> Flow<'e, 'o, 'a> {
                 }
                 _ => self.estimate_min_block(child, w)?,
             };
-            let mt = child.style.margin.top * scale;
-            let mb = child.style.margin.bottom * scale;
-            total += prev_bottom.max(mt) + h;
+            let mt = (child.style.margin.top * scale).max(0.0);
+            let mb = (child.style.margin.bottom * scale).max(0.0);
+            let gap = if !any && top_edge == 0.0 {
+                (mt - (style.margin.top * scale).max(0.0)).max(0.0)
+            } else {
+                prev_bottom.max(mt)
+            };
+            any = true;
+            total += gap + h;
             prev_bottom = mb;
         }
         if !any {
             total += style.font_size_pt
                 * scale
                 * effective_line_height(style, self.opts, &self.mode, false);
+        } else if bot_edge > 0.0 {
+            total += prev_bottom;
         }
-        total += prev_bottom;
         Ok(total)
     }
 
@@ -2759,9 +2997,10 @@ impl<'e, 'o, 'a> Flow<'e, 'o, 'a> {
         if !fits_fresh {
             return Ok(());
         }
-        let gap = self
-            .pending_margin
-            .max(block.style.margin.top * self.mode.font_scale);
+        let gap = self.margin_gap(
+            self.pending_margin
+                .max(block.style.margin.top * self.mode.font_scale),
+        );
         if self.cur_y() + gap + total > self.y_bot + 0.01 {
             self.request_break()?;
         }
@@ -2879,8 +3118,9 @@ impl<'e, 'o, 'a> Flow<'e, 'o, 'a> {
             let content_w = (bx.inner_w - marker_w).max(1.0);
             if let Some(first) = item.blocks.first() {
                 let need = self.estimate_min_block(first, content_w)?;
+                let gap = self.margin_gap(self.pending_margin.max(item.style.margin.top * scale));
                 if self.cur_has_content()
-                    && need > self.remaining_h() + 0.01
+                    && gap + need > self.remaining_h() + 0.01
                     && need <= self.content_h + 0.01
                 {
                     self.request_break()?;
