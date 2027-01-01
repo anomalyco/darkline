@@ -37,8 +37,7 @@ fn is_word_char(c: char) -> bool {
 /// Turn engine lines into finished lines: drop low-confidence words and
 /// junk, snap boxes to ink, compute text, ranges and direction.
 pub(crate) fn finish_lines(raw: Vec<RawLine>, gray: Option<&GrayImage>, min_conf: f32) -> Vec<Line> {
-    use rayon::prelude::*;
-    raw.into_par_iter().filter_map(|l| finish_line(l, gray, min_conf)).collect()
+    raw.into_iter().filter_map(|l| finish_line(l, gray, min_conf)).collect()
 }
 
 fn is_axis_aligned(q: &Quad) -> bool {
@@ -328,8 +327,14 @@ fn snap_to_ink(gray: &GrayImage, q: &Quad, words: &mut [WorkWord], cjk: bool) ->
                 }
             }
         }
+        // Sweep words in ascending visual `s` order so `prev_end` prevents overlap
+        // left-to-right on RTL (and slightly misordered) lines alike without altering
+        // `words`'s reading order.
+        let mut order: Vec<usize> = (0..words.len()).collect();
+        order.sort_by(|&a, &b| words[a].s0.total_cmp(&words[b].s0).then_with(|| words[a].s1.total_cmp(&words[b].s1)));
         let mut prev_end = 0f32;
-        for (wi, w) in words.iter_mut().enumerate() {
+        for wi in order {
+            let w = &mut words[wi];
             let (c0, c1) = (to_col(w.s0), to_col(w.s1));
             let mine: Vec<usize> = (0..segs.len()).filter(|&si| owner[si] == Some(wi) || (shared[si] && {
                 let (a, b) = (segs[si].0 as f32, segs[si].1 as f32);
