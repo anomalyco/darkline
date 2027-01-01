@@ -129,12 +129,41 @@ impl Page {
         Page { words, runs: joined, ticks, line }
     }
 
-    /// The words that name `r`: a tick's after it; a text blank's before it on its line, else over
-    /// it, the nearest up its column (a table's heading).
-    fn label(&self, r: &Rect, tick: bool) -> String {
+    /// The words that name `r`: a text blank's before it on its line, else over it, the nearest up
+    /// its column (a table's heading); a tick's after it, or before it where its row's words come
+    /// first (`Yes ☐ No ☐`). Those of its own cell of `cells`, or of the cell before an empty
+    /// one, else the page's.
+    fn label(&self, r: &Rect, tick: bool, cells: &[Rect], ticks: &[Rect]) -> String {
+        let label = self.label_in(r, tick, cells, ticks);
+        if label.is_empty() && !cells.is_empty() { self.label_in(r, tick, &[], ticks) } else { label }
+    }
+
+    fn label_in(&self, r: &Rect, tick: bool, cells: &[Rect], ticks: &[Rect]) -> String {
         let mid = r.center();
-        let beside = |w: &Word| w.b.y0 < mid.y + 0.35 * r.height().min(2.0 * self.line) && w.b.y1 > mid.y - 0.35 * r.height().min(2.0 * self.line);
-        let words = |mut near: Vec<&Word>, back: bool, reach: f32| -> String {
+        let area = if tick { 2.0 * r.area() } else { 0.0 };
+        let cell = cells.iter().filter(|c| c.area() > area && c.contains(mid)).min_by(|a, b| a.area().total_cmp(&b.area()));
+        // The words of a cell, when they say something (a lone `*` doesn't).
+        let held = |c: &Rect| {
+            let words: Vec<&Word> = self.words.iter().filter(|w| c.inflate(1.0, 1.0).contains(w.b.center())).collect();
+            words.iter().any(|w| w.text.chars().any(char::is_alphanumeric)).then_some(words)
+        };
+        let own = cell.and_then(held);
+        if own.is_none()
+            && !tick
+            && let Some(c) = cell
+            && let Some(words) = cells.iter().find(|l| (l.x1 - c.x0).abs() < 3.0 && l.y0 < mid.y && l.y1 > mid.y).and_then(held)
+        {
+            return named(&in_rows(words, |w| w.b));
+        }
+        let all = own.unwrap_or_else(|| self.words.iter().collect());
+        let half = |r: &Rect| 0.35 * r.height().min(2.0 * self.line);
+        // The words on `r`'s line next to it, up to a gap or a tick.
+        let beside = |r: &Rect, back: bool, reach: f32| -> Vec<&Word> {
+            let mid = r.center().y;
+            let on = |b: &Rect| b.y0 < mid + half(r) && b.y1 > mid - half(r);
+            let stop = ticks.iter().filter(|t| on(t) && if back { t.x1 <= r.x0 + 1.0 } else { t.x0 >= r.x1 - 1.0 }).map(|t| if back { t.x1 } else { t.x0 });
+            let stop = if back { stop.fold(f32::NEG_INFINITY, f32::max) } else { stop.fold(f32::INFINITY, f32::min) };
+            let mut near: Vec<&Word> = all.iter().copied().filter(|w| on(&w.b) && if back { w.b.x1 <= r.x0 + 1.0 && w.b.x0 >= stop - 1.0 } else { w.b.x0 >= r.x1 - 1.0 && w.b.x1 <= stop + 1.0 }).collect();
             near.sort_by(|a, b| a.b.x0.total_cmp(&b.b.x0));
             if back {
                 near.reverse();
@@ -149,30 +178,52 @@ impl Page {
                 out.push(w);
                 at = if back { w.b.x0 } else { w.b.x1 };
             }
-            // A label of two lines reads down them.
-            in_rows(out, |w| w.b).iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")
+            out
         };
-        let after = || words(self.words.iter().filter(|w| beside(w) && w.b.x0 >= r.x1 - 1.0).collect(), false, 3.0 * self.line);
-        let before = |reach: f32| words(self.words.iter().filter(|w| beside(w) && w.b.x1 <= r.x0 + 1.0).collect(), true, reach);
-        let over = || {
-            let above = |w: &&Word| w.b.center().y < r.y0 + 1.0 && w.b.x1 > r.x0 && w.b.x0 < r.x1;
-            let Some(foot) = self.words.iter().filter(above).map(|w| w.b.y1).max_by(f32::total_cmp) else { return String::new() };
-            // The whole of its words, those past the blank's ends too.
-            let mut row: Vec<&Word> = self.words.iter().filter(|w| (foot - w.b.y1).abs() < 0.5 * self.line).collect();
-            row.sort_by(|a, b| a.b.x0.total_cmp(&b.b.x0));
-            row.chunk_by(|a, b| b.b.x0 - a.b.x1 < 0.9 * self.line)
-                .filter(|c| c.iter().any(above))
-                .flatten()
-                .take(14)
-                .map(|w| w.text.as_str())
-                .collect::<Vec<_>>()
-                .join(" ")
-        };
-        let named = |l: &String| l.chars().any(char::is_alphanumeric);
-        let first = if tick { after() } else { before(4.0 * self.line) };
-        let label = Some(first).filter(named).or_else(|| Some(if tick { before(3.0 * self.line) } else { over() }).filter(named)).unwrap_or_default();
-        label.trim_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '*' | '.' | '_')).to_string()
+        // A label of two lines reads down them.
+        let read = |words: Vec<&Word>| named(&in_rows(words, |w| w.b));
+        if tick {
+            let reach = 3.0 * self.line;
+            let row = ticks.iter().filter(|t| (t.center().y - mid.y).abs() < half(r) && cell.is_none_or(|c| c.contains(t.center())));
+            let (first, last) = row.fold((*r, *r), |(a, b), t| (if t.x0 < a.x0 { *t } else { a }, if t.x0 > b.x0 { *t } else { b }));
+            let (before, after) = (beside(&first, true, reach), beside(&first, false, reach));
+            let words_first = match (before.first(), after.first()) {
+                (Some(b), _) if is_yes(&b.text) => true,
+                (_, Some(a)) if is_yes(&a.text) => false,
+                (Some(b), _) => !asks(b) && beside(&last, false, reach).is_empty(),
+                _ => false,
+            };
+            return [words_first, !words_first].into_iter().map(|back| read(beside(r, back, reach))).find(|l| !l.is_empty()).unwrap_or_default();
+        }
+        let before = read(beside(r, true, 4.0 * self.line));
+        if !before.is_empty() {
+            return before;
+        }
+        let above = |w: &&Word| w.b.center().y < r.y0 + 1.0 && w.b.x1 > r.x0 && w.b.x0 < r.x1;
+        let Some(foot) = all.iter().copied().filter(above).map(|w| w.b.y1).max_by(f32::total_cmp) else { return String::new() };
+        // The whole of its words, those past the blank's ends too.
+        let mut row: Vec<&Word> = all.iter().copied().filter(|w| (foot - w.b.y1).abs() < 0.5 * self.line).collect();
+        row.sort_by(|a, b| a.b.x0.total_cmp(&b.b.x0));
+        named(&row.chunk_by(|a, b| b.b.x0 - a.b.x1 < 0.9 * self.line).filter(|c| c.iter().any(above)).flatten().copied().collect::<Vec<_>>())
     }
+}
+
+/// `words` as a name: the first of them, without what only leads to a blank; empty when they say
+/// nothing.
+fn named(words: &[&Word]) -> String {
+    let all = words.iter().take(14).map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+    if !all.chars().any(char::is_alphanumeric) {
+        return String::new();
+    }
+    // A symbol font's space is a private character.
+    all.trim_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '*' | '.' | '_' | '\u{E000}'..='\u{F8FF}')).to_string()
+}
+
+/// "Yes" in the app's languages: it comes first of its pair, so it says which side a row's words are.
+fn is_yes(w: &str) -> bool {
+    // Not the one a question quotes (`If "YES",`).
+    let w = w.trim_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '.' | '*' | '/' | '\u{E000}'..='\u{F8FF}')).to_lowercase();
+    ["yes", "ja", "oui", "sí", "si", "sì", "sim", "да", "evet", "ya", "はい", "예", "是", "نعم", "हाँ"].contains(&w.as_str())
 }
 
 /// Values within 1.6 points of the one before are one: their middle.
@@ -461,6 +512,7 @@ pub fn blanks(doc: &Document, page: usize, cancel: &CancelToken) -> Result<Vec<B
     f.cells(tp.size, &across, &down);
     f.lines(tp.size.w, &across, &down, cancel)?;
     f.out.extend(read.ticks.iter().map(|t| (*t, true, Found::Box)));
+    let (used, ticks) = (std::mem::take(&mut f.used), std::mem::take(&mut f.ticks));
     // One place, found twice.
     let mut kept: Vec<(Rect, bool)> = Vec::new();
     for (r, tick, _) in f.out {
@@ -472,7 +524,7 @@ pub fn blanks(doc: &Document, page: usize, cancel: &CancelToken) -> Result<Vec<B
         .into_iter()
         .map(|(r, tick)| {
             let kind = if tick { BlankKind::Checkbox } else if r.height() > 3.0 * read.line.max(9.0) { BlankKind::Multiline } else { BlankKind::Text };
-            Blank { page, rect: turn.back(r), kind, label: read.label(&r, tick), turn: turn.degrees() }
+            Blank { page, rect: turn.back(r), kind, label: read.label(&r, tick, &used, &ticks), turn: turn.degrees() }
         })
         .collect())
 }
