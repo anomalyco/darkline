@@ -32,6 +32,7 @@ pub const BUG_TOP_EDGE_TAB_MISS: &str = "desktop-ui-top-edge-tab-miss";
 pub const BUG_FIT_PAGE_DRIFT: &str = "desktop-ui-fit-page-drift";
 pub const BUG_EMPTY_TAB_MENU: &str = "desktop-ui-empty-tab-menu";
 pub const BUG_PILL_CORNERS: &str = "annotation-pill-square-corners";
+pub const BUG_ALL_TOOLS_EMPTY_COLUMNS: &str = "all-tools-empty-columns";
 
 pub const NARROW: (f32, f32) = (580.0, 480.0);
 const SCRATCH_ID: u64 = u64::MAX - 100;
@@ -45,6 +46,7 @@ pub fn build_app(bug: Option<&str>) -> reader_desktop::rune::App<App> {
         Some(BUG_SIDEBAR_PLUS_OVERLAP) => view_sidebar_plus_overlap,
         Some(BUG_TOP_EDGE_TAB_MISS) => view_top_edge_miss,
         Some(BUG_PILL_CORNERS) => view_pill_square_corners,
+        Some(BUG_ALL_TOOLS_EMPTY_COLUMNS) => view_all_tools_empty_columns,
         _ => return reader_desktop::build_headless_app(WINDOW),
     };
     let spec = AppSpec {
@@ -69,6 +71,30 @@ pub fn build_app(bug: Option<&str>) -> reader_desktop::rune::App<App> {
         .on_rest(reader_desktop::rest::on_rest)
         .on_close_request(reader_desktop::edit::on_close_request)
         .on_quit_request(reader_desktop::edit::on_quit_request)
+}
+
+fn view_all_tools_empty_columns(s: &App, cx: &mut Cx<App>) -> El {
+    // Pre-#1225: All tools always reserved four columns on wide windows even when a read-only
+    // EPUB only showed two headings, leaving the right half of the popover blank.
+    fn widen_popover(e: &mut El, target_w: f32) {
+        if e.key_ref() == Some("all-tools-content") {
+            let owned = std::mem::replace(e, el());
+            *e = owned.w(target_w);
+            return;
+        }
+        for c in &mut e.children {
+            widen_popover(c, target_w);
+        }
+    }
+    let mut root = reader_desktop::view(s, cx);
+    if s.custom.menu == Some(reader_desktop::toolbox::ID)
+        && s.tab().and_then(|t| t.doc.as_ref()).is_some_and(|d| !d.is_editable())
+        && s.canvas[0] >= 900.0
+    {
+        let four_col_w = (s.canvas[0] - 16.0).min(856.0);
+        widen_popover(&mut root, four_col_w);
+    }
+    root
 }
 
 fn view_pill_square_corners(s: &App, cx: &mut Cx<App>) -> El {
