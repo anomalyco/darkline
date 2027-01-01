@@ -245,20 +245,9 @@ pub(crate) fn text_of(d: &EditDoc, o: &Obj) -> Option<String> {
 /// An inheritable entry: the dictionary's own, else its parents'. A field tree can loop; a
 /// dictionary seen twice ends the walk.
 pub(crate) fn inherited(d: &EditDoc, r: Ref, key: &[u8]) -> Option<Obj> {
-    let mut cur = Some(r);
-    let mut seen = HashSet::new();
-    for _ in 0..32 {
-        let r = cur?;
-        if !seen.insert(r) {
-            return None;
-        }
-        let dict = d.get_dict(r)?;
-        if let Some(v) = dict.get(key) {
-            return Some(d.resolve(v));
-        }
-        cur = dict.get(b"Parent").and_then(|p| p.as_ref());
-    }
-    None
+    super::tree::ancestors(d, r, 32, None)
+        .find_map(|cur| d.key(cur, key))
+        .map(|v| d.resolve(&v))
 }
 
 /// The on-state a button widget sets: the first state its `/AP /N` names besides `/Off`, in
@@ -1289,20 +1278,8 @@ pub(crate) fn strip_usage_rights(perms: &mut Dict) -> bool {
 /// Whether a field above `r` carries `key`: then a cleared value must be written empty here,
 /// not removed, or the parent's value would show through.
 fn ancestor_has(d: &EditDoc, r: Ref, key: &[u8]) -> bool {
-    let mut cur = d.get_dict(r).and_then(|x| x.get(b"Parent").and_then(|p| p.as_ref()));
-    let mut seen = HashSet::new();
-    for _ in 0..32 {
-        let Some(r) = cur else { return false };
-        if !seen.insert(r) {
-            return false;
-        }
-        let Some(dict) = d.get_dict(r) else { return false };
-        if dict.has(key) {
-            return true;
-        }
-        cur = dict.get(b"Parent").and_then(|p| p.as_ref());
-    }
-    false
+    d.key_ref(r, b"Parent")
+        .is_some_and(|p| super::tree::ancestors(d, p, 32, None).any(|cur| d.key(cur, key).is_some()))
 }
 
 /// Write a value to a field's `/V` (and `/AS`, `/I`). `plain` keeps filling's older behaviour,

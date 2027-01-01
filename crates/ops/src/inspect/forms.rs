@@ -2,7 +2,7 @@
 
 use super::{Inspector, id_str, name, page_transform, rect_of, text, user_rect};
 use crate::util::{decode_text, rect4};
-use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, Object, ObjectIdentifier};
+use hayro_interpret::hayro_syntax::object::{Array, Dict, Object, ObjectIdentifier};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -143,37 +143,6 @@ impl Inspector {
             }
         }
         m
-    }
-
-    /// Resolve a field's `/Parent` dictionary through the xref with a fresh `ReaderContext`.
-    /// Calling `d.get::<Dict>(b"Parent")` on a child resolved via `/Kids` hits `hayro-syntax`'s
-    /// `parent_chain` cycle guard because the parent's object ID is already on the child's chain.
-    /// Returns an `ObjectIdentifier` only for indirect references: inline dicts carry their
-    /// enclosing object's `obj_id()`, which must not be inserted into a cycle-detection `seen` set.
-    fn parent_dict<'a>(&'a self, d: &Dict<'a>) -> Option<(Dict<'a>, Option<ObjectIdentifier>)> {
-        match d.get_raw::<Dict<'a>>(b"Parent")? {
-            MaybeRef::Ref(r) => {
-                let id = ObjectIdentifier::from(r);
-                Some((self.pdf.xref().get::<Dict<'a>>(id)?, Some(id)))
-            }
-            MaybeRef::NotRef(dict) => Some((dict, None)),
-        }
-    }
-
-    /// Resolve every dictionary entry of `/Fields` or `/Kids` with a fresh `ReaderContext` and an
-    /// `ObjectIdentifier` only for indirect entries (never the container's `obj_id()` for inline
-    /// dicts).
-    fn dict_entries<'a>(&'a self, a: Array<'a>) -> Vec<(Dict<'a>, Option<ObjectIdentifier>)> {
-        a.raw_iter()
-            .filter_map(|m| match m {
-                MaybeRef::Ref(r) => {
-                    let id = ObjectIdentifier::from(r);
-                    self.pdf.xref().get::<Dict<'a>>(id).map(|d| (d, Some(id)))
-                }
-                MaybeRef::NotRef(Object::Dict(d)) => Some((d, None)),
-                _ => None,
-            })
-            .collect()
     }
 
     /// Prefix of `/T` names from external `/Parent` ancestors above a top-level `/Fields` entry.

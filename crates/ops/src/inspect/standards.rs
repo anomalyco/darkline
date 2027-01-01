@@ -956,20 +956,20 @@ fn validate_rfc3066(tag: &str) -> bool {
     true
 }
 
-fn widget_has_tu(d: &Dict<'_>) -> bool {
-    let mut cur = Some(d.clone());
+fn widget_has_tu(xref: &XRef, d: &Dict<'_>, id: Option<ObjectIdentifier>) -> bool {
+    let mut cur = Some((d.clone(), id));
     let mut seen = HashSet::new();
     for _ in 0..MAX_DEPTH {
-        let Some(dict) = cur else { return false };
+        let Some((dict, via)) = cur else { return false };
         if text(&dict, b"TU").is_some() {
             return true;
         }
-        if let Some(id) = dict.obj_id()
+        if let Some(id) = via
             && !seen.insert(id)
         {
             return false;
         }
-        cur = dict.get::<Dict<'_>>(b"Parent");
+        cur = super::xref_dict_entry(xref, &dict, b"Parent");
     }
     false
 }
@@ -1994,7 +1994,7 @@ impl Inspector {
                                                 if form_elem_has_alt(pdf.xref(), role_map.as_ref(), *eid)
                                         )
                                     });
-                            let tooltip_ok = widget_has_tu(&d)
+                            let tooltip_ok = widget_has_tu(pdf.xref(), &d, id)
                                 || has_form_alt
                                 || widget_is_hidden(&d)
                                 || widget_outside_crop_box(&d, page.intersected_crop_box());

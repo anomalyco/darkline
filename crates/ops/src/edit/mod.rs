@@ -66,6 +66,7 @@ pub mod table;
 pub mod text;
 pub mod tool_palette;
 pub mod transition;
+pub(crate) mod tree;
 mod chain;
 mod verify;
 pub(crate) mod stamp;
