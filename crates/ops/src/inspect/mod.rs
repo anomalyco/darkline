@@ -623,6 +623,64 @@ pub(crate) fn page_transform(p: &Page<'_>) -> Affine {
     p.initial_transform(true).to_kurbo()
 }
 
+/// The page transform leaves lengths in user units. Only physical measurements need
+/// the page's points per unit, with the same bounds as print layout.
+pub(crate) fn page_user_unit(p: &Page<'_>) -> f64 {
+    p.raw().get::<f64>(b"UserUnit").filter(|&u| u > 0.0 && u <= 75_000.0).unwrap_or(1.0)
+}
+
+/// Rescale a column vector `(x, y)` of a transform so neither its length nor its unit
+/// direction can overflow or underflow `f64`.
+fn axis_len_scaled(x: f64, y: f64) -> Option<(f64, f64)> {
+    let m = x.abs().max(y.abs());
+    (m > 0.0 && m.is_finite()).then(|| (m, (x / m).hypot(y / m)))
+}
+
+/// The interpreter maps one pixel along each image axis to a vector in page space.
+/// Use its length directly, before rounding the corners for display and hit testing.
+pub(crate) fn image_pixels_per_unit(t: Affine) -> [f64; 2] {
+    let [a, b, c, d, _, _] = t.as_coeffs();
+    [(a, b), (c, d)].map(|(x, y)| match axis_len_scaled(x, y) {
+        Some((m, norm)) => (1.0 / m) / norm,
+        None => 0.0,
+    })
+}
+
+/// Physical image resolution in pixels per inch along each axis, avoiding intermediate
+/// overflow when `user_unit < 1.0` or when axis vectors approach `f64::MAX`.
+pub(crate) fn image_dpi(t: Affine, user_unit: f64) -> [f64; 2] {
+    let [a, b, c, d, _, _] = t.as_coeffs();
+    [(a, b), (c, d)].map(|(x, y)| match axis_len_scaled(x, y) {
+        Some((m, norm)) if user_unit < 1.0 => (72.0 / (m * user_unit)) / norm,
+        Some((m, norm)) => ((72.0 / user_unit) / m) / norm,
+        None => 0.0,
+    })
+}
+
+/// True when the image transform spans a non-degenerate parallelogram, independent
+/// of overall scale so extreme coordinates cannot overflow or underflow the determinant.
+pub(crate) fn transform_has_area(t: Affine) -> bool {
+    let unit = |x: f64, y: f64| {
+        axis_len_scaled(x, y).map(|(m, norm)| {
+            let (ux, uy) = (x / m, y / m);
+            (ux / norm, uy / norm)
+        })
+    };
+    let [a, b, c, d, _, _] = t.as_coeffs();
+    matches!((unit(a, b), unit(c, d)), (Some((ux, uy)), Some((vx, vy))) if (ux * vy - uy * vx).abs() > 8.0 * f64::EPSILON)
+}
+
+/// A large UserUnit can put a real drawing below 0.01 dpi. Rounding it to zero
+/// would make compression skip it when choosing the resolution of a shared image.
+pub(crate) fn round_dpi(dpi: f64) -> f64 {
+    // Tiny units or transforms can overflow the placement's f32. Use the same
+    // numeric sentinel as a collapsed axis to keep the JSON field a number.
+    if dpi <= 0.0 || !(dpi as f32).is_finite() {
+        return 0.0;
+    }
+    if dpi < 0.01 { dpi } else { (dpi * 100.0).round() / 100.0 }
+}
+
 pub(crate) fn apply(t: Affine, x: f64, y: f64) -> Point {
     let q = t * kurbo::Point::new(x, y);
     Point::new(q.x as f32, q.y as f32)

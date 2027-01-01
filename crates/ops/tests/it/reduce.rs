@@ -333,6 +333,97 @@ fn lossy_levels_scale_down_only_images_finer_than_their_resolution() {
 }
 
 #[test]
+fn shared_image_resolution_follows_the_user_unit_of_each_page() {
+    let same = "q 72 0 0 18 0 0 cm /Im Do Q";
+    let sample = |unit: &str, drawing: &str| pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 72 72] /Resources << /XObject << /Im 6 0 R >> >> >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 8 0 R /UserUnit 7 0 R >>".to_vec(),
+        stream("", same.as_bytes()),
+        image(300, "DeviceGray", "", &vec![128; 300 * 300]),
+        unit.as_bytes().to_vec(),
+        stream("", drawing.as_bytes()),
+    ]);
+    // The same 72 units span one inch on the first page and 4 1/6 inches on the second.
+    // At the largest supported unit, even 0.004 dpi must count. An invalid unit defaults to 1.
+    for (unit, drawing, side) in [
+        ("4.16666667", same, 300),
+        ("75000", same, 300),
+        // A 300 pt wide drawing whose corners all round to the same point in page space.
+        ("75000", "q 0.004 0 0 0.002 0 0 cm /Im Do Q", 300),
+        // Collinear axes still have no area, even after scaling them to individual pixels.
+        ("75000", "q 1 3 3 9 0 0 cm /Im Do Q", 150),
+        ("0", same, 150),
+    ] {
+        let out = compress::reduce_to_bytes(&open(sample(unit, drawing), None), Level::Balanced, &go()).unwrap().0;
+        let drawn = images(&out);
+        assert_eq!(drawn.len(), 2);
+        assert_eq!(drawn[1].1, (side, side), "UserUnit {unit}, drawing {drawing}");
+    }
+
+    let doc = Document::from_bytes(sample("4.16666667", same), None).unwrap();
+    let insp = Inspector::from_document(&doc).unwrap();
+    let a = insp.page_image_hits(0).unwrap().remove(0);
+    let b = insp.page_image_hits(1).unwrap().remove(0);
+    assert_eq!(a.placement.dpi, [300.0, 1200.0]);
+    assert_eq!(b.placement.dpi, [72.0, 288.0]);
+    assert_eq!(a.placement.quad, b.placement.quad);
+    assert_eq!(a.visible_bbox, b.visible_bbox);
+    assert_eq!(a.pixels_per_unit, b.pixels_per_unit);
+    assert_eq!(b.pixels_per_unit, 300.0 / 18.0);
+
+    // Extreme scale/UserUnit edge cases: determinant overflow/underflow, f32 overflow on one
+    // axis, and f32 subnormal underflow must all keep the valid low-DPI axis intact.
+    let tiny_unit = format!("0.{}1", "0".repeat(199));
+    let huge_draw = format!("q 3{} 0 0 3{} 0 0 cm /Im Do Q", "0".repeat(202), "0".repeat(202));
+    let aniso_draw = format!("q 0.{}1 0 0 300 0 0 cm /Im Do Q", "0".repeat(37));
+    let subnormal_draw = format!("q 1{} 0 0 1{} 0 0 cm /Im Do Q", "0".repeat(46), "0".repeat(46));
+    for (unit, drawing, side) in [
+        (tiny_unit.as_str(), huge_draw.as_str(), 300),
+        ("1", aniso_draw.as_str(), 300),
+        ("75000", subnormal_draw.as_str(), 300),
+    ] {
+        let out = compress::reduce_to_bytes(&open(sample(unit, drawing), None), Level::Balanced, &go()).unwrap().0;
+        let drawn = images(&out);
+        assert_eq!(drawn.len(), 2);
+        assert_eq!(drawn[1].1, (side, side), "extreme UserUnit {unit}");
+    }
+
+    // Tiny UserUnit near f64 limits must not overflow 72.0 / UserUnit before scaling by axis length.
+    let min_unit = format!("0.{}1", "0".repeat(307));
+    let max_draw = format!("q 1{} 0 0 1{} 0 0 cm /Im Do Q", "0".repeat(308), "0".repeat(308));
+    let tiny_pdf = pdf(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 72 72] /Resources << /XObject << /Im 5 0 R >> >> >>".to_vec(),
+        format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /UserUnit {min_unit} >>").into_bytes(),
+        stream("", max_draw.as_bytes()),
+        image(1, "DeviceGray", "", &[128]),
+    ]);
+    let tiny_doc = Document::from_bytes(tiny_pdf, None).unwrap();
+    let tiny_insp = Inspector::from_document(&tiny_doc).unwrap();
+    let tiny_imgs = tiny_insp.page_images(0, None, &std::sync::Mutex::new(std::collections::HashSet::new())).unwrap();
+    assert_eq!(tiny_imgs.placements.len(), 1);
+    assert_eq!(tiny_imgs.placements[0].dpi, [72.0, 72.0]);
+
+    let warns = |page: &Value| page["issues"].as_array().unwrap().iter().any(|i| i["message"].as_str().is_some_and(|s| s.contains("Low resolution image")));
+    let page = reader_ops::query::page(&doc, 1);
+    assert_eq!(page["images"][0]["dpi"], 72.0);
+    assert!(warns(&page));
+    let at_limit = reader_ops::query::page(&Document::from_bytes(sample("2", same), None).unwrap(), 1);
+    assert_eq!(at_limit["images"][0]["dpi"], 150.0);
+    assert!(!warns(&at_limit));
+
+    // Sub-0.01 dpi warnings use bounded scientific notation, and collinear placements are ignored.
+    let sub_centi = reader_ops::query::page(&Document::from_bytes(sample("75000", same), None).unwrap(), 1);
+    let msg = sub_centi["issues"][0]["message"].as_str().unwrap();
+    assert_eq!(msg, "Low resolution image: 4.00e-3 dpi (below 150 dpi)");
+    let collinear = reader_ops::query::page(&Document::from_bytes(sample("75000", "q 1 3 3 9 0 0 cm /Im Do Q"), None).unwrap(), 1);
+    assert!(collinear["images"].as_array().unwrap().is_empty());
+    assert!(!warns(&collinear));
+}
+
+#[test]
 fn a_thumbnail_does_not_set_the_resolution_of_a_shared_image() {
     // Both page orders: thumbnail first, then full page, and vice versa.
     for (p1, p2, full_idx) in [
