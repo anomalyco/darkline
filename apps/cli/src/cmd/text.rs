@@ -144,8 +144,7 @@ fn bbox(r: &Rect) -> String {
     format!("bbox {} {} {} {}", r.x0.floor().max(0.0) as i64, r.y0.floor().max(0.0) as i64, r.x1.ceil() as i64, r.y1.ceil() as i64)
 }
 
-fn hocr_page(file: &str, tp: &TextPage) -> String {
-    let p = tp.page + 1;
+fn hocr_page(file: &str, tp: &TextPage, p: usize) -> String {
     let mut s = format!("<div class=\"ocr_page\" id=\"page_{p}\" title=\"image &quot;{}&quot;; bbox 0 0 {} {}; ppageno {}\">\n", esc(file), tp.size.w.round() as i64, tp.size.h.round() as i64, tp.page);
     let mut text = String::new();
     for (li, l) in tp.lines.iter().enumerate() {
@@ -195,7 +194,8 @@ pub fn run(a: &TextArgs, g: &Global) -> Result<(), Fail> {
         emit(HOCR_HEAD.as_bytes())?;
     }
     let mut first_file = true;
-    let r = a.common.each(g.json, |input| {
+    let mut hocr_pages = 0;
+    let process = |input: &crate::input::Input| {
         let doc_ref = input.doc_for_ocr(a.ocr)?;
         let settled = crate::input::settle_ref(&doc_ref)?;
         let doc = settled.as_ref().unwrap_or(&*doc_ref);
@@ -221,9 +221,15 @@ pub fn run(a: &TextArgs, g: &Global) -> Result<(), Fail> {
                 line(s)
             }
             Format::Markdown => Ok(()),
-            Format::Hocr => emit(hocr_page(&input.name, &tp).as_bytes()),
+            Format::Hocr => {
+                // All inputs share one HTML document. Keep ppageno local to the source PDF.
+                hocr_pages += 1;
+                let id = if many { hocr_pages } else { tp.page + 1 };
+                emit(hocr_page(&input.name, &tp, id).as_bytes())
+            }
         })
-    });
+    };
+    let r = a.common.password.get().and_then(|password| crate::input::each_input(&files, password, g.json, process));
     if format == Format::Hocr {
         emit(b"</body>\n</html>\n")?;
     }

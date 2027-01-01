@@ -96,6 +96,74 @@ fn text_formats_and_search() {
 }
 
 #[test]
+fn hocr_ids_unique_across_inputs_and_preserved_for_single_file() {
+    use std::collections::HashSet;
+
+    let d = tmp("hocr-ids");
+    let first = fixture(&d);
+    let second = d.join("second.pdf");
+    std::fs::copy(&first, &second).unwrap();
+    let f1 = s(&first);
+    let f2 = s(&second);
+
+    let id_re = regex::Regex::new(r#"id="([^"]+)""#).unwrap();
+    let page_re = regex::Regex::new(r#"<div class="ocr_page" id="([^"]+)" title="image &quot;([^&]+)&quot;; bbox [^;]+; ppageno (\d+)">"#).unwrap();
+    let assert_unique_ids = |label: &str, html: &str| -> Vec<String> {
+        assert!(html.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"), "{label}: missing XML header");
+        assert!(html.ends_with("</body>\n</html>\n"), "{label}: missing XHTML trailer");
+        let ids: Vec<String> = id_re.captures_iter(html).map(|c| c[1].to_string()).collect();
+        assert!(!ids.is_empty(), "{label}: expected hOCR IDs");
+        let mut seen = HashSet::new();
+        for id in &ids {
+            assert!(seen.insert(id.as_str()), "{label}: duplicate hOCR id {id:?} in:\n{html}");
+        }
+        ids
+    };
+
+    // Multi-file export: distinct document-order IDs while keeping source filenames and local ppageno.
+    let two = ok(&["text", f1, f2, "--format", "hocr", "-p", "1"]);
+    let two_ids = assert_unique_ids("two-files-p1", &two);
+    let two_pages: Vec<(String, String, String)> = page_re.captures_iter(&two).map(|c| (c[1].into(), c[2].into(), c[3].into())).collect();
+    assert_eq!(two_pages, vec![("page_1".into(), f1.into(), "0".into()), ("page_2".into(), f2.into(), "0".into())]);
+    assert!(two_ids.iter().any(|id| id == "line_1_1") && two_ids.iter().any(|id| id == "word_1_1_1"));
+    assert!(two_ids.iter().any(|id| id == "line_2_1") && two_ids.iter().any(|id| id == "word_2_1_1"));
+
+    // Multi-file reversed multi-page export: sequential page IDs, per-file ppageno preserved.
+    let rev = ok(&["text", f1, f2, "--format", "hocr", "-p", "2,1"]);
+    assert_unique_ids("two-files-reversed", &rev);
+    let rev_pages: Vec<(String, String, String)> = page_re.captures_iter(&rev).map(|c| (c[1].into(), c[2].into(), c[3].into())).collect();
+    assert_eq!(
+        rev_pages,
+        vec![
+            ("page_1".into(), f1.into(), "1".into()),
+            ("page_2".into(), f1.into(), "0".into()),
+            ("page_3".into(), f2.into(), "1".into()),
+            ("page_4".into(), f2.into(), "0".into()),
+        ]
+    );
+
+    // Repeated input path still produces distinct IDs.
+    let dup_path = ok(&["text", f1, f1, "--format", "hocr", "-p", "1"]);
+    assert_unique_ids("repeated-path", &dup_path);
+    let dup_pages: Vec<(String, String, String)> = page_re.captures_iter(&dup_path).map(|c| (c[1].into(), c[2].into(), c[3].into())).collect();
+    assert_eq!(dup_pages, vec![("page_1".into(), f1.into(), "0".into()), ("page_2".into(), f1.into(), "0".into())]);
+
+    // Single-file `-p 2`: keeps source page number in IDs (`page_2`) and 0-based `ppageno 1`.
+    let single_p2 = ok(&["text", f1, "--format", "hocr", "-p", "2"]);
+    let single_p2_ids = assert_unique_ids("single-p2", &single_p2);
+    let p2_pages: Vec<(String, String, String)> = page_re.captures_iter(&single_p2).map(|c| (c[1].into(), c[2].into(), c[3].into())).collect();
+    assert_eq!(p2_pages, vec![("page_2".into(), f1.into(), "1".into())]);
+    assert!(single_p2_ids.iter().any(|id| id == "line_2_1") && single_p2_ids.iter().any(|id| id == "word_2_1_1"));
+    assert!(!single_p2_ids.iter().any(|id| id == "page_1"));
+
+    // Single-file repeated page selection (`-p 1,1`): deduplicated, zero duplicate IDs.
+    let single_rep = ok(&["text", f1, "--format", "hocr", "-p", "1,1"]);
+    assert_unique_ids("single-p1-repeated", &single_rep);
+    let rep_pages: Vec<(String, String, String)> = page_re.captures_iter(&single_rep).map(|c| (c[1].into(), c[2].into(), c[3].into())).collect();
+    assert_eq!(rep_pages, vec![("page_1".into(), f1.into(), "0".into())]);
+}
+
+#[test]
 fn search_one_shot_honors_max_hits_and_context_and_huge_context() {
     let d = tmp("search-limits");
     let f = fixture(&d);
