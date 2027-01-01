@@ -2380,6 +2380,8 @@ settings-recent-files = Mémoriser les fichiers récents
 settings-recent-files-about = Affiche les derniers fichiers fermés quand aucun document n’est ouvert, ainsi que dans Ouvrir un fichier récent. Si l’option est désactivée, aucun n’est conservé et la liste est effacée.
 settings-smooth-scroll = Défilement fluide
 settings-smooth-scroll-about = Fait glisser en douceur les crans de la molette de la souris jusqu’à leur position. Si l’option est désactivée, chaque cran se déplace immédiatement.
+settings-command-scroll-zoom = Zoom avec ⌘ et le défilement
+settings-command-scroll-zoom-about = Maintenez ⌘ pendant le défilement pour zoomer. Si l’option est désactivée, la page défile normalement.
 settings-arrow-keys = Navigation avec les touches fléchées
 settings-arrow-keys-about = Gauche et Droite vont à la page précédente ou suivante ; Haut et Bas glissent lorsque Défilement fluide est activé. Si l’option est désactivée, chaque flèche fait défiler d’une ligne immédiatement.
 

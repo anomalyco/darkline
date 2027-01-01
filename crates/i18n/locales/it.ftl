@@ -2381,6 +2381,8 @@ settings-recent-files = Ricorda i file recenti
 settings-recent-files-about = Mostra gli ultimi file chiusi quando non c’è nessun documento aperto e in Apri recenti. Se l’opzione è disattivata, non ne viene ricordato nessuno e l’elenco viene svuotato.
 settings-smooth-scroll = Scorrimento fluido
 settings-smooth-scroll-about = Fa scorrere con fluidità gli scatti della rotella del mouse fino alla posizione. Se l’opzione è disattivata, ogni scatto si sposta subito.
+settings-command-scroll-zoom = Zoom con ⌘ e scorrimento
+settings-command-scroll-zoom-about = Tieni premuto ⌘ mentre scorri per lo zoom. Se l’opzione è disattivata, la pagina scorre normalmente.
 settings-arrow-keys = Navigazione con i tasti freccia
 settings-arrow-keys-about = Sinistra e Destra vanno alla pagina precedente o successiva; Su e Giù scorrono con fluidità quando Scorrimento fluido è attivo. Se l’opzione è disattivata, ogni freccia scorre subito di una riga.
 

@@ -2304,6 +2304,8 @@ settings-recent-files = Son kullanılan dosyaları hatırla
 settings-recent-files-about = Açık belge yokken ve Son kullanılanı aç altında en son kapatılan dosyaları gösterir. Kapalıyken hiçbiri hatırlanmaz ve liste temizlenir.
 settings-smooth-scroll = Akıcı kaydırma
 settings-smooth-scroll-about = Fare tekerleği adımlarını yerine akıcı biçimde kaydırır. Kapalıyken her adım anında hareket eder.
+settings-command-scroll-zoom = ⌘ ve kaydırma ile yakınlaştırma
+settings-command-scroll-zoom-about = Yakınlaştırmak veya uzaklaştırmak için kaydırırken ⌘ tuşunu basılı tutun. Kapalıyken sayfa her zamanki gibi kayar.
 settings-arrow-keys = Ok tuşlarıyla gezinme
 settings-arrow-keys-about = Sol ve Sağ önceki veya sonraki sayfaya gider; Yukarı ve Aşağı, Akıcı kaydırma açıkken akıcı biçimde kaydırır. Kapalıyken her ok tuşu anında bir satır kaydırır.
 

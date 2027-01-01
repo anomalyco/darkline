@@ -1300,7 +1300,7 @@ fn zoomed(active: &mut ActiveHover, settled_at: f64, tx: &mut Tx) {
 /// It never goes on to the pages behind.
 fn wheel(s: &mut App, e: WheelEvent, tx: &mut Tx) {
     s.alt_tap = None;
-    if e.mods.cmd {
+    if crate::app::wheel_zooms(e.mods) {
         return zoom(s, 1.0 - e.dy / 200.0, Some([e.x, e.y]), tx);
     }
     let d = if e.mods.shift && e.dx == 0.0 { [e.dy, 0.0] } else { [e.dx, e.dy] };

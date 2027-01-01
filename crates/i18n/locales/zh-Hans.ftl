@@ -2231,6 +2231,8 @@ settings-recent-files = 记住最近使用的文件
 settings-recent-files-about = 在未打开文档时以及“打开最近使用”中显示最近关闭的文件。关闭后，不再记住任何文件，并清空列表。
 settings-smooth-scroll = 平滑滚动
 settings-smooth-scroll-about = 让鼠标滚轮的每一步平滑滑动到位。关闭后，每一步会立即移动。
+settings-command-scroll-zoom = 按住 ⌘ 滚动缩放
+settings-command-scroll-zoom-about = 滚动时按住 ⌘ 可缩放。关闭后，页面照常滚动。
 settings-arrow-keys = 方向键导航
 settings-arrow-keys-about = 左右键转到上一页或下一页；上下键在开启平滑滚动时平滑滚动。关闭后，每个方向键会立即滚动一行。
 

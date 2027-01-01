@@ -212,6 +212,10 @@ fn general(s: &App, k: &Kit) -> El {
     rows.push(close_on_last_tab(k));
     rows.push(recent_files(k));
     rows.push(smooth_scroll(k));
+    // ⌘ is a Mac's (a browser there too): elsewhere Ctrl + wheel zooms, and is also a pinch.
+    if rune::KeyPlatform::current() == rune::KeyPlatform::Mac {
+        rows.push(command_scroll_zoom(k));
+    }
     rows.push(arrow_key_navigation(k));
     #[cfg(feature = "printing")]
     {
@@ -291,6 +295,18 @@ fn smooth_scroll(k: &Kit) -> El {
         .build(crate::chrome::switch_kit(k.dark))
         .key("smooth-scroll-switch");
     setting(k, "smooth-scroll", t::settings_smooth_scroll(), Some(t::settings_smooth_scroll_about()), Some(switch))
+}
+
+/// Whether ⌘ and a scroll zoom rather than scroll (app.rs).
+fn command_scroll_zoom(k: &Kit) -> El {
+    let on = crate::app::command_scroll_zoom();
+    let switch = Switch::new(on)
+        .label(t::settings_command_scroll_zoom())
+        .hide_label()
+        .on_toggle(move |_: &mut App| crate::app::set_command_scroll_zoom(!on))
+        .build(crate::chrome::switch_kit(k.dark))
+        .key("command-scroll-zoom-switch");
+    setting(k, "command-scroll-zoom", t::settings_command_scroll_zoom(), Some(t::settings_command_scroll_zoom_about()), Some(switch))
 }
 
 /// Whether Up and Down glide and Left and Right turn the page (app.rs).
