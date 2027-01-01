@@ -87,12 +87,14 @@ pub use geom::{PixelRect, Point, Quad, Rect, Size, Transform};
 pub use gotor::{FileSpec, Outside, Refusal, RemoteDest, RemotePath, Resolution, Root};
 #[cfg(feature = "ocr")]
 pub use ocr::{OcrCache, OcrEngine};
+#[cfg(feature = "ocr")]
+pub use reader_ocr;
 pub use ocr::{OcrLine, OcrPage, OcrRegion, OcrWord, Recognizer};
 pub use dest_frame::{DestFrame, DestPlace};
 pub use outline::{LinkTarget, OutlineItem, PageLink};
 pub use pages::parse_page_range;
 pub use presentation::{Presentation, PresentationConfig, PresentationEffect, PresentationEvent, PresentationPhase};
-pub use render::{Bitmap, CancelToken, PageAppearance, PagePreset, PageTheme, RenderRequest, contrast_ratio, format_contrast_floor, format_hex_rgb, improve_ink_contrast, is_hex_draft_valid, parse_hex_rgb, parse_hex_rgb_exact, relative_luminance};
+pub use render::{Bitmap, CancelGuard, CancelToken, PageAppearance, PagePreset, PageTheme, RenderRequest, contrast_ratio, format_contrast_floor, format_hex_rgb, improve_ink_contrast, is_hex_draft_valid, parse_hex_rgb, parse_hex_rgb_exact, relative_luminance};
 pub use patterns::Pattern;
 pub use search::{Query, SearchHit, SearchOptions, SearchSnippet, TextMatch, pages_from, pages_outward};
 pub use selection::{Granularity, Selection, TextPos};
