@@ -425,7 +425,7 @@ pub(crate) fn oklab_gamut(
 }
 
 /// What to rasterise: a region of one page at a scale.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct RenderRequest {
     pub page: usize,
     pub theme: PageTheme,
@@ -453,18 +453,18 @@ pub struct RenderRequest {
     /// Straight-alpha sRGB. Opaque white selects the theme’s paper; with
     /// alpha below 255 the bitmap carries that alpha where nothing is drawn.
     pub background: [u8; 4],
-    /// An annotation left out, by its place in the page's `/Annots` (`PageAnnot::index`): one an
-    /// editor draws itself while it's moved or typed in. Drawn directly, not from a display list.
-    pub hidden_annot: Option<usize>,
+    /// Annotations left out, by their places in the page's `/Annots` (`PageAnnot::index`): those an
+    /// editor draws itself while they're moved or typed in. Drawn directly, not from a display list.
+    pub hidden_annots: Vec<usize>,
 }
 
 impl RenderRequest {
     pub fn page(page: usize, scale: f32) -> Self {
-        Self { page, theme: PageTheme::Original, scale, scale_exact: None, region: None, annotations: true, no_zoom: true, threads: 0, display_list: true, provisional_ok: false, background: [255, 255, 255, 255], hidden_annot: None }
+        Self { page, theme: PageTheme::Original, scale, scale_exact: None, region: None, annotations: true, no_zoom: true, threads: 0, display_list: true, provisional_ok: false, background: [255, 255, 255, 255], hidden_annots: Vec::new() }
     }
     /// Like [`Self::page`], keeping `scale` at full `f64` precision for page-to-pixel mapping.
     pub fn page_f64(page: usize, scale: f64) -> Self {
-        Self { page, theme: PageTheme::Original, scale: scale as f32, scale_exact: Some(scale), region: None, annotations: true, no_zoom: true, threads: 0, display_list: true, provisional_ok: false, background: [255, 255, 255, 255], hidden_annot: None }
+        Self { page, theme: PageTheme::Original, scale: scale as f32, scale_exact: Some(scale), region: None, annotations: true, no_zoom: true, threads: 0, display_list: true, provisional_ok: false, background: [255, 255, 255, 255], hidden_annots: Vec::new() }
     }
     /// The exact scale of this request: the `f64` value from [`Self::page_f64`], or the
     /// widened `f32` from [`Self::page`].

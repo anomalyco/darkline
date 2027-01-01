@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 /// A media annotation's process-wide name. `doc` is `Document::id`, `page` a 0-based page index,
-/// `annot` the place in that page's `/Annots` (the editor's and `hidden_annot`'s index).
+/// `annot` the place in that page's `/Annots` (the editor's and `hidden_annots`' index).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MediaKey {
     pub doc: u64,

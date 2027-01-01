@@ -1034,7 +1034,7 @@ pub fn overlay(s: &App, i: usize, z: f32, e: El) -> El {
     let rect = match s.edit.sg.grab {
         Some(g) if g.page == i => Some(g.rect),
         Some(_) => None,
-        None => s.edit.mk.picked.filter(|p| p.0 == i).and_then(|(_, r)| stamps(s, i).into_iter().find(|a| a.0 == r)).map(|a| a.1),
+        None => super::markup::single(s).filter(|p| p.0 == i).and_then(|(_, r)| stamps(s, i).into_iter().find(|a| a.0 == r)).map(|a| a.1),
     };
     match rect {
         Some(r) => frame(e, r, z, super::elements::accent(s), &[0, 1, 2, 3], s.tab().map(|t| t.view.page_theme).unwrap_or_default()),

@@ -536,6 +536,8 @@ pub enum AnnotateAction {
     Edit(AnnotateEditArgs),
     /// Move or resize an annotation: --by DX,DY, or --to X,Y,W,H.
     Move(AnnotateMoveArgs),
+    /// Line annotations of a page up: --to left, center, right, top, middle or bottom.
+    Align(AnnotateAlignArgs),
     /// Place a drawn, typed or imported signature.
     Sign(AnnotateSignArgs),
     /// Remove annotations, with their replies.
@@ -758,6 +760,33 @@ pub struct AnnotateSignArgs {
     pub color: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum AlignArg {
+    Left,
+    /// Their middles on one vertical line.
+    Center,
+    Right,
+    Top,
+    /// Their middles on one horizontal line.
+    Middle,
+    Bottom,
+}
+
+#[derive(Args, Debug)]
+pub struct AnnotateAlignArgs {
+    #[command(flatten)]
+    pub files: EditFiles,
+    /// The page (1-based).
+    #[arg(short, long)]
+    pub page: usize,
+    /// The annotations' ids, two or more.
+    #[arg(long = "id", required = true, num_args = 1..)]
+    pub ids: Vec<String>,
+    /// The edge or middle, of the area they cover together, to line up on.
+    #[arg(long, value_enum)]
+    pub to: AlignArg,
+}
+
 #[derive(Args, Debug)]
 pub struct AnnotateDeleteArgs {
     #[command(flatten)]
@@ -775,6 +804,7 @@ pub fn annotate(a: &AnnotateArgs, g: &Global) -> Result<(), Fail> {
         AnnotateAction::Add(a) => annotate_add(a, g),
         AnnotateAction::Edit(a) => annotate_edit(a, g),
         AnnotateAction::Move(a) => annotate_move(a, g),
+        AnnotateAction::Align(a) => annotate_align(a, g),
         AnnotateAction::Sign(a) => annotate_sign(a, g),
         AnnotateAction::Delete(a) => annotate_delete(a, g),
     }
@@ -1177,6 +1207,31 @@ fn annotate_edit(a: &AnnotateEditArgs, g: &Global) -> Result<(), Fail> {
         let date = a.date.as_deref().map(annots::pdf_date).filter(|d| !d.is_empty()).unwrap_or_else(|| annots::stamp().1);
         doc.apply(Op::EditMarkup { page, annot, markup: m, date }).map_err(Fail::from)?;
         Ok((SaveOptions::default(), serde_json::json!({"page": a.page, "id": a.id}), vec![]))
+    })
+}
+
+fn annotate_align(a: &AnnotateAlignArgs, g: &Global) -> Result<(), Fail> {
+    let refs = a.ids.iter().map(|id| obj_id(id)).collect::<Result<Vec<_>, _>>()?;
+    if refs.len() < 2 {
+        return Err(Fail::usage("annotate align takes two or more --id"));
+    }
+    let to = match a.to {
+        AlignArg::Left => annots::Align::Left,
+        AlignArg::Center => annots::Align::Center,
+        AlignArg::Right => annots::Align::Right,
+        AlignArg::Top => annots::Align::Top,
+        AlignArg::Middle => annots::Align::Middle,
+        AlignArg::Bottom => annots::Align::Bottom,
+    };
+    edit_each("annotate align", &a.files, g, |_, doc| {
+        let page = page_of(doc.page_count(), a.page)?;
+        let found = refs.iter().map(|r| find_annot(doc, page, *r)).collect::<Result<Vec<_>, _>>()?;
+        let items = annots::align(&found, to);
+        let moved = items.len();
+        if moved > 0 {
+            doc.apply(Op::MoveAnnots { page, items, date: annots::stamp().1 }).map_err(Fail::from)?;
+        }
+        Ok((SaveOptions::default(), serde_json::json!({"page": a.page, "moved": moved}), vec![]))
     })
 }
 

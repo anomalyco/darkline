@@ -80,8 +80,8 @@ pub struct Clip {
 }
 
 /// What the page under a box is drawn for: the shown document and its layer generation, the
-/// page, the box's place in its list, its rectangle (as bits) and the pixels per point.
-type UnderKey = (PageTheme, u64, u64, usize, usize, [u64; 4], u32, u32);
+/// page, the boxes' places in its list, its rectangle (as bits) and the pixels per point.
+type UnderKey = (PageTheme, u64, u64, usize, Vec<usize>, [u64; 4], u32, u32);
 
 /// The page where a box was drawn, without the box: its annotation left out by the renderer, at
 /// the tiles' pixels, `origin` (view points on the page), `size` big. Over the page's old
@@ -189,16 +189,16 @@ pub fn shown(s: &App, text: &str, rect: [f64; 4], size: f64, fit: bool, font: Op
     Some(d)
 }
 
-/// The page under `rect`, where annotation `annot` of `page` is drawn, without it, for zoom `z`.
+/// The page under `rect`, where annotations `hidden` of `page` are drawn, without them, for zoom `z`.
 /// Drawn off the UI thread, showing nothing until it lands: a heavy page takes tens of
 /// milliseconds, which held up the first frame of a drag. Asked for as soon as something is
 /// picked (`markup::overlay`), it's there by the time it's dragged.
-pub fn under(s: &App, page: usize, annot: Ref, rect: [f64; 4], z: f32) -> Option<Rc<Under>> {
+pub fn under(s: &App, page: usize, hidden: &[Ref], rect: [f64; 4], z: f32) -> Option<Rc<Under>> {
     let tab = s.tab()?;
     let (doc, ed) = (tab.doc.as_ref()?, tab.edit.editor.as_ref()?);
-    let index = annots::place(&ed.doc, page, annot)?;
+    let places = hidden.iter().map(|r| annots::place(&ed.doc, page, *r)).collect::<Option<Vec<_>>>()?;
     let (ds, px) = (s.scale, z * s.scale);
-    let key: UnderKey = (tab.view.page_theme, doc.id(), doc.layer_generation(), page, index, rect.map(f64::to_bits), px.to_bits(), ds.to_bits());
+    let key: UnderKey = (tab.view.page_theme, doc.id(), doc.layer_generation(), page, places.clone(), rect.map(f64::to_bits), px.to_bits(), ds.to_bits());
     let mut cache = s.edit.tb.under.borrow_mut();
     if let Some((was, u)) = cache.as_ref()
         && *was == key
@@ -215,7 +215,7 @@ pub fn under(s: &App, page: usize, annot: Ref, rect: [f64; 4], z: f32) -> Option
     if rw == 0 || rh == 0 {
         return None;
     }
-    let req = RenderRequest { theme: tab.view.page_theme, hidden_annot: Some(index), ..RenderRequest::page(page, px).region(PixelRect::new(x0, y0, rw, rh)) };
+    let req = RenderRequest { theme: tab.view.page_theme, hidden_annots: places, ..RenderRequest::page(page, px).region(PixelRect::new(x0, y0, rw, rh)) };
     let (pixels, cancel) = (rune::Pixels::new(), CancelToken::new());
     let u = Rc::new(Under { pixels: pixels.clone(), origin: [x0 as f32 / ds, y0 as f32 / ds], size: [rw as f32 / ds, rh as f32 / ds], cancel: cancel.clone() });
     let (doc, trace) = (doc.clone(), s.trace);
@@ -402,7 +402,7 @@ pub fn commit(s: &mut App) -> bool {
     let empty = text.trim().is_empty();
     let z = s.tab().map_or(1.0, |t| t.view.layout.zoom);
     let shown = (!empty).then(|| shown(s, &text, layout_rect(s, &o), o.size, o.fit, o.font.as_ref(), o.color, z)).flatten();
-    let under = o.annot.zip(o.was.as_ref()).and_then(|(r, w)| under(s, o.page, r, w.1, z));
+    let under = o.annot.zip(o.was.as_ref()).and_then(|(r, w)| under(s, o.page, &[r], w.1, z));
     let date = annots::stamp().1;
     let kept = match o.annot {
         None if empty => return true,
@@ -477,7 +477,7 @@ pub fn apply_moved(s: &mut App, page: usize, a: &annots::PageAnnot, to: &Markup,
     let z = s.tab().map_or(1.0, |t| t.view.layout.zoom);
     let drawn = match (&a.markup, &to.shape) {
         (Some(Markup { shape: Shape::FreeText { rect: from, .. }, .. }), Shape::FreeText { rect, size, font, fit, .. }) => {
-            shown(s, to.contents.as_deref().unwrap_or(""), *rect, *size, *fit, font.as_ref(), to.color, z).map(|d| (d, under(s, page, a.annot, *from, z)))
+            shown(s, to.contents.as_deref().unwrap_or(""), *rect, *size, *fit, font.as_ref(), to.color, z).map(|d| (d, under(s, page, &[a.annot], *from, z)))
         }
         _ => None,
     };
@@ -667,7 +667,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, e: El) -> El {
     let err = error(s, &text, o.font.as_ref());
     let p = &d.preview;
     let frame = fitted(o, p);
-    let under = o.annot.zip(o.was.as_ref()).and_then(|(r, w)| under(s, i, r, w.1, z));
+    let under = o.annot.zip(o.was.as_ref()).and_then(|(r, w)| under(s, i, &[r], w.1, z));
     let mut e = draw(e, "text-box-typed", &d, under.as_deref());
     // The caret and selection, from the glyphs' places; while composing, the caret in the
     // composition, which is underlined (the clause being converted thicker), as a native field

@@ -746,6 +746,26 @@ pub fn apply(s: &mut App, op: Op) -> Option<reader_ops::edit::OpResult> {
     }
 }
 
+/// Apply `ops` as one undo step, all or none, and show them.
+pub(crate) fn apply_joined(s: &mut App, ops: Vec<Op>) {
+    if ops.is_empty() {
+        return;
+    }
+    elements::settle(s);
+    s.edit.ol.applied = None;
+    let Some(ed) = editor(s) else { return };
+    let before = ed.doc.history().len();
+    match ed.doc.apply_batch(ops) {
+        Ok(()) => {
+            ed.join(before);
+            s.edit.error = None;
+            s.edit.el.error = None;
+            show(s, s.active);
+        }
+        Err(e) => s.edit.error = Some(e.to_string()),
+    }
+}
+
 /// Apply an operation to tab `i` (a document script's form change, which may come from a tab in
 /// the background) as one undo step, and show it. False when it failed (said as `apply` says it).
 pub(crate) fn apply_at(s: &mut App, i: usize, op: Op) -> bool {

@@ -2820,6 +2820,57 @@ pub fn edit(d: &mut EditDoc, page: usize, annot: Ref, m: &Markup, date: &str) ->
     Ok(())
 }
 
+/// The edge, or the middle, annotations line up on ([`align`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+    Top,
+    Middle,
+    Bottom,
+}
+
+/// The area annotation `a` lines up by: a drawing's points, not its `/Rect`, which leaves an
+/// arrow's head room on every side (10 points at the default width); else its rectangle.
+pub fn outline(a: &PageAnnot) -> [f64; 4] {
+    a.markup.as_ref().and_then(|m| m.shape.extent()).unwrap_or(a.rect)
+}
+
+/// How far each of `items` goes ([`shift`]) to line up on `to` of the area they cover together;
+/// those already there are left out.
+pub fn align(items: &[PageAnnot], to: Align) -> Vec<(Ref, [f64; 2])> {
+    let rects: Vec<_> = items.iter().map(outline).collect();
+    let all = rects.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, r| [b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[2]), b[3].max(r[3])]);
+    let axis = matches!(to, Align::Top | Align::Middle | Align::Bottom) as usize;
+    let by = |r: &[f64; 4]| {
+        let mut d = [0.0; 2];
+        d[axis] = match to {
+            Align::Left | Align::Top => all[axis] - r[axis],
+            Align::Center | Align::Middle => (all[axis] + all[axis + 2] - r[axis] - r[axis + 2]) / 2.0,
+            Align::Right | Align::Bottom => all[axis + 2] - r[axis + 2],
+        };
+        d
+    };
+    items.iter().zip(&rects).map(|(a, r)| (a.annot, by(r))).filter(|(_, d)| d[axis].abs() > 1e-3).collect()
+}
+
+/// Move annotations of page `page`, each by its own distance.
+pub fn shift(d: &mut EditDoc, page: usize, items: &[(Ref, [f64; 2])], date: &str) -> Result<()> {
+    let listed = list(d, page)?;
+    for &(annot, by) in items {
+        let a = listed.iter().find(|a| a.annot == annot).ok_or_else(|| invalid(format!("that annotation isn't on page {}", page + 1)))?;
+        match &a.markup {
+            Some(m) => {
+                let shape = m.shape.shifted(by).ok_or_else(|| invalid("a text mark belongs to its text and can't be moved"))?;
+                edit(d, page, annot, &Markup { shape, ..m.clone() }, date)?;
+            }
+            None => super::sign::set_rect(d, page, annot, [a.rect[0] + by[0], a.rect[1] + by[1], a.rect[2] + by[0], a.rect[3] + by[1]], date)?,
+        }
+    }
+    Ok(())
+}
+
 /// The page's raw annotation list, for [links](super::links): the array object holding it when it
 /// is one, and its entries.
 pub(crate) fn annots_on(d: &EditDoc, page: Ref) -> (Option<Ref>, Vec<Obj>) {

@@ -74,6 +74,8 @@ pub enum Op {
     EditMarkup { page: usize, annot: Ref, markup: super::annots::Markup, date: String },
     /// Change an annotation's review status, subject, contents and date.
     SetAnnotMeta { page: usize, annot: Ref, status: Option<reader_core::measure::AnnotStatus>, subject: Option<String>, contents: Option<String>, date: String },
+    /// Move annotations of a page, each by its own distance (dragged or aligned together).
+    MoveAnnots { page: usize, items: Vec<(Ref, [f64; 2])>, date: String },
     /// Remove annotations from pages.
     DeleteAnnots { items: Vec<(usize, Ref)> },
     /// Add a link annotation to a page (see [`super::links`]).
@@ -430,6 +432,7 @@ impl Op {
             Op::AddMarkup { page, markup, id, date } => super::annots::add(d, *page, markup, id, date).map(OpResult::Annot),
             Op::EditMarkup { page, annot, markup, date } => super::annots::edit(d, *page, *annot, markup, date).map(|_| OpResult::None),
             Op::SetAnnotMeta { page, annot, status, subject, contents, date } => super::measure::set_annot_meta(d, *page, *annot, *status, subject.clone(), contents.clone(), date).map(|()| OpResult::None),
+            Op::MoveAnnots { page, items, date } => super::annots::shift(d, *page, items, date).map(|()| OpResult::None),
             Op::DeleteAnnots { items } => super::annots::delete(d, items).map(|_| OpResult::None),
             Op::AddLink { page, spec } => super::links::add(d, *page, spec).map(OpResult::Annot),
             Op::AddSound { spec } => super::media_author::add_sound(d, spec).map(OpResult::Annot),

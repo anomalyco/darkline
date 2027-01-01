@@ -1438,7 +1438,7 @@ unsafe fn render_tile(
             region: Some(PixelRect::new(x, y, width, height)),
             annotations: flags & READER_RENDER_NO_ANNOTATIONS == 0,
             no_zoom: flags & READER_RENDER_NO_NOTES == 0,
-            hidden_annot: hidden,
+            hidden_annots: hidden.into_iter().collect(),
             ..RenderRequest::page(p, scale)
         };
         // Straight into the caller's pixels when its rows are whole pixels and its last row has

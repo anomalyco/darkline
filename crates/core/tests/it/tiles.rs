@@ -134,7 +134,7 @@ fn an_enlarged_images_columns_are_the_same_in_a_tile_and_the_page() {
     assert_eq!(w, 2400);
     let cancel = CancelToken::new();
     for x0 in (0..w).step_by(512) {
-        let tile = doc.render(&req.region(PixelRect::new(x0, 0, 512.min(w - x0), h)), &cancel).unwrap();
+        let tile = doc.render(&req.clone().region(PixelRect::new(x0, 0, 512.min(w - x0), h)), &cancel).unwrap();
         for y in 0..h {
             for x in 0..tile.width {
                 let (a, b) = (page.data[((y * w + x0 + x) * 4) as usize], tile.data[((y * tile.width + x) * 4) as usize]);
@@ -779,7 +779,7 @@ fn tiled_and_full_page_replay_match_across_chunks_clips_strokes_and_glyphs() {
         let cancel = CancelToken::new();
         for y in [0u32, 100] {
             for x in [0u32, 100] {
-                let tile = doc.render(&req.region(PixelRect::new(x, y, 100, 100)), &cancel).unwrap();
+                let tile = doc.render(&req.clone().region(PixelRect::new(x, y, 100, 100)), &cancel).unwrap();
                 for row in 0..100u32 {
                     let src = (((y + row) * page.width + x) * 4) as usize;
                     let dst = (row * 100 * 4) as usize;

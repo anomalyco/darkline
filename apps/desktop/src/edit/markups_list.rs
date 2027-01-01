@@ -915,7 +915,7 @@ fn sort_by(s: &mut App, field: Field) {
 
 fn select_row(s: &mut App, page: usize, annot: Ref, rect: [f32; 4]) {
     super::markup::close_bubble(s);
-    s.edit.mk.picked = Some((page, annot));
+    super::markup::select(s, page, vec![annot]);
     let (viewport, scale) = (s.viewport, s.scale);
     let Some(tab) = s.tab_mut() else { return };
     let l = &tab.view.layout;
@@ -1416,7 +1416,7 @@ fn row_el(
     k: &Kit,
 ) -> El {
     let c = &k.c;
-    let selected = s.edit.mk.picked == Some((row.page, row.annot));
+    let selected = super::markup::is_picked(s, row.page, row.annot);
     let rect = row.rect.map(|v| v as f32);
     let (page, annot) = (row.page, row.annot);
     let key = format!("markups-row-{page}-{}-{}-{}", annot.src, annot.num, annot.gn);

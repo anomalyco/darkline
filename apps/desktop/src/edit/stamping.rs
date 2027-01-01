@@ -329,7 +329,7 @@ pub fn place_middle(s: &mut App) {
 
 /// The picked annotation, if it's a stamp placed here: its page, object, rectangle and state.
 fn picked(s: &App) -> Option<(usize, Ref, [f64; 4], Placed)> {
-    let (page, r) = s.edit.mk.picked?;
+    let (page, r) = markup::single(s)?;
     let ed = s.tab()?.edit.editor.as_ref()?;
     let p = engine::placed(&ed.doc, r)?;
     let rect = annots::list(&ed.doc, page).ok()?.into_iter().find(|a| a.annot == r)?.rect;
@@ -343,7 +343,7 @@ pub fn picked_stamp(s: &App) -> bool {
 
 /// The picked annotation if it's any stamp, signatures among them (the arrows move it).
 fn picked_any(s: &App) -> Option<(usize, Ref, [f64; 4])> {
-    let (page, r) = s.edit.mk.picked?;
+    let (page, r) = markup::single(s)?;
     let ed = s.tab()?.edit.editor.as_ref()?;
     annots::list(&ed.doc, page).ok()?.into_iter().find(|a| a.annot == r && a.subtype == "Stamp").map(|a| (page, r, a.rect))
 }
@@ -586,9 +586,13 @@ pub fn context_menu(s: &mut App, x: f32, y: f32, at: At) -> bool {
     let Some(annot) = annots::list(&ed.doc, page).ok().and_then(|l| l.into_iter().rev().find(|a| a.subtype == "Stamp" && inside(&a.rect) && engine::placed(&ed.doc, a.annot).is_some()).map(|a| a.annot)) else {
         return false;
     };
+    // One of several picked: their menu (`markup::context_menu`).
+    if markup::in_group(s, page, annot) {
+        return false;
+    }
     super::elements::deselect(s);
     s.edit.pi.picked = None;
-    s.edit.mk.picked = Some((page, annot));
+    markup::select(s, page, vec![annot]);
     open_menu_at(s, at);
     true
 }

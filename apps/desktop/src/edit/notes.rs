@@ -162,7 +162,7 @@ pub fn note(s: &App, page: usize, index: usize) -> Option<Note> {
 
 /// The picked annotation's page and place in `/Annots`, as the shown document lists it.
 pub fn picked(s: &App) -> Option<(usize, usize)> {
-    let (page, r) = s.edit.mk.picked?;
+    let (page, r) = markup::single(s)?;
     let tab = s.tab()?;
     let ed = tab.edit.editor.as_ref()?;
     tab.doc.as_ref()?.annots(page).iter().find(|a| annots::at(&ed.doc, page, a.index) == Some(r)).map(|a| (page, a.index))
@@ -454,8 +454,9 @@ pub fn layer(s: &App, v: &crate::tab::View, doc: &Document, i: usize, k: &Kit, f
     let page = v.layout.page_rect(i);
     let (px, py) = (page.x0, page.y0 - v.origin_y);
     let flip = v.flip(i);
-    let off = markup::moving(s).filter(|_| picked(s).is_some_and(|(p, _)| p == i));
-    let held = picked(s);
+    let off = markup::moving(s);
+    let one = picked(s);
+    let object = move |s: &App, index| s.tab().and_then(|t| t.edit.editor.as_ref()).and_then(|ed| annots::at(&ed.doc, i, index));
     let (pw, ph) = doc.page_size(i).map_or((612.0, 792.0), |s| (s.w, s.h));
     let (pw, ph) = (pw * z, ph * z);
     for g in markers {
@@ -467,9 +468,10 @@ pub fn layer(s: &App, v: &crate::tab::View, doc: &Document, i: usize, k: &Kit, f
             }
         };
         let at = (i, m.annot.index);
+        let held = one == Some(at) || object(s, m.annot.index).is_some_and(|r| markup::in_group(s, i, r));
         let (mut x, mut y) = (m.x, m.y);
         if let Some(o) = off
-            && held == Some(at)
+            && held
             && !m.comment
         {
             (x, y) = (x + o[0] as f32 * z, y + o[1] as f32 * z);
@@ -494,7 +496,7 @@ pub fn layer(s: &App, v: &crate::tab::View, doc: &Document, i: usize, k: &Kit, f
         };
         // A button to assistive technology and the keyboard (Tab visits them in page order;
         // Return or Space opens the bubble), the arrow over it, as a form field's control.
-        let dragged = off.is_some() && held == Some(at) && !m.comment;
+        let dragged = off.is_some() && held && !m.comment;
         let mut mk = marker(m.side)
             .key(format!("note-{i}-{}", m.annot.index))
             .absolute(px + x, py + y)
@@ -507,7 +509,9 @@ pub fn layer(s: &App, v: &crate::tab::View, doc: &Document, i: usize, k: &Kit, f
             .on_hover_change(hover)
             // Its own menu, not the page's: what's done to the note or the words it's on.
             .on_secondary_press(move |s: &mut App, p: rune::PointerPress, _tx: &mut Tx| {
-                select(s, at.0, at.1);
+                if !object(s, at.1).is_some_and(|r| markup::in_group(s, at.0, r)) {
+                    select(s, at.0, at.1);
+                }
                 markup::open_menu(s, crate::own_menu::At::from(p));
             });
         if m.comment {
@@ -515,9 +519,12 @@ pub fn layer(s: &App, v: &crate::tab::View, doc: &Document, i: usize, k: &Kit, f
             mk = mk.on_press(move |s: &mut App| open_comment(s, at.0, at.1)).press_on_return();
         } else {
             // A note's own press: a drag moves it, a click opens it (`markup::note_drag`).
-            mk = mk.on_drag(move |s: &mut App, d: &mut rune::Drag, _tx: &mut Tx| {
+            mk = mk.on_drag(move |s: &mut App, d: &mut rune::Drag, tx: &mut Tx| {
                 if d.phase == rune::Phase::Down {
-                    select(s, at.0, at.1);
+                    let r = super::editor(s).and_then(|ed| annots::at(&ed.doc, at.0, at.1));
+                    if !r.is_some_and(|r| markup::press_group(s, at.0, r, tx.mods().shift)) {
+                        select(s, at.0, at.1);
+                    }
                 }
                 let z = s.tab().map_or(1.0, |t| t.view.layout.zoom) as f64;
                 markup::note_drag(s, d.phase, [d.dx as f64 / z, d.dy as f64 / z]);
@@ -535,7 +542,7 @@ pub fn layer(s: &App, v: &crate::tab::View, doc: &Document, i: usize, k: &Kit, f
             });
         }
         // Picked: ringed, keyed as rune-kit keys a popover's trigger (the bubble's anchor).
-        if focused && held == Some(at) {
+        if focused && held {
             mk = mk.child(el().key("markup-note-trigger").absolute(-3.0, -3.0).size(m.side + 6.0, m.side + 6.0).radius(2.0).border(1.5, k.c.border_focus));
         }
         out.push(fixed(mk));
@@ -606,7 +613,7 @@ pub fn count(s: &App) -> usize {
 pub fn select(s: &mut App, page: usize, index: usize) {
     markup::close_bubble(s);
     let Some(r) = super::editor(s).and_then(|ed| annots::at(&ed.doc, page, index)) else { return };
-    s.edit.mk.picked = Some((page, r));
+    markup::select(s, page, vec![r]);
     let Some(a) = s.tab().and_then(|t| t.doc.as_ref()).and_then(|d| d.annots(page).iter().find(|a| a.index == index).cloned()) else { return };
     let (viewport, scale) = (s.viewport, s.scale);
     let Some(tab) = s.tab_mut() else { return };

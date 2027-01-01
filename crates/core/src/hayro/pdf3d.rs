@@ -641,7 +641,7 @@ pub(crate) fn composite_posters(b: &HayroBackend, req: &RenderRequest, region: c
     let (w, h) = (region.w as i64, region.h as i64);
     let stride = region.w as usize * 4;
     for info in models.iter() {
-        if req.hidden_annot == Some(info.annot_index) || cancel.is_cancelled() {
+        if req.hidden_annots.contains(&info.annot_index) || cancel.is_cancelled() {
             continue;
         }
         // `/3DB` is in target coordinates: its origin is the centre of `/Rect`, y up.

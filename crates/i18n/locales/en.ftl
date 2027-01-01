@@ -648,6 +648,12 @@ markup-arrow = Arrow
 markup-line = Line
 # The toolbar while drawing, and a picked drawing's menu: how thick its lines are (pick 1 to 8 pt).
 markup-line-width = Line width
+# Several picked annotations' menu: opens the edges and middles to line them up on.
+markup-align = Align
+# In Align's menu: the objects' middles go on one vertical line.
+markup-align-centre = Centre horizontally
+# In Align's menu: the objects' middles go on one horizontal line.
+markup-align-middle = Centre vertically
 # Markup tool: marks areas whose content is permanently removed (redaction).
 markup-redact = Redact
 # Markup tool: changes the words of a line of the page's text.

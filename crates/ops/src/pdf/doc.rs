@@ -964,7 +964,7 @@ impl EditDoc {
                     level >= 2 && !changes.is_empty() && changes.iter().all(|change| change.is_fill())
                 }
                 Op::AddMarkup { .. } | Op::EditMarkup { .. } | Op::SetAnnotMeta { .. } | Op::AddStamp { .. } | Op::RepeatStamp { .. }
-                | Op::TurnStamp { .. } | Op::StampOpacity { .. } | Op::SetAnnotRect { .. }
+                | Op::TurnStamp { .. } | Op::StampOpacity { .. } | Op::SetAnnotRect { .. } | Op::MoveAnnots { .. }
                 | Op::AddSignature { .. } => level == 3,
                 Op::Group(ops) => ops.iter().all(|op| permitted(op, level, fills)),
                 _ => false,

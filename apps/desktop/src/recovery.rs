@@ -547,6 +547,7 @@ fn reason(e: &reader_core::Error, op: Option<&Op>, pages: usize) -> String {
             | Op::SetAnnotMeta { page, .. }
             | Op::AddSignature { page, .. }
             | Op::SetAnnotRect { page, .. }
+            | Op::MoveAnnots { page, .. }
             | Op::AddImage { page, .. }
             | Op::MoveImage { page, .. }
             | Op::RemoveImage { page, .. }

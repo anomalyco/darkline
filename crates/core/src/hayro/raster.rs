@@ -986,7 +986,7 @@ pub(crate) fn render(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken
             let h = (region.h - y).min(crate::TILE);
             let tile = crate::PixelRect::new(region.x + x, region.y + y, w, h);
             // No new worker pool or page recording per tile.
-            let part = RenderRequest { region: Some(tile), display_list: false, threads: 0, ..*req };
+            let part = RenderRequest { region: Some(tile), display_list: false, threads: 0, ..req.clone() };
             // Caller-owned pixels are premultiplied, Bitmap::data is straight.
             let target = dest.as_ref().map(|_| {
                 scratch.resize((w * h * 4) as usize, 0);
@@ -1035,7 +1035,7 @@ fn render_once(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken, mut 
     if !req.no_zoom {
         settings.render_content.remove(hayro_interpret::RenderContent::NO_ZOOM);
     }
-    settings.hidden_annotations.extend(req.hidden_annot);
+    settings.hidden_annotations.extend(&req.hidden_annots);
     let (w, h) = (region.w as u16, region.h as u16);
     let (fw, fh) = req.page_pixels(size);
     // Callers fitting a full page via `floor(size * scale)` or `round` can be 1 px short of
@@ -1056,7 +1056,7 @@ fn render_once(b: &HayroBackend, req: &RenderRequest, cancel: &CancelToken, mut 
         let key = ListKey { theme: req.theme, doc: b.id, page: req.page, scale: req.scale_f64().to_bits(), annotations: req.annotations, no_zoom: req.no_zoom, vector: false, layers: layer_key };
         l.map.get(&key).is_some_and(|e| e.cell.get().is_some_and(Option::is_some)) || serving(&mut l, key, req.scale_f64()).is_some()
     };
-    if (!whole || reuse) && req.display_list && req.hidden_annot.is_none() {
+    if (!whole || reuse) && req.display_list && req.hidden_annots.is_empty() {
         let (list, ratio, provisional) = match display_list(b, req, &settings) {
             Source::Exact(l) => (Some(l), None, false),
             Source::Scaled(l, s) => (Some(l), Some(req.scale_f64() / s), false),

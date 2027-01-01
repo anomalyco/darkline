@@ -201,6 +201,11 @@ pub struct State {
     drawing: Option<(usize, Vec<[f64; 2]>)>,
     /// The picked annotation: its page and object.
     pub picked: Option<(usize, Ref)>,
+    /// Everything picked when that's several of a page's annotations, `picked` last. Whatever sets
+    /// `picked` to something else ends it (`grouped`).
+    group: Vec<Ref>,
+    /// What's picked once the press held is let go without a drag (`press_group`).
+    on_click: Option<Vec<Ref>>,
     /// The picked annotation being dragged: where the press was and how far it has moved.
     moving: Option<([f64; 2], [f64; 2])>,
     /// A picked text box's edge being dragged: which, and the box's rectangle as it goes.
@@ -278,6 +283,8 @@ impl Default for State {
             fill_open: false,
             drawing: None,
             picked: None,
+            group: Vec::new(),
+            on_click: None,
             moving: None,
             sizing: None,
             handling: None,
@@ -314,7 +321,7 @@ struct Linger {
     layers: u64,
     z: f32,
     theme: reader_core::PageTheme,
-    markup: Markup,
+    drawn: Vec<Markup>,
     under: Option<std::rc::Rc<super::text_box::Under>>,
 }
 
@@ -357,6 +364,12 @@ pub use reader_view_core::icons::HIGHLIGHT;
 pub use reader_view_core::icons::UNDERLINE;
 pub use reader_view_core::icons::STRIKE;
 pub use reader_view_core::icons::INK;
+static ALIGN_LEFT: Icon = Icon { name: "align-left", view: 16.0, body: r#"<path d="M2.5 2V14" stroke="currentColor"/><rect x="4.5" y="4" width="9" height="3" fill="currentColor"/><rect x="4.5" y="9" width="5" height="3" fill="currentColor"/>"# };
+static ALIGN_CENTRE: Icon = Icon { name: "align-centre", view: 16.0, body: r#"<path d="M8 2V14" stroke="currentColor"/><rect x="3" y="4" width="10" height="3" fill="currentColor"/><rect x="5" y="9" width="6" height="3" fill="currentColor"/>"# };
+static ALIGN_RIGHT: Icon = Icon { name: "align-right", view: 16.0, body: r#"<path d="M13.5 2V14" stroke="currentColor"/><rect x="2.5" y="4" width="9" height="3" fill="currentColor"/><rect x="6.5" y="9" width="5" height="3" fill="currentColor"/>"# };
+static ALIGN_TOP: Icon = Icon { name: "align-top", view: 16.0, body: r#"<path d="M2 2.5H14" stroke="currentColor"/><rect x="4" y="4.5" width="3" height="9" fill="currentColor"/><rect x="9" y="4.5" width="3" height="5" fill="currentColor"/>"# };
+static ALIGN_MIDDLE: Icon = Icon { name: "align-middle", view: 16.0, body: r#"<path d="M2 8H14" stroke="currentColor"/><rect x="4" y="3" width="3" height="10" fill="currentColor"/><rect x="9" y="5" width="3" height="6" fill="currentColor"/>"# };
+static ALIGN_BOTTOM: Icon = Icon { name: "align-bottom", view: 16.0, body: r#"<path d="M2 13.5H14" stroke="currentColor"/><rect x="4" y="2.5" width="3" height="9" fill="currentColor"/><rect x="9" y="6.5" width="3" height="5" fill="currentColor"/>"# };
 static LINE: Icon = Icon { name: "markup-line", view: 16.0, body: r#"<path d="M3.5 12.5L12.5 3.5" stroke="currentColor" stroke-linecap="round"/>"# };
 /// Width: three strokes, thin to thick.
 static WIDTH_ICON: Icon = Icon { name: "markup-width", view: 16.0, body: r#"<path d="M2.5 3.5H13.5" stroke="currentColor" stroke-width="0.75"/><path d="M2.5 7.5H13.5" stroke="currentColor" stroke-width="1.5"/><path d="M2.5 12H13.5" stroke="currentColor" stroke-width="3"/>"# };
@@ -858,9 +871,183 @@ pub fn after_select(s: &mut App, phase: Phase) {
 }
 
 pub(super) fn picked_annot(s: &App) -> Option<(usize, annots::PageAnnot)> {
-    let (page, r) = s.edit.mk.picked?;
+    let (page, r) = single(s)?;
     let ed = s.tab()?.edit.editor.as_ref()?;
     annots::list(&ed.doc, page).ok()?.into_iter().find(|a| a.annot == r).map(|a| (page, a))
+}
+
+// ---- Several picked ----
+
+/// Several annotations are picked: what works on one (handles, colours, its text) is off.
+fn grouped(s: &App) -> bool {
+    let mk = &s.edit.mk;
+    mk.group.len() > 1 && mk.picked.is_some_and(|(_, r)| mk.group.last() == Some(&r))
+}
+
+/// The one annotation picked; none while several are.
+pub(super) fn single(s: &App) -> Option<(usize, Ref)> {
+    s.edit.mk.picked.filter(|_| !grouped(s))
+}
+
+/// Annotation `r` of `page` is picked, alone or with others.
+pub(super) fn is_picked(s: &App, page: usize, r: Ref) -> bool {
+    s.edit.mk.picked.is_some_and(|(p, one)| p == page && (one == r || grouped(s) && s.edit.mk.group.contains(&r)))
+}
+
+/// `r` is one of several picked.
+pub(super) fn in_group(s: &App, page: usize, r: Ref) -> bool {
+    grouped(s) && is_picked(s, page, r)
+}
+
+/// The several annotations picked, and their page.
+fn group(s: &App) -> Option<(usize, Vec<annots::PageAnnot>)> {
+    let (page, _) = s.edit.mk.picked.filter(|_| grouped(s))?;
+    let ed = s.tab()?.edit.editor.as_ref()?;
+    Some((page, annots::list(&ed.doc, page).ok()?.into_iter().filter(|a| s.edit.mk.group.contains(&a.annot)).collect()))
+}
+
+/// Pick exactly `refs` of `page`.
+pub(super) fn select(s: &mut App, page: usize, refs: Vec<Ref>) {
+    s.edit.mk.picked = refs.last().map(|r| (page, *r));
+    s.edit.mk.group = refs;
+}
+
+/// A press on annotation `r`: with Shift it joins what's picked on its page, or leaves it when let
+/// go there; without, on one of several, it holds them all to drag, and a click picks it alone.
+/// False when it's an ordinary press. Text marks don't join: they belong to their text.
+pub(super) fn press_group(s: &mut App, page: usize, r: Ref, shift: bool) -> bool {
+    if !shift && !in_group(s, page, r) {
+        return false;
+    }
+    close_note(s);
+    super::text_box::commit(s);
+    let Some(list) = super::editor(s).and_then(|ed| annots::list(&ed.doc, page).ok()) else { return false };
+    let moves = |r: Ref| list.iter().any(|a| a.annot == r && a.markup.as_ref().map_or(a.subtype == "Stamp", |m| m.shape.shifted([0.0, 0.0]).is_some()));
+    if !moves(r) {
+        return false;
+    }
+    let mut refs = if grouped(s) { s.edit.mk.group.clone() } else { s.edit.mk.picked.map(|p| p.1).into_iter().collect() };
+    refs.retain(|&x| is_picked(s, page, x) && moves(x));
+    let click = if !shift {
+        vec![r]
+    } else if refs.contains(&r) {
+        refs.iter().copied().filter(|x| *x != r).collect()
+    } else {
+        refs.push(r);
+        refs.clone()
+    };
+    s.edit.pi.picked = None;
+    (s.edit.mk.color_open, s.edit.mk.size_open) = (false, false);
+    select(s, page, refs);
+    s.edit.mk.on_click = Some(click);
+    true
+}
+
+/// The press `press_group` took, let go: `off` how far it was dragged, none for a click. False
+/// leaves it to the one annotation picked.
+fn release_group(s: &mut App, off: Option<[f64; 2]>) -> bool {
+    let click = s.edit.mk.on_click.take();
+    if let (None, Some(refs), Some((page, _))) = (off, click, s.edit.mk.picked) {
+        select(s, page, refs);
+        return true;
+    }
+    move_group(s, off.unwrap_or_default())
+}
+
+/// Move the several picked by `off`, as one edit. False when there aren't several.
+fn move_group(s: &mut App, off: [f64; 2]) -> bool {
+    let Some((page, list)) = group(s) else { return false };
+    if off != [0.0, 0.0] {
+        let items = list.iter().map(|a| (a.annot, off)).collect();
+        shift_annots(s, page, &list, items);
+    }
+    true
+}
+
+/// Move `items`, some of the several picked (`list`), each by its own distance, as one edit.
+fn shift_annots(s: &mut App, page: usize, list: &[annots::PageAnnot], items: Vec<(Ref, [f64; 2])>) {
+    if items.is_empty() {
+        return;
+    }
+    let under = group_under(s, page, list, s.tab().map_or(1.0, |t| t.view.layout.zoom));
+    let by = |r: Ref| items.iter().find(|x| x.0 == r).map_or([0.0, 0.0], |x| x.1);
+    let drawn = list.iter().filter_map(|a| a.markup.as_ref().and_then(|m| Some(Markup { shape: m.shape.shifted(by(a.annot))?, ..m.clone() }))).collect();
+    apply_lingering(s, page, Op::MoveAnnots { page, items, date: annots::stamp().1 }, drawn, under);
+}
+
+/// The page without the drawings among `list` (`preview` draws them where they go).
+fn group_under(s: &App, page: usize, list: &[annots::PageAnnot], z: f32) -> Option<Rc<super::text_box::Under>> {
+    let drawn: Vec<_> = list.iter().filter(|a| a.markup.as_ref().is_some_and(previewable)).collect();
+    let area = drawn.iter().map(|a| a.rect).reduce(|b, r| [b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[2]), b[3].max(r[3])])?;
+    super::text_box::under(s, page, &drawn.iter().map(|a| a.annot).collect::<Vec<_>>(), area, z)
+}
+
+/// The several picked annotations' menu: their colour, fill and line width, Align, and Delete.
+fn open_group_menu(s: &mut App, at: crate::own_menu::At) {
+    use crate::own_menu::{Item, Rows};
+    use annots::Align::*;
+    let Some((_, list)) = group(s) else { return };
+    let marks: Vec<&Markup> = list.iter().filter_map(|a| a.markup.as_ref()).collect();
+    let mut rows = Rows::new();
+    if let Some(first) = marks.first() {
+        let light = marks.iter().all(|m| matches!(m.shape, Shape::Note(_)));
+        let now = shared(marks.iter().map(|m| nearest_color(m.color, light)));
+        rows = rows.item(colour_item(now, Some(first.color).filter(|c| marks.iter().all(|m| same_color(m.color, *c))), light));
+    }
+    // Fill only when every one takes it; Colour and Line width go to those that do.
+    if marks.len() == list.len() && marks.iter().all(|m| filled(&m.shape)) {
+        rows = rows.item(fill_item(shared(marks.iter().map(|m| fill_of(m)))));
+    }
+    let mut lined = marks.iter().filter(|m| draws_lines(&m.shape)).map(|m| m.width).peekable();
+    if lined.peek().is_some() {
+        // Different widths: none is checked.
+        rows = rows.item(Item::new("widths", t::markup_line_width()).submenu(width_rows(shared(lined).unwrap_or(f64::NAN))));
+    }
+    let to = [
+        ("left", Left, t::at_left(), &ALIGN_LEFT),
+        ("right", Right, t::at_right(), &ALIGN_RIGHT),
+        ("top", Top, t::at_top(), &ALIGN_TOP),
+        ("bottom", Bottom, t::at_bottom(), &ALIGN_BOTTOM),
+        ("middle", Middle, t::markup_align_middle(), &ALIGN_MIDDLE),
+        ("centre", Center, t::markup_align_centre(), &ALIGN_CENTRE),
+    ];
+    let edges = to.iter().fold(Rows::new(), |rows, (id, _, label, icon)| rows.item(Item::new(*id, *label).icon(icon))).done();
+    let rows = rows.group().item(Item::new("align", t::markup_align()).icon(&ALIGN_LEFT).submenu(edges)).group();
+    let rows = rows.item(Item::new("delete", t::pages_delete()).icon(&ic::TRASH).shortcut_of("delete-selected").danger()).done();
+    crate::own_menu::open(s, t::markup_align(), rows, at, move |s, picked, _| {
+        if picked == "delete" {
+            delete_picked(s);
+        } else if let Some(x) = to.iter().find(|x| x.0 == picked)
+            && let Some((page, list)) = group(s)
+        {
+            shift_annots(s, page, &list, annots::align(&list, x.1));
+        } else {
+            pick_style(s, picked);
+        }
+    });
+}
+
+/// What all of `values` are, if they're the same.
+fn shared<T: PartialEq>(mut values: impl Iterator<Item = T>) -> Option<T> {
+    let first = values.next()?;
+    values.all(|v| v == first).then_some(first)
+}
+
+/// Change the markup of the several picked, as one undo step. False when there aren't several.
+fn edit_group(s: &mut App, change: impl Fn(&mut Markup)) -> bool {
+    let Some((page, list)) = group(s) else { return false };
+    let date = annots::stamp().1;
+    let ops = list
+        .into_iter()
+        .filter_map(|a| {
+            let was = a.markup?;
+            let mut markup = was.clone();
+            change(&mut markup);
+            (markup != was).then(|| Op::EditMarkup { page, annot: a.annot, markup, date: date.clone() })
+        })
+        .collect();
+    super::apply_joined(s, ops);
+    true
 }
 
 fn is_text_mark(shape: &Shape) -> bool {
@@ -929,6 +1116,18 @@ fn pick_color(s: &mut App, i: usize) {
         set_ink(s, i);
         return;
     }
+    if let Some((_, list)) = group(s) {
+        // As for one: a note's colour is the next note's, a text box's the next box's.
+        let has = |f: fn(&Shape) -> bool| list.iter().any(|a| a.markup.as_ref().is_some_and(|m| f(&m.shape)));
+        if has(|x| matches!(x, Shape::Note(_))) {
+            s.edit.mk.color = i;
+        }
+        if has(|x| matches!(x, Shape::FreeText { .. })) {
+            set_ink(s, i);
+        }
+        edit_group(s, |m| m.color = rgb(color(i, matches!(m.shape, Shape::Note(_)))));
+        return;
+    }
     if let Some((page, a)) = picked_annot(s)
         && let Some(m) = a.markup
     {
@@ -995,6 +1194,9 @@ pub fn mark_color(s: &App, mark: Tool) -> usize {
 /// rectangle takes it, in one edit, and new ones after it.
 fn pick_fill(s: &mut App, f: Option<usize>) {
     (s.edit.mk.fill, s.edit.mk.fill_open) = (f, false);
+    if edit_group(s, |m| if filled(&m.shape) { m.fill_color = f.map(|i| rgb(fill(i))) }) {
+        return;
+    }
     if let Some((page, a)) = picked_annot(s)
         && let Some(m) = a.markup
         && filled(&m.shape)
@@ -1010,6 +1212,9 @@ fn pick_fill(s: &mut App, f: Option<usize>) {
 /// it, and new ones after it.
 pub fn pick_width(s: &mut App, w: f64) {
     s.edit.mk.width = w;
+    if edit_group(s, |m| if draws_lines(&m.shape) { m.width = w }) {
+        return;
+    }
     if let Some((page, a)) = picked_annot(s)
         && let Some(m) = a.markup
         && draws_lines(&m.shape)
@@ -1074,9 +1279,8 @@ fn snapped(tool: Tool, a: [f64; 2], b: [f64; 2]) -> [f64; 2] {
     }
 }
 
-/// The fill a picked rectangle shows (as near as the fills go), else new rectangles'.
-fn current_fill(s: &App) -> Option<usize> {
-    let Some(m) = picked_annot(s).and_then(|(_, a)| a.markup).filter(|m| filled(&m.shape)) else { return s.edit.mk.fill };
+/// The fill `m` has, as near as the fills go.
+fn fill_of(m: &Markup) -> Option<usize> {
     let now = m.fill_color?;
     let near = |i: usize| {
         let c = rgb(fill(i));
@@ -1092,7 +1296,10 @@ pub(super) fn delete_picked(s: &mut App) {
         s.edit.mk.placing = true;
     }
     s.edit.nt.hover = None;
-    if let Some((page, r)) = s.edit.mk.picked.take() {
+    if let Some((page, list)) = group(s) {
+        s.edit.mk.picked = None;
+        super::apply(s, Op::DeleteAnnots { items: list.iter().map(|a| (page, a.annot)).collect() });
+    } else if let Some((page, r)) = s.edit.mk.picked.take() {
         super::apply(s, Op::DeleteAnnots { items: vec![(page, r)] });
     }
 }
@@ -1220,6 +1427,9 @@ pub fn note_drag(s: &mut App, phase: Phase, off: [f64; 2]) {
             let z = s.tab().map_or(1.0, |t| t.view.layout.zoom);
             // A drag's distance on screen, not a click's jitter (`sign::DRAG`).
             let moved = off[0].hypot(off[1]) * z as f64 >= super::sign::DRAG;
+            if release_group(s, moved.then_some(off)) {
+                return;
+            }
             if moved
                 && let Some((page, a)) = picked_annot(s)
                 && let Some(m) = a.markup
@@ -1376,6 +1586,17 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
         && !super::sign::placing(s)
         && !super::stamping::placing(s)
         && (handle_at(s, page, pt).is_some() || mark_end(s, page, pt).is_some());
+    if d.phase == Phase::Down {
+        // Before the stamps' own press, as one can be among the several picked.
+        if s.edit.mk.tool == Tool::Select && !placing && !on_handle
+            && let Some(r) = pick(s, page, pt)
+            && press_group(s, page, r, shift)
+        {
+            s.edit.mk.moving = Some((pt, [0.0, 0.0]));
+            return true;
+        }
+        (s.edit.mk.group, s.edit.mk.on_click) = (Vec::new(), None);
+    }
     if !on_handle && (super::stamping::on_drag(s, page, pt, d) || super::sign::on_drag(s, page, pt, d) || super::picture::on_drag(s, page, pt, d, shift)) {
         if placing {
             s.edit.placement = Default::default();
@@ -1592,6 +1813,10 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
             }
             Phase::Up => match s.edit.mk.moving.take() {
                 Some((_, off)) => {
+                    let by = if d.cancelled() { Some([0.0, 0.0]) } else { (off != [0.0, 0.0]).then_some(off) };
+                    if release_group(s, by) {
+                        return true;
+                    }
                     // Moved a drag's distance on screen, not a click's jitter (`Phase::Move`).
                     if off != [0.0, 0.0]
                         && let Some((page, a)) = picked_annot(s)
@@ -1708,7 +1933,7 @@ pub fn on_drag(s: &mut App, d: &mut Drag, alt: bool, shift: bool) -> bool {
                         if let Some(shape) = shape {
                             let m = markup(s, shape);
                             if add(s, page, m.clone()).is_some() {
-                                linger(s, page, m, None);
+                                linger(s, page, vec![m], None);
                             }
                         }
                     }
@@ -2184,6 +2409,7 @@ pub fn place_in_view(s: &mut App) {
 pub fn nudge(s: &mut App, d: [f64; 2]) {
     if super::elements::nudgeable(s) {
         super::elements::nudge(s, d);
+    } else if move_group(s, d) {
     } else if let Some((page, a)) = picked_annot(s)
         && let Some(m) = a.markup
         && let Some(shape) = m.shape.shifted(d)
@@ -2198,7 +2424,7 @@ pub fn nudge(s: &mut App, d: [f64; 2]) {
 /// Something that moves is picked (the arrow keys move it): a markup's shape, a stamp, an image,
 /// the page's text.
 pub fn nudgeable(s: &App) -> bool {
-    super::elements::nudgeable(s) || !super::text_box::typing(s) && (picked_annot(s).is_some_and(|(_, a)| a.markup.is_some_and(|m| m.shape.shifted([0.0, 0.0]).is_some())) || super::stamping::picked_movable(s))
+    super::elements::nudgeable(s) || !super::text_box::typing(s) && (grouped(s) || picked_annot(s).is_some_and(|(_, a)| a.markup.is_some_and(|m| m.shape.shifted([0.0, 0.0]).is_some())) || super::stamping::picked_movable(s))
 }
 
 /// The colours, the ink or the note editor is open (each a popover with its own Esc).
@@ -2420,15 +2646,38 @@ fn font_submenu(s: &App, page: Option<usize>, current: &Option<FontSpec>) -> (Ve
     (rows.done(), fonts)
 }
 
-fn colour_item(now: usize, custom: Option<[f64; 3]>, light: bool) -> crate::own_menu::Item {
+/// The Fill submenu, `now`'s checked (none when several picked differ).
+fn fill_item(now: Option<Option<usize>>) -> crate::own_menu::Item {
     use crate::own_menu::{Item, Row};
-    let custom_differs = custom.filter(|c| (0..3).any(|j| (rgb(color(now, light))[j] - c[j]).abs() > 0.03));
+    // None's swatch is an empty ring (White's is filled), so the words line up.
+    let none = Row::Item(Item::new("fill-none", t::markup_fill_none()).swatch(Color::TRANSPARENT).checked(now == Some(None)));
+    let fills = std::iter::once(none).chain((0..FILLS).map(|i| Row::Item(Item::new(format!("fill-{i}"), fill_name(i)).swatch(fill(i)).checked(now == Some(Some(i)))))).collect();
+    Item::new("fills", t::markup_fill()).swatch(now.flatten().map_or(Color::TRANSPARENT, fill)).submenu(fills)
+}
+
+/// A colour, fill or line width picked in a drawing's menu.
+fn pick_style(s: &mut App, picked: &str) {
+    if picked == "fill-none" {
+        pick_fill(s, None);
+    } else if let Some(i) = picked.strip_prefix("fill-").and_then(|i| i.parse().ok()) {
+        pick_fill(s, Some(i));
+    } else if let Some(w) = picked.strip_prefix("width-").and_then(|w| w.parse().ok()) {
+        pick_width(s, w);
+    } else if let Some(i) = picked.strip_prefix("colour-").and_then(|i| i.parse().ok()) {
+        pick_color(s, i);
+    }
+}
+
+/// The Colour submenu, `now`'s checked (none when several picked differ).
+fn colour_item(now: Option<usize>, custom: Option<[f64; 3]>, light: bool) -> crate::own_menu::Item {
+    use crate::own_menu::{Item, Row};
+    let custom_differs = custom.filter(|c| now.is_some_and(|now| (0..3).any(|j| (rgb(color(now, light))[j] - c[j]).abs() > 0.03)));
     let swatches = COLORS
         .iter()
         .enumerate()
-        .map(|(i, (name, _))| Row::Item(Item::new(format!("colour-{i}"), name.text()).swatch(color(i, light)).checked(custom_differs.is_none() && i == now)))
+        .map(|(i, (name, _))| Row::Item(Item::new(format!("colour-{i}"), name.text()).swatch(color(i, light)).checked(custom_differs.is_none() && Some(i) == now)))
         .collect();
-    let lead = custom_differs.map_or_else(|| color(now, light), srgb_color);
+    let lead = custom_differs.map_or_else(|| now.map_or(Color::TRANSPARENT, |i| color(i, light)), srgb_color);
     Item::new("colours", t::colour()).swatch(lead).submenu(swatches)
 }
 
@@ -2444,7 +2693,7 @@ fn text_rows(s: &App, page: Option<usize>, size: f64, font: &Option<FontSpec>, i
     let rows = Rows::new()
         .item(Item::new("fonts", t::markup_text_font()).submenu(families))
         .item(Item::new("sizes", t::markup_text_size()).submenu(presets))
-        .item(colour_item(ink, custom_color, false))
+        .item(colour_item(Some(ink), custom_color, false))
         .group()
         .item(Item::new("sample-style", t::markup_sample_style()).icon(&EYEDROPPER));
     (rows, fonts)
@@ -2537,7 +2786,9 @@ pub fn context_menu(s: &mut App, x: f32, y: f32, at: crate::own_menu::At) -> boo
     close_note(s);
     s.edit.pi.picked = None;
     (s.edit.mk.handling, s.edit.mk.stretch) = (None, None);
-    s.edit.mk.picked = Some((page, r));
+    if !in_group(s, page, r) {
+        select(s, page, vec![r]);
+    }
     open_menu(s, at);
     true
 }
@@ -2576,7 +2827,10 @@ pub(super) fn picked_removal_label(s: &App, a: &annots::PageAnnot) -> &'static s
 
 /// The picked annotation's menu, from a right-click on it or its marker, or the menu keys.
 pub fn open_menu(s: &mut App, at: crate::own_menu::At) {
-    use crate::own_menu::{Item, Row, Rows};
+    use crate::own_menu::{Item, Rows};
+    if grouped(s) {
+        return open_group_menu(s, at);
+    }
     let Some((page, a)) = picked_annot(s) else { return };
     let label = picked_removal_label(s, &a);
     let remove = Item::new("delete", label).icon(&ic::TRASH).shortcut_of("delete-selected").danger();
@@ -2595,14 +2849,10 @@ pub fn open_menu(s: &mut App, at: crate::own_menu::At) {
         rows = rows.item(Item::new("words", label).icon(&super::text_edit::ICON)).group();
     }
     if !matches!(m.shape, Shape::FreeText { .. }) {
-        rows = rows.item(colour_item(now, None, light));
+        rows = rows.item(colour_item(Some(now), None, light));
     }
     if filled(&m.shape) {
-        let now = current_fill(s);
-        // None's swatch is an empty ring (White's is filled), so the words line up.
-        let none = Row::Item(Item::new("fill-none", t::markup_fill_none()).swatch(Color::TRANSPARENT).checked(now.is_none()));
-        let fills = std::iter::once(none).chain((0..FILLS).map(|i| Row::Item(Item::new(format!("fill-{i}"), fill_name(i)).swatch(fill(i)).checked(now == Some(i))))).collect();
-        rows = rows.item(Item::new("fills", t::markup_fill()).swatch(now.map_or(Color::TRANSPARENT, fill)).submenu(fills));
+        rows = rows.item(fill_item(Some(fill_of(&m))));
     }
     if draws_lines(&m.shape) {
         rows = rows.item(Item::new("widths", t::markup_line_width()).submenu(width_rows(m.width)));
@@ -2616,17 +2866,7 @@ pub fn open_menu(s: &mut App, at: crate::own_menu::At) {
         "words" => open_note(s),
         "copy" => super::text_box::copy(s, tx),
         "delete" => delete_picked(s),
-        "fill-none" => pick_fill(s, None),
-        c if c.starts_with("fill-") => {
-            if let Ok(i) = c["fill-".len()..].parse::<usize>() {
-                pick_fill(s, Some(i));
-            }
-        }
-        c if c.starts_with("width-") => {
-            if let Ok(w) = c["width-".len()..].parse::<f64>() {
-                pick_width(s, w);
-            }
-        }
+        c if c.starts_with("fill-") || c.starts_with("width-") => pick_style(s, c),
         _ => pick_text_option(s, picked, &fonts, target),
     });
 }
@@ -2662,7 +2902,7 @@ pub fn menu_from_keys(s: &mut App) {
     if super::elements::menu_from_keys(s) {
         return;
     }
-    let Some((page, a)) = picked_annot(s) else { return };
+    let Some((page, a)) = group(s).and_then(|(p, l)| Some((p, l.into_iter().next_back()?))).or_else(|| picked_annot(s)) else { return };
     let Some(tab) = s.tab() else { return };
     let (l, scroll, canvas) = (&tab.view.layout, tab.view.scroll, s.canvas_at);
     if page >= l.len() {
@@ -3046,7 +3286,9 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
         if let Some(u) = &l.under {
             e = super::text_box::draw_under(e, "markup-linger-under", u);
         }
-        e = e.child(canvas(preview(&l.markup, &l.markup.shape, z, l.theme)).key("markup-linger").absolute(0.0, 0.0).size(w, h));
+        for m in &l.drawn {
+            e = e.child(canvas(preview(m, &m.shape, z, l.theme)).absolute(0.0, 0.0).size(w, h));
+        }
     }
     // A handle being dragged: the drawing as it would be, over the page drawn without it.
     if let Some(Handling { handle: held, shape, going: true, .. }) = &mk.handling
@@ -3054,7 +3296,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
         && p == i
         && let Some(m) = a.markup.as_ref()
     {
-        if let Some(u) = super::text_box::under(s, i, a.annot, a.rect, z) {
+        if let Some(u) = super::text_box::under(s, i, &[a.annot], a.rect, z) {
             e = super::text_box::draw_under(e, "markup-handled-under", &u);
         }
         e = e.child(canvas(preview(m, shape, z, tab.view.page_theme)).key("markup-handled").absolute(0.0, 0.0).size(w, h));
@@ -3073,14 +3315,14 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
         // What a drag or handle stretch will need, begun now.
         if let Some(m) = a.markup.as_ref() {
             let rect = if let Shape::FreeText { rect, .. } = m.shape { Some(rect) } else { (previewable(m) || !hs.is_empty()).then_some(a.rect) };
-            rect.and_then(|r| super::text_box::under(s, i, a.annot, r, z));
+            rect.and_then(|r| super::text_box::under(s, i, &[a.annot], r, z));
         }
         // A drawing being dragged goes with its frame, over the page drawn without it.
         if off != [0.0, 0.0]
             && let Some(m) = a.markup.as_ref().filter(|m| previewable(m))
             && let Some(shape) = m.shape.shifted(off)
         {
-            if let Some(u) = super::text_box::under(s, i, a.annot, a.rect, z) {
+            if let Some(u) = super::text_box::under(s, i, &[a.annot], a.rect, z) {
                 e = super::text_box::draw_under(e, "markup-handled-under", &u);
             }
             e = e.child(canvas(preview(m, &shape, z, tab.view.page_theme)).key("markup-handled").absolute(0.0, 0.0).size(w, h));
@@ -3098,7 +3340,7 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
                 if !fit {
                     r[3] = r[1] + d.preview.height;
                 }
-                let under = super::text_box::under(s, i, a.annot, rect, z);
+                let under = super::text_box::under(s, i, &[a.annot], rect, z);
                 e = super::text_box::draw(e, "text-box-moved", &d, under.as_deref());
             }
         }
@@ -3161,6 +3403,27 @@ pub fn overlay(s: &App, i: usize, z: f32, k: &Kit, mut e: El) -> El {
             for (side, x, y) in [("left", x0, y0 + rh / 2.0), ("right", x0 + rw, y0 + rh / 2.0)].into_iter().chain(foot) {
                 e = e.child(el().key(format!("text-box-{side}")).absolute(x - 3.5, y - 3.5).size(7.0, 7.0).radius(3.5).fill(paper.c.bg_base).border(1.5, ink));
             }
+        }
+    }
+    // Several picked: each one's outline, and, while they're dragged, the drawings where they'd go.
+    if let Some((_, list)) = group(s).filter(|(p, _)| *p == i) {
+        let off = mk.moving.map_or([0.0, 0.0], |(_, o)| o);
+        // Asked for now, so it's there by the time they're dragged.
+        if let Some(u) = group_under(s, i, &list, z).filter(|_| off != [0.0, 0.0]) {
+            e = super::text_box::draw_under(e, "markup-handled-under", &u);
+        }
+        for a in list.iter().filter(|a| a.subtype != "Text") {
+            if off != [0.0, 0.0]
+                && let Some(m) = a.markup.as_ref().filter(|m| previewable(m))
+                && let Some(shape) = m.shape.shifted(off)
+            {
+                e = e.child(canvas(preview(m, &shape, z, tab.view.page_theme)).absolute(0.0, 0.0).size(w, h));
+            }
+            let r = annots::outline(a);
+            // Clear of the drawing's own line, half of which is outside its points.
+            let pad = 3.0 + a.markup.as_ref().filter(|m| draws_lines(&m.shape)).map_or(0.0, |m| m.width as f32 * z / 2.0);
+            let (x, y) = ((r[0] + off[0]) as f32 * z - pad, (r[1] + off[1]) as f32 * z - pad);
+            e = e.child(el().absolute(x, y).size((r[2] - r[0]) as f32 * z + 2.0 * pad, (r[3] - r[1]) as f32 * z + 2.0 * pad).radius(2.0).border(1.5, ink));
         }
     }
     // The text area under the pointer while Format painter or the style eyedropper is active.
@@ -3238,21 +3501,25 @@ fn previewable(m: &Markup) -> bool {
 /// `to` written over drawing `a` on `page`, and shown as it now is until the page is drawn anew
 /// (`Linger`).
 fn apply_drawn(s: &mut App, page: usize, a: &annots::PageAnnot, to: Markup) {
-    let before = s.tab().and_then(|t| t.doc.as_ref().map(|d| d.id()));
     let z = s.tab().map_or(1.0, |t| t.view.layout.zoom);
-    let under = super::text_box::under(s, page, a.annot, a.rect, z);
-    if super::apply(s, Op::EditMarkup { page, annot: a.annot, markup: to.clone(), date: annots::stamp().1 }).is_some()
-        && s.tab().and_then(|t| t.doc.as_ref().map(|d| d.id())) != before
-    {
-        linger(s, page, to, under);
+    let under = super::text_box::under(s, page, &[a.annot], a.rect, z);
+    apply_lingering(s, page, Op::EditMarkup { page, annot: a.annot, markup: to.clone(), date: annots::stamp().1 }, vec![to], under);
+}
+
+/// Apply `op`, which leaves `drawn` on `page`, shown so until the page is drawn anew (`Linger`).
+fn apply_lingering(s: &mut App, page: usize, op: Op, drawn: Vec<Markup>, under: Option<std::rc::Rc<super::text_box::Under>>) {
+    let before = s.tab().and_then(|t| t.doc.as_ref().map(|d| d.id()));
+    if super::apply(s, op).is_some() && s.tab().and_then(|t| t.doc.as_ref().map(|d| d.id())) != before {
+        linger(s, page, drawn, under);
     }
 }
 
-/// The edit just made shows `m` on `page` until the page is drawn anew, over `under` (`Linger`).
-fn linger(s: &mut App, page: usize, m: Markup, under: Option<std::rc::Rc<super::text_box::Under>>) {
-    s.edit.mk.linger = s.tab().filter(|_| previewable(&m)).and_then(|t| {
+/// The edit just made shows `drawn` on `page` until the page is drawn anew, over `under` (`Linger`).
+fn linger(s: &mut App, page: usize, mut drawn: Vec<Markup>, under: Option<std::rc::Rc<super::text_box::Under>>) {
+    drawn.retain(previewable);
+    s.edit.mk.linger = s.tab().filter(|_| !drawn.is_empty()).and_then(|t| {
         let doc = t.doc.as_ref()?;
-        Some(Linger { tab: t.id, page, doc: doc.id(), layers: doc.layer_generation(), z: t.view.layout.zoom, theme: t.view.page_theme, markup: m, under })
+        Some(Linger { tab: t.id, page, doc: doc.id(), layers: doc.layer_generation(), z: t.view.layout.zoom, theme: t.view.page_theme, drawn, under })
     });
 }
 

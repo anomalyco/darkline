@@ -613,7 +613,7 @@ fn images_placed_edge_to_edge_leave_no_light_line_where_they_meet() {
             for ty in (0..b.height).step_by(96) {
                 for tx in (0..b.width).step_by(96) {
                     let (w, h) = (96.min(b.width - tx), 96.min(b.height - ty));
-                    let t = doc.render(&req.region(PixelRect { x: tx, y: ty, w, h }), &CancelToken::new()).unwrap();
+                    let t = doc.render(&req.clone().region(PixelRect { x: tx, y: ty, w, h }), &CancelToken::new()).unwrap();
                     for row in 0..h {
                         let at = 4 * ((ty + row) * b.width + tx) as usize;
                         tiled[at..at + 4 * w as usize].copy_from_slice(&t.data[4 * (row * t.width) as usize..][..4 * w as usize]);
@@ -679,7 +679,7 @@ fn a_soft_mask_without_interpolate_is_smoothed_with_its_image() {
             for ty in (0..b.height).step_by(96) {
                 for tx in (0..b.width).step_by(96) {
                     let (w, h) = (96.min(b.width - tx), 96.min(b.height - ty));
-                    let t = doc.render(&req.region(PixelRect { x: tx, y: ty, w, h }), &CancelToken::new()).unwrap();
+                    let t = doc.render(&req.clone().region(PixelRect { x: tx, y: ty, w, h }), &CancelToken::new()).unwrap();
                     for row in 0..h {
                         let at = 4 * ((ty + row) * b.width + tx) as usize;
                         tiled[at..at + 4 * w as usize].copy_from_slice(&t.data[4 * (row * t.width) as usize..][..4 * w as usize]);
@@ -792,7 +792,7 @@ fn image_edge_frame_thickness_stays_even_at_fractional_placements() {
             for ty in (0..b.height).step_by(96) {
                 for tx in (0..b.width).step_by(96) {
                     let (w, h) = (96.min(b.width - tx), 96.min(b.height - ty));
-                    let t = doc.render(&req.region(PixelRect { x: tx, y: ty, w, h }), &CancelToken::new()).unwrap();
+                    let t = doc.render(&req.clone().region(PixelRect { x: tx, y: ty, w, h }), &CancelToken::new()).unwrap();
                     for row in 0..h {
                         let at = 4 * ((ty + row) * b.width + tx) as usize;
                         tiled[at..at + 4 * w as usize].copy_from_slice(&t.data[4 * (row * t.width) as usize..][..4 * w as usize]);

@@ -1458,7 +1458,7 @@ impl Trial {
             let mut tx = 0;
             while tx < fw {
                 let tw = tile.min(fw - tx);
-                let tile_req = req.region(PixelRect { x: tx, y: ty, w: tw, h: th });
+                let tile_req = req.clone().region(PixelRect { x: tx, y: ty, w: tw, h: th });
                 let mut tb = self.render_raw(kind, &tile_req)?;
                 self.mutate_returned(threads, &mut tb);
                 if tb.width != tw || tb.height != th {

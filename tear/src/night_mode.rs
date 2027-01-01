@@ -606,10 +606,10 @@ impl Trial {
         let phone_doc = self.phone.document().ok_or("phone lost the document")?.clone();
         let req0 = RenderRequest { theme: bug.render_theme(phone_theme), ..RenderRequest::page(0, 1.) };
         // Leave off the last row to exercise CPU display-list replay even on this tiny page.
-        let region = req0.region(PixelRect::new(0, 0, 128, 63));
+        let region = req0.clone().region(PixelRect::new(0, 0, 128, 63));
         let page0 = phone_doc.render(&region, &cancel).map_err(|e| e.to_string())?;
         page0_pixels(&page0, phone_theme).map_err(|e| format!("phone page 1: {e}"))?;
-        let scan = phone_doc.render(&RenderRequest { page: 1, ..req0 }, &cancel).map_err(|e| e.to_string())?;
+        let scan = phone_doc.render(&RenderRequest { page: 1, ..req0.clone() }, &cancel).map_err(|e| e.to_string())?;
         contrast(&scan, phone_theme, 12, 100)?;
         let strips = phone_doc.render(&RenderRequest { page: 2, ..req0 }, &cancel).map_err(|e| e.to_string())?;
         contrast(&strips, phone_theme, 12, 100)?;
@@ -648,7 +648,7 @@ impl Trial {
         let split = ((APPEARANCE_W * zoom) / 2.) as u32;
         let mut tiled = vec![0; whole.data.len()];
         for (x, w) in [(0, split), (split, whole.width - split)] {
-            let tile = doc.render(&desk_req.region(PixelRect::new(x, 0, w, whole.height)), &cancel).map_err(|e| e.to_string())?;
+            let tile = doc.render(&desk_req.clone().region(PixelRect::new(x, 0, w, whole.height)), &cancel).map_err(|e| e.to_string())?;
             if (tile.width, tile.height, tile.data.len()) != (w, whole.height, 4 * (w * whole.height) as usize) {
                 return Err(format!("desktop appearance at {zoom}: a {w} x {} tile came back {} x {}", whole.height, tile.width, tile.height));
             }
@@ -694,7 +694,7 @@ impl Trial {
                 let split = (58.6 * scale) as u32;
                 let mut tiled = vec![0; whole.data.len()];
                 for (x, w) in [(0, split), (split, whole.width - split)] {
-                    let tile = source.render(&request.region(PixelRect::new(x, 0, w, whole.height)), &cancel).map_err(|e| e.to_string())?;
+                    let tile = source.render(&request.clone().region(PixelRect::new(x, 0, w, whole.height)), &cancel).map_err(|e| e.to_string())?;
                     if (tile.width, tile.height, tile.data.len()) != (w, whole.height, 4 * (w * whole.height) as usize) {
                         return Err(format!("{who} page {} at {scale}: a {w} x {} tile came back {} x {}", page + 1, whole.height, tile.width, tile.height));
                     }
