@@ -1311,6 +1311,402 @@ fn annotation_closure_handles_minimal_seeds_indirect_media_and_chained_annots() 
     assert_eq!(leaks(&chain_out, None), Vec::<String>::new(), "chained overlay /Annots holder leaked");
 }
 
+/// Multi-source/`ReplacePages` and sourceless blank docs scrub `/AcroForm` and `/XFA`, choice
+/// fields clear `/I` (including inherited `/Opt` and stream `/RV`), `/CO` prunes removed widgets,
+/// and indirect `/Subtype`, mixed inline/indirect `/Kids`, inline widgets, and `/Parent`-only
+/// widgets + siblings clear values and appearances without corrupting non-field targets.
+fn form_scrub_handles_multisource_choice_i_co_and_parent_only_widgets() {
+    // 1. Multi-source ReplacePages & SetPages: incoming source's /AcroForm values and /XFA must be scrubbed.
+    let base_pdf = build(
+        &[
+            obj("<< /Type /Catalog /Pages 2 0 R >>"),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"),
+            stream("", b"BT /F1 20 Tf 20 50 Td (base) Tj ET"),
+            obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+        ],
+        "",
+    );
+    let rev_pdf = build(
+        &[
+            obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] /XFA 7 0 R /NeedsRendering true >> >>"),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>"),
+            stream("", b"BT /F1 20 Tf 20 50 Td (rev) Tj ET"),
+            obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (ssn) /V (SECRET_REV_VAL) /Rect [100 100 160 120] >>"),
+            stream("", b"<xfa>SECRET_REV_XFA</xfa>"),
+        ],
+        "",
+    );
+    let mut d = edit::open(Arc::new(Bytes::Owned(base_pdf.clone())), None, None).unwrap();
+    let s1 = d.add_source(Arc::new(Source::open(Arc::new(Bytes::Owned(rev_pdf.clone())), None, 1).unwrap()));
+    d.apply(Op::ReplacePages { source: s1, mappings: vec![(0, 0)], append_unmatched: false, id: "rp".into(), date: "D:20260101000000Z".into() }).unwrap();
+    let rep = redact::redact(&mut d, &[], &[], None, &["SECRET_REV_VAL".into()], false).unwrap();
+    assert!(rep.xfa_removed && rep.fields_cleared >= 1, "ReplacePages form/XFA not scrubbed: {rep:?}");
+    let out = d.to_bytes(&SaveOptions::default()).unwrap();
+    assert_eq!(leaks(&out, None), Vec::<String>::new(), "ReplacePages form or XFA leaked");
+
+    // SetPages with both sources active.
+    let mut d = edit::open(Arc::new(Bytes::Owned(base_pdf)), None, None).unwrap();
+    let s1 = d.add_source(Arc::new(Source::open(Arc::new(Bytes::Owned(rev_pdf)), None, 1).unwrap()));
+    d.set_pages(vec![edit::Pick { source: 0, page: 0, rotate: 0 }, edit::Pick { source: s1, page: 0, rotate: 0 }], edit::AssembleOptions::default()).unwrap();
+    redact::redact(&mut d, &[], &[], None, &["SECRET_REV_VAL".into()], false).unwrap();
+    let out = d.to_bytes(&SaveOptions::default()).unwrap();
+    assert_eq!(leaks(&out, None), Vec::<String>::new(), "SetPages secondary form or XFA leaked");
+
+    // 2. Sourceless blank document with /AcroForm + /XFA still scrubs form values and XFA.
+    let mut blank = edit::new_blank(1, [200.0, 200.0]).unwrap();
+    let w_ref = blank.add(Obj::Dict({
+        let mut wd = reader_ops::pdf::Dict::new();
+        wd.set("Type", Obj::name(b"Annot"));
+        wd.set("Subtype", Obj::name(b"Widget"));
+        wd.set("FT", Obj::name(b"Tx"));
+        wd.set("T", Obj::Str(b"blank_field".to_vec()));
+        wd.set("V", Obj::Str(b"SECRET_BLANK".to_vec()));
+        wd.set("Rect", Obj::Array(vec![Obj::Int(20), Obj::Int(140), Obj::Int(80), Obj::Int(180)]));
+        wd
+    }));
+    let xfa_ref = blank.add(Obj::Stream(Box::new(reader_ops::pdf::StreamObj { dict: reader_ops::pdf::Dict::new(), data: reader_ops::pdf::Data::Bytes(Arc::from(b"<xfa>SECRET_BLANK_XFA</xfa>".as_slice())) })));
+    let mut af = reader_ops::pdf::Dict::new();
+    af.set("Fields", Obj::Array(vec![Obj::Ref(w_ref)]));
+    af.set("XFA", Obj::Ref(xfa_ref));
+    let root = blank.root().unwrap();
+    let mut cat = blank.get_dict(root).unwrap();
+    cat.set("AcroForm", Obj::Dict(af));
+    blank.set(root, Obj::Dict(cat));
+    let rep = redact::redact(&mut blank, &[], &[], None, &["SECRET_BLANK".into()], false).unwrap();
+    assert!(rep.xfa_removed && rep.fields_cleared >= 1, "sourceless blank doc form/XFA skipped: {rep:?}");
+    let out = blank.to_bytes(&SaveOptions::default()).unwrap();
+    assert_eq!(leaks(&out, None), Vec::<String>::new(), "sourceless blank doc leaked");
+
+    // 3. Choice /I, stream /RV, /CO pruning, indirect /Subtype, mixed inline/indirect /Kids,
+    //    inline unnamed widget, /Parent-only widget + sibling /AP, and non-field /Parent protection.
+    let form_pdf = build(
+        &[
+            obj("<< /Type /Catalog /Pages 2 0 R /AcroForm 6 0 R >>"),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [8 0 R 9 0 R 10 0 R 11 0 R 13 0 R 15 0 R 16 0 R 18 0 R 19 0 R 21 0 R 23 0 R << /Type /Annot /Subtype /Widget /Rect [20 140 80 180] /Parent 24 0 R >>] >>"),
+            stream("", b"BT /F1 20 Tf 20 50 Td (public) Tj ET"),
+            obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            // 6: AcroForm with /CO referencing hit widget 10 and surviving field 11.
+            obj("<< /Fields [7 0 R 10 0 R 11 0 R 12 0 R 14 0 R 17 0 R 24 0 R] /CO [10 0 R 11 0 R] >>"),
+            // 7: Choice field with /V (Yes) /I [1] whose widget 8 is redacted (widget 9 survives -> /I must go).
+            obj("<< /FT /Ch /T (consent) /Opt [(No) (Yes)] /V (Yes) /I [1] /Kids [8 0 R 9 0 R] >>"),
+            obj("<< /Type /Annot /Subtype /Widget /Rect [20 140 80 180] /Parent 7 0 R >>"),
+            obj("<< /Type /Annot /Subtype /Widget /Rect [100 10 140 30] /Parent 7 0 R >>"),
+            // 10: Hit named widget listed in /CO — must leave /CO so SECRET_CO isn't kept reachable.
+            obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (calc) /V (SECRET_CO) /Rect [20 140 80 180] >>"),
+            // 11: Choice field with /I [1] only (no /V) + indirect /Subtype /Widget (obj 25) + /AP -> /I and /AP must go.
+            obj("<< /Type /Annot /Subtype 25 0 R /FT /Ch /T (tier) /Opt [[(0) (Public)] [(1) (SECRET_OPT)]] /I [1] /Rect [100 40 140 60] /AP << /N 30 0 R >> >>"),
+            // 12 & 13: Field with stream /RV holding SECRET_RV + indirect /Subtype /Widget (obj 25).
+            obj("<< /FT /Tx /T (rich) /RV 26 0 R /Kids [13 0 R] >>"),
+            obj("<< /Type /Annot /Subtype 25 0 R /Rect [100 70 140 90] /Parent 12 0 R /AP << /N 27 0 R >> >>"),
+            // 14, 15, 16: Mixed inline + indirect /Kids under cleared parent 14 -> indirect widget 16 loses /AP.
+            obj("<< /FT /Tx /T (mixed) /V (SECRET_MIXED) /Kids [<< /Kids [16 0 R] >> 15 0 R] >>"),
+            obj("<< /Type /Annot /Subtype /Widget /Rect [100 100 140 120] /Parent 14 0 R >>"),
+            obj("<< /Type /Annot /Subtype /Widget /Rect [145 100 185 120] /Parent 14 0 R /AP << /N 28 0 R >> >>"),
+            // 17, 18, 19: Listed parent 17 with /Parent-only hit widget 18 and /Parent-only surviving sibling 19 (not in /Kids).
+            obj("<< /FT /Tx /T (par_only) /V (SECRET_PAR_ONLY) >>"),
+            obj("<< /Type /Annot /Subtype /Widget /Rect [20 140 80 180] /Parent 17 0 R >>"),
+            obj("<< /Type /Annot /Subtype /Widget /Rect [145 40 185 60] /Parent 17 0 R /AP << /N 29 0 R >> >>"),
+            // 20 & 21: Unlisted parent 20 (not in /Fields) with hit unnamed widget 21.
+            obj("<< /FT /Tx /T (unlisted_par) /V (SECRET_UNLISTED_PAR) >>"),
+            obj("<< /Type /Annot /Subtype /Widget /Rect [20 140 80 180] /Parent 20 0 R >>"),
+            // 22 & 23: Malformed widget 23 with /Parent pointing at Page 3 (must not corrupt Page 3).
+            obj("<< /FT /Tx /T (keep_ok) /V (KEEP_PUBLIC) >>"),
+            obj("<< /Type /Annot /Subtype /Widget /Rect [20 140 80 180] /Parent 3 0 R >>"),
+            // 24: Parent cleared via hit inline unnamed widget in /Annots.
+            obj("<< /FT /Tx /T (inline_hit_par) /V (SECRET_INLINE_HIT_PAR) >>"),
+            // 25: Indirect /Widget subtype name.
+            obj("/Widget"),
+            // 26..29: Stream /RV and /AP streams holding secrets.
+            stream("", b"SECRET_RV"),
+            stream("/Type /XObject /Subtype /Form /BBox [0 0 40 20]", b"BT /F1 10 Tf (SECRET_AP_RV) Tj ET"),
+            stream("/Type /XObject /Subtype /Form /BBox [0 0 40 20]", b"BT /F1 10 Tf (SECRET_AP_MIX) Tj ET"),
+            stream("/Type /XObject /Subtype /Form /BBox [0 0 40 20]", b"BT /F1 10 Tf (SECRET_AP_SIB) Tj ET"),
+            stream("/Type /XObject /Subtype /Form /BBox [0 0 40 20]", b"BT /F1 10 Tf (SECRET_AP_TIER) Tj ET"),
+        ],
+        "",
+    );
+    let ask = Ask {
+        terms: vec!["SECRET_OPT".into(), "SECRET_RV".into(), "SECRET_MIXED".into()],
+        remove_hidden: false,
+        ..Ask::new(vec![(0, vec![[10.0, 15.0, 90.0, 70.0]])])
+    };
+    let out = redact_save(&form_pdf, &ask).unwrap();
+    let src = Source::open(Arc::new(Bytes::Owned(out.clone())), None, 0).unwrap();
+    let af = src.get_dict(src.root().num, src.root().gn).unwrap().get(b"AcroForm").cloned().unwrap();
+    let af_dict = match af { Obj::Ref(r) => src.get_dict(r.num, r.gn).unwrap(), Obj::Dict(d) => d, _ => panic!() };
+    let co = af_dict.get(b"CO").and_then(|o| o.as_array()).cloned().unwrap_or_default();
+    assert_eq!(co.len(), 1, "hit widget 10 was not pruned from /CO: {co:?}");
+    let fields = reader_ops::inspect::Inspector::open(Arc::new(Bytes::Owned(out.clone())), None).unwrap().form().fields;
+    for f in &fields {
+        if f.name == "consent" || f.name == "tier" {
+            assert!(f.selected.is_empty(), "choice field {} retained /I selection: {:?}", f.name, f.selected);
+        }
+    }
+    let hay = scan(&out, None);
+    for secret in [
+        b"SECRET_CO".as_slice(), b"SECRET_RV", b"SECRET_MIXED", b"SECRET_PAR_ONLY",
+        b"SECRET_UNLISTED_PAR", b"SECRET_INLINE_HIT_PAR", b"SECRET_AP_RV", b"SECRET_AP_MIX", b"SECRET_AP_SIB", b"SECRET_AP_TIER",
+    ] {
+        assert!(!holds(&hay, secret), "form scrub leaked {}", String::from_utf8_lossy(secret));
+    }
+    assert!(holds(&hay, b"public"), "malformed /Parent -> Page corrupted page content");
+}
+
+/// Action sweeping covers all owners (annotations, `/PresSteps` `/NavNode`, outlines, form fields,
+/// `/AcroForm /AA`, `/Names /JavaScript`, and multi-source catalogs), follows chains past depth 8
+/// and cycles without stack overflow, matches source-qualified `Ref`s, and preserves surviving
+/// `/Fields`, `/Hide /T`, `/Movie /T`, and live `/Next` actions.
+fn action_sweep_covers_all_owners_and_preserves_live_targets() {
+    let bytes = build(
+        &[
+            // 1: Catalog with /Outlines, /AcroForm (with own /AA + fields), and /Names /JavaScript.
+            obj("<< /Type /Catalog /Pages 2 0 R /Outlines 18 0 R /AcroForm << /AA << /WC << /S /Hide /T 6 0 R >> >> /Fields [7 0 R 20 0 R] >> /Names << /JavaScript << /Names [(init) << /S /JavaScript /JS (ok) /Next << /S /Rendition /AN 6 0 R /R << /S /MR /C << /D (SECRET_JS_NEXT) >> >> >> >>] >> >> >>"),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            // 3: Page with /PresSteps (/Type /NavNode) + indirect and inline annotations.
+            obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /PresSteps 16 0 R /Annots [6 0 R 7 0 R 8 0 R 9 0 R 10 0 R 11 0 R 12 0 R 13 0 R 14 0 R 15 0 R 20 0 R << /Type /Annot /Subtype /Link /Rect [150 10 170 20] /A << /S /Hide /T 6 0 R /Next << /S /URI /URI (https://keep-inline.example) >> >> >>] >>"),
+            stream("", b"BT /F1 20 Tf 20 50 Td (public) Tj ET"),
+            obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            // 6: Hit note (removed).
+            obj("<< /Type /Annot /Subtype /Text /Rect [20 140 80 180] /Contents (SECRET_NOTE) >>"),
+            // 7: Hit named widget (removed) — dead name `secret_field`.
+            obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (secret_field) /V (SECRET_VAL) /Rect [20 140 80 180] >>"),
+            // 8: Hit Movie with title (shared_movie) AND 9: surviving Movie with SAME title (shared_movie).
+            obj("<< /Type /Annot /Subtype /Movie /T (shared_movie) /Rect [20 140 80 180] >>"),
+            obj("<< /Type /Annot /Subtype /Movie /T (shared_movie) /Rect [150 150 180 180] >>"),
+            // 10: Hit Movie with unique title (SECRET_MOVIE).
+            obj("<< /Type /Annot /Subtype /Movie /T (SECRET_MOVIE) /Rect [20 140 80 180] >>"),
+            // 11: Surviving link with /SubmitForm naming both removed (7) and surviving (20) fields -> keep URL & field 20!
+            obj("<< /Type /Annot /Subtype /Link /Rect [100 10 120 30] /A << /S /SubmitForm /F (https://submit.example) /Fields [7 0 R 20 0 R] >> >>"),
+            // 12: Surviving link with /ResetForm naming ONLY removed field (7, Obj::Name /secret_field) + live /Next URI -> promote URI!
+            obj("<< /Type /Annot /Subtype /Link /Rect [100 40 120 60] /A << /S /ResetForm /Fields [/secret_field] /Next << /S /URI /URI (https://keep-next.example) >> >> >>"),
+            // 13: Surviving link playing (shared_movie) -> MUST SURVIVE because movie 9 still has that title!
+            obj("<< /Type /Annot /Subtype /Link /Rect [100 70 120 90] /A << /S /Movie /T (shared_movie) /Operation /Play >> >>"),
+            // 14: Surviving link playing unique dead movie (SECRET_MOVIE) -> MUST BE DROPPED!
+            obj("<< /Type /Annot /Subtype /Link /Rect [100 100 120 120] /A << /S /Movie /T (SECRET_MOVIE) /Operation /Play >> >>"),
+            // 15: Surviving link pointing into depth-10 /Next chain (objs 21..30) whose tail hits 6 0 R -> tail pruned, head URI kept!
+            obj("<< /Type /Annot /Subtype /Link /Rect [100 130 120 150] /A 21 0 R >>"),
+            // 16 & 17: Typed /Type /NavNode /PresSteps chain: 16 has live /NA and dead /PA; 17 has dead /PA.
+            obj("<< /Type /NavNode /NA << /S /URI /URI (https://keep-nav.example) >> /PA << /S /Rendition /AN 6 0 R /R << /S /MR /C << /D (SECRET_NAV1) >> >> >> /Next 17 0 R >>"),
+            obj("<< /Type /NavNode /PA << /S /Rendition /AN 6 0 R /R << /S /MR /C << /D (SECRET_NAV2) >> >> >> >>"),
+            // 18 & 19: Outline pointing at dead /Hide /T 6 0 R.
+            obj("<< /Type /Outlines /First 19 0 R /Last 19 0 R /Count 1 >>"),
+            obj("<< /Title (Chapter 1) /Parent 18 0 R /A << /S /Hide /T 6 0 R /Next << /S /Rendition /AN 6 0 R /R << /S /MR /C << /D (SECRET_OUTLINE) >> >> >> >> >>"),
+            // 20: Surviving widget with /AA pointing at removed 6 0 R.
+            obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (keep_field) /V (KEEP_VAL) /Rect [150 40 180 60] /AA << /K << /S /Hide /T 6 0 R >> >> >>"),
+            // 21..30: 10-deep /Next chain (past old depth-8 cap), with cyclic back-edge 29 -> 21 and dead leaf 30.
+            obj("<< /S /URI /URI (https://keep-deep.example) /Next 22 0 R >>"),
+            obj("<< /S /URI /URI (https://hop2.example) /Next 23 0 R >>"),
+            obj("<< /S /URI /URI (https://hop3.example) /Next 24 0 R >>"),
+            obj("<< /S /URI /URI (https://hop4.example) /Next 25 0 R >>"),
+            obj("<< /S /URI /URI (https://hop5.example) /Next 26 0 R >>"),
+            obj("<< /S /URI /URI (https://hop6.example) /Next 27 0 R >>"),
+            obj("<< /S /URI /URI (https://hop7.example) /Next 28 0 R >>"),
+            obj("<< /S /URI /URI (https://hop8.example) /Next 29 0 R >>"),
+            obj("<< /S /URI /URI (https://hop9.example) /Next [21 0 R 30 0 R] >>"),
+            obj("<< /S /Rendition /AN 6 0 R /R << /S /MR /C << /D (SECRET_DEEP) >> >> >>"),
+        ],
+        "",
+    );
+    let ask = Ask { terms: vec![], remove_hidden: false, ..Ask::new(vec![(0, vec![[10.0, 15.0, 90.0, 70.0]])]) };
+    let out = redact_save(&bytes, &ask).unwrap();
+    assert_eq!(leaks(&out, None), Vec::<String>::new(), "action sweep leaked SECRET");
+    let hay = scan(&out, None);
+    for keep in [
+        b"https://submit.example".as_slice(),
+        b"https://keep-next.example",
+        b"https://keep-inline.example",
+        b"https://keep-nav.example",
+        b"https://keep-deep.example",
+        b"shared_movie",
+        b"KEEP_VAL",
+    ] {
+        assert!(holds(&hay, keep), "action sweep dropped live action/target: {}", String::from_utf8_lossy(keep));
+    }
+
+    // Multi-source Ref qualification: removing obj 6 in source 1 must NOT drop source 0's link to source 0's obj 6.
+    let src0 = build(
+        &[
+            obj("<< /Type /Catalog /Pages 2 0 R >>"),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R 7 0 R] >>"),
+            stream("", b"BT /F1 20 Tf 20 50 Td (src0) Tj ET"),
+            obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            obj("<< /Type /Annot /Subtype /Screen /Rect [140 10 180 40] /Contents (KEEP_SRC0_SCREEN) >>"),
+            obj("<< /Type /Annot /Subtype /Link /Rect [100 10 130 40] /A << /S /Rendition /AN 6 0 R /R << /S /MR /C << /D (KEEP_SRC0_ACTION) >> >> >> >>"),
+        ],
+        "",
+    );
+    let src1 = build(
+        &[
+            obj("<< /Type /Catalog /Pages 2 0 R >>"),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>"),
+            stream("", b"BT /F1 20 Tf 20 50 Td (src1) Tj ET"),
+            obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            obj("<< /Type /Annot /Subtype /Text /Rect [20 140 80 180] /Contents (SECRET_SRC1_OBJ6) >>"),
+        ],
+        "",
+    );
+    let mut d = edit::open(Arc::new(Bytes::Owned(src0)), None, None).unwrap();
+    let s1 = d.add_source(Arc::new(Source::open(Arc::new(Bytes::Owned(src1)), None, 1).unwrap()));
+    d.set_pages(vec![edit::Pick { source: 0, page: 0, rotate: 0 }, edit::Pick { source: s1, page: 0, rotate: 0 }], edit::AssembleOptions::default()).unwrap();
+    redact::redact(&mut d, &[(1, vec![[10.0, 15.0, 90.0, 70.0]])], &[], None, &[], false).unwrap();
+    let multi_out = d.to_bytes(&SaveOptions::default()).unwrap();
+    assert_eq!(leaks(&multi_out, None), Vec::<String>::new(), "source 1 obj 6 leaked");
+    assert!(holds(&scan(&multi_out, None), b"KEEP_SRC0_ACTION"), "source 1 obj 6 collided with source 0 obj 6 action");
+}
+
+
+/// Hardening cases from combined form/action audit: cyclic indirect `/Next` & `/Kids` arrays
+/// terminate cleanly, untyped streams pointed to by malformed `/Parent` survive intact, multi-level
+/// unnamed `/Parent` chains clear `/V` and sibling `/AP`, `remove_hidden` removes hidden media
+/// before blotting `/T`, surviving non-widget `/T` does not suppress `dead_names`, surviving
+/// unnamed widgets keep field names alive on `SetPages` docs, promoted indirect `/Next` arrays stay
+/// valid action dicts, and inline `/PresSteps` sweeps linked `/Next` nav nodes.
+fn audit_hardening_form_and_action_edge_cases() {
+    // 1. Cyclic indirect /Next array + cyclic indirect /Kids array + untyped stream /Parent +
+    //    multi-level unnamed /Parent chain + inline /PresSteps -> /Next + promoted indirect /Next array.
+    let bytes = build(
+        &[
+            obj("<< /Type /Catalog /Pages 2 0 R /AcroForm 6 0 R >>"),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /PresSteps << /Type /NavNode /NA << /S /URI /URI (https://keep-inline-pres.example) >> /Next 16 0 R >> /Annots [7 0 R 9 0 R 10 0 R 11 0 R 12 0 R 13 0 R 15 0 R 17 0 R 19 0 R] >>"),
+            // 4: Untyped /Contents stream (no /Type or /Subtype) — malformed widget 12 points /Parent 4 0 R.
+            stream("", b"BT /F1 20 Tf 20 50 Td (PUBLIC_STREAM_OK) Tj ET"),
+            obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            // 6: AcroForm with cyclic indirect /Kids array (obj 21) and multi-level unnamed chain 8 -> 14 -> [9, 10].
+            obj("<< /Fields [8 0 R << /FT /Tx /T (cyc) /Kids 21 0 R >>] >>"),
+            // 7: Hit note (removed).
+            obj("<< /Type /Annot /Subtype /Text /Rect [20 140 80 180] /Contents (SECRET_NOTE) >>"),
+            // 8: Grandparent named field with /V (SECRET_MULTI_PAR) -> unnamed intermediate 14 -> widgets 9 (hit) & 10 (surviving).
+            obj("<< /FT /Tx /T (multi_par) /V (SECRET_MULTI_PAR) /Kids [14 0 R] >>"),
+            obj("<< /Type /Annot /Subtype /Widget /Rect [20 140 80 180] /Parent 14 0 R >>"),
+            obj("<< /Type /Annot /Subtype /Widget /Rect [140 140 180 180] /Parent 14 0 R /AP << /N 22 0 R >> >>"),
+            // 11: Surviving link with dead /Hide + indirect /Next array 20 0 R ([18 0 R 23 0 R]) -> must wrap in valid action dict!
+            obj("<< /Type /Annot /Subtype /Link /Rect [100 10 120 30] /A << /S /Hide /T 7 0 R /Next 20 0 R >> >>"),
+            // 12: Malformed widget with /Parent pointing at untyped /Contents stream 4 0 R.
+            obj("<< /Type /Annot /Subtype /Widget /Rect [20 140 80 180] /Parent 4 0 R >>"),
+            // 13: Surviving link with cyclic indirect /Next array 24 0 R ([24 0 R 24 0 R]).
+            obj("<< /Type /Annot /Subtype /Link /Rect [100 40 120 60] /A << /S /URI /URI (https://keep-cyc-next.example) /Next 24 0 R >> >>"),
+            // 14: Unnamed intermediate field between 8 and [9, 10].
+            obj("<< /Parent 8 0 R /Kids [9 0 R 10 0 R] >>"),
+            // 15: Hit widget named (dup_author) + surviving Text note 17 with /T (dup_author) + link 19 hiding (dup_author).
+            obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (dup_author) /V (SECRET_DUP) /Rect [20 140 80 180] >>"),
+            // 16: NavNode reached via inline /PresSteps /Next.
+            obj("<< /Type /NavNode /PA << /S /Rendition /AN 7 0 R /R << /S /MR /C << /D (SECRET_INLINE_NAV_NEXT) >> >> >> >>"),
+            // 17: Surviving Text note whose /T (author) equals the removed widget's name — must NOT suppress dead_names!
+            obj("<< /Type /Annot /Subtype /Text /T (dup_author) /Rect [140 10 180 30] /Contents (keep note) >>"),
+            // 18 & 23: Two live URI targets inside indirect /Next array 20 0 R.
+            obj("<< /S /URI /URI (https://keep-promoted-1.example) >>"),
+            // 19: Surviving link hiding (dup_author) with SECRET payload in same action — must be dropped!
+            obj("<< /Type /Annot /Subtype /Link /Rect [100 70 120 90] /A << /S /Hide /T (dup_author) /Next << /S /Rendition /AN 7 0 R /R << /S /MR /C << /D (SECRET_HIDE_AUTHOR) >> >> >> >> >>"),
+            // 20: Indirect /Next array with two live actions.
+            obj("[18 0 R 23 0 R]"),
+            // 21: Self-cyclic indirect /Kids array.
+            obj("[<< /Kids 21 0 R >> << /Kids 21 0 R >>]"),
+            // 22: Sibling widget 10's /AP stream holding SECRET_SIB_AP.
+            stream("/Type /XObject /Subtype /Form /BBox [0 0 40 20]", b"BT /F1 10 Tf (SECRET_SIB_AP) Tj ET"),
+            // 23: Second live URI target.
+            obj("<< /S /URI /URI (https://keep-promoted-2.example) >>"),
+            // 24: Self-cyclic indirect /Next array [24 0 R 24 0 R].
+            obj("[24 0 R 24 0 R]"),
+        ],
+        "",
+    );
+    let ask = Ask { terms: vec![], remove_hidden: false, ..Ask::new(vec![(0, vec![[10.0, 15.0, 90.0, 70.0]])]) };
+    let out = redact_save(&bytes, &ask).unwrap();
+    assert_eq!(leaks(&out, None), Vec::<String>::new(), "hardening case leaked SECRET");
+    let hay = scan(&out, None);
+    for keep in [
+        b"PUBLIC_STREAM_OK".as_slice(),
+        b"https://keep-inline-pres.example",
+        b"https://keep-cyc-next.example",
+        b"https://keep-promoted-1.example",
+        b"https://keep-promoted-2.example",
+    ] {
+        assert!(holds(&hay, keep), "hardening case dropped live data: {}", String::from_utf8_lossy(keep));
+    }
+    // Verify promoted indirect /Next array on link 11 was wrapped in an action dict, not set directly as an array.
+    let src = Source::open(Arc::new(Bytes::Owned(out)), None, 0).unwrap();
+    let mut saw_promoted_dict = false;
+    for num in 1..src.trailer.size.max(1) {
+        if let Some(Obj::Dict(d)) = src.get(num, 0)
+            && d.name(b"Subtype") == Some(b"Link")
+            && let Some(a_obj) = d.get(b"A")
+        {
+            let a_res = match a_obj {
+                Obj::Ref(r) => src.get(r.num, r.gn),
+                other => Some(other.clone()),
+            };
+            assert!(matches!(a_res, Some(Obj::Dict(_))), "promoted /A is not a Dict: {a_res:?}");
+            if let Some(Obj::Dict(ad)) = a_res
+                && ad.name(b"S") == Some(b"Hide")
+                && ad.get(b"Next").is_some()
+            {
+                saw_promoted_dict = true;
+            }
+        }
+    }
+    assert!(saw_promoted_dict, "expected promoted indirect /Next array to be wrapped in an action Dict");
+
+    // 2. remove_hidden = true must remove hidden Movie before blotting /T so sweep_actions catches its title.
+    let movie_pdf = build(
+        &[
+            obj("<< /Type /Catalog /Pages 2 0 R >>"),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R 7 0 R] >>"),
+            stream("", b"BT /F1 20 Tf 20 50 Td (public) Tj ET"),
+            obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            obj("<< /Type /Annot /Subtype /Movie /T (SECRET_MOVIE) /Movie << /F << /Type /Filespec /F (SECRET_MOVIE.mp4) >> >> /Rect [140 140 180 180] >>"),
+            obj("<< /Type /Annot /Subtype /Link /Rect [100 10 120 30] /A << /S /Movie /T (SECRET_MOVIE) /Operation /Play >> >>"),
+        ],
+        "",
+    );
+    let ask = Ask { terms: vec!["SECRET_MOVIE".into()], remove_hidden: true, ..Ask::new(vec![]) };
+    let out = redact_save(&movie_pdf, &ask).unwrap();
+    assert_eq!(leaks(&out, None), Vec::<String>::new(), "hidden Movie /T blotted before sweep_actions");
+
+    // 3. Surviving unnamed widget on a SetPages doc keeps field name alive (Exclude-mode /SubmitForm retains /Fields).
+    let setpages_pdf = build(
+        &[
+            obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 7 0 R] >> >>"),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R 8 0 R 9 0 R] >>"),
+            stream("", b"BT /F1 20 Tf 20 50 Td (ok) Tj ET"),
+            obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            // 6: Hit widget named (ssn).
+            obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (ssn) /V (SECRET_SSN) /Rect [20 140 80 180] >>"),
+            // 7 & 8: Surviving parent named (ssn) with unnamed surviving widget 8.
+            obj("<< /FT /Tx /T (ssn) /V (KEEP_SSN) /Kids [8 0 R] >>"),
+            obj("<< /Type /Annot /Subtype /Widget /Rect [140 140 180 180] /Parent 7 0 R >>"),
+            // 9: Exclude-mode SubmitForm excluding (ssn): must keep /Fields [(ssn)] because widget 8 survives!
+            obj("<< /Type /Annot /Subtype /Link /Rect [100 10 120 30] /A << /S /SubmitForm /F (https://excl.example) /Flags 1 /Fields [(ssn)] >> >>"),
+        ],
+        "",
+    );
+    let mut d = edit::open(Arc::new(Bytes::Owned(setpages_pdf)), None, None).unwrap();
+    d.set_pages(vec![edit::Pick { source: 0, page: 0, rotate: 0 }], edit::AssembleOptions::default()).unwrap();
+    redact::redact(&mut d, &[(0, vec![[10.0, 15.0, 90.0, 70.0]])], &[], None, &[], false).unwrap();
+    let out = d.to_bytes(&SaveOptions::default()).unwrap();
+    let src = Source::open(Arc::new(Bytes::Owned(out)), None, 0).unwrap();
+    let mut kept_exclude_fields = false;
+    for num in 1..src.trailer.size.max(1) {
+        if let Some(Obj::Dict(d)) = src.get(num, 0)
+            && d.name(b"Subtype") == Some(b"Link")
+            && let Some(Obj::Dict(ad)) = d.get(b"A")
+            && ad.name(b"S") == Some(b"SubmitForm")
+            && ad.get(b"Fields").and_then(|f| f.as_array()).is_some_and(|a| !a.is_empty())
+        {
+            kept_exclude_fields = true;
+        }
+    }
+    assert!(kept_exclude_fields, "SetPages surviving unnamed widget failed to keep Exclude /SubmitForm /Fields intact");
+}
+
 #[test]
 fn redaction_leaves_nothing_in_any_channel() {
     let cases: &[(&str, fn())] = &[
@@ -1356,6 +1752,9 @@ fn redaction_leaves_nothing_in_any_channel() {
         ("duplicate_kids_redacts_all_areas_without_overwriting", duplicate_kids_redacts_all_areas_without_overwriting),
         ("direct_redact_is_transactional_and_records_rewrite_state", direct_redact_is_transactional_and_records_rewrite_state),
         ("annotation_closure_handles_minimal_seeds_indirect_media_and_chained_annots", annotation_closure_handles_minimal_seeds_indirect_media_and_chained_annots),
+        ("form_scrub_handles_multisource_choice_i_co_and_parent_only_widgets", form_scrub_handles_multisource_choice_i_co_and_parent_only_widgets),
+        ("action_sweep_covers_all_owners_and_preserves_live_targets", action_sweep_covers_all_owners_and_preserves_live_targets),
+        ("audit_hardening_form_and_action_edge_cases", audit_hardening_form_and_action_edge_cases),
     ];
     for (name, case) in cases {
         eprintln!("case: {name}");
