@@ -398,8 +398,6 @@ mod engine {
     use crate::geom::{Point, Quad};
     use crate::render::{Bitmap, CancelToken};
     use std::path::Path;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     /// The `reader-ocr` crate as a [`Recognizer`]: Apple Vision on macOS and iOS, PP-OCR
     /// elsewhere (and as Apple's fallback when its models are installed).
@@ -439,30 +437,21 @@ mod engine {
 
     impl Recognizer for OcrEngine {
         fn recognize(&self, image: &Bitmap, cancel: &CancelToken) -> Result<OcrPage> {
+            if cancel.is_cancelled() {
+                return Err(Error::cancelled());
+            }
             let img = reader_ocr::ImageRef::new(&image.data, image.width, image.height, image.width as usize * 4)
                 .map_err(|e| Error::new(ErrorKind::InvalidArgument, e.to_string()))?;
             let inv = image.page_to_pixel.invert().ok_or_else(|| Error::new(ErrorKind::InvalidArgument, "singular page transform"))?;
             let t = reader_ocr::Affine { a: inv.a, b: inv.b, c: inv.c, d: inv.d, e: inv.e, f: inv.f };
             let req = reader_ocr::OcrRequest::new(img).with_transform(t).with_options(self.options.clone());
-            // Bridge our cancel flag to the OCR crate's token.
+            // Bridge our cancel flag to the OCR crate's token without spawning a polling thread.
             let token = reader_ocr::CancelToken::new();
-            let done = Arc::new(AtomicBool::new(false));
-            let watcher = {
-                let (token, done, cancel) = (token.clone(), done.clone(), cancel.clone());
-                std::thread::spawn(move || {
-                    while !done.load(Ordering::Acquire) {
-                        if cancel.is_cancelled() {
-                            token.cancel();
-                            return;
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(15));
-                    }
-                })
-            };
-            let layer = self.ocr.recognize_cancellable(&req, &token);
-            done.store(true, Ordering::Release);
-            let _ = watcher.join();
-            let layer = layer.map_err(|e| match e {
+            let _bridge = cancel.on_cancel_scoped({
+                let t = token.clone();
+                move || t.cancel()
+            });
+            let layer = self.ocr.recognize_cancellable(&req, &token).map_err(|e| match e {
                 reader_ocr::OcrError::Cancelled => Error::cancelled(),
                 e => Error::new(ErrorKind::Unsupported, format!("OCR failed: {e}")),
             })?;

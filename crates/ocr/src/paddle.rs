@@ -360,17 +360,17 @@ impl PaddleEngine {
     pub fn page_rotation(&self, image: ImageRef<'_>) -> Result<(u32, f32), OcrError> {
         let Some(ori) = &self.ori else { return Ok((0, 1.0)) };
         // resize_short 256, centre crop 224 (as PaddleX does).
-        let (w, h) = (image.width() as f32, image.height() as f32);
+        let (w, h) = (image.width() as f64, image.height() as f64);
         let s = 256.0 / w.min(h);
-        let (rw, rh) = ((w * s).round().max(224.0) as u32, (h * s).round().max(224.0) as u32);
-        let rgb = image.resize_rgb(rw, rh);
+        let (rw, rh) = ((w * s).round().max(224.0) as u64, (h * s).round().max(224.0) as u64);
         let (ox, oy) = ((rw - 224) / 2, (rh - 224) / 2);
+        let rgb = image.resize_rgb_region_u64(rw, rh, ox, oy, 224, 224);
         const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
         const STD: [f32; 3] = [0.229, 0.224, 0.225];
         let mut data = vec![0f32; 3 * 224 * 224];
         for y in 0..224usize {
             for x in 0..224usize {
-                let p = rgb[(y + oy as usize) * rw as usize + x + ox as usize];
+                let p = rgb[y * 224 + x];
                 let bgr = [p[2], p[1], p[0]];
                 for c in 0..3 {
                     data[c * 224 * 224 + y * 224 + x] = (bgr[c] as f32 / 255.0 - MEAN[c]) / STD[c];
@@ -398,7 +398,11 @@ impl Engine for PaddleEngine {
 
     fn name_for(&self, options: &OcrOptions) -> String {
         let (det, rec, _) = self.resolve_models(options);
-        format!("paddle:{}+{}", det.name, rec.name)
+        if options.detect_orientation && self.ori.is_some() {
+            format!("paddle:{}+{}+ori", det.name, rec.name)
+        } else {
+            format!("paddle:{}+{}", det.name, rec.name)
+        }
     }
 
     fn supports(&self, languages: &[String]) -> bool {
@@ -449,6 +453,7 @@ impl DetectedPage {
 impl PaddleEngine {
     /// Detect the text lines of `image` (and, when asked, settle its uprightness).
     pub fn detect_page(&self, image: ImageRef<'_>, options: &OcrOptions, cancel: &CancelToken) -> Result<DetectedPage, OcrError> {
+        cancel.check()?;
         let (det, rec, max_side) = self.resolve_models(options);
 
         // The classifier finds sideways pages well but confuses upright and
@@ -469,6 +474,7 @@ impl PaddleEngine {
                 }
             }
         }
+        cancel.check()?;
         let rotated: Option<OwnedImage> = (turns != 0).then(|| image.to_owned().rotate(turns));
         let img = rotated.as_ref().map(|o| o.as_ref()).unwrap_or(image);
 
@@ -501,6 +507,15 @@ impl PaddleEngine {
 
     /// Recognise the lines [`PaddleEngine::detect_page`] found.
     pub fn recognize_detected(&self, image: ImageRef<'_>, detected: &DetectedPage, options: &OcrOptions, cancel: &CancelToken) -> Result<Vec<RawLine>, OcrError> {
+        if (image.width(), image.height()) != detected.orig_size {
+            return Err(OcrError::InvalidImage(format!(
+                "image is {}x{}, expected {}x{} from detect_page",
+                image.width(),
+                image.height(),
+                detected.orig_size.0,
+                detected.orig_size.1,
+            )));
+        }
         let (_, rec, _) = self.resolve_models(options);
         let img = detected.rotated.as_ref().map(|o| o.as_ref()).unwrap_or(image);
         cancel.check()?;
@@ -647,6 +662,13 @@ pub fn detect(det: &Detector, img: ImageRef<'_>, max_side: u32, run: Option<RunO
     }
     let nw = (((w * scale) / 32.0).round() as usize).max(1) * 32;
     let nh = (((h * scale) / 32.0).round() as usize).max(1) * 32;
+    #[cfg(not(target_arch = "wasm32"))]
+    let rgb = if run.as_ref().is_none_or(|r| r.thread_pool.is_none()) {
+        img.resize_rgb_par(nw as u32, nh as u32)
+    } else {
+        img.resize_rgb(nw as u32, nh as u32)
+    };
+    #[cfg(target_arch = "wasm32")]
     let rgb = img.resize_rgb(nw as u32, nh as u32);
     const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
     const STD: [f32; 3] = [0.229, 0.224, 0.225];
@@ -989,7 +1011,6 @@ fn batch_by_width<'a>(order: &'a [usize], widths: &[usize], max_batch: usize) ->
 
 /// Recognise each detected line.
 pub fn read_lines(rec: &Recognizer, img: ImageRef<'_>, boxes: &[(Strip, f32)], batch: usize, run: Option<RunOptions>, cancel: &CancelToken) -> Result<Vec<RawLine>, OcrError> {
-    use rayon::prelude::*;
     let widths: Vec<usize> = boxes
         .iter()
         .map(|(q, _)| ((REC_H as f32 * q.length() / q.thickness().max(1.0)).round() as usize).clamp(16, 4000))
@@ -997,12 +1018,30 @@ pub fn read_lines(rec: &Recognizer, img: ImageRef<'_>, boxes: &[(Strip, f32)], b
     let mut order: Vec<usize> = (0..boxes.len()).collect();
     order.sort_by_key(|&i| widths[i]);
     let chunks = batch_by_width(&order, &widths, batch);
-    // Batches run concurrently; each model run is itself multi-threaded, and
-    // overlapping them keeps all cores busy.
-    let decoded: Vec<Vec<(usize, Option<RawLine>)>> = chunks
-        .par_iter()
-        .map(|chunk| read_chunk(rec, img, boxes, &widths, chunk, run.clone(), cancel))
-        .collect::<Result<_, _>>()?;
+    let decoded: Vec<Vec<(usize, Option<RawLine>)>> = {
+        #[cfg(not(target_arch = "wasm32"))]
+        if run.as_ref().is_none_or(|r| r.thread_pool.is_none()) {
+            use rayon::prelude::*;
+            // Uncapped desktop pool: overlap batches so each multi-threaded model run keeps all
+            // cores busy. When a thread cap is set (Android, >16-core hosts, or explicit
+            // `PaddleConfig::threads`), stay off process-global rayon so we neither exceed the cap
+            // nor leak permanent rayon worker threads after the engine is dropped.
+            chunks
+                .par_iter()
+                .map(|chunk| read_chunk(rec, img, boxes, &widths, chunk, run.clone(), cancel))
+                .collect::<Result<_, _>>()?
+        } else {
+            chunks
+                .iter()
+                .map(|chunk| read_chunk(rec, img, boxes, &widths, chunk, run.clone(), cancel))
+                .collect::<Result<_, _>>()?
+        }
+        #[cfg(target_arch = "wasm32")]
+        chunks
+            .iter()
+            .map(|chunk| read_chunk(rec, img, boxes, &widths, chunk, run.clone(), cancel))
+            .collect::<Result<_, _>>()?
+    };
     let mut results: Vec<Option<RawLine>> = (0..boxes.len()).map(|_| None).collect();
     for (i, l) in decoded.into_iter().flatten() {
         results[i] = l;
@@ -1010,41 +1049,54 @@ pub fn read_lines(rec: &Recognizer, img: ImageRef<'_>, boxes: &[(Strip, f32)], b
     Ok(results.into_iter().flatten().collect())
 }
 
+fn fill_crop(buf: &mut [f32], q: &Strip, wi: usize, bw: usize, img: ImageRef<'_>) {
+    let k = ((q.thickness() / REC_H as f32).ceil() as usize).clamp(1, 4);
+    let plane = REC_H * bw;
+    for v in 0..REC_H {
+        for u in 0..wi {
+            let mut acc = [0f32; 3];
+            for sy in 0..k {
+                for sx in 0..k {
+                    let s = (u as f32 + (sx as f32 + 0.5) / k as f32) / wi as f32;
+                    let t = (v as f32 + (sy as f32 + 0.5) / k as f32) / REC_H as f32;
+                    let p = q.at(s, t);
+                    let px = img.sample(p.x as f64, p.y as f64);
+                    acc[0] += px[0];
+                    acc[1] += px[1];
+                    acc[2] += px[2];
+                }
+            }
+            let n = (k * k) as f32;
+            let bgr = [acc[2] / n, acc[1] / n, acc[0] / n];
+            for c in 0..3 {
+                buf[c * plane + v * bw + u] = (bgr[c] / 255.0 - 0.5) / 0.5;
+            }
+        }
+    }
+}
+
 fn read_chunk(rec: &Recognizer, img: ImageRef<'_>, boxes: &[(Strip, f32)], widths: &[usize], chunk: &[usize], run: Option<RunOptions>, cancel: &CancelToken) -> Result<Vec<(usize, Option<RawLine>)>, OcrError> {
-    use rayon::prelude::*;
     let mut results = Vec::with_capacity(chunk.len());
     {
         cancel.check()?;
         let bw = chunk.iter().map(|&i| widths[i]).max().unwrap().max(64).div_ceil(8) * 8;
         let item = 3 * REC_H * bw;
         let mut data = vec![0f32; chunk.len() * item];
-        data.par_chunks_mut(item).zip(chunk.par_iter()).for_each(|(buf, &i)| {
-            let q = &boxes[i].0;
-            let wi = widths[i];
-            let k = ((q.thickness() / REC_H as f32).ceil() as usize).clamp(1, 4);
-            let plane = REC_H * bw;
-            for v in 0..REC_H {
-                for u in 0..wi {
-                    let mut acc = [0f32; 3];
-                    for sy in 0..k {
-                        for sx in 0..k {
-                            let s = (u as f32 + (sx as f32 + 0.5) / k as f32) / wi as f32;
-                            let t = (v as f32 + (sy as f32 + 0.5) / k as f32) / REC_H as f32;
-                            let p = q.at(s, t);
-                            let px = img.sample(p.x, p.y);
-                            acc[0] += px[0];
-                            acc[1] += px[1];
-                            acc[2] += px[2];
-                        }
-                    }
-                    let n = (k * k) as f32;
-                    let bgr = [acc[2] / n, acc[1] / n, acc[0] / n];
-                    for c in 0..3 {
-                        buf[c * plane + v * bw + u] = (bgr[c] / 255.0 - 0.5) / 0.5;
-                    }
-                }
-            }
-        });
+        #[cfg(not(target_arch = "wasm32"))]
+        if run.as_ref().is_none_or(|r| r.thread_pool.is_none()) {
+            use rayon::prelude::*;
+            data.par_chunks_mut(item)
+                .zip(chunk.par_iter())
+                .for_each(|(buf, &i)| fill_crop(buf, &boxes[i].0, widths[i], bw, img));
+        } else {
+            data.chunks_mut(item)
+                .zip(chunk.iter())
+                .for_each(|(buf, &i)| fill_crop(buf, &boxes[i].0, widths[i], bw, img));
+        }
+        #[cfg(target_arch = "wasm32")]
+        data.chunks_mut(item)
+            .zip(chunk.iter())
+            .for_each(|(buf, &i)| fill_crop(buf, &boxes[i].0, widths[i], bw, img));
         let input = NdTensor::from_data([chunk.len(), 3, REC_H, bw], data);
         let out = rec.model.run_one(input.view().into(), run).map_err(model_err)?;
         let out: NdTensor<f32, 3> = out.try_into().map_err(|_| OcrError::Model("recognition output".into()))?;

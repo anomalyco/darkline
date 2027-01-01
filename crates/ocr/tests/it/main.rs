@@ -1,6 +1,12 @@
 //! reader-ocr's reading order, from lines an engine found (none is needed).
 
-use reader_ocr::{ImageRef, OcrOptions, Quad, RawLine, RawWord, Rect, finish_text_layer};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use reader_ocr::{
+    CancelToken, Direction, Engine, GrayImage, ImageRef, Ocr, OcrError, OcrOptions, OcrRequest, PixelRect, Quad,
+    RawLine, RawWord, Rect, finish_text_layer,
+};
 
 /// The copied text of a page whose lines are at `(x, y)`, 10 px a character and 20 high.
 fn read(lines: &[(f32, f32, &str)]) -> String {
@@ -193,4 +199,185 @@ fn beside_rows_do_not_duplicate_drop_or_interleave() {
     assert!(text.contains("Intro Overview of the document - Details"), "{text}");
     assert!(text.contains("Quarterly results were published today Regional offices reported steady gains"), "{text}");
     assert!(!text.contains("Intro Quarterly"), "{text}");
+}
+
+/// Paint an opaque black rectangle onto an RGBA white canvas.
+fn fill_black(rgba: &mut [u8], width: u32, x0: u32, y0: u32, x1: u32, y1: u32) {
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let o = (y as usize * width as usize + x as usize) * 4;
+            rgba[o..o + 4].copy_from_slice(&[0, 0, 0, 255]);
+        }
+    }
+}
+
+/// A real bug's guard: RTL lines pass words right-to-left (descending visual `s`), so `snap_to_ink`
+/// used to clamp `words[1..]` against `words[0]`'s right edge and leave them unsnapped.
+#[test]
+fn rtl_snap_to_ink_refines_all_words_in_reading_order() {
+    let (w, h) = (400u32, 80u32);
+    let mut rgba = vec![255u8; 4 * w as usize * h as usize];
+    // Three distinct black ink blocks at y=26..50: left (40..100), middle (160..220), right (280..340).
+    fill_black(&mut rgba, w, 40, 26, 100, 50);
+    fill_black(&mut rgba, w, 160, 26, 220, 50);
+    fill_black(&mut rgba, w, 280, 26, 340, 50);
+
+    let image = ImageRef::new(&rgba, w, h, w as usize * 4).unwrap();
+    let gray = image.to_gray();
+    // Words in RTL reading order (rightmost first), each with loose engine boxes padded 12 px past ink.
+    let raw = vec![RawLine {
+        quad: Quad::from_rect(Rect::new(20.0, 20.0, 340.0, 36.0)),
+        confidence: 0.95,
+        words: vec![
+            RawWord { text: "مرحبا".into(), quad: Quad::from_rect(Rect::new(268.0, 20.0, 84.0, 36.0)), confidence: 0.95 },
+            RawWord { text: "بالعالم".into(), quad: Quad::from_rect(Rect::new(148.0, 20.0, 84.0, 36.0)), confidence: 0.95 },
+            RawWord { text: "العربي".into(), quad: Quad::from_rect(Rect::new(28.0, 20.0, 84.0, 36.0)), confidence: 0.95 },
+        ],
+    }];
+
+    let layer = finish_text_layer(image, Some(&gray), PixelRect { x: 0, y: 0, width: w, height: h }, raw, &OcrOptions::default(), None, "test".into());
+    assert_eq!(layer.blocks.len(), 1);
+    let line = &layer.blocks[0].lines[0];
+    assert_eq!(line.direction, Direction::Rtl);
+    assert_eq!(line.words.len(), 3);
+    assert_eq!(line.words.iter().map(|wd| wd.text.as_str()).collect::<Vec<_>>(), vec!["مرحبا", "بالعالم", "العربي"]);
+
+    let expected = [(280.0f32, 340.0f32), (160.0, 220.0), (40.0, 100.0)];
+    for (wd, (ex0, ex1)) in line.words.iter().zip(expected) {
+        let b = wd.quad.bounds();
+        assert!(
+            (b.x - ex0).abs() <= 2.0 && (b.right() - ex1).abs() <= 2.0 && (b.y - 26.0).abs() <= 2.0 && (b.bottom() - 50.0).abs() <= 2.0,
+            "word {} snapped to {:?}, expected x={ex0}..{ex1}, y=26..50",
+            wd.text,
+            b
+        );
+    }
+}
+
+/// A real bug's guard: `finish_text_layer` must honour `options.refine_boxes = false` even when a
+/// caller supplies `Some(&gray)`, and ignore mismatched or malformed `GrayImage` buffers.
+#[test]
+fn finish_text_layer_respects_refine_boxes_and_gray_dimensions() {
+    let (w, h) = (200u32, 80u32);
+    let mut rgba = vec![255u8; 4 * w as usize * h as usize];
+    fill_black(&mut rgba, w, 50, 26, 110, 50);
+    let image = ImageRef::new(&rgba, w, h, w as usize * 4).unwrap();
+    let gray = image.to_gray();
+    let raw = || {
+        vec![RawLine {
+            quad: Quad::from_rect(Rect::new(30.0, 20.0, 100.0, 36.0)),
+            confidence: 0.95,
+            words: vec![RawWord { text: "hello".into(), quad: Quad::from_rect(Rect::new(30.0, 20.0, 100.0, 36.0)), confidence: 0.95 }],
+        }]
+    };
+    let full = PixelRect { x: 0, y: 0, width: w, height: h };
+
+    // refine_boxes = false keeps the engine's exact box even when gray is provided.
+    let no_refine = OcrOptions { refine_boxes: false, ..Default::default() };
+    let layer = finish_text_layer(image, Some(&gray), full, raw(), &no_refine, None, "test".into());
+    let b = layer.blocks[0].lines[0].words[0].quad.bounds();
+    assert!((b.x - 30.0).abs() < 0.01 && (b.right() - 130.0).abs() < 0.01, "unexpectedly refined: {b:?}");
+
+    // Mismatched full-page gray with a cropped region must not snap against the wrong coordinates.
+    let cropped = PixelRect { x: 20, y: 10, width: 150, height: 60 };
+    let layer = finish_text_layer(image, Some(&gray), cropped, raw(), &OcrOptions::default(), None, "test".into());
+    let b = layer.blocks[0].lines[0].words[0].quad.bounds();
+    assert!((b.x - 50.0).abs() < 0.01 && (b.right() - 150.0).abs() < 0.01, "snapped with mismatched gray: {b:?}");
+
+    // Malformed GrayImage with truncated buffer must not panic.
+    let broken = GrayImage { width: w, height: h, data: Vec::new() };
+    let layer = finish_text_layer(image, Some(&broken), full, raw(), &OcrOptions::default(), None, "test".into());
+    let b = layer.blocks[0].lines[0].words[0].quad.bounds();
+    assert!((b.x - 30.0).abs() < 0.01 && (b.right() - 130.0).abs() < 0.01, "unexpectedly changed: {b:?}");
+}
+
+struct CountingEngine(Arc<AtomicUsize>);
+
+impl Engine for CountingEngine {
+    fn id(&self) -> &str {
+        "counting"
+    }
+    fn recognize(&self, _image: ImageRef<'_>, _options: &OcrOptions, _cancel: &CancelToken) -> Result<Vec<RawLine>, OcrError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(Vec::new())
+    }
+}
+
+/// A real bug's guard: an already-cancelled `CancelToken` exits `recognize_cancellable` at entry
+/// without running `to_gray`, blank detection, or any engine.
+#[test]
+fn recognize_cancellable_returns_cancelled_immediately_without_invoking_engine() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let ocr = Ocr::new().with_engine(CountingEngine(Arc::clone(&calls)));
+    let pixels = vec![255u8; 4 * 64 * 64];
+    let image = ImageRef::new(&pixels, 64, 64, 64 * 4).unwrap();
+    let cancel = CancelToken::new();
+    cancel.cancel();
+
+    let err = ocr.recognize_cancellable(&OcrRequest::new(image), &cancel).unwrap_err();
+    assert_eq!(err, OcrError::Cancelled);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+/// A real bug's guard: `resize_rgb_region` matches `resize_rgb` cropped bit-for-bit (both shrinking
+/// and growing) and handles a `20_000 x 1` narrow strip without allocating a multi-GiB intermediate.
+#[test]
+fn resize_rgb_region_matches_resize_rgb_and_handles_narrow_strips() {
+    let (w, h) = (47u32, 31u32);
+    let mut rgba = vec![0u8; 4 * w as usize * h as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let o = (y as usize * w as usize + x as usize) * 4;
+            rgba[o] = ((x * 7 + y * 13) % 256) as u8;
+            rgba[o + 1] = ((x * 11 + y * 5) % 256) as u8;
+            rgba[o + 2] = ((x * 3 + y * 17) % 256) as u8;
+            rgba[o + 3] = if (x + y) % 5 == 0 { 180 } else { 255 };
+        }
+    }
+    let image = ImageRef::new(&rgba, w, h, w as usize * 4).unwrap();
+
+    for (rw, rh, ox, oy, cw, ch) in [(23u32, 17u32, 5u32, 3u32, 11u32, 9u32), (96, 70, 19, 13, 40, 30)] {
+        let full = image.resize_rgb(rw, rh);
+        let region = image.resize_rgb_region(rw, rh, ox, oy, cw, ch);
+        assert_eq!(region.len(), cw as usize * ch as usize);
+        for dy in 0..ch as usize {
+            for dx in 0..cw as usize {
+                assert_eq!(
+                    region[dy * cw as usize + dx],
+                    full[(oy as usize + dy) * rw as usize + (ox as usize + dx)],
+                    "mismatch at ({dx}, {dy}) for {rw}x{rh} crop ({ox},{oy},{cw},{ch})"
+                );
+            }
+        }
+    }
+
+    // 20_000 x 1 strip: orientation's short-side=256 resize implies a 5_120_000 x 256 virtual grid
+    // (3.66 GiB if materialized), but the 224x224 center window allocates only ~150 KiB.
+    let (sw, sh) = (20_000u32, 1u32);
+    let mut strip_rgba = vec![0u8; 4 * sw as usize * sh as usize];
+    for x in 0..sw as usize {
+        strip_rgba[x * 4..x * 4 + 4].copy_from_slice(&[40, 120, 200, 255]);
+    }
+    let strip = ImageRef::new(&strip_rgba, sw, sh, sw as usize * 4).unwrap();
+    let (rw, rh) = (sw * 256, 256u32);
+    let (ox, oy) = ((rw - 224) / 2, (rh - 224) / 2);
+    let crop = strip.resize_rgb_region(rw, rh, ox, oy, 224, 224);
+    assert_eq!(crop.len(), 224 * 224);
+    assert_eq!(crop[0], [40, 120, 200]);
+    assert_eq!(crop[224 * 224 - 1], [40, 120, 200]);
+
+    // 65_536 x 1 strip (virtual width 2^24): f64 coordinate math preserves smooth ramp resolution
+    // across the center 224-wide crop instead of collapsing adjacent samples in f32.
+    let sw2 = 65_536u32;
+    let mut ramp = vec![0u8; 4 * sw2 as usize];
+    for x in 0..sw2 as usize {
+        let v = if x < 32_768 { 0u8 } else { 255u8 };
+        ramp[x * 4..x * 4 + 4].copy_from_slice(&[v, v, v, 255]);
+    }
+    let ramp_img = ImageRef::new(&ramp, sw2, 1, sw2 as usize * 4).unwrap();
+    let (rw2, rh2) = (sw2 * 256, 256u32);
+    let (ox2, oy2) = ((rw2 - 224) / 2, (rh2 - 224) / 2);
+    let ramp_crop = ramp_img.resize_rgb_region(rw2, rh2, ox2, oy2, 224, 224);
+    let distinct: std::collections::BTreeSet<u8> = (0..224).map(|dx| ramp_crop[dx][0]).collect();
+    assert!(distinct.len() >= 200, "65536x1 center ramp collapsed to {} distinct values", distinct.len());
 }
