@@ -2357,7 +2357,17 @@ fn g_rect(g: &PageGeom, r: [f64; 4]) -> [f64; 4] {
 fn annots(d: &EditDoc, page: Ref) -> (Option<Ref>, Vec<Obj>) {
     let Some(pd) = d.get_dict(page) else { return (None, vec![]) };
     match pd.get(b"Annots") {
-        Some(Obj::Ref(r)) => (Some(*r), d.get(*r).and_then(|o| o.as_array().cloned()).unwrap_or_default()),
+        Some(Obj::Ref(r)) => {
+            let mut cur = *r;
+            for _ in 0..32 {
+                match d.get(cur) {
+                    Some(Obj::Ref(next)) if next != cur => cur = next,
+                    Some(Obj::Array(a)) => return (Some(cur), a),
+                    _ => return (Some(cur), vec![]),
+                }
+            }
+            (Some(cur), vec![])
+        }
         Some(Obj::Array(a)) => (None, a.clone()),
         _ => (None, vec![]),
     }

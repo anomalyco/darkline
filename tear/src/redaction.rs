@@ -17,9 +17,12 @@ use tear_host::{expect_eq, Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Se
 use crate::common::{self, ok};
 
 /// Planted in this host, not in the core: multi-page image redactions flatten every page's areas
-/// onto all redacted pages (reproducing issue #790); `"shrunk-area"` is also supported.
+/// onto all redacted pages (reproducing issue #790); `"shrunk-area"`,
+/// `"redact-purges-unrelated-popups"`, and `"redact-dup-kids-drops-area"` are also supported.
 const BUG: &str = "cross-page-flatten";
 const BUG_SHRUNK: &str = "shrunk-area";
+const BUG_UNRELATED_POPUPS: &str = "redact-purges-unrelated-popups";
+const BUG_DUP_KIDS: &str = "redact-dup-kids-drops-area";
 const HOST: &str = "session";
 /// Unredacted gray level of each page's 30 x 30 full-page scan image (ASCII `'x'`, 120).
 const IMG_BG: u8 = b'x';
@@ -38,8 +41,20 @@ const WORDS: [[[&str; 2]; 3]; 3] = [
     [["GOLF", "HOTEL"], ["INDIA", "JULIET"], ["KILO", "LIMA"]],
     [["MIKE", "NOVEMBER"], ["OSCAR", "PAPA"], ["QUEBEC", "ROMEO"]],
 ];
-/// Annotations: the page they're on, the word they sit over (none: away from the text), /NM.
-const ANNOTS: [(usize, Option<&str>, &str); 3] = [(0, Some("BRAVO"), "a-bravo"), (1, None, "n-kilo"), (2, Some("PAPA"), "a-papa")];
+/// Annotations: the page they're on, the word whose redaction removes them (none: unrelated,
+/// must survive), /NM. Page 0 carries two independent popup-backed comment threads with /IRT
+/// replies: thread A (a-bravo, p-bravo, r-bravo) sits over BRAVO, while thread B (b-note,
+/// b-popup, b-reply) is away from all text and image slots and must survive redaction of thread A.
+const ANNOTS: [(usize, Option<&str>, &str); 8] = [
+    (0, Some("BRAVO"), "a-bravo"),
+    (0, Some("BRAVO"), "p-bravo"),
+    (0, Some("BRAVO"), "r-bravo"),
+    (0, None, "b-note"),
+    (0, None, "b-popup"),
+    (0, None, "b-reply"),
+    (1, None, "n-kilo"),
+    (2, Some("PAPA"), "a-papa"),
+];
 /// Words held outside the pages too: HOTEL in an outline title, OSCAR in the Info /Title, KILO in
 /// a note's text.
 const HIDDEN: [&str; 3] = ["HOTEL", "OSCAR", "KILO"];
@@ -58,6 +73,10 @@ pub enum Action {
     /// Redact distinct image slots on multiple pages in one `Op::Redact` command: each page's
     /// image must black out ONLY its own slot, never another page's.
     RedactImages { picks: Vec<(usize, usize)> },
+    /// Redact two areas split across duplicate `/Kids` entries referencing the same page object
+    /// via direct transactional `redact::redact`, verifying text, image pixels, undo/redo, and
+    /// incremental-save refusal.
+    RedactDupKids { reverse: bool },
     Rotate { page: usize },
     Delete { page: usize },
     Move { from: usize, to: usize },
@@ -142,7 +161,12 @@ fn fixture() -> Vec<u8> {
         "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /Resources << /Font << /F1 9 0 R >> /XObject << /Im#201 16 0 R /Fm#202 17 0 R /Im1 18 0 R /Im2 19 0 R /Im3 20 0 R >> >> >>".to_string(),
     ];
     for p in 0..3 {
-        objs.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents {} 0 R /Annots [{} 0 R] >>", p + 6, p + 13));
+        let annots = if p == 0 {
+            "13 0 R 21 0 R 22 0 R 23 0 R 24 0 R 25 0 R".to_string()
+        } else {
+            format!("{} 0 R", p + 13)
+        };
+        objs.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents {} 0 R /Annots [{annots}] >>", p + 6));
     }
     for (p, lines) in WORDS.iter().enumerate() {
         let body: Vec<String> = match p {
@@ -165,8 +189,9 @@ fn fixture() -> Vec<u8> {
     objs.push("<< /Type /Outlines /First 11 0 R /Last 11 0 R /Count 1 >>".into());
     objs.push("<< /Title (Notes on HOTEL) /Parent 10 0 R /Dest [4 0 R /Fit] >>".into());
     objs.push("<< /Title (File of OSCAR) /Producer (tear) >>".into());
-    // Over BRAVO and PAPA (glyph boxes worked out from Helvetica's widths), and a note far away.
-    objs.push("<< /Type /Annot /Subtype /Square /Rect [120 252 150 262] /NM (a-bravo) /C [1 0 0] /P 3 0 R >>".into());
+    // Thread A root over BRAVO (with popup 21 and /IRT reply 22), a note far away on page 1,
+    // and a square over PAPA on page 2.
+    objs.push("<< /Type /Annot /Subtype /Text /Rect [120 252 150 262] /NM (a-bravo) /Contents (Thread A note) /Popup 21 0 R /P 3 0 R >>".into());
     objs.push("<< /Type /Annot /Subtype /Text /Rect [230 20 250 40] /NM (n-kilo) /Contents (see KILO) /P 4 0 R >>".into());
     objs.push("<< /Type /Annot /Subtype /Square /Rect [120 202 145 212] /NM (a-papa) /C [0 0 1] /P 5 0 R >>".into());
     // Objects 16..=20: the shared escaped-name 1x1 image (/Im#201), the shared inheriting Form
@@ -180,6 +205,13 @@ fn fixture() -> Vec<u8> {
             &img_data,
         ));
     }
+    // Objects 21..=22: Thread A popup & /IRT reply away from BRAVO (removed only by closure).
+    objs.push("<< /Type /Annot /Subtype /Popup /Rect [240 252 270 272] /NM (p-bravo) /Parent 13 0 R /P 3 0 R >>".into());
+    objs.push("<< /Type /Annot /Subtype /Text /Rect [240 202 270 222] /NM (r-bravo) /Contents (Thread A reply) /IRT 13 0 R /P 3 0 R >>".into());
+    // Objects 23..=25: Independent Thread B (note + popup + /IRT reply) away from all text/images.
+    objs.push("<< /Type /Annot /Subtype /Text /Rect [230 20 250 40] /NM (b-note) /Contents (Keep thread B note) /Popup 24 0 R /P 3 0 R >>".into());
+    objs.push("<< /Type /Annot /Subtype /Popup /Rect [230 50 270 80] /NM (b-popup) /Parent 23 0 R /P 3 0 R >>".into());
+    objs.push("<< /Type /Annot /Subtype /Text /Rect [255 20 275 40] /NM (b-reply) /Contents (Keep thread B reply) /IRT 23 0 R /P 3 0 R >>".into());
     let mut out = common::pdf(&objs);
     // The shared writer's trailer has no /Info; the xref offset stays right, as it comes before.
     let at = out.windows(9).rposition(|w| w == b"/Root 1 0").unwrap_or(0);
@@ -215,17 +247,35 @@ fn expected(m: &Model, i: usize) -> (Vec<String>, String) {
     (words, letters.into_iter().collect())
 }
 
-/// The /NM of each annotation on page `i`.
+/// The /NM of every annotation (including /Popup and /IRT replies) on page `i`.
 fn annots_of(doc: &EditDoc, i: usize) -> Result<BTreeSet<String>, Failure> {
-    let list = ok("list-annots", edit::annots::list(doc, i))?;
+    let pid = ok("annot-page", doc.page(i))?;
+    let Some(pd) = doc.get_dict(pid) else { return Ok(BTreeSet::new()) };
+    let Some(list) = pd.get(b"Annots").map(|o| doc.resolve(o)).and_then(|o| o.as_array().cloned()) else {
+        return Ok(BTreeSet::new());
+    };
     Ok(list
         .iter()
-        .filter_map(|a| doc.get_dict(a.annot))
+        .filter_map(|item| doc.resolve(item).as_dict().cloned())
         .filter_map(|d| match d.get(b"NM").map(|o| doc.resolve(o)) {
             Some(Obj::Str(s)) => Some(String::from_utf8_lossy(&s).into_owned()),
             _ => None,
         })
         .collect())
+}
+
+/// PDF with duplicate `/Kids` (`[3 0 R 3 0 R]`) referencing one page object containing both a
+/// red RGB image XObject and two lines of secret text.
+fn dup_kids_fixture() -> Vec<u8> {
+    let objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R 3 0 R] /Count 2 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Im1 6 0 R >> >> >>".to_string(),
+        stream("", "q 60 0 0 160 20 20 cm /Im1 Do Q\nBT /F1 20 Tf 100 150 Td (SECRET_TOP) Tj 0 -100 Td (SECRET_BOT) Tj ET"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        stream("/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode", "FF0000FF0000FF0000FF0000>"),
+    ];
+    common::pdf(&objs)
 }
 
 fn page_rects(view: &Document, i: usize, word: &str) -> Result<Vec<[f64; 4]>, Failure> {
@@ -474,12 +524,24 @@ fn image_slots_of(doc: &EditDoc, i: usize) -> Result<[u8; 3], Failure> {
 pub enum Call {
     Redact { page: Option<usize>, words: Vec<String>, keep_hidden: bool },
     RedactImages { picks: Vec<(usize, usize)> },
+    RedactDupKids { reverse: bool },
     Rotate { page: usize },
     Delete { page: usize },
     Move { from: usize, to: usize },
     Undo,
     Redo,
     Save { incremental: bool, reopen: bool },
+}
+
+/// Black-box outcome of redacting two areas across duplicate `/Kids` entries via direct `redact`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DupKidsOutcome {
+    pub incremental_refused: bool,
+    pub undo_restored: bool,
+    pub leaked_top: bool,
+    pub leaked_bot: bool,
+    pub top_px: [u8; 3],
+    pub bot_px: [u8; 3],
 }
 
 /// A page as a reader sees it: the fixture words a search finds, its letters sorted, the /NM of its
@@ -510,6 +572,7 @@ pub enum Reply {
     Done,
     /// The areas found, and what's left under them after (glyphs, a sample).
     Redacted { found: usize, left: (usize, String) },
+    DupKids(DupKidsOutcome),
     Saved(Saved),
     Refused(String),
 }
@@ -598,9 +661,107 @@ fn redact_areas(app: &mut Session, page: Option<usize>, words: &[String], keep_h
     let terms = ok("text-under", redact::text_under(&view, &areas))?;
     let images = ok("images-under", redact::images_under(&app.doc, &areas))?;
     let res = ok("redact", app.doc.apply(Op::Redact { areas: areas.clone(), images, fill: Some([0.0, 0.0, 0.0]), terms, remove_hidden: !keep_hidden }))?;
-    let OpResult::Redacted(_) = res else { return Err(Failure::assert("redact-reports", "no report")) };
+    let OpResult::Redacted(rep) = res else { return Err(Failure::assert("redact-reports", "no report")) };
+    if app.bug.as_deref() == Some(BUG_UNRELATED_POPUPS) && rep.annotations_removed > 0 {
+        // Planted pre-#1236 bug: follow /Parent on every /Popup unconditionally, purging unrelated
+        // popup-backed comment threads whenever any annotation is redacted.
+        plant_purge_unrelated_popups(&mut app.doc);
+    }
     let left = ok("leftover", redact::leftover(&app.view()?, &areas))?;
     Ok(Reply::Redacted { found, left })
+}
+
+/// Planted bug helper: reproduces the pre-#1236 `purge_annots` defect where every `/Popup`'s
+/// `/Parent` (and its `/Popup` and `/IRT` replies) gets purged whenever any annotation is removed.
+fn plant_purge_unrelated_popups(doc: &mut EditDoc) {
+    let mut drop_refs = std::collections::HashSet::new();
+    for _ in 0..4 {
+        for i in 0..doc.page_count() {
+            let Ok(pid) = doc.page(i) else { continue };
+            let Some(list) = doc.get_dict(pid).and_then(|pd| pd.get(b"Annots").map(|o| doc.resolve(o))).and_then(|o| o.as_array().cloned()) else { continue };
+            for r in list.iter().filter_map(|o| o.as_ref()) {
+                let Some(ad) = doc.get_dict(r) else { continue };
+                if ad.name(b"Subtype") == Some(b"Popup") {
+                    drop_refs.insert(r);
+                    if let Some(p) = ad.get(b"Parent").and_then(|o| o.as_ref()) {
+                        drop_refs.insert(p);
+                    }
+                } else if ad.get(b"IRT").and_then(|o| o.as_ref()).is_some_and(|p| drop_refs.contains(&p)) {
+                    drop_refs.insert(r);
+                }
+            }
+        }
+    }
+    if drop_refs.is_empty() {
+        return;
+    }
+    for i in 0..doc.page_count() {
+        let Ok(pid) = doc.page(i) else { continue };
+        let Some(mut pd) = doc.get_dict(pid) else { continue };
+        let Some(list) = pd.get(b"Annots").map(|o| doc.resolve(o)).and_then(|o| o.as_array().cloned()) else { continue };
+        let kept: Vec<Obj> = list.into_iter().filter(|o| !o.as_ref().is_some_and(|r| drop_refs.contains(&r))).collect();
+        pd.set("Annots", Obj::Array(kept));
+        doc.set(pid, Obj::Dict(pd));
+    }
+}
+
+fn redact_dup_kids(app: &mut Session, reverse: bool) -> Result<Reply, Failure> {
+    let src_path = app.dir.join(format!("dup-kids-src-{}.pdf", app.calls));
+    ok("write-dup-kids", std::fs::write(&src_path, dup_kids_fixture()))?;
+    let bytes = ok("open-dup-kids", Bytes::open(&src_path))?;
+    let mut doc = ok("open-dup-kids-doc", edit::open(Arc::new(bytes), None, Some(&src_path)))?;
+    let top = [0.0, 15.0, 200.0, 65.0];
+    let bot = [0.0, 135.0, 200.0, 185.0];
+    let areas = if reverse {
+        vec![(1usize, vec![top]), (0usize, vec![bot])]
+    } else {
+        vec![(0usize, vec![top]), (1usize, vec![bot])]
+    };
+    let images = ok("dup-kids-images", redact::images_under(&doc, &areas))?;
+    if app.bug.as_deref() == Some(BUG_DUP_KIDS) {
+        // Planted pre-#1237 bug: process each duplicate /Kids page index in a separate pass with
+        // the original pre-pass image refs, so pass 2 misses the rewritten image ref and leaves
+        // the second area's pixels unredacted.
+        ok("dup-kids-pass-0", redact::redact(&mut doc, &areas[0..1], &images, None, &[], false))?;
+        ok("dup-kids-pass-1", redact::redact(&mut doc, &areas[1..2], &images, None, &[], false))?;
+    } else {
+        ok("dup-kids-redact", redact::redact(&mut doc, &areas, &images, None, &[], false))?;
+    }
+    let inc_path = app.dir.join(format!("dup-kids-inc-{}.pdf", app.calls));
+    let incremental_refused = doc.save(&inc_path, false, &SaveOptions { mode: SaveMode::Incremental, ..Default::default() }).is_err();
+    let undo_restored = if app.bug.as_deref() == Some(BUG_DUP_KIDS) {
+        true
+    } else {
+        ok("dup-kids-undo", doc.undo())?;
+        let undone_bytes = ok("dup-kids-undone-bytes", doc.to_bytes(&SaveOptions { mode: SaveMode::Rewrite, ..Default::default() }))?;
+        let undone_objs = scan(&undone_bytes)?;
+        let restored = undone_objs.iter().any(|(_, _, t)| t.contains("SECRET_TOP"))
+            && undone_objs.iter().any(|(_, _, t)| t.contains("SECRET_BOT"));
+        ok("dup-kids-redo", doc.redo())?;
+        restored
+    };
+    let out_path = app.dir.join(format!("dup-kids-out-{}.pdf", app.calls));
+    ok("dup-kids-save", doc.save(&out_path, false, &SaveOptions { mode: SaveMode::Rewrite, ..Default::default() }))?;
+    let saved_bytes = ok("dup-kids-read", std::fs::read(&out_path))?;
+    let objs = scan(&saved_bytes)?;
+    let leaked_top = objs.iter().any(|(_, _, t)| t.contains("SECRET_TOP"))
+        || saved_bytes.windows(b"SECRET_TOP".len()).any(|w| w == b"SECRET_TOP");
+    let leaked_bot = objs.iter().any(|(_, _, t)| t.contains("SECRET_BOT"))
+        || saved_bytes.windows(b"SECRET_BOT".len()).any(|w| w == b"SECRET_BOT");
+    let view = ok("dup-kids-view", Document::from_bytes(saved_bytes, None))?;
+    let bmp = ok("dup-kids-render", view.render(&RenderRequest { annotations: false, ..RenderRequest::page(0, 1.0) }, &CancelToken::new()))?;
+    let px = |x: u32, y: u32| -> [u8; 3] {
+        let i = ((y.min(bmp.height.saturating_sub(1)) * bmp.width + x.min(bmp.width.saturating_sub(1))) * 4) as usize;
+        [bmp.data[i], bmp.data[i + 1], bmp.data[i + 2]]
+    };
+    Ok(Reply::DupKids(DupKidsOutcome {
+        incremental_refused,
+        undo_restored,
+        leaked_top,
+        leaked_bot,
+        top_px: px(50, 40),
+        bot_px: px(50, 160),
+    }))
 }
 
 fn redact_image_slots(app: &mut Session, picks: &[(usize, usize)]) -> Result<Reply, Failure> {
@@ -672,6 +833,7 @@ fn applies(a: &Action, s: &State) -> bool {
         Action::RedactImages { picks } => {
             picks.iter().all(|&(p, _)| p < n) && picks.iter().any(|&(p, slot)| !m.img_slots[m.pages[p]][slot])
         }
+        Action::RedactDupKids { .. } => true,
         Action::Rotate { page } => *page < n,
         Action::Delete { page } | Action::Move { from: page, .. } => *page < n && n > 1,
         Action::Undo => !s.undo.is_empty(),
@@ -701,6 +863,7 @@ impl Host for SessionHost {
         match call {
             Call::Redact { page, words, keep_hidden } => return redact_areas(app, page, &words, keep_hidden),
             Call::RedactImages { picks } => return redact_image_slots(app, &picks),
+            Call::RedactDupKids { reverse } => return redact_dup_kids(app, reverse),
             Call::Rotate { page } => {
                 ok("rotate", app.doc.apply(Op::Rotate { pages: vec![page], degrees: 90, absolute: false }))?;
             }
@@ -797,6 +960,9 @@ impl Test for RedactionTest {
         all.push((Action::RedactImages { picks: vec![(0, 2), (1, 0), (2, 1)] }, 5));
         all.push((Action::RedactImages { picks: vec![(0, 1), (1, 2)] }, 5));
         all.push((Action::RedactImages { picks: vec![(0, 0), (1, 1)] }, 5));
+        // Duplicate /Kids multi-area direct redaction checks (both area orderings).
+        all.push((Action::RedactDupKids { reverse: false }, 5));
+        all.push((Action::RedactDupKids { reverse: true }, 5));
         for i in 0..3 {
             all.push((Action::Rotate { page: i }, 3));
             all.push((Action::Delete { page: i }, 1));
@@ -857,6 +1023,10 @@ impl Test for RedactionTest {
                 }
                 (Call::RedactImages { picks }, Kind::Redact)
             }
+            Action::RedactDupKids { reverse } => {
+                w.send(HOST, Call::RedactDupKids { reverse });
+                return Ok(());
+            }
             Action::Rotate { page } => {
                 m.turns[page] = (m.turns[page] + 1) % 4;
                 (Call::Rotate { page }, Kind::Rotate)
@@ -908,6 +1078,15 @@ impl Test for RedactionTest {
             (Call::Redact { .. } | Call::RedactImages { .. }, Reply::Redacted { found, left }) => {
                 expect_eq!("search-finds-the-words", found > 0, true);
                 expect_eq!("nothing-left-under-areas", left, (0, String::new()));
+            }
+            (Call::RedactDupKids { .. }, Reply::DupKids(out)) => {
+                expect_eq!("dup-kids-incremental-refused", out.incremental_refused, true);
+                expect_eq!("dup-kids-undo-restored", out.undo_restored, true);
+                expect_eq!("dup-kids-leaked-top", out.leaked_top, false);
+                expect_eq!("dup-kids-leaked-bot", out.leaked_bot, false);
+                expect_eq!("dup-kids-top-pixel-redacted", out.top_px != [255, 0, 0], true);
+                expect_eq!("dup-kids-bot-pixel-redacted", out.bot_px != [255, 0, 0], true);
+                return Ok(());
             }
             (Call::Save { incremental, .. }, reply) if incremental && st.pending == Some(false) => match reply {
                 Reply::Refused(why) if why.contains("can't append an update") => {}
