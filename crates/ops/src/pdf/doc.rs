@@ -891,13 +891,16 @@ impl EditDoc {
             info.append_only = matches!(self.dget(&af, b"SigFlags"), Some(Obj::Int(flags)) if flags & 2 != 0);
             let mut stack: Vec<(Obj, bool)> = self.dget(&af, b"Fields").and_then(|f| f.as_array().cloned()).unwrap_or_default().into_iter().map(|f| (f, false)).collect();
             let mut seen = HashSet::new();
+            let mut seen_kids = HashSet::new();
+            let mut visited = 0usize;
             while let Some((f, parent_sig)) = stack.pop() {
                 if let Obj::Ref(r) = f
                     && !seen.insert(r)
                 {
                     continue;
                 }
-                if seen.len() > 100_000 {
+                visited += 1;
+                if visited > 100_000 {
                     break;
                 }
                 let Some(d) = self.resolve(&f).as_dict().cloned() else { continue };
@@ -911,6 +914,11 @@ impl EditDoc {
                     if let Some(Obj::Ref(v)) = d.get(b"V") {
                         values.insert(*v);
                     }
+                }
+                if let Some(Obj::Ref(kr)) = d.get(b"Kids")
+                    && !seen_kids.insert(*kr)
+                {
+                    continue;
                 }
                 if let Some(Obj::Array(k)) = self.dget(&d, b"Kids") {
                     stack.extend(k.into_iter().map(|k| (k, sig)));

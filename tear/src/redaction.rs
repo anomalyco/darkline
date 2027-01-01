@@ -6,7 +6,8 @@
 
 use reader_core::{CancelToken, Document, RenderRequest};
 use reader_ops::edit::{self, redact, EditDoc, Op, OpResult, Pick, SaveMode, SaveOptions};
-use reader_ops::pdf::{Obj, Source};
+use reader_ops::inspect::Inspector;
+use reader_ops::pdf::{Dict, Obj, Ref, Source};
 use reader_ops::Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -23,6 +24,8 @@ const BUG: &str = "cross-page-flatten";
 const BUG_SHRUNK: &str = "shrunk-area";
 const BUG_UNRELATED_POPUPS: &str = "redact-purges-unrelated-popups";
 const BUG_DUP_KIDS: &str = "redact-dup-kids-drops-area";
+const BUG_FORM_CHOICE_CO: &str = "redact-leaks-choice-index-and-co";
+const BUG_DEEP_ACTION_SWEEP: &str = "redact-leaves-deep-next-or-outline-action";
 const HOST: &str = "session";
 /// Unredacted gray level of each page's 30 x 30 full-page scan image (ASCII `'x'`, 120).
 const IMG_BG: u8 = b'x';
@@ -77,6 +80,12 @@ pub enum Action {
     /// via direct transactional `redact::redact`, verifying text, image pixels, undo/redo, and
     /// incremental-save refusal.
     RedactDupKids { reverse: bool },
+    /// Redact a choice field (with `/I` + `/Opt`) and a `/CO`-listed widget (optionally brought in
+    /// via multi-source `ReplacePages`), verifying `/I` clears, `/CO` prunes, and no secrets leak.
+    RedactFormChoiceCo { multi_source: bool },
+    /// Redact an annotation targeted by a 10-hop `/Next` chain and an outline/field action while
+    /// preserving surviving live actions and sibling targets.
+    RedactDeepActionSweep { reverse_order: bool },
     Rotate { page: usize },
     Delete { page: usize },
     Move { from: usize, to: usize },
@@ -274,6 +283,89 @@ fn dup_kids_fixture() -> Vec<u8> {
         stream("", "q 60 0 0 160 20 20 cm /Im1 Do Q\nBT /F1 20 Tf 100 150 Td (SECRET_TOP) Tj 0 -100 Td (SECRET_BOT) Tj ET"),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
         stream("/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /ASCIIHexDecode", "FF0000FF0000FF0000FF0000>"),
+    ];
+    common::pdf(&objs)
+}
+
+
+/// Base PDF with a single plain page (used with `ReplacePages` for multi-source form tests).
+fn plain_base_fixture() -> Vec<u8> {
+    let objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_string(),
+        stream("", "BT /F1 20 Tf 20 50 Td (base) Tj ET"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+    ];
+    common::pdf(&objs)
+}
+
+/// PDF with a choice field (`/I [1]` + `/Opt`), a `/CO`-listed redacted widget (`SECRET_CO`),
+/// a surviving `/CO` widget (`KEEP_CO`), and `/XFA` (`SECRET_XFA`).
+fn form_choice_co_fixture() -> Vec<u8> {
+    let objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 6 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [8 0 R 9 0 R 10 0 R 11 0 R] >>".to_string(),
+        stream("", "BT /F1 20 Tf 20 50 Td (public) Tj ET"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        // 6: AcroForm with /CO [10 0 R 11 0 R] and /XFA 12 0 R.
+        "<< /Fields [7 0 R 10 0 R 11 0 R] /CO [10 0 R 11 0 R] /XFA 12 0 R /NeedsRendering true >>".to_string(),
+        // 7: Choice field with /V (1) /I [1] and two widgets (8 hit, 9 survives).
+        "<< /FT /Ch /T (tier) /Opt [[(0) (Public)] [(1) (SECRET_CHOICE)]] /V (1) /I [1] /Kids [8 0 R 9 0 R] >>".to_string(),
+        // 8: Hit widget of choice field 7.
+        "<< /Type /Annot /Subtype /Widget /Rect [20 140 80 180] /Parent 7 0 R >>".to_string(),
+        // 9: Surviving sibling widget of choice field 7.
+        "<< /Type /Annot /Subtype /Widget /Rect [120 10 160 30] /Parent 7 0 R /AP << /N 13 0 R >> >>".to_string(),
+        // 10: Hit named widget listed in /CO — must be pruned from /CO.
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (calc) /V (SECRET_CO) /Rect [20 140 80 180] >>".to_string(),
+        // 11: Surviving named widget listed in /CO — must remain in /CO.
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (keep_calc) /V (KEEP_CO) /Rect [120 40 160 60] >>".to_string(),
+        // 12: XFA payload.
+        stream("", "<xfa>SECRET_XFA</xfa>"),
+        // 13: Sibling /AP stream holding SECRET_CHOICE_AP.
+        stream("/Type /XObject /Subtype /Form /BBox [0 0 40 20]", "BT /F1 10 Tf (SECRET_CHOICE_AP) Tj ET"),
+    ];
+    common::pdf(&objs)
+}
+
+/// PDF with a 10-hop `/Next` chain past depth 8, an `/Outlines` item action, a surviving
+/// `/SubmitForm` targeting both removed and surviving widgets, and a `/ResetForm` promoting its
+/// live `/Next` URI.
+fn deep_action_sweep_fixture() -> Vec<u8> {
+    let objs = vec![
+        // 1: Catalog with /Outlines 12 0 R and /AcroForm with fields 7 & 8.
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 12 0 R /AcroForm << /Fields [7 0 R 8 0 R] >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R 7 0 R 8 0 R 9 0 R 10 0 R 11 0 R] >>".to_string(),
+        stream("", "BT /F1 20 Tf 20 50 Td (public) Tj ET"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        // 6: Hit note (removed).
+        "<< /Type /Annot /Subtype /Text /Rect [20 140 80 180] /Contents (SECRET_NOTE) >>".to_string(),
+        // 7: Hit widget (removed).
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (secret_field) /V (SECRET_FIELD_VAL) /Rect [20 140 80 180] >>".to_string(),
+        // 8: Surviving widget.
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (keep_field) /V (KEEP_FIELD_VAL) /Rect [140 40 180 60] >>".to_string(),
+        // 9: Surviving link pointing into 10-hop /Next chain (objs 14..23).
+        "<< /Type /Annot /Subtype /Link /Rect [100 10 120 30] /A 14 0 R >>".to_string(),
+        // 10: Surviving /SubmitForm targeting both removed 7 and surviving 8 -> keep URL & 8.
+        "<< /Type /Annot /Subtype /Link /Rect [100 40 120 60] /A << /S /SubmitForm /F (https://keep-submit.example) /Fields [7 0 R 8 0 R] >> >>".to_string(),
+        // 11: Surviving /ResetForm targeting only removed 7 + live /Next URI -> promote URI.
+        "<< /Type /Annot /Subtype /Link /Rect [100 70 120 90] /A << /S /ResetForm /Fields [(secret_field)] /Next << /S /URI /URI (https://keep-promoted.example) >> >> >>".to_string(),
+        // 12 & 13: Outlines pointing at dead /Hide + dead /Next rendition.
+        "<< /Type /Outlines /First 13 0 R /Last 13 0 R /Count 1 >>".to_string(),
+        "<< /Title (Chapter 1) /Parent 12 0 R /A << /S /Hide /T 6 0 R /Next << /S /Rendition /AN 6 0 R /R << /S /MR /C << /D (SECRET_OUTLINE) >> >> >> >> >>".to_string(),
+        // 14..23: 10-hop /Next chain (past depth 8); hop 10 (obj 23) targets removed 6 0 R.
+        "<< /S /URI /URI (https://keep-deep.example) /Next 15 0 R >>".to_string(),
+        "<< /S /URI /URI (https://hop2.example) /Next 16 0 R >>".to_string(),
+        "<< /S /URI /URI (https://hop3.example) /Next 17 0 R >>".to_string(),
+        "<< /S /URI /URI (https://hop4.example) /Next 18 0 R >>".to_string(),
+        "<< /S /URI /URI (https://hop5.example) /Next 19 0 R >>".to_string(),
+        "<< /S /URI /URI (https://hop6.example) /Next 20 0 R >>".to_string(),
+        "<< /S /URI /URI (https://hop7.example) /Next 21 0 R >>".to_string(),
+        "<< /S /URI /URI (https://hop8.example) /Next 22 0 R >>".to_string(),
+        "<< /S /URI /URI (https://hop9.example) /Next 23 0 R >>".to_string(),
+        "<< /S /Rendition /AN 6 0 R /R << /S /MR /C << /D (SECRET_DEEP) >> >> >>".to_string(),
     ];
     common::pdf(&objs)
 }
@@ -525,6 +617,8 @@ pub enum Call {
     Redact { page: Option<usize>, words: Vec<String>, keep_hidden: bool },
     RedactImages { picks: Vec<(usize, usize)> },
     RedactDupKids { reverse: bool },
+    RedactFormChoiceCo { multi_source: bool },
+    RedactDeepActionSweep { reverse_order: bool },
     Rotate { page: usize },
     Delete { page: usize },
     Move { from: usize, to: usize },
@@ -542,6 +636,29 @@ pub struct DupKidsOutcome {
     pub leaked_bot: bool,
     pub top_px: [u8; 3],
     pub bot_px: [u8; 3],
+}
+
+
+/// Black-box outcome of redacting a choice field (`/I` + `/Opt`) and `/CO`-listed widget.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FormChoiceCoOutcome {
+    pub choice_selected_empty: bool,
+    pub choice_has_no_i_key: bool,
+    pub co_len: usize,
+    pub leaked_secret: bool,
+    pub keep_preserved: bool,
+}
+
+/// Black-box outcome of sweeping a deep `>8`-hop `/Next` chain and outline/field actions.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DeepActionSweepOutcome {
+    pub leaked_deep: bool,
+    pub leaked_outline: bool,
+    pub leaked_note: bool,
+    pub keep_deep_uri: bool,
+    pub keep_submit_uri: bool,
+    pub keep_promoted_uri: bool,
+    pub undo_restored: bool,
 }
 
 /// A page as a reader sees it: the fixture words a search finds, its letters sorted, the /NM of its
@@ -573,6 +690,8 @@ pub enum Reply {
     /// The areas found, and what's left under them after (glyphs, a sample).
     Redacted { found: usize, left: (usize, String) },
     DupKids(DupKidsOutcome),
+    FormChoiceCo(FormChoiceCoOutcome),
+    DeepActionSweep(DeepActionSweepOutcome),
     Saved(Saved),
     Refused(String),
 }
@@ -764,6 +883,193 @@ fn redact_dup_kids(app: &mut Session, reverse: bool) -> Result<Reply, Failure> {
     }))
 }
 
+
+fn redact_form_choice_co(app: &mut Session, multi_source: bool) -> Result<Reply, Failure> {
+    let form_bytes = form_choice_co_fixture();
+    let mut doc = if multi_source {
+        let base_path = app.dir.join(format!("form-base-{}.pdf", app.calls));
+        ok("write-form-base", std::fs::write(&base_path, plain_base_fixture()))?;
+        let base_bytes = ok("open-form-base", Bytes::open(&base_path))?;
+        let mut d = ok("open-form-base-doc", edit::open(Arc::new(base_bytes), None, Some(&base_path)))?;
+        let s1 = d.add_source(Arc::new(ok("open-form-rev-src", Source::open(Arc::new(Bytes::Owned(form_bytes)), None, 1))?));
+        ok(
+            "replace-pages-form",
+            d.apply(Op::ReplacePages {
+                source: s1,
+                mappings: vec![(0, 0)],
+                append_unmatched: false,
+                id: "rp".into(),
+                date: "D:20260101000000Z".into(),
+            }),
+        )?;
+        d
+    } else {
+        let src_path = app.dir.join(format!("form-src-{}.pdf", app.calls));
+        ok("write-form-src", std::fs::write(&src_path, form_bytes))?;
+        let bytes = ok("open-form-src", Bytes::open(&src_path))?;
+        ok("open-form-doc", edit::open(Arc::new(bytes), None, Some(&src_path)))?
+    };
+
+    let area = [10.0, 15.0, 90.0, 70.0];
+    ok(
+        "redact-form-choice-co",
+        doc.apply(Op::Redact {
+            areas: vec![(0, vec![area])],
+            images: vec![],
+            fill: Some([0.0, 0.0, 0.0]),
+            terms: vec!["SECRET_CHOICE".into()],
+            remove_hidden: false,
+        }),
+    )?;
+
+    if app.bug.as_deref() == Some(BUG_FORM_CHOICE_CO) {
+        // Planted pre-#1241 defect: choice field retains `/I [1]` and `/AcroForm /CO` retains
+        // the removed widget reference (keeping `SECRET_CO` reachable in the rewritten PDF).
+        let src_idx = if multi_source { 1u16 } else { 0u16 };
+        let choice_ref = Ref { src: src_idx, num: 7, gn: 0 };
+        if let Some(mut f) = doc.get_dict(choice_ref) {
+            f.set("I", Obj::Array(vec![Obj::Int(1)]));
+            doc.set(choice_ref, Obj::Dict(f));
+        }
+        let af_ref = Ref { src: src_idx, num: 6, gn: 0 };
+        if let Some(mut af) = doc.get_dict(af_ref) {
+            af.set(
+                "CO",
+                Obj::Array(vec![
+                    Obj::Ref(Ref { src: src_idx, num: 10, gn: 0 }),
+                    Obj::Ref(Ref { src: src_idx, num: 11, gn: 0 }),
+                ]),
+            );
+            doc.set(af_ref, Obj::Dict(af));
+        }
+    }
+
+    let out_path = app.dir.join(format!("form-out-{}.pdf", app.calls));
+    ok("form-save", doc.save(&out_path, false, &SaveOptions { mode: SaveMode::Rewrite, ..Default::default() }))?;
+    let saved_bytes = ok("form-read", std::fs::read(&out_path))?;
+
+    let src = ok("form-saved-open", Source::open(Arc::new(Bytes::Owned(saved_bytes.clone())), None, 0))?;
+    let af_obj = src
+        .get_dict(src.root().num, src.root().gn)
+        .and_then(|c| c.get(b"AcroForm").cloned())
+        .ok_or_else(|| Failure::assert("form-saved-acroform", "missing /AcroForm in saved PDF"))?;
+    let af_dict = match af_obj {
+        Obj::Ref(r) => src.get_dict(r.num, r.gn).unwrap_or_default(),
+        Obj::Dict(d) => d,
+        _ => Dict::new(),
+    };
+    let co_len = af_dict.get(b"CO").and_then(|o| o.as_array()).map(|a| a.len()).unwrap_or(0);
+    let mut choice_has_no_i_key = true;
+    for num in 1..src.trailer.size.max(1) {
+        if let Some(Obj::Dict(d)) = src.get(num, 0)
+            && d.get(b"T").and_then(|o| match o { Obj::Str(s) => Some(s.as_slice()), _ => None }) == Some(b"tier")
+            && d.has(b"I")
+        {
+            choice_has_no_i_key = false;
+        }
+    }
+    let fields = ok("form-inspector", Inspector::open(Arc::new(Bytes::Owned(saved_bytes.clone())), None))?.form().fields;
+    let choice_selected_empty = fields
+        .iter()
+        .find(|f| f.name == "tier")
+        .is_some_and(|f| f.selected.is_empty());
+
+    let objs = scan(&saved_bytes)?;
+    let has_token = |tok: &str| {
+        objs.iter().any(|(_, _, t)| t.contains(tok))
+            || saved_bytes.windows(tok.len()).any(|w| w == tok.as_bytes())
+    };
+    let leaked_secret = has_token("SECRET_CO") || has_token("SECRET_XFA") || has_token("SECRET_CHOICE_AP");
+    let keep_preserved = has_token("KEEP_CO");
+
+    Ok(Reply::FormChoiceCo(FormChoiceCoOutcome {
+        choice_selected_empty,
+        choice_has_no_i_key,
+        co_len,
+        leaked_secret,
+        keep_preserved,
+    }))
+}
+
+fn redact_deep_action_sweep(app: &mut Session, reverse_order: bool) -> Result<Reply, Failure> {
+    let src_path = app.dir.join(format!("deep-act-src-{}.pdf", app.calls));
+    ok("write-deep-act", std::fs::write(&src_path, deep_action_sweep_fixture()))?;
+    let bytes = ok("open-deep-act", Bytes::open(&src_path))?;
+    let mut doc = ok("open-deep-act-doc", edit::open(Arc::new(bytes), None, Some(&src_path)))?;
+
+    let areas = if reverse_order {
+        vec![(0, vec![[10.0, 15.0, 90.0, 70.0], [15.0, 20.0, 85.0, 65.0]])]
+    } else {
+        vec![(0, vec![[10.0, 15.0, 90.0, 70.0]])]
+    };
+    ok(
+        "redact-deep-act",
+        doc.apply(Op::Redact {
+            areas,
+            images: vec![],
+            fill: Some([0.0, 0.0, 0.0]),
+            terms: vec![],
+            remove_hidden: false,
+        }),
+    )?;
+
+    let undo_restored = if app.bug.as_deref() == Some(BUG_DEEP_ACTION_SWEEP) {
+        // Planted pre-#1242 defect: depth-8 cap leaves hop 10 (obj 23) attached to hop 9 (obj 22)
+        // and skips sweeping outline item 13's `/A`.
+        let hop9 = Ref { src: 0, num: 22, gn: 0 };
+        if let Some(mut d9) = doc.get_dict(hop9) {
+            d9.set("Next", Obj::Ref(Ref { src: 0, num: 23, gn: 0 }));
+            doc.set(hop9, Obj::Dict(d9));
+        }
+        let outline_item = Ref { src: 0, num: 13, gn: 0 };
+        if let Some(mut oi) = doc.get_dict(outline_item) {
+            let mut rend_c = Dict::new();
+            rend_c.set("D", Obj::Str(b"SECRET_OUTLINE".to_vec()));
+            let mut rend_r = Dict::new();
+            rend_r.set("S", Obj::name(b"MR"));
+            rend_r.set("C", Obj::Dict(rend_c));
+            let mut rend = Dict::new();
+            rend.set("S", Obj::name(b"Rendition"));
+            rend.set("AN", Obj::Ref(Ref { src: 0, num: 6, gn: 0 }));
+            rend.set("R", Obj::Dict(rend_r));
+            let mut hide = Dict::new();
+            hide.set("S", Obj::name(b"Hide"));
+            hide.set("T", Obj::Ref(Ref { src: 0, num: 6, gn: 0 }));
+            hide.set("Next", Obj::Dict(rend));
+            oi.set("A", Obj::Dict(hide));
+            doc.set(outline_item, Obj::Dict(oi));
+        }
+        true
+    } else {
+        ok("deep-act-undo", doc.undo())?;
+        let undone_bytes = ok("deep-act-undone-bytes", doc.to_bytes(&SaveOptions { mode: SaveMode::Rewrite, ..Default::default() }))?;
+        let undone_objs = scan(&undone_bytes)?;
+        let restored = undone_objs.iter().any(|(_, _, t)| t.contains("SECRET_NOTE"))
+            && undone_objs.iter().any(|(_, _, t)| t.contains("SECRET_DEEP"));
+        ok("deep-act-redo", doc.redo())?;
+        restored
+    };
+
+    let out_path = app.dir.join(format!("deep-act-out-{}.pdf", app.calls));
+    ok("deep-act-save", doc.save(&out_path, false, &SaveOptions { mode: SaveMode::Rewrite, ..Default::default() }))?;
+    let saved_bytes = ok("deep-act-read", std::fs::read(&out_path))?;
+    let objs = scan(&saved_bytes)?;
+    let has_token = |tok: &str| {
+        objs.iter().any(|(_, _, t)| t.contains(tok))
+            || saved_bytes.windows(tok.len()).any(|w| w == tok.as_bytes())
+    };
+
+    Ok(Reply::DeepActionSweep(DeepActionSweepOutcome {
+        leaked_deep: has_token("SECRET_DEEP"),
+        leaked_outline: has_token("SECRET_OUTLINE"),
+        leaked_note: has_token("SECRET_NOTE") || has_token("SECRET_FIELD_VAL"),
+        keep_deep_uri: has_token("https://keep-deep.example"),
+        keep_submit_uri: has_token("https://keep-submit.example"),
+        keep_promoted_uri: has_token("https://keep-promoted.example"),
+        undo_restored,
+    }))
+}
+
 fn redact_image_slots(app: &mut Session, picks: &[(usize, usize)]) -> Result<Reply, Failure> {
     let mut areas: Vec<(usize, Vec<[f64; 4]>)> = Vec::new();
     for &(page, slot) in picks {
@@ -833,7 +1139,7 @@ fn applies(a: &Action, s: &State) -> bool {
         Action::RedactImages { picks } => {
             picks.iter().all(|&(p, _)| p < n) && picks.iter().any(|&(p, slot)| !m.img_slots[m.pages[p]][slot])
         }
-        Action::RedactDupKids { .. } => true,
+        Action::RedactDupKids { .. } | Action::RedactFormChoiceCo { .. } | Action::RedactDeepActionSweep { .. } => true,
         Action::Rotate { page } => *page < n,
         Action::Delete { page } | Action::Move { from: page, .. } => *page < n && n > 1,
         Action::Undo => !s.undo.is_empty(),
@@ -864,6 +1170,8 @@ impl Host for SessionHost {
             Call::Redact { page, words, keep_hidden } => return redact_areas(app, page, &words, keep_hidden),
             Call::RedactImages { picks } => return redact_image_slots(app, &picks),
             Call::RedactDupKids { reverse } => return redact_dup_kids(app, reverse),
+            Call::RedactFormChoiceCo { multi_source } => return redact_form_choice_co(app, multi_source),
+            Call::RedactDeepActionSweep { reverse_order } => return redact_deep_action_sweep(app, reverse_order),
             Call::Rotate { page } => {
                 ok("rotate", app.doc.apply(Op::Rotate { pages: vec![page], degrees: 90, absolute: false }))?;
             }
@@ -963,6 +1271,12 @@ impl Test for RedactionTest {
         // Duplicate /Kids multi-area direct redaction checks (both area orderings).
         all.push((Action::RedactDupKids { reverse: false }, 5));
         all.push((Action::RedactDupKids { reverse: true }, 5));
+        // Form choice `/I` + `/CO` pruning (single-source and multi-source `ReplacePages`).
+        all.push((Action::RedactFormChoiceCo { multi_source: false }, 6));
+        all.push((Action::RedactFormChoiceCo { multi_source: true }, 6));
+        // Deep >8-hop `/Next` chain + outline/field action sweep preserving live targets.
+        all.push((Action::RedactDeepActionSweep { reverse_order: false }, 6));
+        all.push((Action::RedactDeepActionSweep { reverse_order: true }, 6));
         for i in 0..3 {
             all.push((Action::Rotate { page: i }, 3));
             all.push((Action::Delete { page: i }, 1));
@@ -1027,6 +1341,14 @@ impl Test for RedactionTest {
                 w.send(HOST, Call::RedactDupKids { reverse });
                 return Ok(());
             }
+            Action::RedactFormChoiceCo { multi_source } => {
+                w.send(HOST, Call::RedactFormChoiceCo { multi_source });
+                return Ok(());
+            }
+            Action::RedactDeepActionSweep { reverse_order } => {
+                w.send(HOST, Call::RedactDeepActionSweep { reverse_order });
+                return Ok(());
+            }
             Action::Rotate { page } => {
                 m.turns[page] = (m.turns[page] + 1) % 4;
                 (Call::Rotate { page }, Kind::Rotate)
@@ -1086,6 +1408,24 @@ impl Test for RedactionTest {
                 expect_eq!("dup-kids-leaked-bot", out.leaked_bot, false);
                 expect_eq!("dup-kids-top-pixel-redacted", out.top_px != [255, 0, 0], true);
                 expect_eq!("dup-kids-bot-pixel-redacted", out.bot_px != [255, 0, 0], true);
+                return Ok(());
+            }
+            (Call::RedactFormChoiceCo { .. }, Reply::FormChoiceCo(out)) => {
+                expect_eq!("form-choice-selected-empty", out.choice_selected_empty, true);
+                expect_eq!("form-choice-no-i-key", out.choice_has_no_i_key, true);
+                expect_eq!("form-co-pruned", out.co_len, 1);
+                expect_eq!("form-choice-co-leaked-secret", out.leaked_secret, false);
+                expect_eq!("form-choice-co-keep-preserved", out.keep_preserved, true);
+                return Ok(());
+            }
+            (Call::RedactDeepActionSweep { .. }, Reply::DeepActionSweep(out)) => {
+                expect_eq!("deep-action-leaked-deep", out.leaked_deep, false);
+                expect_eq!("deep-action-leaked-outline", out.leaked_outline, false);
+                expect_eq!("deep-action-leaked-note", out.leaked_note, false);
+                expect_eq!("deep-action-keep-deep-uri", out.keep_deep_uri, true);
+                expect_eq!("deep-action-keep-submit-uri", out.keep_submit_uri, true);
+                expect_eq!("deep-action-keep-promoted-uri", out.keep_promoted_uri, true);
+                expect_eq!("deep-action-undo-restored", out.undo_restored, true);
                 return Ok(());
             }
             (Call::Save { incremental, .. }, reply) if incremental && st.pending == Some(false) => match reply {
