@@ -11,9 +11,10 @@
 //! (disabled when unavailable) with zero horizontal layout shift as jump history changes.
 //!
 //! --plant-bug keeps the tool waiting behind the start screen after Cancel, so it runs on the next
-//! PDF. By --bug-name: `desktop-ui-tools-surface-bloat` puts All tools in the toolbar unasked, and
+//! PDF. By --bug-name: `desktop-ui-tools-surface-bloat` puts All tools in the toolbar unasked,
 //! `readonly-toolbar-drops-disabled-nav` drops temporarily disabled tools from a read-only
-//! document's toolbar.
+//! document's toolbar, and `all-tools-empty-columns` widens the All tools popover on an EPUB back
+//! to four columns so trailing blank column space appears.
 
 use super::{Desktop, Rt, WINDOW, key, settle};
 use crate::common;
@@ -30,6 +31,7 @@ const HOST: &str = "desktop-ui-tools-surface";
 const BUG: &str = "desktop-ui-tools-surface-cancel-kept";
 const BUG_BLOAT: &str = "desktop-ui-tools-surface-bloat";
 const BUG_READONLY_NAV_DROP: &str = "readonly-toolbar-drops-disabled-nav";
+const BUG_EMPTY_COLUMNS: &str = super::invariants::BUG_ALL_TOOLS_EMPTY_COLUMNS;
 
 /// Two pages with a form field and a comment, one plain page, no PDF at all, and a read-only EPUB.
 const FILES: [&str; 4] = ["form.pdf", "plain.pdf", "notes.pdf", "book.epub"];
@@ -191,6 +193,11 @@ pub(super) struct PanelSnap {
     /// Rows out of the window or under another.
     off: Vec<String>,
     groups: usize,
+    viewport_w: f32,
+    narrow: bool,
+    popover_rect: Option<[f32; 4]>,
+    group_rects: Vec<[f32; 4]>,
+    a11y_issues: Vec<String>,
 }
 
 /// What's over the window: the last dialog's name, else the page tool armed.
@@ -220,7 +227,7 @@ fn open_panel(rt: &mut Rt) -> Result<(), String> {
     click(rt, "more-all-tools")
 }
 
-fn panel_snap(rt: &mut Rt) -> PanelSnap {
+fn panel_snap(rt: &mut Rt, narrow: bool, baseline_a11y: &[String]) -> PanelSnap {
     let want: Vec<String> = toolbox::GROUPS.iter().flat_map(|g| g.tools).filter(|id| commands::by_id(id).is_some_and(|c| c.is_enabled(&rt.state))).map(|id| id.to_string()).collect();
     let rows: Vec<(String, [f32; 4])> = rt.elements().iter().filter(|e| !e.exiting).filter_map(|e| Some((e.key.as_deref()?.strip_prefix("all-tools-").filter(|id| commands::by_id(id).is_some())?.to_string(), e.rect))).collect();
     let (w, _) = rt.viewport();
@@ -237,11 +244,26 @@ fn panel_snap(rt: &mut Rt) -> PanelSnap {
         }
     }
     let has = |id: &str| rows.iter().any(|(r, _)| r == id);
+    let group_rects: Vec<[f32; 4]> = toolbox::GROUPS.iter().filter_map(|g| rt.presented(g.id).map(|(r, _)| r)).collect();
+    let a11y_issues: Vec<String> = rt
+        .a11y_audit()
+        .into_iter()
+        .filter_map(|i| {
+            let panel_owned = i.key.as_deref().is_some_and(|k| k.starts_with("all-tools") || k.starts_with("tools-"));
+            let text = format!("{i:?}");
+            (panel_owned || !baseline_a11y.contains(&text)).then_some(text)
+        })
+        .collect();
     PanelSnap {
         missing: want.iter().filter(|id| !has(id)).cloned().collect(),
         extra: rows.iter().map(|(id, _)| id).filter(|id| !want.contains(id)).cloned().collect(),
         off,
-        groups: toolbox::GROUPS.iter().filter(|g| rt.presented(g.id).is_some()).count(),
+        groups: group_rects.len(),
+        viewport_w: w,
+        narrow,
+        popover_rect: rt.presented("all-tools-content").map(|(r, _)| r),
+        group_rects,
+        a11y_issues,
     }
 }
 
@@ -277,8 +299,9 @@ fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>, dir: &Path) -> Result<
                 rt.set_viewport((560.0, 480.0), 1.0);
                 settle(rt);
             }
+            let baseline_a11y: Vec<String> = rt.a11y_audit().into_iter().map(|i| format!("{i:?}")).collect();
             open_panel(rt)?;
-            panel = Some(panel_snap(rt));
+            panel = Some(panel_snap(rt, *narrow, &baseline_a11y));
             escape(rt);
             if rt.presented("all-tools-scroll").is_some() && rt.state.custom.menu.is_some() {
                 return Err("Esc didn't close All tools".into());
@@ -450,7 +473,8 @@ impl Host for ToolsHost {
             std::fs::write(dir.join(name), bytes).map_err(|e| Failure::assert(HOST, e.to_string()))?;
         }
         reader_desktop::config::set("toolbar.tools", None::<bool>);
-        let app = ToolsApp(Some(Desktop::start(dir)?));
+        let view_bug = ctx.bug.as_deref().filter(|b| *b == BUG_EMPTY_COLUMNS).map(str::to_string);
+        let app = ToolsApp(Some(Desktop::start_with_bug(dir, view_bug)?));
         Self::run(&app, |rt| {
             rt.state.tabs.clear();
             rt.state.tool_ids = None;
@@ -567,10 +591,12 @@ impl Test for ToolsSurface {
                 out.push(Choice::exact(Action::DropToMerge).weight(6));
             }
         }
+        if m.document().is_some() {
+            let wide_w = if m.epub_tab().is_some() { 5 } else { 2 };
+            out.push(Choice::exact(Action::Panel { narrow: false }).weight(wide_w));
+            out.push(Choice::exact(Action::Panel { narrow: true }).weight(2));
+        }
         if let Some(file) = m.pdf_document() {
-            for narrow in [false, true] {
-                out.push(Choice::exact(Action::Panel { narrow }).weight(2));
-            }
             for (i, (id, _)) in SHOWS.iter().enumerate() {
                 // Not one that can't run on it: that isn't in the panel. Sign and Edit text are the
                 // toolbar's, and Properties' titles are checked on the form.
@@ -722,10 +748,48 @@ impl Test for ToolsSurface {
                 return fail("readonly-nav-shift", shift.clone());
             }
         }
-        if let Some(p) = &snap.panel
-            && (!p.missing.is_empty() || !p.extra.is_empty() || !p.off.is_empty() || p.groups != toolbox::GROUPS.len())
-        {
-            return fail("panel", "All tools should list every tool that can run now, each in its place".into());
+        if let Some(p) = &snap.panel {
+            let want_groups = if m.epub_tab().is_some() { 2 } else { toolbox::GROUPS.len() };
+            if !p.missing.is_empty() || !p.extra.is_empty() || !p.off.is_empty() || p.groups != want_groups {
+                return fail("panel", format!("All tools should list every tool that can run now ({want_groups} groups), each in its place"));
+            }
+            if !p.a11y_issues.is_empty() {
+                return fail("panel-a11y", format!("All tools open had a11y_audit defects: {:?}", p.a11y_issues));
+            }
+            let Some(pop) = p.popover_rect else {
+                return fail("panel-popover", "missing all-tools-content popover rect".into());
+            };
+            if pop[2] <= 0.0 || pop[0] < -0.5 || pop[0] + pop[2] > p.viewport_w + 0.5 {
+                return fail("panel-bounds", format!("All tools popover {pop:?} escapes viewport width {}", p.viewport_w));
+            }
+            let u_left = p.group_rects.iter().map(|r| r[0]).fold(f32::INFINITY, f32::min);
+            let u_right = p.group_rects.iter().map(|r| r[0] + r[2]).fold(f32::NEG_INFINITY, f32::max);
+            let left_margin = u_left - pop[0];
+            let right_margin = (pop[0] + pop[2]) - u_right;
+            let fill_ratio = (u_right - u_left) / pop[2];
+            if left_margin < -0.5 || left_margin > 24.0 || right_margin < -0.5 || right_margin > 24.0 || fill_ratio < 0.85 {
+                return fail(
+                    "panel-empty-columns",
+                    format!(
+                        "All tools popover has trailing blank column space: pop={pop:?}, groups={:?}, margins=({left_margin:.1}, {right_margin:.1}), fill={fill_ratio:.2}",
+                        p.group_rects
+                    ),
+                );
+            }
+            let mut xs: Vec<f32> = Vec::new();
+            for r in &p.group_rects {
+                if !xs.iter().any(|x| (*x - r[0]).abs() <= 1.0) {
+                    xs.push(r[0]);
+                }
+            }
+            if !p.narrow {
+                if xs.len() != want_groups {
+                    return fail("panel-columns", format!("wide All tools expected {want_groups} columns, got {} ({:?})", xs.len(), p.group_rects));
+                }
+                if m.epub_tab().is_some() && pop[2] > 550.0 {
+                    return fail("panel-epub-width", format!("wide EPUB All tools popover too wide ({:.1} pt, expected compact 2-column width <= 550 pt)", pop[2]));
+                }
+            }
         }
         if m.panel != snap.panel.is_some() {
             return fail("panel", "All tools should have opened".into());
