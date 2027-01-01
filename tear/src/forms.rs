@@ -19,12 +19,18 @@ use serde_json::{Value as Json, json};
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
-use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World, expect_eq};
+use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World, expect_eq, g};
 
 /// Planted in this host, not in the core: choosing another radio button leaves the one that was
 /// on showing on. Proves the exclusivity checks can fail.
 const BUG: &str = "radio-left-on";
+/// Planted via `--bug-name`: reproduces pre-fix `Inspector::form` where `c.get::<Dict>(b"Parent")`
+/// hit `hayro-syntax`'s `parent_chain` guard and dropped inherited parent attributes across `/Kids`.
+const BUG_PARENT_INHERIT: &str = "form-inspect-drops-parent-inheritance";
+const INHERIT_TEXTS: [&str; 4] = ["Ada Lovelace", "Bo Li", "Order 42", "Parent Value"];
+const INHERIT_CHOICES: [(&str, &str); 3] = [("e0", "Alpha"), ("e1", "Beta"), ("e2", "Gamma")];
 const HOST: &str = "session";
 /// The fixture's pages, told apart by their widths: the first two carry the widgets.
 const WIDTHS: [u32; 3] = [300, 320, 340];
@@ -174,6 +180,42 @@ pub enum Action {
     SaveCopy { incremental: bool },
     Reopen { incremental: bool },
     Crash,
+    InspectParentInheritance { text_idx: usize, max_len: i32, align: i32, opt_idx: usize, depth: u8, clear_v: bool },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InheritFieldObs {
+    pub value: Option<Json>,
+    pub default: Option<Json>,
+    pub label: Option<String>,
+    pub align: Option<i32>,
+    pub max_len: Option<i32>,
+    pub default_appearance: Option<String>,
+    pub actions: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct InheritChoiceObs {
+    pub options: Vec<String>,
+    pub selected: Vec<usize>,
+    pub top_index: Option<i32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ParentInheritanceObs {
+    pub leaf: InheritFieldObs,
+    pub cli_leaf: InheritFieldObs,
+    pub edit_leaf_value: String,
+    pub cleared_value: Option<Json>,
+    pub cleared_default: Option<Json>,
+    pub edit_cleared_value: String,
+    pub choice: InheritChoiceObs,
+    pub cli_choice: InheritChoiceObs,
+    pub edit_choice_options: Vec<String>,
+    pub edit_choice_selected: Vec<usize>,
+    pub inline_kind: String,
+    pub inline_value: Option<Json>,
+    pub inline_annot_field: Option<String>,
 }
 
 /// A field as read: its value and where each of its widgets is (none: on no page).
@@ -293,6 +335,7 @@ pub struct Session {
     doc: EditDoc,
     dir: PathBuf,
     bug: bool,
+    bug_name: Option<String>,
     /// Calls so far, naming the files saves write.
     calls: usize,
 }
@@ -516,6 +559,181 @@ pub enum Reply {
     Saved { fields: View, looks: Look, drawn: Look },
     Refused(String),
     Replayed(usize),
+    ParentInheritance(Box<ParentInheritanceObs>),
+}
+
+fn build_inherited_form_pdf(val: &str, max_len: i32, align: i32, opt_idx: usize, depth: u8, clear_v: bool, drop_parent_attrs: bool) -> Vec<u8> {
+    let parent_attrs = if drop_parent_attrs {
+        String::new()
+    } else {
+        format!(" /V ({val}) /DV (Default Val) /TU (Group tooltip) /Q {align} /MaxLen {max_len} /DA (/Helv 11 Tf 0 g) /AA << /K << /S /JavaScript /JS (1) >> /F << /S /JavaScript /JS (2) >> >>")
+    };
+    let choice_attrs = if drop_parent_attrs {
+        String::new()
+    } else {
+        format!(" /Opt [[(e0) (Alpha)] [(e1) (Beta)] [(e2) (Gamma)]] /I [{opt_idx}] /TI {opt_idx}")
+    };
+    let inline_parent = if drop_parent_attrs {
+        "<< /FT /Tx /T (inline_parent) >>"
+    } else {
+        "<< /FT /Tx /T (inline_parent) /V (inline_val) >>"
+    };
+    let cleared_v = if clear_v { " /V null" } else { "" };
+    if depth >= 3 {
+        common::pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 8 0 R 10 0 R] >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 240 240] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R 9 0 R 10 0 R] >>".into(),
+            format!("<< /FT /Tx /T (gp){parent_attrs} /Kids [5 0 R] >>"),
+            "<< /T (mid) /Parent 4 0 R /Kids [6 0 R 7 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /Widget /T (leaf) /Parent 5 0 R /Rect [10 10 110 30] >>".into(),
+            format!("<< /Type /Annot /Subtype /Widget /T (cleared){cleared_v} /Parent 5 0 R /Rect [10 40 110 60] >>"),
+            format!("<< /FT /Ch /T (choice){choice_attrs} /Kids [9 0 R] >>"),
+            "<< /Type /Annot /Subtype /Widget /T (pick) /Parent 8 0 R /Rect [10 70 110 90] >>".into(),
+            format!("<< /Type /Annot /Subtype /Widget /T (inline_leaf) /Parent {inline_parent} /Rect [10 100 110 120] >>"),
+        ])
+    } else {
+        common::pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 7 0 R 9 0 R] >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 240 240] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 8 0 R 9 0 R] >>".into(),
+            format!("<< /FT /Tx /T (gp){parent_attrs} /Kids [5 0 R 6 0 R] >>"),
+            "<< /Type /Annot /Subtype /Widget /T (leaf) /Parent 4 0 R /Rect [10 10 110 30] >>".into(),
+            format!("<< /Type /Annot /Subtype /Widget /T (cleared){cleared_v} /Parent 4 0 R /Rect [10 40 110 60] >>"),
+            format!("<< /FT /Ch /T (choice){choice_attrs} /Kids [8 0 R] >>"),
+            "<< /Type /Annot /Subtype /Widget /T (pick) /Parent 7 0 R /Rect [10 70 110 90] >>".into(),
+            format!("<< /Type /Annot /Subtype /Widget /T (inline_leaf) /Parent {inline_parent} /Rect [10 100 110 120] >>"),
+        ])
+    }
+}
+
+fn sorted_actions(mut actions: Vec<String>) -> Vec<String> {
+    actions.sort();
+    actions
+}
+
+fn run_parent_inheritance_probe(
+    app: &Session,
+    text_idx: usize,
+    max_len: i32,
+    align: i32,
+    opt_idx: usize,
+    depth: u8,
+    clear_v: bool,
+) -> Result<Reply, Failure> {
+    let val = INHERIT_TEXTS[text_idx % INHERIT_TEXTS.len()];
+    let leaf_name = if depth >= 3 { "gp.mid.leaf" } else { "gp.leaf" };
+    let cleared_name = if depth >= 3 { "gp.mid.cleared" } else { "gp.cleared" };
+    let full_bytes = build_inherited_form_pdf(val, max_len, align, opt_idx, depth, clear_v, false);
+    let drop_bug = app.bug_name.as_deref() == Some(BUG_PARENT_INHERIT);
+    let inspect_bytes = if drop_bug {
+        build_inherited_form_pdf(val, max_len, align, opt_idx, depth, clear_v, true)
+    } else {
+        full_bytes.clone()
+    };
+
+    // EditDoc ground truth on the real hierarchical PDF.
+    let ed = reopen_bytes(full_bytes)?;
+    let ed_fields = forms::fields(&ed);
+    let ed_text = |name: &str| -> Result<String, Failure> {
+        let f = ed_fields.iter().find(|f| f.name == name).ok_or_else(|| Failure::assert("edit-field", format!("missing {name}")))?;
+        match &f.value {
+            Value::Text(t) => Ok(t.clone()),
+            other => Err(Failure::assert("edit-field-text", format!("{name}: {other:?}"))),
+        }
+    };
+    let edit_leaf_value = ed_text(leaf_name)?;
+    let edit_cleared_value = ed_text(cleared_name)?;
+    let ed_choice = ed_fields.iter().find(|f| f.name == "choice.pick").ok_or_else(|| Failure::assert("edit-choice", "missing choice.pick"))?;
+    let edit_choice_options = ed_choice.options.iter().map(|(_, d)| d.clone()).collect();
+    let edit_choice_selected = ed_choice.selected.clone();
+
+    // Direct Inspector::form() + Inspector::annotations().
+    let ins = common::ok("inherit-inspector-open", Inspector::open(Arc::new(Bytes::Owned(inspect_bytes.clone())), None))?;
+    let form = ins.form();
+    let find_f = |name: &str| -> Result<&reader_ops::inspect::Field, Failure> {
+        form.fields.iter().find(|f| f.name == name).ok_or_else(|| Failure::assert("inspect-field", format!("missing {name}")))
+    };
+    let lf = find_f(leaf_name)?;
+    let leaf = InheritFieldObs {
+        value: lf.value.clone(),
+        default: lf.default.clone(),
+        label: lf.label.clone(),
+        align: lf.align,
+        max_len: lf.max_len,
+        default_appearance: lf.default_appearance.clone(),
+        actions: sorted_actions(lf.actions.clone()),
+    };
+    let cf = find_f(cleared_name)?;
+    let ch = find_f("choice.pick")?;
+    let choice = InheritChoiceObs {
+        options: ch.options.clone(),
+        selected: ch.selected.clone(),
+        top_index: ch.top_index,
+    };
+    let inl = find_f("inline_parent.inline_leaf")?;
+    let annots = common::ok("inherit-annots", ins.annotations(0))?;
+    let inline_annot_field = annots.iter().filter_map(|a| a.field.as_ref()).find(|n| n.contains("inline_leaf")).cloned();
+
+    // Black-box CLI `darkline forms --json` check on the same PDF.
+    let probe_path = app.dir.join(format!("inherit-{}.pdf", app.calls));
+    common::ok("inherit-write", std::fs::write(&probe_path, &inspect_bytes))?;
+    let bin = crate::agent_tools::cli_binary()?;
+    let out = common::ok("cli-forms", Command::new(&bin).args(["forms", "--json"]).arg(&probe_path).output())?;
+    let _ = std::fs::remove_file(&probe_path);
+    if !out.status.success() {
+        return Err(Failure::assert("cli-forms-exit", format!("status {:?}: {}", out.status.code(), String::from_utf8_lossy(&out.stderr))));
+    }
+    let parsed: Json = common::ok("cli-forms-json", serde_json::from_slice(&out.stdout))?;
+    let cli_fields = parsed["fields"].as_array().ok_or_else(|| Failure::assert("cli-forms-fields", parsed.to_string()))?;
+    let find_cli = |name: &str| -> Result<&Json, Failure> {
+        cli_fields.iter().find(|f| f["name"].as_str() == Some(name)).ok_or_else(|| Failure::assert("cli-field", format!("missing {name}")))
+    };
+    let clf = find_cli(leaf_name)?;
+    let cli_leaf = InheritFieldObs {
+        value: clf.get("value").cloned(),
+        default: clf.get("default").cloned(),
+        label: clf.get("label").and_then(Json::as_str).map(str::to_string),
+        align: clf.get("align").and_then(Json::as_i64).map(|n| n as i32),
+        max_len: clf.get("max_len").and_then(Json::as_i64).map(|n| n as i32),
+        default_appearance: clf.get("default_appearance").and_then(Json::as_str).map(str::to_string),
+        actions: sorted_actions(
+            clf.get("actions")
+                .and_then(Json::as_array)
+                .map(|a| a.iter().filter_map(Json::as_str).map(str::to_string).collect())
+                .unwrap_or_default(),
+        ),
+    };
+    let cch = find_cli("choice.pick")?;
+    let cli_choice = InheritChoiceObs {
+        options: cch
+            .get("options")
+            .and_then(Json::as_array)
+            .map(|a| a.iter().filter_map(Json::as_str).map(str::to_string).collect())
+            .unwrap_or_default(),
+        selected: cch
+            .get("selected")
+            .and_then(Json::as_array)
+            .map(|a| a.iter().filter_map(Json::as_u64).map(|n| n as usize).collect())
+            .unwrap_or_default(),
+        top_index: cch.get("top_index").and_then(Json::as_i64).map(|n| n as i32),
+    };
+
+    Ok(Reply::ParentInheritance(Box::new(ParentInheritanceObs {
+        leaf,
+        cli_leaf,
+        edit_leaf_value,
+        cleared_value: cf.value.clone(),
+        cleared_default: cf.default.clone(),
+        edit_cleared_value,
+        choice,
+        cli_choice,
+        edit_choice_options,
+        edit_choice_selected,
+        inline_kind: inl.kind.clone(),
+        inline_value: inl.value.clone(),
+        inline_annot_field,
+    })))
 }
 
 /// The session as a reader sees it: its fields and their widgets' looks; what saving would write
@@ -548,7 +766,7 @@ impl Host for SessionHost {
         let file = dir.join("form.pdf");
         common::ok("tmp", std::fs::write(&file, fixture()))?;
         let doc = open_file(&file)?;
-        Ok(Session { doc, dir, bug: ctx.bug.as_deref() == Some(BUG), calls: 0 })
+        Ok(Session { doc, dir, bug: ctx.bug.as_deref() == Some(BUG), bug_name: ctx.bug.clone(), calls: 0 })
     }
 
     fn act(&self, app: &mut Session, action: Action, _ctx: &HostCtx) -> Result<Reply, Failure> {
@@ -645,6 +863,9 @@ impl Host for SessionHost {
                 app.doc = doc;
                 let _ = std::fs::remove_file(&path);
                 return Ok(Reply::Replayed(n));
+            }
+            Action::InspectParentInheritance { text_idx, max_len, align, opt_idx, depth, clear_v } => {
+                return run_parent_inheritance_probe(app, text_idx, max_len, align, opt_idx, depth, clear_v);
             }
         }
         Ok(Reply::Done)
@@ -764,6 +985,23 @@ impl Test for FormsTest {
             c.push(Choice::exact(Action::Reopen { incremental }).weight(2));
         }
         c.push(Choice::exact(Action::Crash));
+        c.push(
+            Choice::generated(
+                "inspect-parent-inheritance",
+                g::object([(
+                    "InspectParentInheritance",
+                    g::object([
+                        ("text_idx", g::int(0, INHERIT_TEXTS.len() as i64 - 1)),
+                        ("max_len", g::int(16, 64)),
+                        ("align", g::int(0, 2)),
+                        ("opt_idx", g::int(0, INHERIT_CHOICES.len() as i64 - 1)),
+                        ("depth", g::int(2, 3)),
+                        ("clear_v", g::boolean()),
+                    ]),
+                )]),
+            )
+            .weight(12),
+        );
         c
     }
 
@@ -805,7 +1043,7 @@ impl Test for FormsTest {
             }
             // The journal keeps what undo can replay; redo doesn't survive a crash.
             Action::Crash => s.redo.clear(),
-            Action::FillBad { .. } | Action::SaveCopy { .. } | Action::Reopen { .. } => {}
+            Action::FillBad { .. } | Action::SaveCopy { .. } | Action::Reopen { .. } | Action::InspectParentInheritance { .. } => {}
         }
         w.send(HOST, action);
         Ok(())
@@ -845,6 +1083,41 @@ impl Test for FormsTest {
             }
             (_, Reply::Refused(why)) => return Err(Failure::assert("save", why)),
             (Action::Crash, Reply::Replayed(n)) => expect_eq!("journal-replay-count", n, s.undo.len()),
+            (Action::InspectParentInheritance { text_idx, max_len, align, opt_idx, clear_v, .. }, Reply::ParentInheritance(obs)) => {
+                let want_val = INHERIT_TEXTS[*text_idx % INHERIT_TEXTS.len()];
+                let want_leaf = InheritFieldObs {
+                    value: Some(json!(want_val)),
+                    default: Some(json!("Default Val")),
+                    label: Some("Group tooltip".into()),
+                    align: Some(*align),
+                    max_len: Some(*max_len),
+                    default_appearance: Some("/Helv 11 Tf 0 g".into()),
+                    actions: vec!["F".into(), "K".into()],
+                };
+                expect_eq!("inherit-inspect-leaf", obs.leaf, want_leaf);
+                expect_eq!("inherit-cli-leaf", obs.cli_leaf, want_leaf);
+                expect_eq!("inherit-edit-leaf-parity", obs.edit_leaf_value, want_val);
+                if *clear_v {
+                    expect_eq!("inherit-cleared-v-null", obs.cleared_value, None::<Json>);
+                    expect_eq!("inherit-edit-cleared-v-null", obs.edit_cleared_value, "");
+                } else {
+                    expect_eq!("inherit-cleared-v-inherited", obs.cleared_value, Some(json!(want_val)));
+                    expect_eq!("inherit-edit-cleared-v-inherited", obs.edit_cleared_value, want_val);
+                }
+                expect_eq!("inherit-cleared-dv", obs.cleared_default, Some(json!("Default Val")));
+                let want_choice = InheritChoiceObs {
+                    options: INHERIT_CHOICES.iter().map(|(_, d)| (*d).to_string()).collect(),
+                    selected: vec![*opt_idx],
+                    top_index: Some(*opt_idx as i32),
+                };
+                expect_eq!("inherit-inspect-choice", obs.choice, want_choice);
+                expect_eq!("inherit-cli-choice", obs.cli_choice, want_choice);
+                expect_eq!("inherit-edit-choice-options", obs.edit_choice_options, want_choice.options);
+                expect_eq!("inherit-edit-choice-selected", obs.edit_choice_selected, want_choice.selected);
+                expect_eq!("inherit-inline-kind", obs.inline_kind, "text");
+                expect_eq!("inherit-inline-value", obs.inline_value, Some(json!("inline_val")));
+                expect_eq!("inherit-inline-annot-field", obs.inline_annot_field.as_deref(), Some("inline_parent.inline_leaf"));
+            }
             _ => {}
         }
         Ok(())
