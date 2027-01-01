@@ -1507,6 +1507,184 @@ fn heading_keep_with_next_and_no_blank_leading_page() {
 }
 
 #[test]
+fn child_margins_stay_inside_bordered_boxes_and_collapse_through_plain_ones() {
+    let css = "p { margin: 20pt 0; text-indent: 0; font-size: 12pt; line-height: 1.5; }
+p.flat { margin: 0; }
+div { margin: 0; padding: 0; }
+div.box { background-color: #cccccc; border-top: solid 1pt; border-bottom: solid 1pt; }
+div.padonly { padding: 10pt 0; }
+div.cap-outer { border-top: solid 1pt; border-bottom: solid 1pt; background-color: #dddddd; }
+div.cap-mid { margin-top: 100pt; }
+p.cap-inner { margin: 200pt 0 10pt 0; }
+p.spacer { margin: 0; font-size: 12pt; line-height: 1.5; }
+td { border: 1pt solid #333333; padding: 0; }
+div.cellbox { background-color: #cccccc; padding: 1pt; }";
+    let ch1 = xhtml_doc(
+        "Margins",
+        r#"<link rel="stylesheet" type="text/css" href="book.css"/>"#,
+        r#"<div class="box"><p>Top</p></div><p class="flat">AfterTop</p><p>Before</p><div class="box"><p>Middle</p></div>
+<div><p>WrapA</p></div><div><p>WrapB</p></div><div><p>WrapC</p></div><p class="flat">Flat</p>"#,
+    );
+    // Chapter 2: nested large top margins at top of page respect the single 15% cap,
+    // and padding-only containers without border/background keep symmetric child margins.
+    let ch2 = xhtml_doc(
+        "CapsAndPadding",
+        r#"<link rel="stylesheet" type="text/css" href="book.css"/>"#,
+        r#"<div class="cap-outer"><div class="cap-mid"><p class="cap-inner">Capped</p></div></div>
+<div class="padonly"><p>Padded</p></div><p class="flat">AfterPad</p>"#,
+    );
+    // Chapter 3: bordered box opening near page bottom moves cleanly to next page without
+    // losing its first child's top margin.
+    let mut ch3_body = String::new();
+    for i in 0..27 {
+        ch3_body.push_str(&format!("<p class=\"spacer\">Line {i}</p>"));
+    }
+    ch3_body.push_str(r#"<div class="box"><p>NextPageBox</p></div>"#);
+    let ch3 = xhtml_doc(
+        "PageBottomBox",
+        r#"<link rel="stylesheet" type="text/css" href="book.css"/>"#,
+        &ch3_body,
+    );
+    // Chapter 4: shaded box with bottom margin inside a table cell does not overflow next row.
+    let ch4 = xhtml_doc(
+        "TableCellBox",
+        r#"<link rel="stylesheet" type="text/css" href="book.css"/>"#,
+        r#"<table><tbody><tr><td><div class="cellbox"><p>CellA</p></div></td></tr><tr><td><p class="flat">CellB</p></td></tr></tbody></table>"#,
+    );
+    let opf = opf_doc(
+        "3.0",
+        r#"<dc:title>Margins</dc:title><dc:language>en</dc:language><dc:identifier id="pub-id">urn:isbn:margins</dc:identifier>"#,
+        r#"<item id="css" href="book.css" media-type="text/css"/>
+<item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+<item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+<item id="ch3" href="ch3.xhtml" media-type="application/xhtml+xml"/>
+<item id="ch4" href="ch4.xhtml" media-type="application/xhtml+xml"/>"#,
+        "",
+        r#"<itemref idref="ch1"/><itemref idref="ch2"/><itemref idref="ch3"/><itemref idref="ch4"/>"#,
+    );
+    let epub = build_epub(vec![
+        text_file("OEBPS/content.opf", &opf),
+        text_file("OEBPS/book.css", css),
+        text_file("OEBPS/ch1.xhtml", &ch1),
+        text_file("OEBPS/ch2.xhtml", &ch2),
+        text_file("OEBPS/ch3.xhtml", &ch3),
+        text_file("OEBPS/ch4.xhtml", &ch4),
+    ]);
+    let opts = base_layout_opts();
+    let fonts: Arc<dyn FontProvider> = Arc::new(TestFonts::new());
+    let book = open_epub(epub, fonts.clone()).expect("open margins book");
+    let layout = layout_epub(&book, &opts, fonts).expect("layout margins book");
+
+    // Chapter 1: top-of-page & mid-page bordered boxes, no leaked bottom margin, plain collapse.
+    let page0 = layout_page(&layout, 0).expect("ch1 page");
+    let spans: Vec<(f32, f32)> = page0.blocks.iter().map(|b| (b.y_top, b.y_bottom)).collect();
+    assert_eq!(spans.len(), 8, "one span per paragraph: {spans:?}");
+    let boxes: Vec<(f32, f32)> = page0
+        .cmds
+        .iter()
+        .filter_map(|cmd| match cmd {
+            DrawCmd::FillRect { rect, .. } if rect.y1 - rect.y0 > 10.0 => Some((rect.y0, rect.y1)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(boxes.len(), 2, "one background per box: {boxes:?}");
+    assert!(
+        (boxes[0].0 - opts.margin_vertical_pt).abs() < 0.1,
+        "first box starts at y_top without spurious margin: {}",
+        boxes[0].0
+    );
+    for (shade, text) in [(boxes[0], spans[0]), (boxes[1], spans[3])] {
+        let (above, below) = (text.0 - shade.0, shade.1 - text.1);
+        assert!(
+            (above - 21.0).abs() < 0.1,
+            "margin and border above the text: {above}"
+        );
+        assert!(
+            (below - 21.0).abs() < 0.1,
+            "margin and border below the text: {below}"
+        );
+    }
+    // AfterTop has margin 0 and div.box has margin 0, so it sits flush below boxes[0].
+    assert!(
+        (spans[1].0 - boxes[0].1).abs() < 0.1,
+        "child bottom margin must not leak past bordered box: {} vs {}",
+        spans[1].0,
+        boxes[0].1
+    );
+    for pair in spans[4..].windows(2) {
+        let gap = pair[1].0 - pair[0].1;
+        assert!(
+            (gap - 20.0).abs() < 0.1,
+            "margins collapse through a plain wrapper: {gap}"
+        );
+    }
+
+    // Chapter 2: single 15% cap across nested wrappers & symmetric padding-only box.
+    let page1 = layout_page(&layout, 1).expect("ch2 page");
+    let spans2: Vec<(f32, f32)> = page1.blocks.iter().map(|b| (b.y_top, b.y_bottom)).collect();
+    assert_eq!(spans2.len(), 3, "ch2 spans: {spans2:?}");
+    let content_h = opts.page_height_pt - 2.0 * opts.margin_vertical_pt;
+    let cap_above = spans2[0].0 - (opts.margin_vertical_pt + 1.0);
+    assert!(
+        (cap_above - content_h * 0.15).abs() < 0.2,
+        "nested top-of-page margins capped once to 15%: got {cap_above}, want {}",
+        content_h * 0.15
+    );
+    let pad_above = spans2[1].0 - (spans2[0].1 + 11.0);
+    let pad_below = spans2[2].0 - spans2[1].1;
+    assert!(
+        (pad_above - 30.0).abs() < 0.1 && (pad_below - 30.0).abs() < 0.1,
+        "padding-only box keeps child margins symmetrically: above={pad_above}, below={pad_below}"
+    );
+
+    // Chapter 3: bordered box pushed from near page bottom to next page keeps top margin.
+    let ch3_p2 = layout_page(&layout, 3).expect("ch3 second page");
+    let ch3_spans: Vec<(f32, f32)> = ch3_p2.blocks.iter().map(|b| (b.y_top, b.y_bottom)).collect();
+    let ch3_boxes: Vec<(f32, f32)> = ch3_p2
+        .cmds
+        .iter()
+        .filter_map(|cmd| match cmd {
+            DrawCmd::FillRect { rect, .. } if rect.y1 - rect.y0 > 10.0 => Some((rect.y0, rect.y1)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ch3_boxes.len(), 1, "one box on ch3 page 2: {ch3_boxes:?}");
+    assert_eq!(ch3_spans.len(), 1, "one span on ch3 page 2: {ch3_spans:?}");
+    let above3 = ch3_spans[0].0 - ch3_boxes[0].0;
+    let below3 = ch3_boxes[0].1 - ch3_spans[0].1;
+    assert!(
+        (above3 - 21.0).abs() < 0.1 && (below3 - 21.0).abs() < 0.1,
+        "near-bottom box moved to next page keeps symmetric margins: above={above3}, below={below3}"
+    );
+
+    // Chapter 4: shaded box inside table cell does not paint past row 0 into row 1.
+    let ch4_p = layout_page(&layout, 4).expect("ch4 table page");
+    let cell_shade = ch4_p
+        .cmds
+        .iter()
+        .find_map(|cmd| match cmd {
+            DrawCmd::FillRect { rect, color, .. }
+                if rect.y1 - rect.y0 > 20.0 && color.0[0] == 0xcc =>
+            {
+                Some(*rect)
+            }
+            _ => None,
+        })
+        .expect("cellbox background rect");
+    let cell_b_top = ch4_p
+        .glyphs
+        .iter()
+        .filter(|g| g.text == "B")
+        .map(|g| g.rect.y0)
+        .fold(f32::INFINITY, f32::min);
+    assert!(
+        cell_shade.y1 <= cell_b_top + 0.1,
+        "shaded cellbox bottom ({}) must not overlap next table row ({cell_b_top})",
+        cell_shade.y1
+    );
+}
+
+#[test]
 fn images_svg_cover_and_fxl_rtl() {
     let png_pixels: [u8; 16] = [
         255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 128,
