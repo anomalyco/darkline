@@ -37,6 +37,9 @@ const BUG_HARAKAT_DROP: &str = "page-text-harakat-mark-dropped";
 /// Planted via `--bug-name`: zeroes the width of the TeX font's 0x2D code so its U+00AD soft
 /// hyphens are undrawn and mid-line hyphens disappear from extracted text.
 const BUG_SOFT_HYPHEN: &str = "drawn-soft-hyphen-stripped";
+/// Planted via `--bug-name`: reverts multi-file hOCR page, line and word IDs to `ppageno + 1`
+/// so multi-file exports repeat `page_1` / `line_1_*` / `word_1_*` within one XHTML document.
+const BUG_HOCR_DUP_IDS: &str = "hocr-duplicate-ids";
 const HOST: &str = "session";
 const PAGE_H: f64 = 792.0;
 
@@ -98,6 +101,25 @@ pub enum Action {
     CheckUnmappedGlyph { type0: bool, source: UnmappedSource, code_idx: usize, mark: u8 },
     CheckOpaqueSfnt { face: usize, cid_num: u8, flags_idx: usize, form_xobject: bool, size_tenths: u16 },
     CheckDrawnSoftHyphen,
+    CheckHocrIds { files: u8, pages: u8, spec: HocrSpec },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HocrSpec {
+    First,
+    All,
+    Second,
+    Reversed,
+    RepeatedFirst,
+    DuplicatePath,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExpectedHocrPage {
+    pub file: String,
+    pub id_num: usize,
+    pub ppageno: usize,
+    pub token: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -457,6 +479,7 @@ pub enum Call {
     CheckUnmappedGlyph { type0: bool, source: UnmappedSource, code_idx: usize, mark: u8 },
     CheckOpaqueSfnt { face: usize, cid_num: u8, flags_idx: usize, form_xobject: bool, size_tenths: u16 },
     CheckDrawnSoftHyphen,
+    CheckHocrIds { files: u8, pages: u8, spec: HocrSpec },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -520,6 +543,10 @@ pub enum Reply {
         refused: usize,
         edited_search: Vec<(Option<i32>, String)>,
         edited_text: String,
+    },
+    HocrIds {
+        hocr: String,
+        expected: Vec<ExpectedHocrPage>,
     },
 }
 
@@ -677,6 +704,9 @@ impl Host for SessionHost {
             }
             Call::CheckDrawnSoftHyphen => {
                 run_soft_hyphen_probe(&app.dir, app.bug_name.as_deref() == Some(BUG_SOFT_HYPHEN))?
+            }
+            Call::CheckHocrIds { files, pages, spec } => {
+                run_hocr_ids_probe(&app.dir, files, pages, spec, app.bug_name.as_deref() == Some(BUG_HOCR_DUP_IDS))?
             }
         })
     }
@@ -850,6 +880,30 @@ impl Test for TextTest {
             .weight(25),
         );
         c.push(Choice::exact(Action::CheckDrawnSoftHyphen).weight(60));
+        c.push(
+            Choice::generated(
+                "check-hocr-ids",
+                g::object([(
+                    "CheckHocrIds",
+                    g::object([
+                        ("files", g::int(1, 3)),
+                        ("pages", g::int(1, 3)),
+                        (
+                            "spec",
+                            g::frequency(vec![
+                                (2, g::constant(HocrSpec::First)),
+                                (2, g::constant(HocrSpec::All)),
+                                (2, g::constant(HocrSpec::Second)),
+                                (2, g::constant(HocrSpec::Reversed)),
+                                (1, g::constant(HocrSpec::RepeatedFirst)),
+                                (2, g::constant(HocrSpec::DuplicatePath)),
+                            ]),
+                        ),
+                    ]),
+                )]),
+            )
+            .weight(60),
+        );
         c
     }
 
@@ -864,6 +918,7 @@ impl Test for TextTest {
                 | Action::CheckUnmappedGlyph { .. }
                 | Action::CheckOpaqueSfnt { .. }
                 | Action::CheckDrawnSoftHyphen
+                | Action::CheckHocrIds { .. }
         );
         let by = if is_probe { s.offer } else { s.offer.take() };
         let pp = LINES.len();
@@ -903,6 +958,7 @@ impl Test for TextTest {
                 Call::CheckOpaqueSfnt { face, cid_num, flags_idx, form_xobject, size_tenths }
             }
             Action::CheckDrawnSoftHyphen => Call::CheckDrawnSoftHyphen,
+            Action::CheckHocrIds { files, pages, spec } => Call::CheckHocrIds { files, pages, spec },
         };
         w.send(HOST, call);
         Ok(())
@@ -1148,6 +1204,86 @@ impl Test for TextTest {
                         return Err(Failure::assert(
                             "soft-hyphen-edited-text",
                             format!("edited `text` lacks {wanted:?}: {edited_text:?}"),
+                        ));
+                    }
+                }
+                return Ok(());
+            }
+            (Call::CheckHocrIds { .. }, Reply::HocrIds { hocr, expected }) => {
+                let opts = roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() };
+                let doc = common::ok("hocr-valid-xml", roxmltree::Document::parse_with_options(&hocr, opts))?;
+                let mut seen_ids = std::collections::HashSet::new();
+                for node in doc.descendants() {
+                    if let Some(id) = node.attribute("id") {
+                        if id.is_empty() {
+                            return Err(Failure::assert("hocr-nonempty-id", "empty hOCR id attribute"));
+                        }
+                        if !seen_ids.insert(id) {
+                            return Err(Failure::assert("hocr-unique-ids", format!("duplicate hOCR id {id:?}")));
+                        }
+                    }
+                }
+                let pages: Vec<_> = doc
+                    .descendants()
+                    .filter(|n| n.has_tag_name("div") && n.attribute("class") == Some("ocr_page"))
+                    .collect();
+                expect_eq!("hocr-page-count", pages.len(), expected.len());
+                for (page_node, want) in pages.iter().zip(&expected) {
+                    let want_page_id = format!("page_{}", want.id_num);
+                    expect_eq!("hocr-page-id", page_node.attribute("id"), Some(want_page_id.as_str()));
+                    let title = page_node.attribute("title").unwrap_or("");
+                    let want_image = format!("image \"{}\";", want.file);
+                    let want_ppageno = format!("ppageno {}", want.ppageno);
+                    if !title.contains(&want_image) {
+                        return Err(Failure::assert(
+                            "hocr-page-image",
+                            format!("title {title:?} missing {want_image:?}"),
+                        ));
+                    }
+                    if !title.ends_with(&want_ppageno) {
+                        return Err(Failure::assert(
+                            "hocr-page-ppageno",
+                            format!("title {title:?} missing {want_ppageno:?}"),
+                        ));
+                    }
+                    let line_prefix = format!("line_{}_", want.id_num);
+                    let word_prefix = format!("word_{}_", want.id_num);
+                    let mut words = Vec::new();
+                    let mut line_count = 0usize;
+                    for child in page_node.descendants() {
+                        match child.attribute("class") {
+                            Some("ocr_line") => {
+                                line_count += 1;
+                                let id = child.attribute("id").unwrap_or("");
+                                if !id.starts_with(&line_prefix) {
+                                    return Err(Failure::assert(
+                                        "hocr-line-id-prefix",
+                                        format!("line id {id:?} does not start with {line_prefix:?}"),
+                                    ));
+                                }
+                            }
+                            Some("ocrx_word") => {
+                                let id = child.attribute("id").unwrap_or("");
+                                if !id.starts_with(&word_prefix) {
+                                    return Err(Failure::assert(
+                                        "hocr-word-id-prefix",
+                                        format!("word id {id:?} does not start with {word_prefix:?}"),
+                                    ));
+                                }
+                                if let Some(t) = child.text() {
+                                    words.push(t);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    if line_count == 0 {
+                        return Err(Failure::assert("hocr-has-lines", format!("page {want_page_id} emitted no ocr_line spans")));
+                    }
+                    if !words.iter().any(|w| *w == want.token) {
+                        return Err(Failure::assert(
+                            "hocr-page-word",
+                            format!("page {want_page_id} words {words:?} missing {:?}", want.token),
                         ));
                     }
                 }
@@ -1785,6 +1921,109 @@ fn run_soft_hyphen_probe(dir: &Path, strip_hyphens_bug: bool) -> Result<Reply, F
         edited_search,
         edited_text,
     })
+}
+
+fn hocr_probe_pdf(file_idx: usize, page_count: usize) -> Vec<u8> {
+    let mut objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        String::new(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+    ];
+    let mut kids = Vec::with_capacity(page_count);
+    for pi in 0..page_count {
+        let page_obj = objs.len() + 1;
+        let content_obj = page_obj + 1;
+        kids.push(format!("{page_obj} 0 R"));
+        let stream = format!(
+            "BT /F1 12 Tf 72 720 Td (Doc{file_idx}Page{pi} Alpha) Tj ET\nBT /F1 12 Tf 72 690 Td (LineTwo Beta{file_idx}{pi}) Tj ET\n"
+        );
+        objs.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {content_obj} 0 R /Resources << /Font << /F1 3 0 R >> >> >>"
+        ));
+        objs.push(format!("<< /Length {} >>\nstream\n{stream}endstream", stream.len()));
+    }
+    objs[1] = format!("<< /Type /Pages /Kids [{}] /Count {page_count} >>", kids.join(" "));
+    common::pdf(&objs)
+}
+
+/// Simulates the pre-fix hOCR ID bug by rewriting every `ocr_page` block's page/line/word IDs
+/// back to `ppageno + 1` instead of sequential document-order numbers.
+fn plant_hocr_duplicate_ids(html: &str) -> String {
+    const MARKER: &str = "<div class=\"ocr_page\"";
+    let mut parts = html.split(MARKER);
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for chunk in parts {
+        out.push_str(MARKER);
+        let rewritten = (|| {
+            let id_start = chunk.find("id=\"page_")? + "id=\"page_".len();
+            let id_end = id_start + chunk[id_start..].find('"')?;
+            let old_p = &chunk[id_start..id_end];
+            let pp_start = chunk.find("ppageno ")? + "ppageno ".len();
+            let pp_end = pp_start + chunk[pp_start..].find('"')?;
+            let pp: usize = chunk[pp_start..pp_end].parse().ok()?;
+            let new_p = (pp + 1).to_string();
+            Some(
+                chunk
+                    .replace(&format!("id=\"page_{old_p}\""), &format!("id=\"page_{new_p}\""))
+                    .replace(&format!("id=\"line_{old_p}_"), &format!("id=\"line_{new_p}_"))
+                    .replace(&format!("id=\"word_{old_p}_"), &format!("id=\"word_{new_p}_")),
+            )
+        })();
+        out.push_str(rewritten.as_deref().unwrap_or(chunk));
+    }
+    out
+}
+
+/// Drives the real CLI `text --format hocr` across single- and multi-file inputs and returns the
+/// raw XHTML output together with the expected page IDs, local `ppageno` values and page tokens.
+fn run_hocr_ids_probe(dir: &Path, files: u8, pages: u8, spec: HocrSpec, dup_ids_bug: bool) -> Result<Reply, Failure> {
+    let files = files.clamp(1, 3) as usize;
+    let pages = pages.clamp(1, 3) as usize;
+    let mut paths = Vec::with_capacity(files);
+    for fi in 0..files {
+        let path = dir.join(format!("hocr-{fi}-{pages}.pdf"));
+        common::ok("hocr-write", std::fs::write(&path, hocr_probe_pdf(fi, pages)))?;
+        let shown = path.to_str().ok_or_else(|| Failure::assert("path", format!("{} isn't UTF-8", path.display())))?.to_string();
+        paths.push(shown);
+    }
+    let input_files: Vec<(usize, String)> = if spec == HocrSpec::DuplicatePath {
+        vec![(0, paths[0].clone()), (0, paths[0].clone())]
+    } else {
+        paths.into_iter().enumerate().collect()
+    };
+    let (page_arg, selected): (&str, Vec<usize>) = match spec {
+        HocrSpec::All => ("all", (0..pages).collect()),
+        HocrSpec::First | HocrSpec::DuplicatePath => ("1", vec![0]),
+        HocrSpec::Second => if pages >= 2 { ("2", vec![1]) } else { ("1", vec![0]) },
+        HocrSpec::Reversed => if pages >= 2 { ("2,1", vec![1, 0]) } else { ("1", vec![0]) },
+        HocrSpec::RepeatedFirst => ("1,1", vec![0]),
+    };
+    let many = input_files.len() > 1;
+    let mut seq = 0usize;
+    let mut expected = Vec::new();
+    for (fi, file) in &input_files {
+        for &pp in &selected {
+            seq += 1;
+            let id_num = if many { seq } else { pp + 1 };
+            expected.push(ExpectedHocrPage {
+                file: file.clone(),
+                id_num,
+                ppageno: pp,
+                token: format!("Doc{fi}Page{pp}"),
+            });
+        }
+    }
+    let cli = crate::agent_tools::cli_binary()?;
+    let mut args = vec!["text"];
+    for (_, file) in &input_files {
+        args.push(file.as_str());
+    }
+    args.extend(["--format", "hocr", "-p", page_arg]);
+    let (_, mut hocr) = checked_cli(&cli, &args)?;
+    if dup_ids_bug && many {
+        hocr = plant_hocr_duplicate_ids(&hocr);
+    }
+    Ok(Reply::HocrIds { hocr, expected })
 }
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {
