@@ -15,6 +15,7 @@ use std::ffi::{CStr, CString};
 use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::ptr;
 use std::sync::{Arc, OnceLock};
 use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World, expect_eq, g};
@@ -33,6 +34,9 @@ const BUG_UNMAPPED_LEAK: &str = "page-text-unmapped-ascii-leak";
 /// Planted via `--bug-name`: writes the bare unvowelled Arabic word into the synthetic PDF so the
 /// search highlight span and extracted text miss the expected harakat marks.
 const BUG_HARAKAT_DROP: &str = "page-text-harakat-mark-dropped";
+/// Planted via `--bug-name`: zeroes the width of the TeX font's 0x2D code so its U+00AD soft
+/// hyphens are undrawn and mid-line hyphens disappear from extracted text.
+const BUG_SOFT_HYPHEN: &str = "drawn-soft-hyphen-stripped";
 const HOST: &str = "session";
 const PAGE_H: f64 = 792.0;
 
@@ -93,6 +97,7 @@ pub enum Action {
     CheckHarakat { word: usize, mark: u8, trailing_mark: bool, whole_word: bool },
     CheckUnmappedGlyph { type0: bool, source: UnmappedSource, code_idx: usize, mark: u8 },
     CheckOpaqueSfnt { face: usize, cid_num: u8, flags_idx: usize, form_xobject: bool, size_tenths: u16 },
+    CheckDrawnSoftHyphen,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -451,6 +456,7 @@ pub enum Call {
     CheckHarakat { word: usize, mark: u8, trailing_mark: bool, whole_word: bool },
     CheckUnmappedGlyph { type0: bool, source: UnmappedSource, code_idx: usize, mark: u8 },
     CheckOpaqueSfnt { face: usize, cid_num: u8, flags_idx: usize, form_xobject: bool, size_tenths: u16 },
+    CheckDrawnSoftHyphen,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -506,6 +512,15 @@ pub enum Reply {
     },
     Unmapped { text: String },
     OpaqueSfnt { spans: Vec<SampledSpan> },
+    SoftHyphen {
+        searches: Vec<(Option<i32>, String)>,
+        text: String,
+        export: String,
+        replaced: usize,
+        refused: usize,
+        edited_search: Vec<(Option<i32>, String)>,
+        edited_text: String,
+    },
 }
 
 /// The session as the app shows it: each page's runs (text and box), the edited document's text,
@@ -659,6 +674,9 @@ impl Host for SessionHost {
             }
             Call::CheckOpaqueSfnt { face, cid_num, flags_idx, form_xobject, size_tenths } => {
                 run_opaque_sfnt_probe(face, cid_num, flags_idx, form_xobject, size_tenths, app.bug_name.as_deref() == Some(BUG_OPAQUE_SFNT))?
+            }
+            Call::CheckDrawnSoftHyphen => {
+                run_soft_hyphen_probe(&app.dir, app.bug_name.as_deref() == Some(BUG_SOFT_HYPHEN))?
             }
         })
     }
@@ -831,6 +849,7 @@ impl Test for TextTest {
             )
             .weight(25),
         );
+        c.push(Choice::exact(Action::CheckDrawnSoftHyphen).weight(60));
         c
     }
 
@@ -840,7 +859,11 @@ impl Test for TextTest {
         let s = &mut *w.state;
         let is_probe = matches!(
             action,
-            Action::CheckBidi { .. } | Action::CheckHarakat { .. } | Action::CheckUnmappedGlyph { .. } | Action::CheckOpaqueSfnt { .. }
+            Action::CheckBidi { .. }
+                | Action::CheckHarakat { .. }
+                | Action::CheckUnmappedGlyph { .. }
+                | Action::CheckOpaqueSfnt { .. }
+                | Action::CheckDrawnSoftHyphen
         );
         let by = if is_probe { s.offer } else { s.offer.take() };
         let pp = LINES.len();
@@ -879,6 +902,7 @@ impl Test for TextTest {
             Action::CheckOpaqueSfnt { face, cid_num, flags_idx, form_xobject, size_tenths } => {
                 Call::CheckOpaqueSfnt { face, cid_num, flags_idx, form_xobject, size_tenths }
             }
+            Action::CheckDrawnSoftHyphen => Call::CheckDrawnSoftHyphen,
         };
         w.send(HOST, call);
         Ok(())
@@ -1052,6 +1076,79 @@ impl Test for TextTest {
                     expect_eq!("opaque-sfnt-italic", sp.italic, spec.italic);
                     if (sp.size - want_size).abs() > 0.05 {
                         return Err(Failure::assert("opaque-sfnt-size", format!("expected {want_size:.2} pt, got {:.2} pt", sp.size)));
+                    }
+                }
+                return Ok(());
+            }
+            (
+                Call::CheckDrawnSoftHyphen,
+                Reply::SoftHyphen { searches, text, export, replaced, refused, edited_search, edited_text },
+            ) => {
+                let queries = ["high-impact", "front-end", "cloudnative"];
+                expect_eq!("soft-hyphen-search-count", searches.len(), queries.len());
+                for (query, (code, output)) in queries.iter().zip(&searches) {
+                    if *code != Some(0) {
+                        return Err(Failure::assert(
+                            "soft-hyphen-search-exit",
+                            format!("`search {query}` exited with {code:?}: {output:?}"),
+                        ));
+                    }
+                    if output.trim().is_empty() || !output.contains("page 1:") {
+                        return Err(Failure::assert(
+                            "soft-hyphen-search-hit",
+                            format!("`search {query}` found no hit on page 1: {output:?}"),
+                        ));
+                    }
+                    let bracketed = if *query == "cloudnative" {
+                        output.contains("[cloud") && output.contains("native]")
+                    } else {
+                        output.contains(&format!("[{query}]"))
+                    };
+                    if !bracketed {
+                        return Err(Failure::assert(
+                            "soft-hyphen-search-text",
+                            format!("`search {query}` output lacks the bracketed match: {output:?}"),
+                        ));
+                    }
+                }
+                for wanted in ["high-impact", "front-end"] {
+                    if !text.contains(wanted) {
+                        return Err(Failure::assert("soft-hyphen-text", format!("`text` lost {wanted:?}: {text:?}")));
+                    }
+                    if !export.contains(wanted) {
+                        return Err(Failure::assert("soft-hyphen-export", format!("`export --to md` lost {wanted:?}: {export:?}")));
+                    }
+                }
+                expect_eq!("soft-hyphen-replace-count", replaced, 1);
+                expect_eq!("soft-hyphen-replace-refused", refused, 0);
+                let edited_queries = ["high-impact", "K8s"];
+                expect_eq!("soft-hyphen-edited-search-count", edited_search.len(), edited_queries.len());
+                for (query, (code, output)) in edited_queries.iter().zip(&edited_search) {
+                    if *code != Some(0) {
+                        return Err(Failure::assert(
+                            "soft-hyphen-edited-search-exit",
+                            format!("edited `search {query}` exited with {code:?}: {output:?}"),
+                        ));
+                    }
+                    if output.trim().is_empty() || !output.contains("page 1:") {
+                        return Err(Failure::assert(
+                            "soft-hyphen-edited-search-hit",
+                            format!("edited `search {query}` found no hit on page 1: {output:?}"),
+                        ));
+                    }
+                    if !output.contains(&format!("[{query}]")) {
+                        return Err(Failure::assert(
+                            "soft-hyphen-edited-search-text",
+                            format!("edited `search {query}` lacks the bracketed match: {output:?}"),
+                        ));
+                    }
+                }
+                for wanted in ["high-impact", "front-end", "K8s"] {
+                    if !edited_text.contains(wanted) {
+                        return Err(Failure::assert(
+                            "soft-hyphen-edited-text",
+                            format!("edited `text` lacks {wanted:?}: {edited_text:?}"),
+                        ));
                     }
                 }
                 return Ok(());
@@ -1586,6 +1683,108 @@ fn run_opaque_sfnt_probe(
         })
         .collect();
     Ok(Reply::OpaqueSfnt { spans })
+}
+
+const SOFT_HYPHEN_LINES: [&str; 3] = [
+    "Seeking high-impact work in front-end systems that run Kubernetes and cloud-",
+    "native platforms and modern Front-",
+    "End systems.",
+];
+
+/// A TeX-like PDF whose Helvetica maps ASCII '-' (0x2D) to U+00AD in /ToUnicode. With the bug,
+/// 0x2D is given width 0 so its soft hyphens are undrawn and stripped from mid-line text.
+fn soft_hyphen_pdf(strip_hyphens_bug: bool) -> Vec<u8> {
+    let mut content = String::new();
+    for (k, line) in SOFT_HYPHEN_LINES.iter().enumerate() {
+        let y = 640.0 - 12.0 * k as f64;
+        let line = line.replace('\\', "\\\\").replace('(', "\\(").replace(')', "\\)");
+        let _ = writeln!(content, "BT /F1 10 Tf 40 {y} Td ({line}) Tj ET");
+    }
+    let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n1 begincodespacerange <00> <FF> endcodespacerange\n\
+                3 beginbfrange <20> <2C> <0020> <2D> <2D> <00AD> <2E> <7E> <002E> endbfrange\nendcmap end end";
+    let widths = if strip_hyphens_bug {
+        let widths = (32..=126).map(|code| if code == 0x2D { "0" } else { "500" }).collect::<Vec<_>>().join(" ");
+        format!("/FirstChar 32 /LastChar 126 /Widths [{widths}]")
+    } else {
+        String::new()
+    };
+    common::pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}endstream", content.len()),
+        format!("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 6 0 R {widths} >>"),
+        format!("<< /Length {} >>\nstream\n{cmap}endstream", cmap.len()),
+    ])
+}
+
+fn run_cli(bin: &Path, args: &[&str]) -> Result<(Option<i32>, String, String), Failure> {
+    let out = common::ok("cli-run", Command::new(bin).args(args).output())?;
+    Ok((
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    ))
+}
+
+fn checked_cli(bin: &Path, args: &[&str]) -> Result<(Option<i32>, String), Failure> {
+    let (code, stdout, stderr) = run_cli(bin, args)?;
+    if code != Some(0) {
+        return Err(Failure::assert(
+            "cli-exit",
+            format!("`{}` exited with {code:?}: {stderr:?}", args.join(" ")),
+        ));
+    }
+    Ok((code, stdout))
+}
+
+/// Drives the real CLI and paragraph replacement on a synthetic drawn-soft-hyphen PDF, returning
+/// every observable output for the invariant to check.
+fn run_soft_hyphen_probe(dir: &Path, strip_hyphens_bug: bool) -> Result<Reply, Failure> {
+    let pdf = soft_hyphen_pdf(strip_hyphens_bug);
+    let file = dir.join("soft-hyphen.pdf");
+    common::ok("soft-hyphen-write", std::fs::write(&file, &pdf))?;
+    let shown = file.to_str().ok_or_else(|| Failure::assert("path", format!("{} isn't UTF-8", file.display())))?;
+    let cli = crate::agent_tools::cli_binary()?;
+    let searches = ["high-impact", "front-end", "cloudnative"]
+        .iter()
+        .map(|query| checked_cli(&cli, &["search", shown, *query]))
+        .collect::<Result<Vec<_>, Failure>>()?;
+    let (_, text) = checked_cli(&cli, &["text", shown])?;
+    let (_, export) = checked_cli(&cli, &["export", shown, "--to", "md"])?;
+
+    let view = common::ok("soft-hyphen-open", Document::from_bytes(pdf.clone(), None))?;
+    let tp = common::ok("soft-hyphen-text", view.text_page(0))?;
+    let hits: Vec<reader_export::replace::Match> = tp
+        .find("Kubernetes", SearchOptions::default())
+        .into_iter()
+        .map(|h| reader_export::replace::Match {
+            page: 0,
+            start: h.start,
+            end: h.end,
+            rects: tp.range_rects(h.start..h.end).into_iter().map(|r| [r.x0 as f64, r.y0 as f64, r.x1 as f64, r.y1 as f64]).collect(),
+        })
+        .collect();
+    let mut doc = common::ok("soft-hyphen-edit", edit::open(Arc::new(Bytes::Owned(pdf)), None, None))?;
+    let done = common::ok("soft-hyphen-replace", reader_export::replace::replace(&mut doc, &view, &hits, "K8s", &CancelToken::new()))?;
+    let saved = common::ok("soft-hyphen-save", doc.to_bytes(&edit::SaveOptions::default()))?;
+    let edited = dir.join("soft-hyphen-edited.pdf");
+    common::ok("soft-hyphen-save-file", std::fs::write(&edited, saved))?;
+    let edited_shown = edited.to_str().ok_or_else(|| Failure::assert("path", format!("{} isn't UTF-8", edited.display())))?;
+    let edited_search = ["high-impact", "K8s"]
+        .iter()
+        .map(|query| checked_cli(&cli, &["search", edited_shown, *query]))
+        .collect::<Result<Vec<_>, Failure>>()?;
+    let (_, edited_text) = checked_cli(&cli, &["text", edited_shown])?;
+    Ok(Reply::SoftHyphen {
+        searches,
+        text,
+        export,
+        replaced: done.replaced,
+        refused: done.refused.len(),
+        edited_search,
+        edited_text,
+    })
 }
 
 pub fn tests() -> Vec<Box<dyn ErasedTest>> {

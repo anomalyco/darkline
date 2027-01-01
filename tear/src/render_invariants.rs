@@ -9,12 +9,15 @@ use reader_core::fonts::{self, Face};
 use reader_core::{Bitmap, CancelToken, Document, ErrorKind, PageTheme, PixelRect, RenderRequest};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Test, TestInfo, World, g};
 
 const HOST: &str = "render-invariants";
 const DEFAULT_BUG: &str = "stale-image-cache";
-const NAMED_BUGS: [&str; 16] = [
+const NAMED_BUGS: [&str; 17] = [
     "thread-nondeterminism",
     "bm-skip-compatible",
     "isolated-group-backdrop",
@@ -31,6 +34,7 @@ const NAMED_BUGS: [&str; 16] = [
     "stroke-cull-overdrop",
     "flate-window-shifted",
     "stream-space-dropped",
+    "fractional-region-far-edge-clipped",
 ];
 const MAX_STEPS: usize = 14;
 const THREADS: [i64; 5] = [0, 1, 2, 4, 8];
@@ -71,7 +75,8 @@ fn plant_code(plant: Option<&str>) -> u8 {
         Some("stroke-cull-overdrop") => 15,
         Some("flate-window-shifted") => 16,
         Some("stream-space-dropped") => 17,
-        Some(_) => 18,
+        Some("fractional-region-far-edge-clipped") => 18,
+        Some(_) => 19,
     }
 }
 
@@ -85,6 +90,7 @@ enum Action {
     Reopen { doc: usize },
     TextRender { doc: usize, page: usize, text_first: bool, trim: usize },
     FontProbe { query: usize },
+    FractionalRegionEdge { case: usize },
     WarmFonts,
 }
 
@@ -194,6 +200,11 @@ impl Test for Suite {
             )
             .weight(3),
             Choice::generated("font-probe", variant("FontProbe", vec![("query", g::int(0, PROBE_SPECS.len() as i64 - 1))])).weight(4),
+            Choice::generated(
+                "fractional-region-edge",
+                variant("FractionalRegionEdge", vec![("case", g::int(0, 1))]),
+            )
+            .weight(18),
             Choice::exact(Action::WarmFonts).weight(3),
         ]
     }
@@ -1368,6 +1379,12 @@ impl Trial {
                 }
                 self.check_probe(query)
             }
+            Action::FractionalRegionEdge { case } => {
+                if case >= 2 {
+                    return Err(Failure::assert("fractional-region-case", format!("case {case} out of range")));
+                }
+                self.fractional_region_edge_checked(case)
+            }
             Action::WarmFonts => self.warm_fonts(),
         }
     }
@@ -1626,6 +1643,78 @@ impl Trial {
         let _ = self.docs[slot].kind;
         if let Some(case) = first_case_for_doc(kind) {
             self.render_checked(case, false, 1, false, false)?;
+        }
+        Ok(())
+    }
+
+    fn fractional_region_edge_checked(&self, case: usize) -> Result<(), Failure> {
+        let (dpi, x, y, w, h, want_w, want_h) = match case {
+            0 => (90.0f64, 40.5f64, 40.5f64, 200.5f64, 100.5f64, 252u32, 127u32),
+            1 => (92.0, 40.5, 40.5, 200.0, 100.0, 257, 129),
+            _ => return Err(Failure::assert("fractional-region-case", format!("case {case} out of range"))),
+        };
+        let mut b = PdfBuilder::new();
+        let x1 = x + w;
+        let y1 = y + h;
+        // Top-down region edges map to bottom-up PDF y; border strips sit just inside the far edges.
+        let content = format!(
+            "1 0 0 rg\n{} {} 1 {h} re f\n{x} {} {w} 1 re f\n",
+            x1 - 1.0,
+            792.0 - y1,
+            792.0 - y1
+        );
+        let c = b.stream("", content.as_bytes());
+        let p = b.add_str(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents {c} 0 R >>"
+        ));
+        let pdf = b.finish(&[p]);
+        let scratch = ScratchDir::new("fractional-region")?;
+        let pdf_path = scratch.path("page.pdf");
+        let out_path = scratch.path("out.png");
+        std::fs::write(&pdf_path, &pdf).map_err(|e| Failure::assert("fractional-region-write", format!("{}: {e}", pdf_path.display())))?;
+        let scale = dpi / 72.0;
+        let (req_w, req_h) = if self.plant.as_deref() == Some("fractional-region-far-edge-clipped") {
+            // Pre-fix size: floor(x * scale) + ceil(w * scale), one pixel short at these edges.
+            (w - 1.0 / scale, h - 1.0 / scale)
+        } else {
+            (w, h)
+        };
+        let region = format!("{x},{y},{req_w:.6},{req_h:.6}");
+        let dpi_arg = format!("{dpi}");
+        let bin = crate::agent_tools::cli_binary()?;
+        let output = Command::new(&bin)
+            .args(["render"])
+            .arg(&pdf_path)
+            .args(["-p", "1", "--dpi", dpi_arg.as_str(), "--region", region.as_str(), "--background", "transparent", "-o"])
+            .arg(&out_path)
+            .output()
+            .map_err(|e| Failure::assert("fractional-region-cli", format!("{}: {e}", bin.display())))?;
+        if !output.status.success() {
+            return Err(Failure::assert(
+                "fractional-region-cli",
+                format!("case {case}: exit {:?}: {}", output.status.code(), String::from_utf8_lossy(&output.stderr).trim()),
+            ));
+        }
+        let png = std::fs::read(&out_path).map_err(|e| Failure::assert("fractional-region-read", format!("{}: {e}", out_path.display())))?;
+        let decoder = png::Decoder::new(std::io::Cursor::new(&png));
+        let mut reader = decoder.read_info().map_err(|e| Failure::assert("fractional-region-png", e.to_string()))?;
+        let mut buf = vec![0; reader.output_buffer_size().ok_or_else(|| Failure::assert("fractional-region-png", "PNG too large"))?];
+        let info = reader.next_frame(&mut buf).map_err(|e| Failure::assert("fractional-region-png", e.to_string()))?;
+        if info.color_type != png::ColorType::Rgba || info.bit_depth != png::BitDepth::Eight {
+            return Err(Failure::assert("fractional-region-png", format!("case {case}: export PNG is {:?} {:?}", info.color_type, info.bit_depth)));
+        }
+        buf.truncate(info.buffer_size());
+        let (width, height) = (info.width, info.height);
+        if width != want_w || height != want_h {
+            return Err(Failure::assert("fractional-region-edge-size", format!("case {case}: got {width}x{height}, want {want_w}x{want_h}")));
+        }
+        let right = rgb_top(&buf, width, height, width - 1, height / 2)?;
+        if !(right[0] > 180 && right[1] < 80 && right[2] < 80) {
+            return Err(Failure::assert("fractional-region-far-edge-red", format!("case {case}: far-right pixel {right:?}")));
+        }
+        let bottom = rgb_top(&buf, width, height, width / 2, height - 1)?;
+        if !(bottom[0] > 180 && bottom[1] < 80 && bottom[2] < 80) {
+            return Err(Failure::assert("fractional-region-far-edge-red", format!("case {case}: far-bottom pixel {bottom:?}")));
         }
         Ok(())
     }
@@ -2088,6 +2177,29 @@ impl Trial {
             _ => {}
         }
         Ok(())
+    }
+}
+
+struct ScratchDir {
+    dir: PathBuf,
+}
+
+impl ScratchDir {
+    fn new(tag: &str) -> Result<Self, Failure> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("reader-tear-render-{tag}-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|e| Failure::assert("scratch-dir", format!("{}: {e}", dir.display())))?;
+        Ok(Self { dir })
+    }
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
