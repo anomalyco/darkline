@@ -2,7 +2,7 @@
 //! or typed as underscores or dots) and squares to tick, each with the words that name it. From
 //! the page's ruling lines and text alone, as its tables are found.
 
-use crate::page::{Turn, in_rows};
+use crate::page::{Turn, in_rows, is_rtl};
 use reader_core::{CancelToken, Document, Error, Rect, Result, TextPage};
 
 /// What a blank takes.
@@ -41,11 +41,16 @@ const MAX_BLANKS: usize = 2000;
 /// More words, boxes, or pieces of line than a form's page has: they aren't read.
 const MAX_WORDS: usize = 20_000;
 const MAX_PIECES: usize = 5000;
+/// A rule across this much of the page's width parts its text.
+const FULL: f32 = 0.68;
 
 /// How a blank was found.
 #[derive(Clone, Copy, PartialEq)]
 enum Found {
+    /// Underscores or dots.
     Run,
+    /// A rule no other meets.
+    Line,
     Box,
 }
 
@@ -81,7 +86,17 @@ fn overlap(a: &Rect, b: &Rect) -> f32 {
     (a.x1.min(b.x1) - a.x0.max(b.x0)).max(0.0) * (a.y1.min(b.y1) - a.y0.max(b.y0)).max(0.0)
 }
 
+/// `r` as a mirror shows it, on a page `w` wide.
+fn mirrored(r: &Rect, w: f32) -> Rect {
+    Rect::new(w - r.x1, r.y0, w - r.x0, r.y1)
+}
+
 impl Page {
+    /// Most of its words run right to left.
+    fn rtl(&self) -> bool {
+        2 * self.words.iter().filter(|w| w.text.chars().any(is_rtl)).count() > self.words.len()
+    }
+
     fn read(tp: &TextPage) -> Page {
         let (mut words, mut runs, mut ticks) = (Vec::new(), Vec::new(), Vec::new());
         for w in &tp.words {
@@ -133,12 +148,12 @@ impl Page {
     /// its column (a table's heading); a tick's after it, or before it where its row's words come
     /// first (`Yes ☐ No ☐`). Those of its own cell of `cells`, or of the cell before an empty
     /// one, else the page's.
-    fn label(&self, r: &Rect, tick: bool, cells: &[Rect], ticks: &[Rect]) -> String {
-        let label = self.label_in(r, tick, cells, ticks);
-        if label.is_empty() && !cells.is_empty() { self.label_in(r, tick, &[], ticks) } else { label }
+    fn label(&self, r: &Rect, tick: bool, alone: bool, cells: &[Rect], ticks: &[Rect], blanks: &[Rect]) -> String {
+        let label = self.label_in(r, tick, alone, cells, ticks, blanks);
+        if label.is_empty() && !cells.is_empty() { self.label_in(r, tick, alone, &[], ticks, blanks) } else { label }
     }
 
-    fn label_in(&self, r: &Rect, tick: bool, cells: &[Rect], ticks: &[Rect]) -> String {
+    fn label_in(&self, r: &Rect, tick: bool, alone: bool, cells: &[Rect], ticks: &[Rect], blanks: &[Rect]) -> String {
         let mid = r.center();
         let area = if tick { 2.0 * r.area() } else { 0.0 };
         let cell = cells.iter().filter(|c| c.area() > area && c.contains(mid)).min_by(|a, b| a.area().total_cmp(&b.area()));
@@ -156,12 +171,13 @@ impl Page {
             return named(&in_rows(words, |w| w.b));
         }
         let all = own.unwrap_or_else(|| self.words.iter().collect());
+        let stops = if tick { ticks } else { blanks };
         let half = |r: &Rect| 0.35 * r.height().min(2.0 * self.line);
-        // The words on `r`'s line next to it, up to a gap or a tick.
+        // The words on `r`'s line next to it, up to a gap or another blank.
         let beside = |r: &Rect, back: bool, reach: f32| -> Vec<&Word> {
             let mid = r.center().y;
             let on = |b: &Rect| b.y0 < mid + half(r) && b.y1 > mid - half(r);
-            let stop = ticks.iter().filter(|t| on(t) && if back { t.x1 <= r.x0 + 1.0 } else { t.x0 >= r.x1 - 1.0 }).map(|t| if back { t.x1 } else { t.x0 });
+            let stop = stops.iter().filter(|t| on(t) && if back { t.x1 <= r.x0 + 1.0 } else { t.x0 >= r.x1 - 1.0 }).map(|t| if back { t.x1 } else { t.x0 });
             let stop = if back { stop.fold(f32::NEG_INFINITY, f32::max) } else { stop.fold(f32::INFINITY, f32::min) };
             let mut near: Vec<&Word> = all.iter().copied().filter(|w| on(&w.b) && if back { w.b.x1 <= r.x0 + 1.0 && w.b.x0 >= stop - 1.0 } else { w.b.x0 >= r.x1 - 1.0 && w.b.x1 <= stop + 1.0 }).collect();
             near.sort_by(|a, b| a.b.x0.total_cmp(&b.b.x0));
@@ -193,18 +209,34 @@ impl Page {
                 (Some(b), _) => !asks(b) && beside(&last, false, reach).is_empty(),
                 _ => false,
             };
-            return [words_first, !words_first].into_iter().map(|back| read(beside(r, back, reach))).find(|l| !l.is_empty()).unwrap_or_default();
+            if let Some(l) = [words_first, !words_first].into_iter().map(|back| read(beside(r, back, reach))).find(|l| !l.is_empty()) {
+                return l;
+            }
         }
-        let before = read(beside(r, true, 4.0 * self.line));
+        let before = if tick { String::new() } else { read(beside(r, true, 4.0 * self.line)) };
         if !before.is_empty() {
             return before;
         }
-        let above = |w: &&Word| w.b.center().y < r.y0 + 1.0 && w.b.x1 > r.x0 && w.b.x0 < r.x1;
-        let Some(foot) = all.iter().copied().filter(above).map(|w| w.b.y1).max_by(f32::total_cmp) else { return String::new() };
-        // The whole of its words, those past the blank's ends too.
-        let mut row: Vec<&Word> = all.iter().copied().filter(|w| (foot - w.b.y1).abs() < 0.5 * self.line).collect();
-        row.sort_by(|a, b| a.b.x0.total_cmp(&b.b.x0));
-        named(&row.chunk_by(|a, b| b.b.x0 - a.b.x1 < 0.9 * self.line).filter(|c| c.iter().any(above)).flatten().copied().collect::<Vec<_>>())
+        // The whole of the words of a row, those past the blank's ends too, that reach over or
+        // under it.
+        let across = |w: &Word| w.b.x1 > r.x0 && w.b.x0 < r.x1;
+        let row = |near: &dyn Fn(&Word) -> bool| -> Vec<&Word> {
+            let mut row: Vec<&Word> = all.iter().copied().filter(|w| near(w)).collect();
+            row.sort_by(|a, b| a.b.x0.total_cmp(&b.b.x0));
+            row.chunk_by(|a, b| b.b.x0 - a.b.x1 < 0.9 * self.line).filter(|c| c.iter().any(|w| across(w))).flatten().copied().collect()
+        };
+        let foot = all.iter().filter(|w| w.b.center().y < r.y0 + 1.0 && across(w)).map(|w| w.b.y1).max_by(f32::total_cmp);
+        let over = foot.map(|foot| row(&|w| (foot - w.b.y1).abs() < 0.5 * self.line)).unwrap_or_default();
+        let gap = foot.map_or(f32::INFINITY, |f| r.y0 - f);
+        // Words right under a line that stands `alone`, with none right over it, are its own.
+        if alone && gap > 0.7 * self.line {
+            let head = all.iter().filter(|w| w.b.center().y > r.y1 && w.b.y0 < r.y1 + 0.6 * self.line && across(w)).map(|w| w.b.y0).min_by(f32::total_cmp);
+            let under = named(&head.map(|head| row(&|w| (head - w.b.y0).abs() < 0.5 * self.line)).unwrap_or_default());
+            if !under.is_empty() {
+                return under;
+            }
+        }
+        named(&over)
     }
 }
 
@@ -340,8 +372,8 @@ struct Finder<'a> {
 }
 
 impl Finder<'_> {
-    fn text(&mut self, x0: f32, y0: f32, x1: f32, y1: f32) {
-        self.out.push((Rect::new(x0, y0, x1, y1), false, Found::Box));
+    fn text(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, from: Found) {
+        self.out.push((Rect::new(x0, y0, x1, y1), false, from));
     }
 
     fn runs(&mut self) {
@@ -368,6 +400,7 @@ impl Finder<'_> {
         let squares: Vec<Rect> = squares.into_iter().filter(|f| holds(f).is_empty()).collect();
         self.out.extend(squares.iter().map(|f| (*f, true, Found::Box)));
         self.ticks.extend(&squares);
+        let empty: Vec<Rect> = cells.iter().filter(|f| holds(f).is_empty()).copied().collect();
         for f in cells {
             let (w, h) = (f.width(), f.height());
             let inside = holds(&f);
@@ -383,29 +416,33 @@ impl Finder<'_> {
             let ticks = self.ticks.iter().any(|t| f.contains(t.center()));
             if inside.is_empty() {
                 if !ticks {
-                    self.text(f.x0 + 1.0, f.y0 + 1.0, f.x1 - 1.0, f.y1 - 1.0);
+                    self.text(f.x0 + 1.0, f.y0 + 1.0, f.x1 - 1.0, f.y1 - 1.0, Found::Box);
                 }
                 continue;
             }
             let b = inside.iter().fold(Rect::EMPTY, |b, t| b.union(&t.b));
             let (below, right) = (f.y1 - b.y1, f.x1 - b.x1);
             let n: usize = inside.iter().map(|t| t.text.chars().count()).sum();
-            let asked = inside.iter().max_by(|a, b| (a.b.y1.round(), a.b.x1).partial_cmp(&(b.b.y1.round(), b.b.x1)).unwrap_or(std::cmp::Ordering::Equal)).is_some_and(|t| asks(t));
+            let asked = inside.iter().max_by(|a, b| (a.b.y1.round(), a.b.x1).partial_cmp(&(b.b.y1.round(), b.b.x1)).unwrap_or(std::cmp::Ordering::Equal)).is_some_and(|t| asks(t)) || inside.iter().all(|t| !t.text.chars().any(char::is_alphanumeric));
             let rows = 1 + inside.iter().filter(|t| t.b.y0 > b.y0 + 0.6 * line).map(|t| t.b.y0.round() as i32).collect::<std::collections::HashSet<_>>().len().min(1);
             if ticks {
                 continue;
             }
+            // The cell of a label whose blank is the empty one after it.
+            let labels = empty.iter().any(|e| (e.x0 - f.x1).abs() < 3.0 && (e.y0 - f.y0).abs() < 3.0 && (e.y1 - f.y1).abs() < 3.0);
+            if labels {
+                continue;
+            }
             if below >= (0.75 * line).max(9.0) && w >= 25.0 {
-                self.text(f.x0 + 1.0, b.y1, f.x1 - 1.0, f.y1 - 1.0);
+                self.text(f.x0 + 1.0, b.y1, f.x1 - 1.0, f.y1 - 1.0, Found::Box);
             } else if n <= 60 && (asked && right >= 40.0 && right >= 0.3 * w && h < 2.2 * line || rows == 2 && right >= 60.0 && right >= 0.4 * w && h < 3.4 * line) {
-                self.text(b.x1 + 2.0, f.y0 + 1.0, f.x1 - 1.0, f.y1 - 1.0);
+                self.text(b.x1 + 2.0, f.y0 + 1.0, f.x1 - 1.0, f.y1 - 1.0, Found::Box);
             }
         }
     }
 
     /// Rules to write on: beside or under a label, or one under another.
     fn lines(&mut self, width: f32, across: &[Rule], down: &[Rule], cancel: &CancelToken) -> Result<()> {
-        let (p, line) = (self.page, self.page.line);
         let mut sorted = across.to_vec();
         sorted.sort_by(|x, y| x.at.round().total_cmp(&y.at.round()).then(x.a.total_cmp(&y.a)));
         let mut lines: Vec<Rule> = Vec::new();
@@ -425,18 +462,20 @@ impl Finder<'_> {
             cuts.extend(down.iter().filter(|v| v.at > l.a + 3.0 && v.at < l.b - 3.0 && v.a < l.at - 6.0 && v.b >= l.at - 2.5).map(|v| v.at));
             cuts.sort_by(f32::total_cmp);
             let row = cuts.len() > 2;
+            let met = row || l.b - l.a > FULL * width || down.iter().any(|v| ((v.at - l.a).abs() < 3.0 || (v.at - l.b).abs() < 3.0) && v.a < l.at + 3.0 && v.b > l.at - 3.0);
             pieces += cuts.len() - 1;
             if pieces > MAX_PIECES {
                 break;
             }
             for w in cuts.windows(2) {
-                self.line(Rule { at: l.at, a: w[0], b: w[1] }, row, &lines, width, line, p);
+                self.line(Rule { at: l.at, a: w[0], b: w[1] }, row, if met { Found::Box } else { Found::Line }, &lines, width);
             }
         }
         Ok(())
     }
 
-    fn line(&mut self, r: Rule, row: bool, lines: &[Rule], width: f32, line: f32, p: &Page) {
+    fn line(&mut self, r: Rule, row: bool, from: Found, lines: &[Rule], width: f32) {
+        let (p, line) = (self.page, self.page.line);
         let Rule { at: y, a, b } = r;
         // A side of boxes, one or a row of them (a number's, a digit to each).
         let side = |edge: fn(&Rect) -> f32| self.used.iter().filter(|f| (y - edge(f)).abs() < 2.0).map(|f| (f.x1.min(b) - f.x0.max(a)).max(0.0)).sum::<f32>() >= 0.85 * (b - a);
@@ -455,14 +494,16 @@ impl Finder<'_> {
         let left = p.words.iter().any(|t| (t.b.y1 - y).abs() < 0.8 * line && (-2.0..14.0).contains(&(a - t.b.x1)));
         let under = p.words.iter().any(|t| (0.0..0.6 * line).contains(&(t.b.y0 - y)) && t.b.x0 < b && t.b.x1 > a);
         let above = p.words.iter().any(|t| t.b.y1 <= top + 2.5 && t.b.y0 >= up - 2.0 && top - t.b.y1 < 1.6 * line && along(t));
-        let full = b - a > 0.68 * width;
+        let full = b - a > FULL * width;
         if let Some(last) = on.iter().max_by(|s, t| s.b.x1.total_cmp(&t.b.x1)) {
             // A heading underlined past its end, or a paragraph's last line over a rule, is no label.
             let n: usize = on.iter().map(|t| t.text.chars().count() + 1).sum();
             let first = on.iter().map(|t| t.b.x0).fold(f32::INFINITY, f32::min);
             let head = on.iter().map(|t| t.b.y0).fold(f32::INFINITY, f32::min);
             let paragraph: usize = p.words.iter().filter(|t| (0.0..0.5 * line).contains(&(head - t.b.y1)) && t.b.x0 < b && t.b.x1 > a).map(|t| t.text.chars().count()).sum();
-            if !asks(last) && (!row && first - a < 3.0 && b - last.b.x1 > 0.5 * (b - a) || n > 45 || n > 22 && paragraph > 30 || full) {
+            // A `$` on the line is where it starts.
+            let says = on.iter().any(|t| t.text.chars().any(char::is_alphanumeric));
+            if says && !asks(last) && (!row && first - a < 3.0 && b - last.b.x1 > 0.5 * (b - a) || n > 45 || n > 22 && paragraph > 30 || full) {
                 return;
             }
         } else if !left && !under {
@@ -475,7 +516,7 @@ impl Finder<'_> {
         }
         for (x0, x1) in gaps(a, b, on.iter().map(|t| (t.b.x0, t.b.x1)).collect()) {
             if x1 - x0 >= 18.0 {
-                self.text(x0, top, x1, y);
+                self.text(x0, top, x1, y, from);
             }
         }
     }
@@ -493,7 +534,7 @@ pub fn blanks(doc: &Document, page: usize, cancel: &CancelToken) -> Result<Vec<B
     if tp.words.len() > MAX_WORDS {
         return Ok(Vec::new());
     }
-    let read = Page::read(&tp);
+    let mut read = Page::read(&tp);
     let (mut across, mut down) = (Vec::new(), Vec::new());
     if content.rules.len() <= MAX_RULES {
         // What of them is on the page.
@@ -512,19 +553,29 @@ pub fn blanks(doc: &Document, page: usize, cancel: &CancelToken) -> Result<Vec<B
     f.cells(tp.size, &across, &down);
     f.lines(tp.size.w, &across, &down, cancel)?;
     f.out.extend(read.ticks.iter().map(|t| (*t, true, Found::Box)));
-    let (used, ticks) = (std::mem::take(&mut f.used), std::mem::take(&mut f.ticks));
+    let (mut used, mut ticks) = (std::mem::take(&mut f.used), std::mem::take(&mut f.ticks));
     // One place, found twice.
-    let mut kept: Vec<(Rect, bool)> = Vec::new();
-    for (r, tick, _) in f.out {
-        if kept.len() < MAX_BLANKS && r.width() > 0.0 && r.height() > 0.0 && !kept.iter().any(|(k, _)| overlap(&r, k) > 0.6 * r.area().min(k.area())) {
-            kept.push((r, tick));
+    let mut kept: Vec<(Rect, bool, Found)> = Vec::new();
+    for (r, tick, from) in f.out {
+        if kept.len() < MAX_BLANKS && r.width() > 0.0 && r.height() > 0.0 && !kept.iter().any(|(k, ..)| overlap(&r, k) > 0.6 * r.area().min(k.area())) {
+            kept.push((r, tick, from));
         }
     }
+    // A right-to-left page reads, and is named, as a left-to-right one in a mirror.
+    let (rtl, w) = (read.rtl(), tp.size.w);
+    if rtl {
+        let words = read.words.iter_mut().map(|w| &mut w.b);
+        for b in words.chain(&mut used).chain(&mut ticks).chain(kept.iter_mut().map(|k| &mut k.0)) {
+            *b = mirrored(b, w);
+        }
+    }
+    let all: Vec<Rect> = kept.iter().map(|k| k.0).collect();
     Ok(in_rows(kept, |k| k.0)
         .into_iter()
-        .map(|(r, tick)| {
+        .map(|(r, tick, from)| {
             let kind = if tick { BlankKind::Checkbox } else if r.height() > 3.0 * read.line.max(9.0) { BlankKind::Multiline } else { BlankKind::Text };
-            Blank { page, rect: turn.back(r), kind, label: read.label(&r, tick, &used, &ticks), turn: turn.degrees() }
+            let label = read.label(&r, tick, from != Found::Box, &used, &ticks, &all);
+            Blank { page, rect: turn.back(if rtl { mirrored(&r, w) } else { r }), kind, label, turn: turn.degrees() }
         })
         .collect())
 }
