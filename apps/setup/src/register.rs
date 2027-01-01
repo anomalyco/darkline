@@ -278,6 +278,9 @@ pub fn register(root: &Path) -> Result<(), String> {
     let command = open_command(&exe);
     let classes = format!(r"Software\Classes\{}", progid());
     CURRENT_USER.create(&classes).and_then(|k| k.set_string("", "PDF document")).map_err(r)?;
+    // Empty, not missing: without the value Explorer draws the app's icon over the corner of
+    // every PDF thumbnail, hiding part of the page.
+    CURRENT_USER.create(&classes).and_then(|k| k.set_string("TypeOverlay", "")).map_err(r)?;
     CURRENT_USER.create(format!(r"{classes}\DefaultIcon")).and_then(|k| k.set_string("", icon.as_str())).map_err(r)?;
     CURRENT_USER.create(format!(r"{classes}\shell\open\command")).and_then(|k| k.set_string("", command.as_str())).map_err(r)?;
     CURRENT_USER.create(r"Software\Classes\.pdf\OpenWithProgids").and_then(|k| k.set_string(progid(), "")).map_err(r)?;
