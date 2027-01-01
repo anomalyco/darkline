@@ -833,6 +833,26 @@ fn step_tab(s: &mut App, forward: bool) {
     }
 }
 
+/// Where the active tab goes one place to the left or `right`; `None` at that end. The strip runs
+/// from the right in a right-to-left language; tabs down the side run down in every one, so
+/// there left is up.
+fn beside(s: &App, right: bool) -> Option<usize> {
+    let mirrored = !s.tab_layout.vertical && crate::i18n::direction() == rune::Direction::Rtl;
+    let to = if right != mirrored { s.active.checked_add(1) } else { s.active.checked_sub(1) };
+    to.filter(|&to| to < s.tabs.len())
+}
+
+/// Move the active tab one place, as dragging it there does. It stays active, and in sight: a
+/// folded group it lands in opens.
+fn move_tab(s: &mut App, right: bool) {
+    let Some(to) = beside(s, right) else { return };
+    s.move_tab(s.active, to);
+    let group = s.tabs[to].group;
+    if let Some(g) = s.tab_groups.iter_mut().find(|g| Some(g.id) == group) {
+        g.collapsed = false;
+    }
+}
+
 /// Another tab, or another pane of a split, to go to.
 fn more_than_one(s: &App) -> bool {
     s.tabs.len() > 1 || crate::split::shown(s)
@@ -1340,6 +1360,9 @@ fn table() -> Vec<Command> {
         separator("Window"),
         item("Window", msg::SHOW_NEXT_TAB, same("ctrl+tab"), |s, _| step_tab(s, true)).when(more_than_one),
         item("Window", msg::SHOW_PREVIOUS_TAB, same("ctrl+shift+tab"), |s, _| step_tab(s, false)).when(more_than_one),
+        // Firefox's keys, on every platform.
+        item("Window", msg::MOVE_TAB_LEFT, same("ctrl+shift+pageup"), |s, _| move_tab(s, false)).when(|s| beside(s, false).is_some()),
+        item("Window", msg::MOVE_TAB_RIGHT, same("ctrl+shift+pagedown"), |s, _| move_tab(s, true)).when(|s| beside(s, true).is_some()),
         // ---- In no menu: the keys that move around and work in a part of the window ----
         // A tab by its place: ⌘1–8 and ⌘9 for the last, as browsers; Alt on Windows, as
         // SumatraPDF, where Ctrl+0 and Ctrl+2 fit the page.
