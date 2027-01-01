@@ -1142,6 +1142,175 @@ fn hundred_page_shared_resources_redaction_is_fast() {
     assert!(ms < 30_000.0, "100-page shared-resource redaction took {ms:.1} ms");
 }
 
+/// Redacting an annotation removes its indirect/inline popup and `/IRT` reply family (including
+/// unlisted intermediates and hit inline popups) without deleting unrelated popup-backed comment
+/// threads or corrupting live pages/fonts referenced by malformed `/Popup` or `/Parent` entries.
+fn annotation_closure_preserves_unrelated_threads_and_closes_replies() {
+    let bytes = build(
+        &[
+            obj("<< /Type /Catalog /Pages 2 0 R >>"),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R 7 0 R 9 0 R 10 0 R 11 0 R 12 0 R 13 0 R 14 0 R 15 0 R 16 0 R 18 0 R << /Type /Annot /Subtype /Text /Rect [110 10 120 20] /IRT 6 0 R /Contents (SECRET_INLINE_REPLY) >> << /Type /Annot /Subtype /Popup /Rect [20 140 80 180] /Parent 16 0 R >>] >>"),
+            stream("", b"BT /F1 20 Tf 20 50 Td (public) Tj ET"),
+            obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            // 6 & 7: hit note + listed popup.
+            obj("<< /Type /Annot /Subtype /Text /Rect [20 140 80 180] /Contents (SECRET_NOTE) /Popup 7 0 R >>"),
+            obj("<< /Type /Annot /Subtype /Popup /Rect [100 10 150 30] /Parent 6 0 R /Contents (SECRET_POPUP) >>"),
+            // 8 & 9: unlisted /IRT intermediate + listed leaf reply.
+            obj("<< /Type /Annot /Subtype /Text /Rect [100 10 120 30] /IRT 6 0 R /Contents (SECRET_MID) >>"),
+            obj("<< /Type /Annot /Subtype /Text /Rect [120 10 140 30] /IRT 8 0 R /Contents (SECRET_LEAF) >>"),
+            // 10, 11 & 12: completely unrelated normal comment thread (note + listed popup + /IRT reply) — MUST SURVIVE!
+            obj("<< /Type /Annot /Subtype /Text /Rect [160 10 180 30] /Contents (KEEP_NOTE) /Popup 11 0 R >>"),
+            obj("<< /Type /Annot /Subtype /Popup /Rect [160 40 190 60] /Parent 10 0 R /Contents (KEEP_POPUP) >>"),
+            obj("<< /Type /Annot /Subtype /Text /Rect [160 70 180 90] /IRT 10 0 R /Contents (KEEP_REPLY) >>"),
+            // 13, 14 & 15: surviving note + malformed popups pointing /Parent at Page 3 and Font 5.
+            obj("<< /Type /Annot /Subtype /Text /Rect [130 10 145 25] /Contents (KEEP_OTHER) /Popup 14 0 R >>"),
+            obj("<< /Type /Annot /Subtype /Popup /Rect [130 30 145 45] /Parent 3 0 R >>"),
+            obj("<< /Type /Annot /Subtype /Popup /Rect [20 140 80 180] /Parent 5 0 R >>"),
+            // 16: parent note removed via hit inline /Popup.
+            obj("<< /Type /Annot /Subtype /Text /Rect [10 50 30 70] /Contents (SECRET_FROM_INLINE_POP) >>"),
+            // 17 & 18: unlisted /IRT reply reachable only through listed popup 18.
+            obj("<< /Type /Annot /Subtype /Text /Rect [95 10 105 20] /IRT 6 0 R /Popup 18 0 R /Contents (SECRET_UNLISTED_VIA_POP) >>"),
+            obj("<< /Type /Annot /Subtype /Popup /Rect [95 25 105 35] /Parent 17 0 R /Contents (SECRET_POP_OF_UNLISTED) >>"),
+        ],
+        "",
+    );
+    let ask = Ask { terms: vec![], remove_hidden: false, ..Ask::new(vec![(0, vec![[10.0, 15.0, 90.0, 70.0]])]) };
+    let out = redact_save(&bytes, &ask).unwrap();
+    let hay = scan(&out, None);
+    assert_eq!(leaks(&out, None), Vec::<String>::new(), "annotation closure leaked SECRET");
+    for keep in [b"KEEP_NOTE".as_slice(), b"KEEP_POPUP", b"KEEP_REPLY", b"KEEP_OTHER", b"Helvetica"] {
+        assert!(holds(&hay, keep), "unrelated live thread dropped: {}", String::from_utf8_lossy(keep));
+    }
+    let src = Source::open(Arc::new(Bytes::Owned(out)), None, 0).unwrap();
+    let p0 = src.page_refs()[0];
+    let annots = src.get_dict(p0.num, p0.gn).unwrap().get(b"Annots").and_then(|o| o.as_array()).cloned().unwrap();
+    assert_eq!(annots.len(), 5, "expected 5 surviving annotations (10, 11, 12, 13, 14): {annots:?}");
+}
+
+/// Redacting two areas across duplicate `/Kids` entries targeting the same page object merges both
+/// areas into one rewrite so the second pass cannot overwrite the first pass's text or image cut.
+fn duplicate_kids_redacts_all_areas_without_overwriting() {
+    let red_img = [255u8, 0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0];
+    let bytes = build(
+        &[
+            obj("<< /Type /Catalog /Pages 2 0 R >>"),
+            obj("<< /Type /Pages /Kids [3 0 R 3 0 R] /Count 2 >>"),
+            obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Im1 6 0 R >> >> >>"),
+            stream("", b"q 60 0 0 160 20 20 cm /Im1 Do Q BT /F1 20 Tf 100 150 Td (SECRET_TOP) Tj 0 -100 Td (SECRET_BOT) Tj ET"),
+            obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            stream("/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8", &red_img),
+        ],
+        "",
+    );
+    let ask = Ask {
+        terms: vec![],
+        remove_hidden: false,
+        ..Ask::new(vec![(0, vec![[0.0, 15.0, 200.0, 65.0]]), (1, vec![[0.0, 135.0, 200.0, 185.0]])])
+    };
+    let out = redact_save(&bytes, &ask).unwrap();
+    assert_eq!(leaks(&out, None), Vec::<String>::new(), "duplicate /Kids overwrote earlier text area");
+    let top_px = pixel(&out, None, 50, 40);
+    let bot_px = pixel(&out, None, 50, 160);
+    assert!(top_px != [255, 0, 0] && bot_px != [255, 0, 0], "duplicate /Kids overwrote image redaction: top={top_px:?} bot={bot_px:?}");
+}
+
+/// Direct `edit::redact::redact` calls roll back atomically on error, forbid incremental saves, and
+/// participate in undo/redo just like `Op::Redact`.
+fn direct_redact_is_transactional_and_records_rewrite_state() {
+    let two_page_bad = build(
+        &[
+            obj("<< /Type /Catalog /Pages 2 0 R >>"),
+            obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] /Resources << /Font << /F1 5 0 R >> >> >>"),
+            obj("<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Annots [8 0 R] >>"),
+            obj("<< /Type /Page /Parent 2 0 R /Contents 7 0 R >>"),
+            obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            stream("", b"BT /F1 20 Tf 20 150 Td (SECRET) Tj ET"),
+            stream("/Filter /DCTDecode", b"not-a-jpeg"),
+            obj("<< /Type /Annot /Subtype /Text /Rect [20 140 80 180] /Contents (NOTE_KEEP) >>"),
+        ],
+        "",
+    );
+    let mut d = edit::open(Arc::new(Bytes::Owned(two_page_bad)), None, None).unwrap();
+    assert!(redact::redact(&mut d, &[(0, vec![[10.0, 15.0, 90.0, 70.0]]), (1, vec![[10.0, 15.0, 90.0, 70.0]])], &[], None, &[], false).is_err());
+    let after_err = d.to_bytes(&SaveOptions { mode: edit::SaveMode::Rewrite, ..Default::default() }).unwrap();
+    assert!(holds(&scan(&after_err, None), b"NOTE_KEEP"), "failed direct redact left page 1 mutated");
+
+    let simple = page_doc("", "", "", TEXT.as_bytes(), vec![], "");
+    let mut d = edit::open(Arc::new(Bytes::Owned(simple)), None, None).unwrap();
+    d.apply(Op::Rotate { pages: vec![0], degrees: 90, absolute: false }).unwrap();
+    redact::redact(&mut d, &[(0, vec![[0.0, 0.0, 200.0, 200.0]])], &[], None, &["SECRET".into()], false).unwrap();
+    assert!(d.to_bytes(&SaveOptions { mode: edit::SaveMode::Incremental, ..Default::default() }).is_err(), "direct redact must forbid incremental save");
+    d.undo().unwrap();
+    assert_eq!(d.get_dict(d.page(0).unwrap()).unwrap().get(b"Rotate").and_then(|v| v.as_f64()), Some(90.0), "undoing direct redact lost prior rotation");
+    let after_undo = d.to_bytes(&SaveOptions { mode: edit::SaveMode::Rewrite, ..Default::default() }).unwrap();
+    assert!(holds(&scan(&after_undo, None), b"SECRET"), "undoing direct redact did not restore SECRET");
+    d.redo().unwrap();
+    let after_redo = d.to_bytes(&SaveOptions::default()).unwrap();
+    assert_eq!(leaks(&after_redo, None), Vec::<String>::new(), "redoing direct redact did not remove SECRET");
+}
+
+/// Covers minimal hit annotations (without `/Type`/`/Subtype`), indirect `/Subtype` media clips
+/// with `/IRT`-linked `/Widget` fields under `remove_hidden`, and chained overlay `/Annots` refs.
+fn annotation_closure_handles_minimal_seeds_indirect_media_and_chained_annots() {
+    // 1. Subtype-less annotation listed on two pages with a /Popup and /IRT reply.
+    let bytes = build(
+        &[
+            obj("<< /Type /Catalog /Pages 2 0 R >>"),
+            obj("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] /Resources << /Font << /F1 5 0 R >> >> >>"),
+            obj("<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Annots [7 0 R 8 0 R 9 0 R] >>"),
+            obj("<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Annots [7 0 R] >>"),
+            obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            stream("", b"BT /F1 20 Tf 20 50 Td (public) Tj ET"),
+            obj("<< /Rect [20 140 80 180] /Contents (SECRET_MINIMAL) /Popup 8 0 R >>"),
+            obj("<< /Type /Annot /Subtype /Popup /Rect [120 10 160 30] /Parent 7 0 R /Contents (SECRET_POPUP) >>"),
+            obj("<< /Type /Annot /Subtype /Text /Rect [120 40 160 60] /IRT 7 0 R /Contents (SECRET_REPLY) >>"),
+        ],
+        "",
+    );
+    let ask = Ask { terms: vec![], remove_hidden: false, ..Ask::new(vec![(0, vec![[10.0, 15.0, 90.0, 70.0]])]) };
+    let out = redact_save(&bytes, &ask).unwrap();
+    assert_eq!(leaks(&out, None), Vec::<String>::new(), "minimal seed annotation or family leaked");
+
+    // 2. Indirect /Subtype media clip removed via remove_hidden scrubs /IRT-linked /Widget in AcroForm.
+    let media_bytes = build(
+        &[
+            obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [8 0 R] >> >>"),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R 8 0 R] >>"),
+            stream("", b"BT /F1 20 Tf 20 50 Td (public) Tj ET"),
+            obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            obj("<< /Type /Annot /Subtype 7 0 R /Rect [10 10 20 20] /A << /S /Rendition /R << /S /MR /C << /D << /Type /Filespec /F (SECRET_CLIP.mp4) >> >> >> >> >>"),
+            obj("/Screen"),
+            obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (code) /V (SECRET_FIELD) /Rect [100 100 150 120] /IRT 6 0 R >>"),
+        ],
+        "",
+    );
+    let media_ask = Ask { terms: vec!["SECRET_CLIP".into()], remove_hidden: true, ..Ask::new(vec![]) };
+    let media_out = redact_save(&media_bytes, &media_ask).unwrap();
+    assert_eq!(leaks(&media_out, None), Vec::<String>::new(), "indirect /Subtype media or /IRT widget leaked");
+
+    // 3. Chained overlay Obj::Ref for /Annots holder still removes hit annotation.
+    let chain_bytes = build(
+        &[
+            obj("<< /Type /Catalog /Pages 2 0 R >>"),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots 6 0 R >>"),
+            stream("", b"BT /F1 20 Tf 20 50 Td (public) Tj ET"),
+            obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            obj("[8 0 R]"),
+            obj("[8 0 R]"),
+            obj("<< /Type /Annot /Subtype /Text /Rect [20 140 80 180] /Contents (SECRET_CHAIN) >>"),
+        ],
+        "",
+    );
+    let mut d = edit::open(Arc::new(Bytes::Owned(chain_bytes)), None, None).unwrap();
+    d.set(reader_ops::pdf::Ref { src: 0, num: 6, gn: 0 }, Obj::Ref(reader_ops::pdf::Ref { src: 0, num: 7, gn: 0 }));
+    redact::redact(&mut d, &[(0, vec![[10.0, 15.0, 90.0, 70.0]])], &[], None, &[], false).unwrap();
+    let chain_out = d.to_bytes(&SaveOptions::default()).unwrap();
+    assert_eq!(leaks(&chain_out, None), Vec::<String>::new(), "chained overlay /Annots holder leaked");
+}
+
 #[test]
 fn redaction_leaves_nothing_in_any_channel() {
     let cases: &[(&str, fn())] = &[
@@ -1183,6 +1352,10 @@ fn redaction_leaves_nothing_in_any_channel() {
         ("an_inherited_pages_tiling_pattern_replaced_under_same_name_retires_old_cell", an_inherited_pages_tiling_pattern_replaced_under_same_name_retires_old_cell),
         ("cyclic_direct_type3_and_extgstate_resources_terminate", cyclic_direct_type3_and_extgstate_resources_terminate),
         ("hundred_page_shared_resources_redaction_is_fast", hundred_page_shared_resources_redaction_is_fast),
+        ("annotation_closure_preserves_unrelated_threads_and_closes_replies", annotation_closure_preserves_unrelated_threads_and_closes_replies),
+        ("duplicate_kids_redacts_all_areas_without_overwriting", duplicate_kids_redacts_all_areas_without_overwriting),
+        ("direct_redact_is_transactional_and_records_rewrite_state", direct_redact_is_transactional_and_records_rewrite_state),
+        ("annotation_closure_handles_minimal_seeds_indirect_media_and_chained_annots", annotation_closure_handles_minimal_seeds_indirect_media_and_chained_annots),
     ];
     for (name, case) in cases {
         eprintln!("case: {name}");
