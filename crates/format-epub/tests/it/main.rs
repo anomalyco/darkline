@@ -1507,6 +1507,57 @@ fn heading_keep_with_next_and_no_blank_leading_page() {
 }
 
 #[test]
+fn child_margins_stay_inside_bordered_boxes_and_collapse_through_plain_ones() {
+    let css = "p { margin: 20pt 0; text-indent: 0; font-size: 12pt; line-height: 1.5; }
+p.flat { margin: 0; }
+div { margin: 0; padding: 0; }
+div.box { background-color: #cccccc; border-top: solid 1pt; border-bottom: solid 1pt; }";
+    let chapter = xhtml_doc(
+        "Margins",
+        r#"<link rel="stylesheet" type="text/css" href="book.css"/>"#,
+        r#"<div class="box"><p>Top</p></div><p>Before</p><div class="box"><p>Middle</p></div>
+<div><p>WrapA</p></div><div><p>WrapB</p></div><div><p>WrapC</p></div><p class="flat">Flat</p>"#,
+    );
+    let opf = opf_doc(
+        "3.0",
+        r#"<dc:title>Margins</dc:title><dc:language>en</dc:language><dc:identifier id="pub-id">urn:isbn:margins</dc:identifier>"#,
+        r#"<item id="css" href="book.css" media-type="text/css"/>
+<item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>"#,
+        "",
+        r#"<itemref idref="ch1"/>"#,
+    );
+    let epub = build_epub(vec![
+        text_file("OEBPS/content.opf", &opf),
+        text_file("OEBPS/book.css", css),
+        text_file("OEBPS/ch1.xhtml", &chapter),
+    ]);
+    let fonts: Arc<dyn FontProvider> = Arc::new(TestFonts::new());
+    let book = open_epub(epub, fonts.clone()).expect("open margins book");
+    let layout = layout_epub(&book, &base_layout_opts(), fonts).expect("layout margins book");
+    let page = layout_page(&layout, 0).expect("first page");
+    let spans: Vec<(f32, f32)> = page.blocks.iter().map(|b| (b.y_top, b.y_bottom)).collect();
+    assert_eq!(spans.len(), 7, "one span per paragraph: {spans:?}");
+    let boxes: Vec<(f32, f32)> = page
+        .cmds
+        .iter()
+        .filter_map(|cmd| match cmd {
+            DrawCmd::FillRect { rect, .. } if rect.y1 - rect.y0 > 10.0 => Some((rect.y0, rect.y1)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(boxes.len(), 2, "one background per box: {boxes:?}");
+    for (shade, text) in [(boxes[0], spans[0]), (boxes[1], spans[2])] {
+        let (above, below) = (text.0 - shade.0, shade.1 - text.1);
+        assert!((above - 21.0).abs() < 0.1, "margin and border above the text: {above}");
+        assert!((below - 21.0).abs() < 0.1, "margin and border below the text: {below}");
+    }
+    for pair in spans[3..].windows(2) {
+        let gap = pair[1].0 - pair[0].1;
+        assert!((gap - 20.0).abs() < 0.1, "margins collapse through a plain wrapper: {gap}");
+    }
+}
+
+#[test]
 fn images_svg_cover_and_fxl_rtl() {
     let png_pixels: [u8; 16] = [
         255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 128,

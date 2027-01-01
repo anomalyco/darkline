@@ -1675,6 +1675,13 @@ struct Flow<'e, 'o, 'a> {
     anchors: FxHashMap<String, (usize, f32)>,
     budget: Budget<'a>,
     pending_margin: f32,
+    /// Margin already applied directly above the cursor, as (page, y, margin). It only
+    /// counts while the cursor is still there: a first child's top margin then collapses
+    /// into it, and any border, padding or content in between ends the collapse.
+    margin_above: (usize, f32, f32),
+    /// A visible box's top border or padding is on the current page, so margins below it
+    /// aren't at the page's top edge and apply even before any content.
+    edge_above: bool,
     pending_break_after: bool,
     after_heading: bool,
     opacity_stack: Vec<f32>,
@@ -1709,6 +1716,8 @@ impl<'e, 'o, 'a> Flow<'e, 'o, 'a> {
             anchors: FxHashMap::default(),
             budget: Budget::new(env.limits, env.cancel),
             pending_margin: 0.0,
+            margin_above: (0, 0.0, 0.0),
+            edge_above: false,
             pending_break_after: false,
             after_heading: false,
             opacity_stack: Vec::new(),
@@ -1786,6 +1795,7 @@ impl<'e, 'o, 'a> Flow<'e, 'o, 'a> {
         }
         self.cur = Some(pb);
         self.pending_margin = 0.0;
+        self.edge_above = false;
         self.after_heading = false;
         Ok(())
     }
@@ -1815,6 +1825,16 @@ impl<'e, 'o, 'a> Flow<'e, 'o, 'a> {
         }
     }
 
+    /// What `margin` still adds at the cursor after collapsing with the margin already there.
+    fn margin_gap(&self, margin: f32) -> f32 {
+        let (page, y, applied) = self.margin_above;
+        if page == self.page_seq() && y == self.cur_y() {
+            (margin - applied).max(0.0)
+        } else {
+            margin.max(0.0)
+        }
+    }
+
     fn add_anchor(&mut self, name: &str, y: f32) {
         let page_idx = self.pages.len();
         self.anchors
@@ -1837,17 +1857,23 @@ impl<'e, 'o, 'a> Flow<'e, 'o, 'a> {
             self.request_break()?;
         }
         let scale = self.mode.font_scale;
-        if let Some(cur) = self.cur.as_ref()
-            && cur.has_content
-        {
-            let gap = self.pending_margin.max(style.margin.top * scale);
-            if cur.y + gap > self.y_bot - 0.5 {
-                self.new_page()?;
-            } else if gap > 0.0
-                && let Some(cur) = self.cur.as_mut()
-            {
+        let margin = self.pending_margin.max(style.margin.top * scale);
+        let gap = self.margin_gap(margin);
+        let has_content = self.cur_has_content();
+        if has_content && self.cur_y() + gap > self.y_bot - 0.5 {
+            self.new_page()?;
+        } else if gap > 0.0 && (has_content || self.edge_above) {
+            // With nothing on the page yet there's no breaking to a fresh one, so a large
+            // margin is capped to leave room for the content.
+            let gap = if has_content {
+                gap
+            } else {
+                gap.min(self.content_h * 0.15)
+            };
+            if let Some(cur) = self.cur.as_mut() {
                 cur.y += gap;
             }
+            self.margin_above = (self.page_seq(), self.cur_y(), margin);
         }
         self.pending_margin = 0.0;
         self.ensure_page()?;
@@ -1935,6 +1961,7 @@ impl<'e, 'o, 'a> Flow<'e, 'o, 'a> {
             || !borders_blank(&style.border);
         if have_decor {
             self.open_box_pad_top += bw.top + pad.top;
+            self.edge_above |= bw.top + pad.top > 0.0;
         }
         let (start_block_len, start_glyph_len, start_image_len, start_rule_len) =
             match self.cur.as_ref() {
@@ -1982,9 +2009,20 @@ impl<'e, 'o, 'a> Flow<'e, 'o, 'a> {
 
     fn end_box(&mut self, bx: BlockBox) -> Result<()> {
         self.ensure_page()?;
-        if let Some(cur) = self.cur.as_mut() {
-            cur.y += bx.border_bottom + bx.pad_bottom;
-        }
+        let edge = bx.border_bottom + bx.pad_bottom;
+        // The last child's bottom margin stays inside a box with a bottom border or padding,
+        // cut short at the page's end; otherwise it collapses with the box's own (CSS 2.1
+        // 8.3.1). A background alone doesn't keep it inside.
+        let margin_bottom = if edge > 0.0 {
+            let room = (self.y_bot - self.cur_y() - edge).max(0.0);
+            let gap = self.margin_gap(self.pending_margin).min(room);
+            if let Some(cur) = self.cur.as_mut() {
+                cur.y += gap + edge;
+            }
+            bx.margin_bottom
+        } else {
+            self.pending_margin.max(bx.margin_bottom)
+        };
         let outer_bottom = self.cur_y();
         if bx.opacity_started {
             if let Some(cur) = self.cur.as_mut() {
@@ -2095,7 +2133,7 @@ impl<'e, 'o, 'a> Flow<'e, 'o, 'a> {
                 cur.images.extend(decor_images);
             }
         }
-        self.pending_margin = bx.margin_bottom;
+        self.pending_margin = margin_bottom;
         if bx.break_after == BreakRule::Page {
             self.pending_break_after = true;
         }
@@ -2384,9 +2422,10 @@ impl<'e, 'o, 'a> Flow<'e, 'o, 'a> {
         if needed > self.content_h {
             needed = self.content_h;
         }
-        let gap = self
-            .pending_margin
-            .max(first.style.margin.top * self.mode.font_scale);
+        let gap = self.margin_gap(
+            self.pending_margin
+                .max(first.style.margin.top * self.mode.font_scale),
+        );
         let y = self.cur_y() + gap;
         if y + needed > self.y_bot + 0.01 && needed <= self.content_h + 0.01 {
             self.request_break()?;
@@ -2759,9 +2798,10 @@ impl<'e, 'o, 'a> Flow<'e, 'o, 'a> {
         if !fits_fresh {
             return Ok(());
         }
-        let gap = self
-            .pending_margin
-            .max(block.style.margin.top * self.mode.font_scale);
+        let gap = self.margin_gap(
+            self.pending_margin
+                .max(block.style.margin.top * self.mode.font_scale),
+        );
         if self.cur_y() + gap + total > self.y_bot + 0.01 {
             self.request_break()?;
         }
