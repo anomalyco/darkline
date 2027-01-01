@@ -2545,7 +2545,7 @@ fn sidebar_at(s: &App, k: &Kit, dark: bool, side_w: f32) -> Option<El> {
                 if let Some(p) = page {
                     r = r.detail((p + 1).to_string());
                 }
-                return r.build(k).key(format!("o{i}"));
+                return outline_title_help(r.build(k).key(format!("o{i}")), &item.title);
             }
             let Some(r) = tab.ov.shown.get(i).map(|&r| r as usize) else { return el() };
             let item = &tab.outline[r];
@@ -2555,7 +2555,7 @@ fn sidebar_at(s: &App, k: &Kit, dark: bool, side_w: f32) -> Option<El> {
             // The picked entries, else the one picked or it's folded into.
             let picked = crate::outline::picked(s, r, bookmarks::target(s).and_then(|p| tab.ov.listed_at(p)) == Some(i));
             if tab.ov.filtering() {
-                let row = filtered_row(tab, r, picked, k, dark).on_press(go);
+                let row = outline_title_help(filtered_row(tab, r, picked, k, dark), &item.title).on_press(go);
                 let row = if editable { row.on_secondary_press(menu) } else { row };
                 return row.key(format!("o{i}"));
             }
@@ -2579,7 +2579,7 @@ fn sidebar_at(s: &App, k: &Kit, dark: bool, side_w: f32) -> Option<El> {
                     })
                     .reorder(&s.edit.ol.reorder, i, tab.ov.shown.len(), |s: &mut App| &mut s.edit.ol.reorder, bookmarks::drop_row);
             }
-            let el = row_.build(k).key(format!("o{i}"));
+            let el = outline_title_help(row_.build(k).key(format!("o{i}")), &item.title);
             if renaming {
                 el.chain_on_focus_within_change(|s: &mut App, within, _| {
                     if !within {
@@ -2777,6 +2777,11 @@ fn disclosure(tab: &crate::tab::Tab, r: usize, k: &Kit) -> El {
         .focusable(false)
         .child(icon(glyph, 16.0).color(k.c.icon_muted).mirror_in_rtl())
         .on_press(move |s: &mut App, tx: &mut Tx| crate::outline::toggle(s, r, tx.mods().alt))
+}
+
+/// Shows an outline or contents row's full title on hover, only while its label is truncated.
+pub(crate) fn outline_title_help(e: El, title: &str) -> El {
+    e.help_when_descendant_truncated("label", title, None)
 }
 
 /// A row while the outline is filtered: matches with what matched marked, their ancestors
