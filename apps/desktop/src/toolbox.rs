@@ -108,9 +108,9 @@ pub fn toggle(s: &mut App, _: &mut Tx) {
     s.custom.menu = if s.custom.menu == Some(ID) { None } else { Some(ID) };
 }
 
-/// The panel, under ⋯ (or its own button, for a person who put one in the toolbar): four columns
-/// side by side, two over two in a narrow window, one in the narrowest, scrolling when the window
-/// is too low for it.
+/// The panel, under ⋯ (or its own button, for a person who put one in the toolbar): a column
+/// for each heading side by side, at most two in a narrow window, one in the narrowest, scrolling
+/// when the window is too low for it.
 pub fn layer(s: &App, k: &Kit, under: &str, layer: &mut Vec<El>) {
     if s.custom.menu != Some(ID) || s.tab().is_none_or(|t| t.doc.is_none()) {
         return;
@@ -125,7 +125,8 @@ pub fn layer(s: &App, k: &Kit, under: &str, layer: &mut Vec<El>) {
     let longest = groups.iter().flat_map(|(_, tools)| tools).map(|c| need(c)).fold(COL_W[0], f32::max).min(COL_W[1]);
     let room = s.canvas[0] - 2.0 * crate::chrome::INSET - 2.0 * PAD;
     let share = |n: usize| (room - (n - 1) as f32 * COL_GAP) / n as f32;
-    let n = [4, 2].into_iter().find(|&n| share(n) >= longest.min(FOUR_W)).unwrap_or(1);
+    // Never more columns than headings: a read-only book has only two, and the rest would be blank.
+    let n = [4, 2].map(|n: usize| n.min(groups.len()).max(1)).into_iter().find(|&n| share(n) >= longest.min(FOUR_W)).unwrap_or(1);
     let w = longest.min(share(n)).floor();
     let columns = (0..n).map(|at| {
         col().w(w).gap(12.0).children(groups.iter().skip(at).step_by(n).map(|(g, tools)| {
