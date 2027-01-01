@@ -632,7 +632,7 @@ fn update_sig_flags(d: &EditDoc, af: &mut Dict, gone: &HashSet<Ref>) -> Result<(
         let ft = inherited(d, f.field, b"FT").and_then(|o| o.as_name().map(|n| n.to_vec()));
         if ft.as_deref() == Some(b"Sig") {
             sig = true;
-            signed |= inherited(d, f.field, b"V").is_some();
+            signed |= inherited(d, f.field, b"V").is_some_and(|v| !matches!(v, Obj::Null));
         }
     }
     if !sig {
