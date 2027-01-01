@@ -464,9 +464,10 @@ pub fn recompress_images(insp: &Inspector, bytes: &Bytes, doc: &mut EditDoc, max
     }
     let stop = || if cancel.is_cancelled() { Err(Error::new(ErrorKind::Cancelled, "cancelled")) } else { Ok(()) };
     let pages: Vec<usize> = (0..insp.page_count()).collect();
+    let max_dpi = f64::from(max_dpi);
     // Pass 1: placements, for the resolution each image is drawn at.
     let none = Mutex::new(HashSet::new());
-    let mut dpi: HashMap<String, f32> = HashMap::new();
+    let mut dpi: HashMap<String, f64> = HashMap::new();
     let mut infos = HashMap::new();
     // The page each image is first drawn on: pass 2 decodes it there and skips it after, so that
     // is the page whose batch has to make room for it.
@@ -477,14 +478,11 @@ pub fn recompress_images(insp: &Inspector, bytes: &Bytes, doc: &mut EditDoc, max
             let r = r?;
             for pl in r.placements {
                 // One replacement serves every drawing of the image, and downsampling scales both
-                // axes uniformly. Keep the lowest positive finite axis DPI across all
-                // non-degenerate placements so neither a thumbnail nor a squashed axis discards
-                // pixels needed by a larger or wider drawing.
-                let [p0, p1, _, p3] = pl.quad;
-                let area = ((p1[0] - p0[0]) as f64 * (p3[1] - p0[1]) as f64 - (p1[1] - p0[1]) as f64 * (p3[0] - p0[0]) as f64).abs();
-                if area > 0.0 && pl.dpi[0] > 0.0 && pl.dpi[0].is_finite() && pl.dpi[1] > 0.0 && pl.dpi[1].is_finite() {
-                    let drawn = pl.dpi[0].min(pl.dpi[1]);
-                    dpi.entry(pl.image.clone()).and_modify(|d| *d = d.min(drawn)).or_insert(drawn);
+                // axes uniformly. Keep the lowest positive axis DPI across all non-degenerate
+                // placements so neither a thumbnail nor a squashed axis discards pixels needed by
+                // a larger or wider drawing.
+                if pl.has_area && pl.min_dpi > 0.0 {
+                    dpi.entry(pl.image.clone()).and_modify(|d| *d = d.min(pl.min_dpi)).or_insert(pl.min_dpi);
                 }
                 first.entry(pl.image).or_insert(page);
             }
@@ -508,7 +506,7 @@ pub fn recompress_images(insp: &Inspector, bytes: &Bytes, doc: &mut EditDoc, max
         })
         .map(|(id, _)| id.as_str())
         .collect();
-    let target = |id: &str| -> Option<f32> {
+    let target = |id: &str| -> Option<f64> {
         let i = infos.get(id)?;
         if i.inline || i.stencil || i.width.max(i.height) < 64 || i.bits_per_component.is_some_and(|b| b != 8) && !i.filters.iter().any(|f| f == "JPXDecode") {
             return None;
@@ -547,7 +545,7 @@ pub fn recompress_images(insp: &Inspector, bytes: &Bytes, doc: &mut EditDoc, max
                 let PixelData::Raw { width, height, channels, data } = px else { return None };
                 let d = target(&id)?;
                 let k = if d > max_dpi { max_dpi / d } else { 1.0 };
-                let (nw, nh) = (((width as f32 * k).round() as u32).max(1), ((height as f32 * k).round() as u32).max(1));
+                let (nw, nh) = (((width as f64 * k).round() as u32).max(1), ((height as f64 * k).round() as u32).max(1));
                 let ch = channels as usize;
                 let gray = ch <= 2;
                 // Three channels are already what the encoder takes: the pixels move, not a copy.
