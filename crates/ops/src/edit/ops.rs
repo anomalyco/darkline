@@ -382,7 +382,7 @@ impl Op {
         }
     }
 
-    fn mark_removes_data(&self, d: &mut EditDoc) {
+    pub(crate) fn mark_removes_data(&self, d: &mut EditDoc) {
         if let Some(why) = self.removes_data()
             && !d.st.removes_data.iter().any(|r| r == why)
         {
@@ -425,7 +425,7 @@ impl Op {
             }
             Op::Draw { page, items } => super::draw::draw(d, *page, items).map(|_| OpResult::None),
             Op::AddText { page, item } => super::fonts::add_text(d, *page, item).map(OpResult::TextSet),
-            Op::Redact { areas, images, fill, terms, remove_hidden } => super::redact::redact(d, areas, images, *fill, terms, *remove_hidden).map(OpResult::Redacted),
+            Op::Redact { areas, images, fill, terms, remove_hidden } => super::redact::redact_inner(d, areas, images, *fill, terms, *remove_hidden).map(OpResult::Redacted),
             Op::SetPages { picks, options } => set_pages(d, picks, options).map(|()| OpResult::None),
             Op::AddMarkup { page, markup, id, date } => super::annots::add(d, *page, markup, id, date).map(OpResult::Annot),
             Op::EditMarkup { page, annot, markup, date } => super::annots::edit(d, *page, *annot, markup, date).map(|_| OpResult::None),
