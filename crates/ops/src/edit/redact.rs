@@ -2336,60 +2336,281 @@ fn rendition_clip_dict(d: &EditDoc, a: &Dict) -> Option<Dict> {
     }
 }
 
-/// The annotations `removed` plus their popup and reply family, out of every page's `/Annots`;
-/// how many entries that took.
-fn purge_annots(d: &mut EditDoc, removed: &mut std::collections::HashSet<Ref>) -> usize {
-    // A popup names its parent and a reply its /IRT target: add them until nothing new is found
-    // (a thread is shallow; the cap stops a crafted cycle).
-    for _ in 0..16 {
-        let mut added = false;
-        for i in 0..d.page_count() {
-            let Some(pid) = d.page(i).ok() else { continue };
-            let Some(list) = d.get_dict(pid).and_then(|pd| pd.get(b"Annots").map(|a| d.resolve(a))).and_then(|o| o.as_array().cloned()) else { continue };
-            for a in list.iter().filter_map(|a| a.as_ref()) {
-                let Some(ad) = d.get_dict(a) else { continue };
-                let mut link = None;
-                if removed.contains(&a) {
-                    link = ad.get(b"Popup").and_then(|o| o.as_ref());
-                } else if ad.name(b"Subtype") == Some(b"Popup") {
-                    link = ad.get(b"Parent").and_then(|o| o.as_ref());
-                } else {
-                    for k in [b"IRT".as_slice(), b"Popup"] {
-                        if ad.get(k).and_then(|o| o.as_ref()).is_some_and(|r| removed.contains(&r)) {
-                            link = Some(a);
-                        }
-                    }
+const ANNOT_SUBTYPES: &[&[u8]] = &[
+    b"Text", b"Link", b"FreeText", b"Line", b"Square", b"Circle", b"Polygon", b"PolyLine",
+    b"Highlight", b"Underline", b"Squiggly", b"StrikeOut", b"Stamp", b"Caret", b"Ink",
+    b"Popup", b"FileAttachment", b"Sound", b"Movie", b"Widget", b"Screen", b"PrinterMark",
+    b"TrapNet", b"Watermark", b"3D", b"Redact", b"RichMedia", b"Projection",
+];
+
+const NON_ANNOT_SUBTYPES: &[&[u8]] = &[
+    b"Image", b"Form", b"PS", b"Type0", b"Type1", b"MMType1", b"Type3", b"TrueType",
+    b"CIDFontType0", b"CIDFontType2", b"XML",
+];
+
+const NON_ANNOT_TYPES: &[&[u8]] = &[
+    b"Catalog", b"Pages", b"Page", b"Font", b"XObject", b"ExtGState", b"Pattern",
+    b"Action", b"Outlines", b"Filespec", b"StructTreeRoot", b"StructElem",
+    b"Metadata", b"OCG",
+];
+
+fn is_subtype(d: &EditDoc, dict: &Dict, want: &[u8]) -> bool {
+    d.dget(dict, b"Subtype").and_then(|o| o.as_name().map(|n| n == want)).unwrap_or(false)
+}
+
+fn classify_annot_fields(typ: Option<Obj>, sub: Option<Obj>, has_rect: bool) -> u8 {
+    let typ_name = typ.as_ref().and_then(|o| o.as_name());
+    let sub_name = sub.as_ref().and_then(|o| o.as_name());
+    if sub_name.is_some_and(|s| NON_ANNOT_SUBTYPES.contains(&s))
+        || typ_name.is_some_and(|t| NON_ANNOT_TYPES.contains(&t))
+    {
+        return 0;
+    }
+    if has_rect
+        && let Some(s) = sub_name
+    {
+        if s == b"Popup" {
+            return 2;
+        }
+        if ANNOT_SUBTYPES.contains(&s) {
+            return 1;
+        }
+    }
+    if typ.as_ref().is_some_and(|o| !matches!(o, Obj::Null) && o.as_name() != Some(b"Annot")) {
+        return 0;
+    }
+    match sub_name {
+        Some(b"Popup") => 2,
+        Some(s) if ANNOT_SUBTYPES.contains(&s) => 1,
+        Some(_) => u8::from(has_rect),
+        None => u8::from(typ_name == Some(b"Annot") && has_rect),
+    }
+}
+
+fn is_annot_dict(d: &EditDoc, ad: &Dict) -> bool {
+    let typ = ad.get(b"Type").map(|o| d.resolve(o));
+    let sub = ad.get(b"Subtype").map(|o| d.resolve(o));
+    classify_annot_fields(typ, sub, ad.has(b"Rect")) > 0
+}
+
+/// Cached annotation/popup classifier reading only `/Type`, `/Subtype`, and `/Rect` via `d.key`.
+#[derive(Default)]
+struct AnnotKinds {
+    cache: HashMap<Ref, u8>,
+}
+
+impl AnnotKinds {
+    fn kind(&mut self, d: &EditDoc, r: Ref) -> u8 {
+        if let Some(&k) = self.cache.get(&r) {
+            return k;
+        }
+        let typ = d.key(r, b"Type").map(|o| d.resolve(&o));
+        let sub = d.key(r, b"Subtype").map(|o| d.resolve(&o));
+        let k = classify_annot_fields(typ, sub, d.key(r, b"Rect").is_some());
+        self.cache.insert(r, k);
+        k
+    }
+
+    fn is_annot(&mut self, d: &EditDoc, r: Ref) -> bool {
+        self.kind(d, r) > 0
+    }
+
+    fn is_popup(&mut self, d: &EditDoc, r: Ref) -> bool {
+        self.kind(d, r) == 2
+    }
+}
+
+/// Record validated `/Popup` and `Popup -> /Parent` refs for a removed inline annotation dict.
+fn record_inline_family(d: &EditDoc, ad: &Dict, kinds: &mut AnnotKinds, removed: &mut HashSet<Ref>) {
+    if !is_annot_dict(d, ad) {
+        return;
+    }
+    if let Some(pop) = ad.get(b"Popup").and_then(|o| resolve_ref(d, o))
+        && kinds.is_popup(d, pop)
+    {
+        removed.insert(pop);
+    }
+    if is_subtype(d, ad, b"Popup")
+        && let Some(par) = ad.get(b"Parent").and_then(|o| resolve_ref(d, o))
+        && kinds.is_annot(d, par)
+    {
+        removed.insert(par);
+    }
+}
+
+/// The annotations `removed` plus their indirect/inline popup and `/IRT` reply family (including
+/// unlisted intermediates), out of every page's `/Annots`; returns how many entries that took.
+fn purge_annots(d: &mut EditDoc, removed: &mut HashSet<Ref>) -> Result<usize> {
+    if removed.is_empty() {
+        return Ok(0);
+    }
+    #[derive(Clone, Copy)]
+    enum Node {
+        Indirect(Ref),
+        Inline(usize),
+    }
+    let mut kinds = AnnotKinds::default();
+    let mut by_parent: HashMap<Ref, Vec<Node>> = HashMap::new();
+    let mut by_popup: HashMap<Ref, Vec<Node>> = HashMap::new();
+    let mut irt_rev: HashMap<Ref, Vec<Node>> = HashMap::new();
+    let mut inline_meta: Vec<(Ref, usize, Dict)> = Vec::new();
+    let mut index_q: Vec<Ref> = removed.iter().copied().collect();
+    let mut pages: Vec<Ref> = Vec::with_capacity(d.page_count());
+    let mut seen_pages: HashSet<Ref> = HashSet::with_capacity(d.page_count());
+    let mut seen_holders: HashSet<Ref> = HashSet::new();
+
+    for i in 0..d.page_count() {
+        let Ok(pid) = d.page(i) else { continue };
+        if !seen_pages.insert(pid) {
+            continue;
+        }
+        pages.push(pid);
+        let (holder, list) = super::annots::annots_on(d, pid);
+        let hkey = holder.unwrap_or(pid);
+        if list.is_empty() || !seen_holders.insert(hkey) {
+            continue;
+        }
+        for (idx, item) in list.iter().enumerate() {
+            if let Some(a) = resolve_ref(d, item) {
+                if kinds.is_annot(d, a) {
+                    index_q.push(a);
                 }
-                if let Some(r) = link
-                    && removed.insert(r)
+            } else if let Obj::Dict(ad) = item
+                && is_annot_dict(d, ad)
+                && (ad.has(b"Popup") || ad.has(b"IRT") || (is_subtype(d, ad, b"Popup") && ad.has(b"Parent")))
+            {
+                let id = inline_meta.len();
+                inline_meta.push((hkey, idx, ad.clone()));
+                if let Some(pop) = ad.get(b"Popup").and_then(|o| resolve_ref(d, o))
+                    && kinds.is_popup(d, pop)
                 {
-                    added = true;
+                    by_popup.entry(pop).or_default().push(Node::Inline(id));
+                    index_q.push(pop);
+                }
+                if is_subtype(d, ad, b"Popup")
+                    && let Some(par) = ad.get(b"Parent").and_then(|o| resolve_ref(d, o))
+                    && kinds.is_annot(d, par)
+                {
+                    by_parent.entry(par).or_default().push(Node::Inline(id));
+                    index_q.push(par);
+                }
+                if let Some(irt) = ad.get(b"IRT").and_then(|o| resolve_ref(d, o))
+                    && (removed.contains(&irt) || kinds.is_annot(d, irt))
+                {
+                    irt_rev.entry(irt).or_default().push(Node::Inline(id));
+                    index_q.push(irt);
                 }
             }
         }
-        if !added {
-            break;
+    }
+
+    // Index every reachable validated family member once using `d.key` (catching unlisted replies).
+    let mut indexed: HashSet<Ref> = HashSet::new();
+    while let Some(a) = index_q.pop() {
+        if !indexed.insert(a) || !kinds.is_annot(d, a) {
+            continue;
+        }
+        if let Some(pop) = d.key(a, b"Popup").and_then(|o| resolve_ref(d, &o))
+            && kinds.is_popup(d, pop)
+        {
+            by_popup.entry(pop).or_default().push(Node::Indirect(a));
+            index_q.push(pop);
+        }
+        if kinds.is_popup(d, a)
+            && let Some(par) = d.key(a, b"Parent").and_then(|o| resolve_ref(d, &o))
+            && kinds.is_annot(d, par)
+        {
+            by_parent.entry(par).or_default().push(Node::Indirect(a));
+            index_q.push(par);
+        }
+        if let Some(irt) = d.key(a, b"IRT").and_then(|o| resolve_ref(d, &o))
+            && (removed.contains(&irt) || kinds.is_annot(d, irt))
+        {
+            irt_rev.entry(irt).or_default().push(Node::Indirect(a));
+            index_q.push(irt);
         }
     }
+
+    // Single linear BFS closure from `removed` (only following `Popup -> /Parent` for removed popups).
+    let mut visited: HashSet<Ref> = HashSet::new();
+    let mut queue: Vec<Ref> = removed.iter().copied().collect();
+    let mut inline_taken = vec![false; inline_meta.len()];
+    let mut drop_inline: HashMap<Ref, HashSet<usize>> = HashMap::new();
+    while let Some(r) = queue.pop() {
+        if !visited.insert(r) || !kinds.is_annot(d, r) {
+            continue;
+        }
+        if let Some(pop) = d.key(r, b"Popup").and_then(|o| resolve_ref(d, &o))
+            && kinds.is_popup(d, pop)
+            && removed.insert(pop)
+        {
+            queue.push(pop);
+        }
+        if kinds.is_popup(d, r)
+            && let Some(par) = d.key(r, b"Parent").and_then(|o| resolve_ref(d, &o))
+            && kinds.is_annot(d, par)
+            && removed.insert(par)
+        {
+            queue.push(par);
+        }
+        for rev in [by_parent.remove(&r), by_popup.remove(&r), irt_rev.remove(&r)].into_iter().flatten() {
+            for nxt in rev {
+                match nxt {
+                    Node::Indirect(nr) => {
+                        if kinds.is_annot(d, nr) && removed.insert(nr) {
+                            queue.push(nr);
+                        }
+                    }
+                    Node::Inline(id) => {
+                        if inline_taken[id] {
+                            continue;
+                        }
+                        inline_taken[id] = true;
+                        let (hkey, idx, ref ad) = inline_meta[id];
+                        drop_inline.entry(hkey).or_default().insert(idx);
+                        let before = removed.len();
+                        record_inline_family(d, ad, &mut kinds, removed);
+                        if removed.len() > before {
+                            for key in [b"Popup".as_slice(), b"Parent"] {
+                                if let Some(nr) = ad.get(key).and_then(|o| resolve_ref(d, o))
+                                    && removed.contains(&nr)
+                                    && !visited.contains(&nr)
+                                {
+                                    queue.push(nr);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let mut n = 0;
-    for i in 0..d.page_count() {
-        let Some(pid) = d.page(i).ok() else { continue };
-        let Some(mut pd) = d.get_dict(pid) else { continue };
-        let Some(list) = pd.get(b"Annots").map(|a| d.resolve(a)).and_then(|o| o.as_array().cloned()) else { continue };
+    let mut seen_write: HashSet<Ref> = HashSet::new();
+    for &pid in &pages {
+        let (holder, list) = super::annots::annots_on(d, pid);
+        let hkey = holder.unwrap_or(pid);
+        if list.is_empty() || !seen_write.insert(hkey) {
+            continue;
+        }
+        let inline_drop = drop_inline.get(&hkey);
+        let before = list.len();
         let keep: Vec<Obj> = list
             .into_iter()
-            .filter(|a| {
-                let hit = a.as_ref().is_some_and(|r| removed.contains(&r));
-                if hit {
-                    n += 1;
-                }
-                !hit
+            .enumerate()
+            .filter(|(idx, a)| {
+                !(inline_drop.is_some_and(|s| s.contains(idx))
+                    || resolve_ref(d, a).is_some_and(|r| removed.contains(&r)))
             })
+            .map(|(_, a)| a)
             .collect();
-        pd.set("Annots", Obj::Array(keep));
-        d.set(pid, Obj::Dict(pd));
+        if keep.len() != before {
+            n += before - keep.len();
+            super::annots::set_annots_on(d, pid, holder, keep)?;
+        }
     }
-    n
+    Ok(n)
 }
 
 /// Actions on pages and the catalog that name a removed annotation (`/AN`, `/TA`,
@@ -2597,10 +2818,13 @@ pub fn redact(d: &mut EditDoc, areas: &[(usize, Vec<[f64; 4]>)], images: &[Redac
         let t = g.to_page();
         let (w, h) = g.size();
         let mut keep: Vec<Obj> = Vec::new();
-        if let Some(Obj::Array(list)) = pd.get(b"Annots").map(|a| d.resolve(a)) {
+        let mut kinds = AnnotKinds::default();
+        let (holder, list) = super::annots::annots_on(d, pid);
+        if !list.is_empty() {
+            let mut changed_annots = false;
             for a in list {
                 let Some(ad) = d.resolve(&a).as_dict().cloned() else { keep.push(a); continue };
-                let subtype = String::from_utf8_lossy(ad.name(b"Subtype").unwrap_or(b"")).into_owned();
+                let subtype = d.dget(&ad, b"Subtype").and_then(|o| o.as_name().map(|n| String::from_utf8_lossy(n).into_owned())).unwrap_or_default();
                 let media = reader_core::media::is_media_subtype(&subtype);
                 let r = ad.get(b"Rect").cloned().and_then(|r| rect_of(d, &r));
                 let b = r.map(|r| {
@@ -2616,21 +2840,31 @@ pub fn redact(d: &mut EditDoc, areas: &[(usize, Vec<[f64; 4]>)], images: &[Redac
                 let whole_page = media && degenerate && rects.iter().any(|q| q[0] <= 0.5 && q[1] <= 0.5 && q[2] >= w - 0.5 && q[3] >= h - 0.5);
                 if touches || point || whole_page {
                     report.annotations_removed += 1;
+                    changed_annots = true;
                     if media {
                         let note = media_note(d, &ad, subtype);
                         report.media_removed.push(RemovedMedia { kind: note.0, page: *p + 1, file: note.1, bytes: note.2 });
                     }
-                    if let Obj::Ref(r) = a {
-                        removed.insert(r);
-                        if d.get_dict(r).is_some_and(|x| x.name(b"Subtype") == Some(b"Widget")) {
-                            gone.insert(r);
+                    if let Some(r) = resolve_ref(d, &a) {
+                        if kinds.is_annot(d, r) {
+                            removed.insert(r);
+                            if is_subtype(d, &ad, b"Widget") {
+                                gone.insert(r);
+                            }
                         }
+                    } else {
+                        record_inline_family(d, &ad, &mut kinds, &mut removed);
                     }
                 } else {
                     keep.push(a);
                 }
             }
-            pd.set("Annots", Obj::Array(keep.clone()));
+            if changed_annots {
+                super::annots::set_annots_on(d, pid, holder, keep.clone())?;
+                if let Some(fresh) = d.get_dict(pid) {
+                    pd = fresh;
+                }
+            }
         }
         // What the surviving annotations' appearances draw: a form may inherit the page's
         // resources, so a name only they use must stay.
@@ -2667,7 +2901,12 @@ pub fn redact(d: &mut EditDoc, areas: &[(usize, Vec<[f64; 4]>)], images: &[Redac
     // can be listed on two pages), then the actions that pointed at them. Runs before `retire` so
     // a purged annotation's appearance stream on another page cannot keep a dropped resource alive.
     if !removed.is_empty() {
-        report.annotations_removed += purge_annots(d, &mut removed);
+        report.annotations_removed += purge_annots(d, &mut removed)?;
+        for &r in &removed {
+            if d.key(r, b"Subtype").and_then(|o| d.resolve(&o).as_name().map(|n| n == b"Widget")) == Some(true) {
+                gone.insert(r);
+            }
+        }
         report.actions_removed = sweep_actions(d, &removed);
     }
     retire(d, retired);
@@ -4043,10 +4282,11 @@ pub fn text_under(doc: &reader_core::Document, areas: &[(usize, Vec<[f64; 4]>)])
 /// clips: taken out whole (a name can't be blotted safely), so `--remove-hidden` leaves neither.
 fn remove_hidden_media(d: &mut EditDoc, terms: &[String]) -> Result<()> {
     let mut rm = std::collections::HashSet::new();
+    let mut kinds = AnnotKinds::default();
     let mut rm_inline: std::collections::BTreeMap<usize, std::collections::HashSet<usize>> = std::collections::BTreeMap::new();
     for (_, loc, a) in annot_items(d) {
-        let subtype = a.name(b"Subtype").unwrap_or(b"");
-        if reader_core::media::is_media_subtype(&String::from_utf8_lossy(subtype)) {
+        let subtype = d.dget(&a, b"Subtype").and_then(|o| o.as_name().map(|n| String::from_utf8_lossy(n).into_owned())).unwrap_or_default();
+        if reader_core::media::is_media_subtype(&subtype) {
             let (names, _) = media_clip(d, &a);
             if names.iter().any(|n| holds(n, terms)) {
                 match loc {
@@ -4054,6 +4294,7 @@ fn remove_hidden_media(d: &mut EditDoc, terms: &[String]) -> Result<()> {
                         rm.insert(r);
                     }
                     AnnotLoc::Inline { page, index } => {
+                        record_inline_family(d, &a, &mut kinds, &mut rm);
                         rm_inline.entry(page).or_default().insert(index);
                     }
                 }
@@ -4067,7 +4308,7 @@ fn remove_hidden_media(d: &mut EditDoc, terms: &[String]) -> Result<()> {
         super::annots::set_annots_on(d, pr, holder, kept)?;
     }
     if !rm.is_empty() {
-        purge_annots(d, &mut rm);
+        purge_annots(d, &mut rm)?;
         sweep_actions(d, &rm);
     }
     let files = embedded_files(d);

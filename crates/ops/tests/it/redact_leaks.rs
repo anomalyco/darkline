@@ -1142,6 +1142,52 @@ fn hundred_page_shared_resources_redaction_is_fast() {
     assert!(ms < 30_000.0, "100-page shared-resource redaction took {ms:.1} ms");
 }
 
+/// Redacting an annotation removes its indirect/inline popup and `/IRT` reply family (including
+/// unlisted intermediates and hit inline popups) without deleting unrelated popup-backed comment
+/// threads or corrupting live pages/fonts referenced by malformed `/Popup` or `/Parent` entries.
+fn annotation_closure_preserves_unrelated_threads_and_closes_replies() {
+    let bytes = build(
+        &[
+            obj("<< /Type /Catalog /Pages 2 0 R >>"),
+            obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+            obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R 7 0 R 9 0 R 10 0 R 11 0 R 12 0 R 13 0 R 14 0 R 15 0 R 16 0 R 18 0 R << /Type /Annot /Subtype /Text /Rect [110 10 120 20] /IRT 6 0 R /Contents (SECRET_INLINE_REPLY) >> << /Type /Annot /Subtype /Popup /Rect [20 140 80 180] /Parent 16 0 R >>] >>"),
+            stream("", b"BT /F1 20 Tf 20 50 Td (public) Tj ET"),
+            obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"),
+            // 6 & 7: hit note + listed popup.
+            obj("<< /Type /Annot /Subtype /Text /Rect [20 140 80 180] /Contents (SECRET_NOTE) /Popup 7 0 R >>"),
+            obj("<< /Type /Annot /Subtype /Popup /Rect [100 10 150 30] /Parent 6 0 R /Contents (SECRET_POPUP) >>"),
+            // 8 & 9: unlisted /IRT intermediate + listed leaf reply.
+            obj("<< /Type /Annot /Subtype /Text /Rect [100 10 120 30] /IRT 6 0 R /Contents (SECRET_MID) >>"),
+            obj("<< /Type /Annot /Subtype /Text /Rect [120 10 140 30] /IRT 8 0 R /Contents (SECRET_LEAF) >>"),
+            // 10, 11 & 12: completely unrelated normal comment thread (note + listed popup + /IRT reply) — MUST SURVIVE!
+            obj("<< /Type /Annot /Subtype /Text /Rect [160 10 180 30] /Contents (KEEP_NOTE) /Popup 11 0 R >>"),
+            obj("<< /Type /Annot /Subtype /Popup /Rect [160 40 190 60] /Parent 10 0 R /Contents (KEEP_POPUP) >>"),
+            obj("<< /Type /Annot /Subtype /Text /Rect [160 70 180 90] /IRT 10 0 R /Contents (KEEP_REPLY) >>"),
+            // 13, 14 & 15: surviving note + malformed popups pointing /Parent at Page 3 and Font 5.
+            obj("<< /Type /Annot /Subtype /Text /Rect [130 10 145 25] /Contents (KEEP_OTHER) /Popup 14 0 R >>"),
+            obj("<< /Type /Annot /Subtype /Popup /Rect [130 30 145 45] /Parent 3 0 R >>"),
+            obj("<< /Type /Annot /Subtype /Popup /Rect [20 140 80 180] /Parent 5 0 R >>"),
+            // 16: parent note removed via hit inline /Popup.
+            obj("<< /Type /Annot /Subtype /Text /Rect [10 50 30 70] /Contents (SECRET_FROM_INLINE_POP) >>"),
+            // 17 & 18: unlisted /IRT reply reachable only through listed popup 18.
+            obj("<< /Type /Annot /Subtype /Text /Rect [95 10 105 20] /IRT 6 0 R /Popup 18 0 R /Contents (SECRET_UNLISTED_VIA_POP) >>"),
+            obj("<< /Type /Annot /Subtype /Popup /Rect [95 25 105 35] /Parent 17 0 R /Contents (SECRET_POP_OF_UNLISTED) >>"),
+        ],
+        "",
+    );
+    let ask = Ask { terms: vec![], remove_hidden: false, ..Ask::new(vec![(0, vec![[10.0, 15.0, 90.0, 70.0]])]) };
+    let out = redact_save(&bytes, &ask).unwrap();
+    let hay = scan(&out, None);
+    assert_eq!(leaks(&out, None), Vec::<String>::new(), "annotation closure leaked SECRET");
+    for keep in [b"KEEP_NOTE".as_slice(), b"KEEP_POPUP", b"KEEP_REPLY", b"KEEP_OTHER", b"Helvetica"] {
+        assert!(holds(&hay, keep), "unrelated live thread dropped: {}", String::from_utf8_lossy(keep));
+    }
+    let src = Source::open(Arc::new(Bytes::Owned(out)), None, 0).unwrap();
+    let p0 = src.page_refs()[0];
+    let annots = src.get_dict(p0.num, p0.gn).unwrap().get(b"Annots").and_then(|o| o.as_array()).cloned().unwrap();
+    assert_eq!(annots.len(), 5, "expected 5 surviving annotations (10, 11, 12, 13, 14): {annots:?}");
+}
+
 #[test]
 fn redaction_leaves_nothing_in_any_channel() {
     let cases: &[(&str, fn())] = &[
@@ -1183,6 +1229,7 @@ fn redaction_leaves_nothing_in_any_channel() {
         ("an_inherited_pages_tiling_pattern_replaced_under_same_name_retires_old_cell", an_inherited_pages_tiling_pattern_replaced_under_same_name_retires_old_cell),
         ("cyclic_direct_type3_and_extgstate_resources_terminate", cyclic_direct_type3_and_extgstate_resources_terminate),
         ("hundred_page_shared_resources_redaction_is_fast", hundred_page_shared_resources_redaction_is_fast),
+        ("annotation_closure_preserves_unrelated_threads_and_closes_replies", annotation_closure_preserves_unrelated_threads_and_closes_replies),
     ];
     for (name, case) in cases {
         eprintln!("case: {name}");
