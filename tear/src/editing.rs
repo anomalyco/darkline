@@ -11,14 +11,15 @@
 //!
 //! --plant-bug: Undo undoes two steps. By --bug-name, `text-box-font-dropped`: changing a box's
 //! font sets it in the default font instead; `image-watermark-first-page-only`: a watermark asked
-//! for on every page goes on the first only.
+//! for on every page goes on the first only; `merge-outline-title-shifted`: merge --outline files
+//! deduplicates source titles by stem, shifting later titles onto the wrong sources.
 
 use reader_ops::edit::annots::{self, Markup, Shape};
 use reader_ops::edit::stamps::{self, Design, Fill, Standard};
 use reader_ops::edit::journal::{Fit, Journal};
 use reader_ops::edit::picture::ImageData;
 use reader_ops::edit::watermarks::{self, WatermarkKind};
-use reader_ops::edit::{self, Anchor, EditDoc, FontSpec, ImageStampSpec, Op, Pick, SaveMode, SaveOptions, StandardFont, page_images};
+use reader_ops::edit::{self, Anchor, AssembleOptions, EditDoc, FontSpec, ImageStampSpec, Op, OutlineMode, Pick, SaveMode, SaveOptions, StandardFont, page_images};
 use reader_ops::Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -33,6 +34,8 @@ const BUG: &str = "double-undo";
 const BUG_FONT: &str = "text-box-font-dropped";
 /// Planted in this host: a watermark asked for on every page goes on the first only.
 const BUG_WATERMARK: &str = "image-watermark-first-page-only";
+/// Planted in this host: merge --outline files deduplicates titles by stem, shifting later ones.
+const BUG_OUTLINE_SHIFTED: &str = "merge-outline-title-shifted";
 /// How far an image watermark is turned, degrees.
 const TURNS: [f64; 3] = [0.0, 45.0, 90.0];
 /// The fonts a text box is set in here: Helvetica (the default, none named), Times, Courier.
@@ -92,6 +95,8 @@ pub enum Action {
     Batch { page: usize },
     Metadata { tag: u8 },
     Outline { on: bool },
+    /// Merge/split/pages `--outline files` and `--outline none`, read back through the CLI.
+    CliOutlineAlignment,
     Undo,
     Redo,
     SaveCopy { incremental: bool },
@@ -114,6 +119,7 @@ pub struct Session {
     bug: bool,
     font_bug: bool,
     watermark_bug: bool,
+    outline_bug: bool,
     /// Calls so far, naming the highlights and copies they make.
     calls: usize,
 }
@@ -322,6 +328,63 @@ fn set_pages(doc: &mut EditDoc, picks: Vec<Pick>) -> Result<(), Failure> {
     doc.apply(Op::SetPages { picks, options: Default::default() }).map(|_| ()).map_err(|e| Failure::assert("set-pages", e.to_string()))
 }
 
+fn one_page_pdf(text: &str) -> Vec<u8> {
+    let content = format!("BT /F1 14 Tf 72 700 Td ({text}) Tj ET\n");
+    common::pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}endstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+    ])
+}
+
+/// A three-page PDF with top-level bookmarks "Intro" (page 1) and "Two" (page 2).
+fn form_pdf() -> Vec<u8> {
+    let mut objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 10 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".to_string(),
+    ];
+    for i in 0..3 {
+        objs.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 9 0 R >> >> /Contents {} 0 R >>", 6 + i));
+    }
+    for i in 1..=3 {
+        let content = format!("BT /F1 14 Tf 72 700 Td (Page {i}) Tj ET\n");
+        objs.push(format!("<< /Length {} >>\nstream\n{content}endstream", content.len()));
+    }
+    objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_string());
+    objs.push("<< /Type /Outlines /First 11 0 R /Last 12 0 R /Count 2 >>".to_string());
+    objs.push("<< /Title (Intro) /Parent 10 0 R /Next 12 0 R /Dest [3 0 R /Fit] >>".to_string());
+    objs.push("<< /Title (Two) /Parent 10 0 R /Prev 11 0 R /Dest [4 0 R /Fit] >>".to_string());
+    common::pdf(&objs)
+}
+
+fn run_cli(bin: &std::path::Path, dir: &std::path::Path, args: &[&str]) -> Result<String, Failure> {
+    let out = std::process::Command::new(bin)
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .map_err(|e| Failure::assert("cli-run", format!("{}: {e}", args.join(" "))))?;
+    if !out.status.success() {
+        return Err(Failure::assert("cli-run", format!("{} failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr))));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn outline_titles_and_pages(bin: &std::path::Path, dir: &std::path::Path, pdf: &str) -> Result<Vec<(String, i64)>, Failure> {
+    let text = run_cli(bin, dir, &["outline", "get", "--json", pdf])?;
+    let v: Value = serde_json::from_str(text.trim()).map_err(|e| Failure::assert("outline-json", format!("{e}: {text}")))?;
+    let entries = v.get("entries").and_then(|e| e.as_array()).ok_or_else(|| Failure::assert("outline-json", format!("no entries: {v}")))?;
+    entries
+        .iter()
+        .map(|e| {
+            let title = e.get("title").and_then(|t| t.as_str()).ok_or_else(|| Failure::assert("outline-json", format!("entry has no title: {e}")))?;
+            let page = e.get("page").and_then(|p| p.as_i64()).ok_or_else(|| Failure::assert("outline-json", format!("entry has no page: {e}")))?;
+            Ok((title.to_string(), page))
+        })
+        .collect()
+}
+
 /// What the session answers: a copy saved (read back) or refused, what a crash's journal replayed,
 /// whether a highlight was there to remove.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -372,7 +435,7 @@ impl Host for SessionHost {
         std::fs::write(&file, common::pages_by_width(&WIDTHS)).map_err(|e| Failure::assert("tmp", e.to_string()))?;
         let doc = open_file(&file)?;
         let bug = |name: &str| ctx.bug.as_deref() == Some(name);
-        Ok(Session { doc, file, dir, bug: bug(BUG), font_bug: bug(BUG_FONT), watermark_bug: bug(BUG_WATERMARK), calls: 0 })
+        Ok(Session { doc, file, dir, bug: bug(BUG), font_bug: bug(BUG_FONT), watermark_bug: bug(BUG_WATERMARK), outline_bug: bug(BUG_OUTLINE_SHIFTED), calls: 0 })
     }
 
     fn act(&self, app: &mut Session, action: Action, _ctx: &HostCtx) -> Result<Reply, Failure> {
@@ -499,6 +562,58 @@ impl Host for SessionHost {
                 };
                 app.doc.apply(Op::SetOutline { items }).map_err(|e| Failure::assert("outline", e.to_string()))?;
             }
+            Action::CliOutlineAlignment => {
+                let work = app.dir.join("cli-outline-check");
+                let result = (|| -> Result<(), Failure> {
+                    let _ = std::fs::remove_dir_all(&work);
+                    for sub in ["left", "right"] {
+                        std::fs::create_dir_all(work.join(sub)).map_err(|e| Failure::assert("outline-dir", e.to_string()))?;
+                    }
+                    let write = |path: &str, bytes: Vec<u8>| -> Result<(), Failure> {
+                        std::fs::write(work.join(path), bytes).map_err(|e| Failure::assert("outline-write", format!("{path}: {e}")))
+                    };
+                    write("left/report.pdf", one_page_pdf("Left report"))?;
+                    write("right/report.pdf", one_page_pdf("Right report"))?;
+                    write("summary.pdf", one_page_pdf("Summary"))?;
+                    write("form.pdf", form_pdf())?;
+                    let bin = crate::agent_tools::cli_binary()?;
+                    if app.outline_bug {
+                        // Pre-fix: merge deduplicated titles by stem, so source 1 took "summary"
+                        // and source 2 fell back to "Document 3".
+                        let mut doc = open_file(&work.join("left/report.pdf"))?;
+                        for (index, path) in [(1u16, "right/report.pdf"), (2, "summary.pdf")] {
+                            let file = work.join(path);
+                            let bytes = Bytes::open(&file).map_err(|e| Failure::assert("open-source", e.to_string()))?;
+                            let src = edit::source(Arc::new(bytes), None, Some(&file), index).map_err(|e| Failure::assert("open-source", e.to_string()))?;
+                            doc.add_source(Arc::new(src));
+                        }
+                        let picks = (0..3).map(|source| Pick { source, page: 0, rotate: 0 }).collect();
+                        let options = AssembleOptions { outline: OutlineMode::Files(vec!["report".into(), "summary".into()]), ..Default::default() };
+                        doc.apply(Op::SetPages { picks, options }).map_err(|e| Failure::assert("merge-outline", e.to_string()))?;
+                        doc.save(&work.join("same-stem.pdf"), false, &SaveOptions { new_file: true, ..Default::default() }).map_err(|e| Failure::assert("merge-outline-save", e.to_string()))?;
+                    } else {
+                        run_cli(&bin, &work, &["merge", "left/report.pdf", "right/report.pdf", "summary.pdf", "--outline", "files", "-o", "same-stem.pdf"])?;
+                    }
+                    let want_merge: Vec<(String, i64)> = vec![("report".into(), 1), ("report".into(), 2), ("summary".into(), 3)];
+                    expect_eq!("merge-outline-files", outline_titles_and_pages(&bin, &work, "same-stem.pdf")?, want_merge);
+
+                    run_cli(&bin, &work, &["split", "form.pdf", "--every", "2", "--outline", "files", "-o", "part-{n}.pdf"])?;
+                    let want_part: Vec<(String, i64)> = vec![("form".into(), 1)];
+                    expect_eq!("split-outline-files-1", outline_titles_and_pages(&bin, &work, "part-1.pdf")?, want_part.clone());
+                    expect_eq!("split-outline-files-2", outline_titles_and_pages(&bin, &work, "part-2.pdf")?, want_part);
+
+                    run_cli(&bin, &work, &["pages", "form.pdf", "--insert-file", "summary.pdf", "--outline", "files", "-o", "pages-files.pdf"])?;
+                    let want_pages: Vec<(String, i64)> = vec![("form".into(), 1), ("summary".into(), 4)];
+                    expect_eq!("pages-outline-files", outline_titles_and_pages(&bin, &work, "pages-files.pdf")?, want_pages);
+
+                    run_cli(&bin, &work, &["pages", "form.pdf", "--insert-blank", "end", "--outline", "none", "-o", "pages-none.pdf"])?;
+                    let want_none: Vec<(String, i64)> = vec![];
+                    expect_eq!("pages-outline-none", outline_titles_and_pages(&bin, &work, "pages-none.pdf")?, want_none);
+                    Ok(())
+                })();
+                let _ = std::fs::remove_dir_all(&work);
+                result?;
+            }
             Action::Undo => {
                 if app.bug && app.doc.can_undo() {
                     let _ = app.doc.undo_many(2);
@@ -620,6 +735,7 @@ impl Test for EditingTest {
         c.push(Choice::exact(Action::Batch { page: (w.seed as usize + s.undo.len()) % n }).weight(2));
         c.push(Choice::exact(Action::Metadata { tag: (s.undo.len() % 4) as u8 }));
         c.push(Choice::exact(Action::Outline { on: s.undo.len().is_multiple_of(2) }));
+        c.push(Choice::exact(Action::CliOutlineAlignment).weight(8));
         c.push(Choice::exact(Action::SaveCopy { incremental: true }).weight(2));
         c.push(Choice::exact(Action::SaveCopy { incremental: false }).weight(2));
         c.push(Choice::exact(Action::Crash).weight(2));
@@ -676,6 +792,7 @@ impl Test for EditingTest {
                 s.redo.clear();
             }
             Action::Metadata { .. } | Action::Outline { .. } => {}
+            Action::CliOutlineAlignment => edited = false,
             Action::Undo => {
                 edited = false;
                 let prev = s.undo.pop().ok_or_else(|| Failure::assert("undo-offered", "nothing to undo"))?;

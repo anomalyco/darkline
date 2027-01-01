@@ -2,9 +2,12 @@
 //! without borders (one on each side of a rule down a wide gutter or one alone on a side) and
 //! three-column section tables (distinct headings sharing column labels, headings matching an
 //! earlier table on the preceding page, and genuine continuations with exact headers, "(continued)"
-//! headers or bare data rows), exported to Markdown (automatic and stream-only) and Excel after
-//! each page is added. Every table must come out whole and on its own, and Excel must join across a
-//! page break only for genuine continuations on the same side and within the same section.
+//! headers or bare data rows), and multi-level group heading tables (flush-right parent headings
+//! over subheaded groups, partial middle levels and parenthetical unit columns), exported to
+//! Markdown (automatic and stream-only), JSON and Excel after each page is added. Every table must
+//! come out whole and on its own, every column under a multi-level heading must keep all its
+//! headings, and Excel must join across a page break only for genuine continuations on the same
+//! side and within the same section.
 
 use crate::common;
 use reader_core::{CancelToken, Document};
@@ -42,11 +45,59 @@ const BUG_ROLLFORWARD_FOOTNOTES: &str = "rollforward-footnotes-merged";
 /// Planted via `--bug-name`: omits the rightmost column's segment from segmented subtotal rules so
 /// horizontal-rule detection clips the rightmost column while the oracle expects all columns intact.
 const BUG_SEGMENTED_SUBTOTALS: &str = "segmented-subtotal-right-col-dropped";
+/// Planted via `--bug-name`: moves a top-level parent heading onto the right-hand group's columns
+/// so the exporter stops propagating it across its own group's columns (the text stays in the PDF
+/// on one column) while the oracle expects it on every column of its group in JSON and Excel.
+const BUG_MULTILEVEL_HEADINGS: &str = "multilevel-group-heading-dropped";
 /// Row labels: words, as a ledger's are (a column of amounts beside one isn't a ledger of its own).
 const LABELS: [&str; 12] = ["North", "South", "East", "West", "Online", "Store", "Retail", "Export", "Import", "Direct", "Partner", "Mail"];
 const HEADS: [[&str; 2]; 2] = [["Region", "Sales"], ["Channel", "Orders"]];
 const CATEGORIES: [&str; 4] = ["Retail", "Energy", "Health", "Media"];
 const SUMMARY_HEAD: [&str; 3] = ["Summary", "Region", "Total"];
+const MULTILEVEL_COL_RIGHT: [f32; 6] = [245.0, 305.0, 365.0, 425.0, 485.0, 545.0];
+const MULTILEVEL_HEADERS: [[&str; 6]; 3] = [
+    [
+        "Lifetime loss Not impaired (Stage 2) 2024",
+        "Lifetime loss Not impaired (Stage 2) 2023",
+        "Lifetime loss Impaired (Stage 3) 2024",
+        "Lifetime loss Impaired (Stage 3) 2023",
+        "Total 2024",
+        "Total 2023 (adj.)",
+    ],
+    [
+        "Loans 2024",
+        "Loans 2023",
+        "Financial investments 2024",
+        "Financial investments 2023",
+        "Other assets 2024",
+        "Other assets 2023",
+    ],
+    [
+        "2024 Amt ($)",
+        "2024 Amt (%)",
+        "2023 Amt ($)",
+        "2023 Amt (%)",
+        "2022 Amt ($)",
+        "2022 Amt (%)",
+    ],
+];
+const MULTILEVEL_LEVELS: [&[&[(f32, &str)]]; 3] = [
+    &[
+        &[(425.0, "Lifetime loss"), (545.0, "Total")],
+        &[(305.0, "Not impaired"), (425.0, "Impaired")],
+        &[(305.0, "(Stage 2)"), (425.0, "(Stage 3)")],
+    ],
+    &[
+        &[(425.0, "Financial"), (545.0, "Other")],
+        &[(305.0, "Loans"), (425.0, "investments"), (545.0, "assets")],
+    ],
+    &[&[(305.0, "2024"), (425.0, "2023"), (545.0, "2022")]],
+];
+const MULTILEVEL_YEARS: [[&str; 6]; 3] = [
+    ["2024", "2023", "2024", "2023", "2024", "2023 (adj.)"],
+    ["2024", "2023", "2024", "2023", "2024", "2023"],
+    ["Amt ($)", "Amt (%)", "Amt ($)", "Amt (%)", "Amt ($)", "Amt (%)"],
+];
 /// Where a right-hand ledger's labels start (its amounts 110 points further on); the rule is at 250.
 const RIGHT_AT: [u32; 3] = [320, 340, 380];
 const TOP: u32 = 700;
@@ -130,8 +181,9 @@ pub enum HeaderlessStyle {
 /// three-column section table (new section or continuation), two stacked sections separated by
 /// prose, a weighted holdings summary, a heading beside an open cell border / frame above a
 /// small table, a tight-gap financial/academic numeric table, two consecutive booktabs tables, a
-/// headerless numeric rollforward table (lattice, hybrid or stream), or two stacked horizontal-
-/// ruled rollforward tables with multi-tier headers and empty spacer bands.
+/// headerless numeric rollforward table (lattice, hybrid or stream), two stacked horizontal-
+/// ruled rollforward tables with multi-tier headers and empty spacer bands, or a multi-level
+/// grouped heading table (full parent over subgroups, partial middle levels or parenthetical units).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub enum Page {
     Pair { left: usize, right: usize, at: u32 },
@@ -171,6 +223,9 @@ pub enum Page {
         rows_b: u8,
         gap_tenths: u8,
     },
+    MultiLevelHeadings {
+        variant: u8,
+    },
 }
 
 impl Page {
@@ -187,7 +242,8 @@ impl Page {
             | Page::BooktabsPair { .. }
             | Page::Headerless { .. }
             | Page::RollforwardPair { .. }
-            | Page::SegmentedSubtotals { .. } => Vec::new(),
+            | Page::SegmentedSubtotals { .. }
+            | Page::MultiLevelHeadings { .. } => Vec::new(),
         }
     }
 }
@@ -635,6 +691,51 @@ fn draw_row3(c: &mut String, y: u32, row: &[String]) {
     text_at(c, 430, y, &row[2]);
 }
 
+/// Helvetica advance width in points at 7.5 pt for the multi-level heading labels, so each flush
+/// right label's right edge says which columns it heads.
+fn multilevel_width(s: &str) -> f32 {
+    let em: f32 = s
+        .chars()
+        .map(|ch| match ch {
+            'i' | 'l' | 'j' => 0.222,
+            ' ' | 't' | 'f' | 'I' | '.' | ',' | '/' => 0.278,
+            '(' | ')' | 'r' | '-' => 0.333,
+            's' | 'c' | 'k' | 'v' | 'x' | 'y' | 'z' => 0.5,
+            'F' | 'T' => 0.611,
+            'S' => 0.667,
+            'N' | 'D' => 0.722,
+            'O' => 0.778,
+            'm' => 0.833,
+            _ => 0.556,
+        })
+        .sum();
+    em * 7.5
+}
+
+fn flush_right(c: &mut String, right: f32, y: f32, s: &str) {
+    text_at_f(c, 7.5, right - multilevel_width(s), y, s);
+}
+
+fn multilevel_headers(variant: u8) -> Vec<String> {
+    MULTILEVEL_HEADERS[usize::from(variant.min(2))].iter().map(|s| (*s).to_string()).collect()
+}
+
+fn multilevel_rows(variant: u8) -> Vec<Vec<String>> {
+    let mut head = vec![String::new()];
+    head.extend(multilevel_headers(variant));
+    let mut out = vec![head];
+    for (label, values) in [
+        ("Opening", ["240", "170", "486", "664", "726", "834"]),
+        ("Additions", ["54", "48", "107", "123", "161", "171"]),
+        ("Closing", ["294", "218", "593", "787", "887", "1,005"]),
+    ] {
+        let mut row = vec![label.to_string()];
+        row.extend(values.iter().map(|s| (*s).to_string()));
+        out.push(row);
+    }
+    out
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LastTable {
     Ledger(Side),
@@ -652,6 +753,7 @@ fn document(pages: &[Page], bug: Option<&str>) -> Vec<u8> {
     let shift_currency = bug == Some(BUG_TIGHT_CURRENCY);
     let merge_rf_footnotes = bug == Some(BUG_ROLLFORWARD_FOOTNOTES);
     let drop_seg_right = bug == Some(BUG_SEGMENTED_SUBTOTALS);
+    let drop_multilevel = bug == Some(BUG_MULTILEVEL_HEADINGS);
     let n = pages.len();
     let mut objs = vec!["<< /Type /Catalog /Pages 2 0 R >>".to_string()];
     let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", 4 + 2 * i)).collect();
@@ -1035,6 +1137,49 @@ fn document(pages: &[Page], bug: Option<&str>) -> Vec<u8> {
                 }
                 last = None;
             }
+            Page::MultiLevelHeadings { variant } => {
+                let v = usize::from(variant.min(2));
+                let lead = format!("Exposure schedule {} for {} portfolio.", p + 1, CATEGORIES[p % CATEGORIES.len()]);
+                let note = format!("Figures for {} portfolio on page {} are in millions.", LABELS[p % LABELS.len()], p + 1);
+                text_at_f(&mut c, 8.0, 40.0, 746.0, &lead);
+                let mut y = 740.0_f32;
+                let rule = |c: &mut String, y: f32| *c += &format!("40 {y:.2} m 560 {y:.2} l S\n");
+                rule(&mut c, y);
+                for level in MULTILEVEL_LEVELS[v] {
+                    for &(x, text) in *level {
+                        // On the planted bug, draw the parent heading inside column 5 so it collides
+                        // with the right-hand group heading: group recognition fails and the raw
+                        // grid keeps it on that one column instead of spreading it over its group.
+                        let x = if drop_multilevel {
+                            match (v, text) {
+                                (0, "Lifetime loss") | (1, "Financial") | (2, "2024") => 495.0,
+                                _ => x,
+                            }
+                        } else {
+                            x
+                        };
+                        flush_right(&mut c, x, y - 9.0, text);
+                    }
+                    y -= 12.0;
+                }
+                rule(&mut c, y);
+                for (x, label) in MULTILEVEL_COL_RIGHT.iter().zip(MULTILEVEL_YEARS[v]) {
+                    flush_right(&mut c, *x, y - 9.0, label);
+                }
+                y -= 12.0;
+                rule(&mut c, y);
+                let rows = multilevel_rows(variant);
+                for row in &rows[1..] {
+                    text_at_f(&mut c, 7.5, 44.0, y - 9.0, &row[0]);
+                    for (x, val) in MULTILEVEL_COL_RIGHT.iter().zip(&row[1..]) {
+                        flush_right(&mut c, *x, y - 9.0, val);
+                    }
+                    y -= 12.0;
+                    rule(&mut c, y);
+                }
+                text_at_f(&mut c, 8.0, 40.0, y - 24.0, &note);
+                last = None;
+            }
         }
         objs.push(format!("<< /Type /Page /Parent 2 0 R /Contents {} 0 R >>", 5 + 2 * p));
         objs.push(format!("<< /Length {} >>\nstream\n{c}endstream", c.len()));
@@ -1114,6 +1259,10 @@ fn want_md(pages: &[Page]) -> Vec<Vec<Vec<String>>> {
                 out.push(segmented_subtotal_rows(p, cols, rows_a, rows_b).0);
                 last_sec = None;
             }
+            Page::MultiLevelHeadings { variant } => {
+                out.push(multilevel_rows(variant));
+                last_sec = None;
+            }
         }
     }
     out
@@ -1132,6 +1281,7 @@ fn want_page_cols(page: Page) -> Vec<usize> {
         Page::Headerless { cols, .. } => vec![cols as usize + 1],
         Page::RollforwardPair { cols, .. } => vec![cols as usize + 1, cols as usize + 1],
         Page::SegmentedSubtotals { cols, .. } => vec![cols as usize + 1],
+        Page::MultiLevelHeadings { .. } => vec![7],
     }
 }
 
@@ -1211,6 +1361,10 @@ fn want_sheets(pages: &[Page]) -> Vec<usize> {
                 out.push(rows_a as usize + rows_b as usize + 3);
                 last = None;
             }
+            Page::MultiLevelHeadings { .. } => {
+                out.push(4);
+                last = None;
+            }
         }
     }
     out
@@ -1250,6 +1404,8 @@ pub struct Exported {
     header_rows: Vec<usize>,
     page_xs: Vec<Vec<Vec<f64>>>,
     page_spans: Vec<Vec<PageSpans>>,
+    json_flow: Value,
+    sheet_headers: Vec<Vec<String>>,
 }
 
 fn run(doc: &Document, pages: usize, opts: Options) -> Result<Vec<u8>, Failure> {
@@ -1358,6 +1514,110 @@ fn sheets(xlsx: Vec<u8>) -> Result<(Vec<usize>, Vec<SheetSummary>), Failure> {
     Ok((counts, details))
 }
 
+/// The first row's cell strings, by column, of each exported worksheet.
+fn sheet_header_rows(xlsx: &[u8]) -> Result<Vec<Vec<String>>, Failure> {
+    let mut zip = common::ok("xlsx-headers-zip", zip::ZipArchive::new(std::io::Cursor::new(xlsx)))?;
+    let mut shared = Vec::new();
+    if let Ok(mut f) = zip.by_name("xl/sharedStrings.xml") {
+        let mut xml = String::new();
+        common::ok("xlsx-shared-strings", f.read_to_string(&mut xml))?;
+        let doc = common::ok("xlsx-shared-strings-xml", roxmltree::Document::parse(&xml))?;
+        for si in doc.descendants().filter(|n| n.has_tag_name("si")) {
+            let mut text = String::new();
+            for t in si.descendants().filter(|n| n.has_tag_name("t")) {
+                if let Some(s) = t.text() {
+                    text.push_str(s);
+                }
+            }
+            shared.push(text);
+        }
+    }
+    let mut out = Vec::new();
+    for i in 1.. {
+        let Ok(mut f) = zip.by_name(&format!("xl/worksheets/sheet{i}.xml")) else { break };
+        let mut xml = String::new();
+        common::ok("xlsx-headers-sheet", f.read_to_string(&mut xml))?;
+        let doc = common::ok("xlsx-headers-sheet-xml", roxmltree::Document::parse(&xml))?;
+        let mut cells: Vec<String> = Vec::new();
+        for c in doc.descendants().filter(|n| n.has_tag_name("c")) {
+            let Some(cell_ref) = c.attribute("r") else { continue };
+            let col_str: String = cell_ref.chars().take_while(|ch| ch.is_ascii_uppercase()).collect();
+            let row: usize = cell_ref[col_str.len()..].parse().unwrap_or(0);
+            if row != 1 || col_str.is_empty() {
+                continue;
+            }
+            let col_idx = col_str.bytes().fold(0usize, |acc, b| acc * 26 + (b - b'A' + 1) as usize).saturating_sub(1);
+            let value = match c.attribute("t") {
+                Some("s") => c
+                    .children()
+                    .find(|n| n.is_element() && n.has_tag_name("v"))
+                    .and_then(|v| v.text())
+                    .and_then(|raw| raw.trim().parse::<usize>().ok())
+                    .and_then(|idx| shared.get(idx))
+                    .cloned()
+                    .unwrap_or_default(),
+                Some("inlineStr") => {
+                    let mut text = String::new();
+                    for t in c.descendants().filter(|n| n.has_tag_name("t")) {
+                        if let Some(s) = t.text() {
+                            text.push_str(s);
+                        }
+                    }
+                    text
+                }
+                _ => c
+                    .children()
+                    .find(|n| n.is_element() && n.has_tag_name("v"))
+                    .and_then(|v| v.text())
+                    .unwrap_or("")
+                    .to_string(),
+            };
+            if cells.len() <= col_idx {
+                cells.resize(col_idx + 1, String::new());
+            }
+            cells[col_idx] = value;
+        }
+        out.push(cells);
+    }
+    Ok(out)
+}
+
+/// The 1-based page a JSON flow block came from, by its region or its source lines.
+fn json_block_page(block: &Value) -> Option<usize> {
+    block
+        .get("region")
+        .and_then(|r| r.get("page"))
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            block
+                .get("source")
+                .and_then(Value::as_array)
+                .and_then(|s| s.first())
+                .and_then(|e| e.get("page"))
+                .and_then(Value::as_u64)
+        })
+        .map(|p| p as usize)
+}
+
+/// Data-column headers (row 0 after the label column) of the JSON table on `page`.
+fn json_page_headers(json: &Value, page: usize) -> Result<Vec<String>, Failure> {
+    let blocks = json["blocks"].as_array().ok_or_else(|| Failure::assert("multilevel-json", "JSON flow has no blocks".to_string()))?;
+    let tables: Vec<&Value> = blocks.iter().filter(|b| b["kind"] == "table" && json_block_page(b) == Some(page)).collect();
+    if tables.len() != 1 {
+        return Err(Failure::assert("multilevel-json-table", format!("page {page}: expected 1 JSON table, got {}", tables.len())));
+    }
+    let rows = tables[0]["rows"].as_array().ok_or_else(|| Failure::assert("multilevel-json-rows", format!("page {page}: table has no rows")))?;
+    let header = rows
+        .first()
+        .and_then(Value::as_array)
+        .ok_or_else(|| Failure::assert("multilevel-json-header", format!("page {page}: table has no header row")))?;
+    header
+        .iter()
+        .skip(1)
+        .map(|v| v.as_str().map(str::to_string).ok_or_else(|| Failure::assert("multilevel-json-cell", format!("page {page}: header cell is not a string"))))
+        .collect()
+}
+
 pub struct ExportHost;
 
 pub struct Trial {
@@ -1376,7 +1636,18 @@ impl Host for ExportHost {
 
     fn act(&self, t: &mut Trial, pages: Vec<Page>, ctx: &HostCtx) -> Result<Exported, Failure> {
         let bug = ctx.bug.as_deref();
-        let md_bug = bug.filter(|b| matches!(*b, BUG | BUG_WEIGHT | BUG_BORDER | BUG_TIGHT_MERGE | BUG_TIGHT_CURRENCY | BUG_ROLLFORWARD_FOOTNOTES | BUG_SEGMENTED_SUBTOTALS));
+        let md_bug = bug.filter(|b| {
+            matches!(
+                *b,
+                BUG | BUG_WEIGHT
+                    | BUG_BORDER
+                    | BUG_TIGHT_MERGE
+                    | BUG_TIGHT_CURRENCY
+                    | BUG_ROLLFORWARD_FOOTNOTES
+                    | BUG_SEGMENTED_SUBTOTALS
+                    | BUG_MULTILEVEL_HEADINGS
+            )
+        });
         let path = t.dir.join("doc.pdf");
         common::ok("write", std::fs::write(&path, document(&pages, md_bug)))?;
         let doc = common::ok("open", Document::open(&path))?;
@@ -1420,15 +1691,24 @@ impl Host for ExportHost {
                 _ => None,
             })
             .collect();
+        let json_bytes = common::ok("json", serde_json::to_vec(&flowed.to_json()))?;
+        let json_flow: Value = serde_json::from_slice(&json_bytes).map_err(|e| Failure::assert("json-parse", e.to_string()))?;
         let mut xlsx_bytes = run(xdoc, pages.len(), Options { format: Format::Xlsx, ..Default::default() })?;
         if bug == Some(BUG_HEADERLESS_HEADER) {
             xlsx_bytes = force_row1_text_in_xlsx(xlsx_bytes)?;
         }
+        let sheet_headers = sheet_header_rows(&xlsx_bytes)?;
         let (sheet_counts, sheet_details) = sheets(xlsx_bytes)?;
         let non_rf_pages: Vec<usize> = pages
             .iter()
             .enumerate()
-            .filter_map(|(idx, p)| (!matches!(p, Page::RollforwardPair { .. } | Page::SegmentedSubtotals { .. })).then_some(idx))
+            .filter_map(|(idx, p)| {
+                (!matches!(
+                    p,
+                    Page::RollforwardPair { .. } | Page::SegmentedSubtotals { .. } | Page::MultiLevelHeadings { .. }
+                ))
+                .then_some(idx)
+            })
             .collect();
         let stream_non_rf = if non_rf_pages.len() == pages.len() {
             md_tables(&stream_md)
@@ -1451,6 +1731,8 @@ impl Host for ExportHost {
             header_rows,
             page_xs,
             page_spans,
+            json_flow,
+            sheet_headers,
         })
     }
 
@@ -1554,6 +1836,9 @@ impl Test for ExportTables {
             for close in [false, true] {
                 c.push(Choice::exact(Page::Bordered { kind, close }).weight(6));
             }
+        }
+        for variant in 0..=2 {
+            c.push(Choice::exact(Page::MultiLevelHeadings { variant }).weight(30));
         }
         c.push(
             Choice::generated(
@@ -1667,11 +1952,11 @@ impl Test for ExportTables {
         let pages = &w.state.pages;
         let want = want_md(pages);
         expect_eq!("markdown-ledgers-whole-and-alone", got.auto, want);
-        if pages.iter().any(|p| matches!(p, Page::RollforwardPair { .. } | Page::SegmentedSubtotals { .. })) {
+        if pages.iter().any(|p| matches!(p, Page::RollforwardPair { .. } | Page::SegmentedSubtotals { .. } | Page::MultiLevelHeadings { .. })) {
             let want_non_rf: Vec<Vec<Vec<String>>> = pages
                 .iter()
                 .enumerate()
-                .filter(|(_, p)| !matches!(p, Page::RollforwardPair { .. } | Page::SegmentedSubtotals { .. }))
+                .filter(|(_, p)| !matches!(p, Page::RollforwardPair { .. } | Page::SegmentedSubtotals { .. } | Page::MultiLevelHeadings { .. }))
                 .flat_map(|(p, page)| {
                     let mut single = Vec::new();
                     let all = want_md(&pages[..=p]);
@@ -1895,6 +2180,22 @@ impl Test for ExportTables {
                             ));
                         }
                     }
+                    table_cursor += 1;
+                    sheet_cursor += 1;
+                    last_join = None;
+                }
+                Page::MultiLevelHeadings { variant } => {
+                    let hr = got.header_rows.get(table_cursor).copied();
+                    expect_eq!("multilevel-header-rows", hr, Some(1));
+                    let want = multilevel_headers(variant);
+                    let got_json = json_page_headers(&got.json_flow, p + 1)?;
+                    expect_eq!("multilevel-json-headers", got_json, want.clone());
+                    let sheet = got
+                        .sheet_headers
+                        .get(sheet_cursor)
+                        .ok_or_else(|| Failure::assert("multilevel-xlsx-sheet", format!("missing sheet {sheet_cursor} for page {}", p + 1)))?;
+                    let got_xlsx: Vec<String> = sheet.get(1..).map(|cells| cells.to_vec()).unwrap_or_default();
+                    expect_eq!("multilevel-xlsx-headers", got_xlsx, want);
                     table_cursor += 1;
                     sheet_cursor += 1;
                     last_join = None;

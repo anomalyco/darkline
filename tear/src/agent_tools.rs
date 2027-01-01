@@ -24,6 +24,10 @@ use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Sent, Test, T
 
 /// Planted in this host, not in the core: a new copy is written over the file instead (in_place).
 const BUG: &str = "copy-written-in-place";
+/// Planted in this host for #1166: auto OCR loads the engine eagerly even on native-text pages.
+const BUG_EAGER_OCR: &str = "eager-ocr-engine-load";
+/// Planted in this host for #1197: inferred visual diff pairing shifts missing B slots.
+const BUG_DIFF_PAIR: &str = "diff-inferred-pair-shifted";
 const HOST: &str = "server";
 const WIDTHS: [u32; 3] = [200, 300, 400];
 const HEIGHT: u32 = 500;
@@ -128,6 +132,10 @@ pub enum Action {
     /// A degrees argument that isn't a number.
     BadArg,
     UnknownTool,
+    /// #1166: auto OCR skips loading the engine on pages with native text.
+    OcrAutoLazy,
+    /// #1197: visual diff inferred page pairing keeps missing B slots in place.
+    VisualDiffPairing,
 }
 
 /// What the agent sends: a tool call, or the delete of a markup on a page, found by listing it
@@ -138,6 +146,8 @@ pub enum Call {
     Unmark { page: usize, args: Value },
     /// A delete of a link on a page, its id found by listing them first.
     DeleteLink { page: usize, args: Value },
+    OcrAutoLazy,
+    VisualDiffPairing,
 }
 
 /// A tool call's result, as the protocol returned it.
@@ -171,6 +181,7 @@ pub struct Session {
     server: Server,
     dir: PathBuf,
     bug: bool,
+    bug_name: Option<String>,
     /// Each PDF read for a snapshot, by the hash of its bytes.
     read: Mutex<HashMap<u64, ReadResult>>,
 }
@@ -308,6 +319,284 @@ fn fixture() -> Vec<u8> {
         objs.push(format!("<< /Length {} >>\nstream\n{s}\nendstream", s.len()));
     }
     common::pdf(&objs)
+}
+
+/// A PDF of raw object bodies (binary-safe), the first the catalog.
+fn pdf_objects(objs: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f\r\n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n\r\n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+/// A stream object body: `dict` without its `<< >>`, its `/Length` filled in.
+fn stream_object(dict: &str, data: &[u8]) -> Vec<u8> {
+    [format!("<< {dict} /Length {} >>\nstream\n", data.len()).as_bytes(), data, b"\nendstream"].concat()
+}
+
+/// A one-page PDF with native text and no images.
+fn native_text_pdf() -> Vec<u8> {
+    pdf_objects(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+        stream_object("", b"BT /F1 12 Tf 50 150 Td (Hello native OCR text) Tj ET"),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+    ])
+}
+
+/// A one-page PDF whose only content is a full-page scanned JPEG.
+fn scanned_pdf() -> Vec<u8> {
+    let side = 64u32;
+    let mut rgb = Vec::with_capacity((side * side * 3) as usize);
+    for i in 0..side * side {
+        let n = ((i % side * 3 + i / side * 5) % 180) as u8;
+        rgb.extend_from_slice(&[n, 128, 255 - n]);
+    }
+    let mut jpeg = Vec::new();
+    jpeg_encoder::Encoder::new(&mut jpeg, 85)
+        .encode(&rgb, side as u16, side as u16, jpeg_encoder::ColorType::Rgb)
+        .expect("encode fixture jpeg");
+    let image = stream_object(
+        &format!("/Type /XObject /Subtype /Image /Width {side} /Height {side} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode"),
+        &jpeg,
+    );
+    pdf_objects(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >>".to_vec(),
+        stream_object("", b"q 200 0 0 200 0 0 cm /Im0 Do Q"),
+        image,
+    ])
+}
+
+/// A PDF of coloured-rectangle pages for visual diff pairing.
+fn visual_pdf(pages: &[&[u8]]) -> Vec<u8> {
+    let mut objs: Vec<Vec<u8>> = vec![b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(), Vec::new()];
+    let mut kids = Vec::new();
+    for body in pages {
+        let page_id = objs.len() + 1;
+        let stm_id = page_id + 1;
+        kids.push(format!("{page_id} 0 R"));
+        objs.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents {stm_id} 0 R >>").into_bytes());
+        objs.push(stream_object("", body));
+    }
+    objs[1] = format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), pages.len()).into_bytes();
+    pdf_objects(&objs)
+}
+
+/// A temporary folder beside the trial's folder (never inside it), removed on drop.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(dir: &Path, tag: &str) -> Result<Self, Failure> {
+        let name = format!("{}-{tag}", dir.file_name().unwrap_or_default().to_string_lossy());
+        let path = dir.with_file_name(name);
+        let _ = std::fs::remove_dir_all(&path);
+        common::ok("scratch-dir", std::fs::create_dir_all(&path))?;
+        let path = common::ok("scratch-dir", path.canonicalize())?;
+        Ok(Self(path))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn cli_output(bin: &Path, cwd: &Path, args: &[&str]) -> Result<std::process::Output, Failure> {
+    Command::new(bin)
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| Failure::assert("cli-run", format!("{}: {e}", bin.display())))
+}
+
+fn expect_cli_exit(name: &str, out: &std::process::Output, code: i32) -> Result<(), Failure> {
+    let got = out.status.code();
+    if got != Some(code) {
+        return Err(Failure::assert(name, format!("exit {got:?}, expected {code}: {}", String::from_utf8_lossy(&out.stderr))));
+    }
+    Ok(())
+}
+
+fn diff_json(name: &str, out: &std::process::Output) -> Result<Value, Failure> {
+    serde_json::from_slice(&out.stdout).map_err(|e| Failure::assert(name, format!("{e}: {}", String::from_utf8_lossy(&out.stdout))))
+}
+
+fn mcp_ocr_recognised(bin: &Path, scratch: &Path, native: &str, scan: &str, models: &Path) -> Result<(bool, Value, bool), Failure> {
+    let messages = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"tear","version":"1"}}}"#.to_string(),
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.to_string(),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"document","arguments":{"file":native,"op":"ocr"}}}).to_string(),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"document","arguments":{"file":scan,"op":"ocr"}}}).to_string(),
+    ]
+    .join("\n") + "\n";
+    let mut child = Command::new(bin)
+        .args(["mcp", "--root"])
+        .arg(scratch)
+        .env("READER_OCR_MODELS", models)
+        .current_dir(scratch)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| Failure::assert("mcp-spawn", format!("{}: {e}", bin.display())))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        common::ok("mcp-send", stdin.write_all(messages.as_bytes()))?;
+    }
+    let out = common::ok("mcp-wait", child.wait_with_output())?;
+    if !out.status.success() {
+        return Err(Failure::assert("mcp-exit", format!("{:?}: {}", out.status.code(), String::from_utf8_lossy(&out.stderr))));
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let reply_for = |id: i64| -> Result<Value, Failure> {
+        stdout
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|r| r["id"] == json!(id))
+            .ok_or_else(|| Failure::assert("mcp-reply", format!("no reply to document ocr id {id}: {stdout}")))
+    };
+    let native_reply = reply_for(2)?;
+    let scan_reply = reply_for(3)?;
+    let native_error = native_reply["result"]["isError"] == json!(true);
+    let recognised = native_reply["result"]["structuredContent"]["recognised"].clone();
+    let scan_error = scan_reply["result"]["isError"] == json!(true);
+    Ok((native_error, recognised, scan_error))
+}
+
+fn check_ocr_auto_lazy(app: &Session) -> Result<(), Failure> {
+    let bin = cli_binary()?;
+    let scratch = Scratch::new(&app.dir, "ocr")?;
+    let native = scratch.path().join("native.pdf");
+    let scan = scratch.path().join("scan.pdf");
+    let models = scratch.path().join("no-models");
+    common::ok("ocr-fixture", std::fs::write(&native, native_text_pdf()))?;
+    common::ok("ocr-fixture", std::fs::write(&scan, scanned_pdf()))?;
+    common::ok("ocr-fixture", std::fs::create_dir_all(&models))?;
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    let (native_s, scan_s, models_s) = (s(&native), s(&scan), s(&models));
+    // The planted pre-fix fault forces OCR on every page, so native text needs a missing engine.
+    let mode = if app.bug_name.as_deref() == Some(BUG_EAGER_OCR) { "force" } else { "auto" };
+
+    let plain_text = cli_output(&bin, scratch.path(), &["text", &native_s, "--no-cache"])?;
+    expect_cli_exit("ocr-text-baseline", &plain_text, 0)?;
+    let baseline_text = String::from_utf8_lossy(&plain_text.stdout);
+    expect_eq!("ocr-text-baseline-native", baseline_text.contains("Hello native OCR text"), true);
+    let auto_text = cli_output(&bin, scratch.path(), &["text", &native_s, "--ocr", mode, "--models", &models_s, "--engine", "paddle", "--no-cache"])?;
+    expect_cli_exit("ocr-auto-text-exit", &auto_text, 0)?;
+    expect_eq!("ocr-auto-text-same", auto_text.stdout, plain_text.stdout);
+
+    let plain_export = cli_output(&bin, scratch.path(), &["export", &native_s, "--to", "md", "--no-cache"])?;
+    expect_cli_exit("ocr-export-baseline", &plain_export, 0)?;
+    let baseline_export = String::from_utf8_lossy(&plain_export.stdout);
+    expect_eq!("ocr-export-baseline-native", baseline_export.contains("Hello native OCR text"), true);
+    let auto_export = cli_output(&bin, scratch.path(), &["export", &native_s, "--to", "md", "--ocr", mode, "--models", &models_s, "--engine", "paddle", "--no-cache"])?;
+    expect_cli_exit("ocr-auto-export-exit", &auto_export, 0)?;
+    expect_eq!("ocr-auto-export-same", auto_export.stdout, plain_export.stdout);
+
+    let plain_search = cli_output(&bin, scratch.path(), &["search", &native_s, "Hello", "--no-cache"])?;
+    expect_cli_exit("ocr-search-baseline", &plain_search, 0)?;
+    let baseline_search = String::from_utf8_lossy(&plain_search.stdout);
+    expect_eq!("ocr-search-baseline-page", baseline_search.contains("page 1:"), true);
+    expect_eq!("ocr-search-baseline-match", baseline_search.contains("[Hello]"), true);
+    let auto_search = cli_output(&bin, scratch.path(), &["search", &native_s, "Hello", "--ocr", mode, "--models", &models_s, "--engine", "paddle", "--no-cache"])?;
+    expect_cli_exit("ocr-auto-search-exit", &auto_search, 0)?;
+    expect_eq!("ocr-auto-search-same", auto_search.stdout, plain_search.stdout);
+
+    let forced = cli_output(&bin, scratch.path(), &["text", &native_s, "--ocr", "force", "--models", &models_s, "--engine", "paddle", "--no-cache"])?;
+    expect_cli_exit("ocr-force-fails-without-models", &forced, 6)?;
+
+    let scanned = cli_output(&bin, scratch.path(), &["text", &scan_s, "--ocr", "auto", "--models", &models_s, "--engine", "paddle", "--no-cache"])?;
+    expect_cli_exit("ocr-auto-scan-fails-without-models", &scanned, 6)?;
+
+    let (error, recognised, scan_error) = mcp_ocr_recognised(&bin, scratch.path(), &native_s, &scan_s, &models)?;
+    expect_eq!("mcp-ocr-auto-not-error", error, false);
+    expect_eq!("mcp-ocr-auto-none-recognised", recognised, json!([]));
+    expect_eq!("mcp-ocr-auto-scan-error", scan_error, true);
+    Ok(())
+}
+
+fn check_visual_diff_pairing(app: &Session) -> Result<(), Failure> {
+    let bin = cli_binary()?;
+    let scratch = Scratch::new(&app.dir, "diff")?;
+    let p1 = b"0.2 0.4 0.8 rg 20 20 80 80 re f";
+    let p2 = b"0.8 0.2 0.2 rg 100 100 80 80 re f";
+    let two = scratch.path().join("two.pdf");
+    let one = scratch.path().join("one.pdf");
+    common::ok("diff-fixture", std::fs::write(&two, visual_pdf(&[p1, p2])))?;
+    common::ok("diff-fixture", std::fs::write(&one, visual_pdf(&[p1])))?;
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+    let (two_s, one_s) = (s(&two), s(&one));
+
+    // The planted pre-fix fault shifts surviving B pages into earlier slots (as explicit pairing did).
+    let mut inferred = vec!["diff", "--json", "--schema", "1", "--dpi", "36", "--pages", "2,1"];
+    if app.bug_name.as_deref() == Some(BUG_DIFF_PAIR) {
+        inferred.extend(["--pages-b", "1"]);
+    }
+    inferred.push(two_s.as_str());
+    inferred.push(one_s.as_str());
+    let out = cli_output(&bin, scratch.path(), &inferred)?;
+    expect_cli_exit("diff-inferred-exit", &out, 1)?;
+    let doc = diff_json("diff-inferred-json", &out)?;
+    expect_eq!("diff-inferred-identical", doc["identical"], json!(false));
+    let pages = doc["pages"].as_array().ok_or_else(|| Failure::assert("diff-inferred-pages", doc.to_string()))?;
+    expect_eq!("diff-inferred-count", pages.len(), 2);
+    expect_eq!("diff-inferred-a0", pages[0]["page_a"], json!(2));
+    expect_eq!("diff-inferred-no-b0", pages[0].get("page_b").is_none(), true);
+    expect_eq!("diff-inferred-changed0", pages[0]["changed"], json!(true));
+    expect_eq!("diff-inferred-size0", pages[0]["size_differs"], json!(true));
+    expect_eq!("diff-inferred-a1", pages[1]["page_a"], json!(1));
+    expect_eq!("diff-inferred-b1", pages[1]["page_b"], json!(1));
+    expect_eq!("diff-inferred-changed1", pages[1]["changed"], json!(false));
+
+    let explicit = cli_output(
+        &bin,
+        scratch.path(),
+        &["diff", "--json", "--schema", "1", "--dpi", "36", "--pages", "2,1", "--pages-b", "1", two_s.as_str(), one_s.as_str()],
+    )?;
+    expect_cli_exit("diff-explicit-exit", &explicit, 1)?;
+    let doc = diff_json("diff-explicit-json", &explicit)?;
+    let pages = doc["pages"].as_array().ok_or_else(|| Failure::assert("diff-explicit-pages", doc.to_string()))?;
+    expect_eq!("diff-explicit-count", pages.len(), 2);
+    expect_eq!("diff-explicit-a0", pages[0]["page_a"], json!(2));
+    expect_eq!("diff-explicit-b0", pages[0]["page_b"], json!(1));
+    expect_eq!("diff-explicit-changed0", pages[0]["changed"], json!(true));
+    expect_eq!("diff-explicit-a1", pages[1]["page_a"], json!(1));
+    expect_eq!("diff-explicit-no-b1", pages[1].get("page_b").is_none(), true);
+    expect_eq!("diff-explicit-changed1", pages[1]["changed"], json!(true));
+
+    let empty = cli_output(&bin, scratch.path(), &["diff", "--json", "--schema", "1", "--dpi", "36", "--pages", "", one_s.as_str(), two_s.as_str()])?;
+    expect_cli_exit("diff-empty-exit", &empty, 1)?;
+    let doc = diff_json("diff-empty-json", &empty)?;
+    let pages = doc["pages"].as_array().ok_or_else(|| Failure::assert("diff-empty-pages", doc.to_string()))?;
+    expect_eq!("diff-empty-count", pages.len(), 2);
+    expect_eq!("diff-empty-a0", pages[0]["page_a"], json!(1));
+    expect_eq!("diff-empty-b0", pages[0]["page_b"], json!(1));
+    expect_eq!("diff-empty-changed0", pages[0]["changed"], json!(false));
+    expect_eq!("diff-empty-no-a1", pages[1].get("page_a").is_none(), true);
+    expect_eq!("diff-empty-b1", pages[1]["page_b"], json!(2));
+    expect_eq!("diff-empty-changed1", pages[1]["changed"], json!(true));
+    Ok(())
 }
 
 /// What a file holds, as a reader of it sees it.
@@ -470,6 +759,7 @@ impl ServerHost {
                 // The id a delete takes is the saved file's: list the page first, then delete one.
                 Call::Unmark { page, .. } => app.server.call("annotations", &json!({"op": "list", "file": FILE, "pages": format!("{}", page + 1)}))?,
                 Call::DeleteLink { page, .. } => app.server.call("annotations", &json!({"op": "list_links", "file": FILE, "pages": format!("{}", page + 1)}))?,
+                Call::OcrAutoLazy | Call::VisualDiffPairing => continue,
             };
             waiting.insert(id, (i, matches!(call, Call::Unmark { .. } | Call::DeleteLink { .. })));
         }
@@ -506,8 +796,22 @@ impl ServerHost {
                         _ => answers[i] = Some(Answer { no_link: Some(format!("page {} lists none: {}", page + 1, list.text)), ..list }),
                     }
                 }
-                Call::Tool { .. } => unreachable!("only a listing waits for a second call"),
+                Call::Tool { .. } | Call::OcrAutoLazy | Call::VisualDiffPairing => unreachable!("only a listing waits for a second call"),
             }
+        }
+        for (i, call) in calls.iter().enumerate() {
+            let checked = match call {
+                Call::OcrAutoLazy => {
+                    check_ocr_auto_lazy(app)?;
+                    "ocr-auto-lazy"
+                }
+                Call::VisualDiffPairing => {
+                    check_visual_diff_pairing(app)?;
+                    "diff-inferred-pairing"
+                }
+                _ => continue,
+            };
+            answers[i] = Some(Answer { structured: json!({"checked": checked}), ..Answer::default() });
         }
         Ok(calls
             .iter()
@@ -515,9 +819,12 @@ impl ServerHost {
             .map(|(call, a)| {
                 let mut a = a.unwrap_or_default();
                 let args = match call {
-                    Call::Tool { args, .. } | Call::Unmark { args, .. } | Call::DeleteLink { args, .. } => args,
+                    Call::Tool { args, .. } | Call::Unmark { args, .. } | Call::DeleteLink { args, .. } => Some(args),
+                    Call::OcrAutoLazy | Call::VisualDiffPairing => None,
                 };
-                a.output_there = args["output"].as_str().map(|o| app.dir.join(o).exists());
+                if let Some(args) = args {
+                    a.output_there = args["output"].as_str().map(|o| app.dir.join(o).exists());
+                }
                 a
             })
             .collect())
@@ -536,7 +843,7 @@ impl Host for ServerHost {
         common::ok("fixture", std::fs::write(dir.join(FILE), fixture()))?;
         common::ok("fixture", std::fs::write(dir.join(EXTRA), common::pages_by_width(&[EXTRA_W])))?;
         let server = Server::start(&dir, ctx.seed)?;
-        Ok(Session { server, dir, bug: ctx.bug.as_deref() == Some(BUG), read: Mutex::new(HashMap::new()) })
+        Ok(Session { server, dir, bug: ctx.bug.as_deref() == Some(BUG), bug_name: ctx.bug.clone(), read: Mutex::new(HashMap::new()) })
     }
 
     fn act(&self, app: &mut Session, call: Call, _ctx: &HostCtx) -> Result<Answer, Failure> {
@@ -977,6 +1284,14 @@ fn apply(f: &mut Files, p: &Pending, folder: &BTreeMap<String, FileSnap>, change
             f.files.insert(p.target.clone(), out.hash);
         }
         Action::UnknownTool => refused("unknown-tool-is-tool-error", a)?,
+        Action::OcrAutoLazy => {
+            expect_eq!("ocr-auto-lazy-ran", a.error, false);
+            expect_eq!("ocr-auto-lazy-checked", a.structured["checked"], json!("ocr-auto-lazy"));
+        }
+        Action::VisualDiffPairing => {
+            expect_eq!("diff-inferred-pairing-ran", a.error, false);
+            expect_eq!("diff-inferred-pairing-checked", a.structured["checked"], json!("diff-inferred-pairing"));
+        }
         _ => {}
     }
     Ok(())
@@ -1278,6 +1593,8 @@ impl Test for AgentToolsTest {
             c.push(Choice::exact(Action::BadPage));
             c.push(Choice::exact(Action::BadArg));
         }
+        c.push(Choice::exact(Action::OcrAutoLazy).weight(16));
+        c.push(Choice::exact(Action::VisualDiffPairing).weight(16));
         c.push(Choice::exact(Action::UnknownTool));
         c
     }
@@ -1386,6 +1703,7 @@ impl Test for AgentToolsTest {
             Action::BadPage => ("pages", json!({"op": "rotate", "pages": pages(n), "degrees": 90}), Some(Dest::InPlace)),
             Action::BadArg => ("pages", json!({"op": "rotate", "pages": "1", "degrees": "ninety"}), Some(Dest::InPlace)),
             Action::UnknownTool => ("staple", json!({"file": FILE}), None),
+            Action::OcrAutoLazy | Action::VisualDiffPairing => ("", json!({}), None),
         };
         if let Some(dest) = dest {
             args["file"] = json!(FILE);
@@ -1404,6 +1722,8 @@ impl Test for AgentToolsTest {
             }
         }
         let call = match &action {
+            Action::OcrAutoLazy => Call::OcrAutoLazy,
+            Action::VisualDiffPairing => Call::VisualDiffPairing,
             Action::Unmark { page, .. } => Call::Unmark { page: *page, args },
             Action::DeleteLink { page, .. } => Call::DeleteLink { page: *page, args },
             _ => Call::Tool { tool: tool.into(), args },
