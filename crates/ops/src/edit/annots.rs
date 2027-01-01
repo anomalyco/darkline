@@ -2356,21 +2356,7 @@ fn g_rect(g: &PageGeom, r: [f64; 4]) -> [f64; 4] {
 /// The page's annotation list, and the array object holding it when it is one.
 fn annots(d: &EditDoc, page: Ref) -> (Option<Ref>, Vec<Obj>) {
     let Some(pd) = d.get_dict(page) else { return (None, vec![]) };
-    match pd.get(b"Annots") {
-        Some(Obj::Ref(r)) => {
-            let mut cur = *r;
-            for _ in 0..32 {
-                match d.get(cur) {
-                    Some(Obj::Ref(next)) if next != cur => cur = next,
-                    Some(Obj::Array(a)) => return (Some(cur), a),
-                    _ => return (Some(cur), vec![]),
-                }
-            }
-            (Some(cur), vec![])
-        }
-        Some(Obj::Array(a)) => (None, a.clone()),
-        _ => (None, vec![]),
-    }
+    pd.get(b"Annots").map_or_else(|| (None, vec![]), |o| d.resolve_array_holder(o))
 }
 
 fn set_annots(d: &mut EditDoc, page: Ref, holder: Option<Ref>, list: Vec<Obj>) -> Result<()> {
