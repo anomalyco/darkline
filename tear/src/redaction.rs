@@ -26,6 +26,7 @@ const BUG_UNRELATED_POPUPS: &str = "redact-purges-unrelated-popups";
 const BUG_DUP_KIDS: &str = "redact-dup-kids-drops-area";
 const BUG_FORM_CHOICE_CO: &str = "redact-leaks-choice-index-and-co";
 const BUG_DEEP_ACTION_SWEEP: &str = "redact-leaves-deep-next-or-outline-action";
+const BUG_HYBRID_INHERITED: &str = "redact-leaks-hybrid-or-inherited-value";
 const HOST: &str = "session";
 /// Unredacted gray level of each page's 30 x 30 full-page scan image (ASCII `'x'`, 120).
 const IMG_BG: u8 = b'x';
@@ -86,6 +87,10 @@ pub enum Action {
     /// Redact an annotation targeted by a 10-hop `/Next` chain and an outline/field action while
     /// preserving surviving live actions and sibling targets.
     RedactDeepActionSweep { reverse_order: bool },
+    /// Redact a hybrid widget parent and inherited `/V`/`/DV` hierarchies (single-source or via
+    /// `ReplacePages`), verifying surviving children keep inherited values, annotation secrets and
+    /// unshared ancestor keys are removed, and undo/redo restores cleanly.
+    RedactHybridInherited { multi_source: bool },
     Rotate { page: usize },
     Delete { page: usize },
     Move { from: usize, to: usize },
@@ -325,6 +330,37 @@ fn form_choice_co_fixture() -> Vec<u8> {
         stream("", "<xfa>SECRET_XFA</xfa>"),
         // 13: Sibling /AP stream holding SECRET_CHOICE_AP.
         stream("/Type /XObject /Subtype /Form /BBox [0 0 40 20]", "BT /F1 10 Tf (SECRET_CHOICE_AP) Tj ET"),
+    ];
+    common::pdf(&objs)
+}
+
+/// PDF with a hit hybrid widget parent (`group` with `/Contents` + `/AP` secrets and surviving
+/// children), a surviving hybrid (`total`) with a hit child, independent `/V` vs `/DV` inheritance
+/// (`gp -> mid`), and an orphan parent (`orph`) whose only widget is hit.
+fn hybrid_inherited_fixture() -> Vec<u8> {
+    let objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 9 0 R 11 0 R 15 0 R] /CO [6 0 R] >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R 7 0 R 8 0 R 9 0 R 10 0 R 13 0 R 14 0 R 16 0 R] >>".to_string(),
+        stream("", "BT /F1 20 Tf 20 50 Td (public) Tj ET"),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        // 6: Hit hybrid widget with annotation secrets + /V (KEEP_INHERITED) + surviving kids 7 & 8.
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (group) /V (KEEP_INHERITED) /Contents (SECRET_HYBRID_NOTE) /Rect [20 140 80 180] /AP << /N 17 0 R >> /Kids [7 0 R 8 0 R] >>".to_string(),
+        "<< /Type /Annot /Subtype /Widget /T (own) /V (KEEP_OWN) /Rect [100 10 140 30] /Parent 6 0 R >>".to_string(),
+        "<< /Type /Annot /Subtype /Widget /T (inh) /Rect [150 10 190 30] /Parent 6 0 R >>".to_string(),
+        // 9 & 10: Surviving hybrid `total` with redacted named kid `note`.
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (total) /V (KEEP_TOTAL) /Rect [100 40 140 60] /Kids [10 0 R] >>".to_string(),
+        "<< /Type /Annot /Subtype /Widget /T (note) /V (SECRET_NOTE) /Rect [20 140 80 180] /Parent 9 0 R >>".to_string(),
+        // 11..14: Independent /V vs /DV (gp /V KEEP_GP -> mid /DV SECRET_DV -> hit c + live unnamed w with own /DV).
+        "<< /FT /Tx /T (gp) /V (KEEP_GP) /Kids [12 0 R] >>".to_string(),
+        "<< /T (mid) /DV (SECRET_DV) /Parent 11 0 R /Kids [13 0 R 14 0 R] >>".to_string(),
+        "<< /Type /Annot /Subtype /Widget /T (gone_c) /Rect [20 140 80 180] /Parent 12 0 R >>".to_string(),
+        "<< /Type /Annot /Subtype /Widget /DV (KEEP_OWN_DV) /Rect [100 70 140 90] /Parent 12 0 R >>".to_string(),
+        // 15 & 16: Orphan parent with /V (SECRET_ORPHAN) whose only widget 16 (with own /DV) is hit.
+        "<< /FT /Tx /T (orph) /V (SECRET_ORPHAN) /Kids [16 0 R] >>".to_string(),
+        "<< /Type /Annot /Subtype /Widget /T (leaf) /DV (own_dv) /Rect [20 140 80 180] /Parent 15 0 R >>".to_string(),
+        // 17: Hybrid widget's /AP stream holding SECRET_HYBRID_AP.
+        stream("/Type /XObject /Subtype /Form /BBox [0 0 60 40]", "BT /F1 10 Tf (SECRET_HYBRID_AP) Tj ET"),
     ];
     common::pdf(&objs)
 }
@@ -619,6 +655,7 @@ pub enum Call {
     RedactDupKids { reverse: bool },
     RedactFormChoiceCo { multi_source: bool },
     RedactDeepActionSweep { reverse_order: bool },
+    RedactHybridInherited { multi_source: bool },
     Rotate { page: usize },
     Delete { page: usize },
     Move { from: usize, to: usize },
@@ -661,6 +698,17 @@ pub struct DeepActionSweepOutcome {
     pub undo_restored: bool,
 }
 
+/// Black-box outcome of retaining hybrid widget parents and isolating inherited `/V` and `/DV`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HybridInheritedOutcome {
+    pub leaked_secret: bool,
+    pub group_own_preserved: bool,
+    pub group_inh_preserved: bool,
+    pub total_preserved: bool,
+    pub gp_mid_preserved: bool,
+    pub undo_restored: bool,
+}
+
 /// A page as a reader sees it: the fixture words a search finds, its letters sorted, the /NM of its
 /// annotations, the 4 rotated candidate pixels for page 0's `/Im#201` patch (at 0, 90, 180, 270
 /// degrees clockwise), and the 3 image slot sample pixels.
@@ -692,6 +740,7 @@ pub enum Reply {
     DupKids(DupKidsOutcome),
     FormChoiceCo(FormChoiceCoOutcome),
     DeepActionSweep(DeepActionSweepOutcome),
+    HybridInherited(HybridInheritedOutcome),
     Saved(Saved),
     Refused(String),
 }
@@ -1070,6 +1119,109 @@ fn redact_deep_action_sweep(app: &mut Session, reverse_order: bool) -> Result<Re
     }))
 }
 
+fn redact_hybrid_inherited(app: &mut Session, multi_source: bool) -> Result<Reply, Failure> {
+    let form_bytes = hybrid_inherited_fixture();
+    let mut doc = if multi_source {
+        let base_path = app.dir.join(format!("hybrid-base-{}.pdf", app.calls));
+        ok("write-hybrid-base", std::fs::write(&base_path, plain_base_fixture()))?;
+        let base_bytes = ok("open-hybrid-base", Bytes::open(&base_path))?;
+        let mut d = ok("open-hybrid-base-doc", edit::open(Arc::new(base_bytes), None, Some(&base_path)))?;
+        let s1 = d.add_source(Arc::new(ok("open-hybrid-src", Source::open(Arc::new(Bytes::Owned(form_bytes)), None, 1))?));
+        ok(
+            "replace-pages-hybrid",
+            d.apply(Op::ReplacePages {
+                source: s1,
+                mappings: vec![(0, 0)],
+                append_unmatched: false,
+                id: "rp".into(),
+                date: "D:20260101000000Z".into(),
+            }),
+        )?;
+        d
+    } else {
+        let src_path = app.dir.join(format!("hybrid-src-{}.pdf", app.calls));
+        ok("write-hybrid-src", std::fs::write(&src_path, form_bytes))?;
+        let bytes = ok("open-hybrid-src", Bytes::open(&src_path))?;
+        ok("open-hybrid-doc", edit::open(Arc::new(bytes), None, Some(&src_path)))?
+    };
+
+    let area = [10.0, 15.0, 90.0, 70.0];
+    ok(
+        "redact-hybrid-inherited",
+        doc.apply(Op::Redact {
+            areas: vec![(0, vec![area])],
+            images: vec![],
+            fill: Some([0.0, 0.0, 0.0]),
+            terms: vec![],
+            remove_hidden: false,
+        }),
+    )?;
+
+    let undo_restored = if app.bug.as_deref() == Some(BUG_HYBRID_INHERITED) {
+        // Planted pre-fix defect: hybrid widget keeps `/Contents` secret, orphan parent keeps `/V`,
+        // and surviving inheriting child loses its pushed-down `/V`.
+        let src_idx = if multi_source { 1u16 } else { 0u16 };
+        let hybrid_ref = Ref { src: src_idx, num: 6, gn: 0 };
+        if let Some(mut h) = doc.get_dict(hybrid_ref) {
+            h.set("Contents", Obj::Str(b"SECRET_HYBRID_NOTE".to_vec()));
+            doc.set(hybrid_ref, Obj::Dict(h));
+        }
+        let child_ref = Ref { src: src_idx, num: 8, gn: 0 };
+        if let Some(mut c) = doc.get_dict(child_ref) {
+            c.remove(b"V");
+            doc.set(child_ref, Obj::Dict(c));
+        }
+        let orph_ref = Ref { src: src_idx, num: 15, gn: 0 };
+        if let Some(mut o) = doc.get_dict(orph_ref) {
+            o.set("V", Obj::Str(b"SECRET_ORPHAN".to_vec()));
+            doc.set(orph_ref, Obj::Dict(o));
+        }
+        true
+    } else {
+        ok("hybrid-undo", doc.undo())?;
+        let undone_bytes = ok("hybrid-undone-bytes", doc.to_bytes(&SaveOptions { mode: SaveMode::Rewrite, ..Default::default() }))?;
+        let undone_objs = scan(&undone_bytes)?;
+        let restored = undone_objs.iter().any(|(_, _, t)| t.contains("SECRET_HYBRID_NOTE"))
+            && undone_objs.iter().any(|(_, _, t)| t.contains("SECRET_ORPHAN"));
+        ok("hybrid-redo", doc.redo())?;
+        restored
+    };
+
+    let out_path = app.dir.join(format!("hybrid-out-{}.pdf", app.calls));
+    ok("hybrid-save", doc.save(&out_path, false, &SaveOptions { mode: SaveMode::Rewrite, ..Default::default() }))?;
+    let saved_bytes = ok("hybrid-read", std::fs::read(&out_path))?;
+    let objs = scan(&saved_bytes)?;
+    let has_token = |tok: &str| {
+        objs.iter().any(|(_, _, t)| t.contains(tok))
+            || saved_bytes.windows(tok.len()).any(|w| w == tok.as_bytes())
+    };
+    let leaked_secret = has_token("SECRET_HYBRID_NOTE")
+        || has_token("SECRET_HYBRID_AP")
+        || has_token("SECRET_DV")
+        || has_token("SECRET_ORPHAN")
+        || has_token("SECRET_NOTE");
+
+    let reopened = ok("hybrid-reopen", edit::open(Arc::new(Bytes::Owned(saved_bytes.clone())), None, None))?;
+    let fields = edit::forms::fields(&reopened);
+    let ins_fields = ok("hybrid-inspector", Inspector::open(Arc::new(Bytes::Owned(saved_bytes)), None))?.form().fields;
+    let val_is = |name: &str, want: &str| {
+        fields.iter().find(|f| f.name == name).is_some_and(|f| f.value == edit::forms::Value::Text(want.into()))
+            && ins_fields
+                .iter()
+                .find(|f| f.name == name)
+                .is_some_and(|f| f.value.as_ref().and_then(|v| v.as_str()) == Some(want))
+    };
+
+    Ok(Reply::HybridInherited(HybridInheritedOutcome {
+        leaked_secret,
+        group_own_preserved: val_is("group.own", "KEEP_OWN"),
+        group_inh_preserved: val_is("group.inh", "KEEP_INHERITED"),
+        total_preserved: val_is("total", "KEEP_TOTAL"),
+        gp_mid_preserved: val_is("gp.mid", "KEEP_GP"),
+        undo_restored,
+    }))
+}
+
 fn redact_image_slots(app: &mut Session, picks: &[(usize, usize)]) -> Result<Reply, Failure> {
     let mut areas: Vec<(usize, Vec<[f64; 4]>)> = Vec::new();
     for &(page, slot) in picks {
@@ -1139,7 +1291,10 @@ fn applies(a: &Action, s: &State) -> bool {
         Action::RedactImages { picks } => {
             picks.iter().all(|&(p, _)| p < n) && picks.iter().any(|&(p, slot)| !m.img_slots[m.pages[p]][slot])
         }
-        Action::RedactDupKids { .. } | Action::RedactFormChoiceCo { .. } | Action::RedactDeepActionSweep { .. } => true,
+        Action::RedactDupKids { .. }
+        | Action::RedactFormChoiceCo { .. }
+        | Action::RedactDeepActionSweep { .. }
+        | Action::RedactHybridInherited { .. } => true,
         Action::Rotate { page } => *page < n,
         Action::Delete { page } | Action::Move { from: page, .. } => *page < n && n > 1,
         Action::Undo => !s.undo.is_empty(),
@@ -1172,6 +1327,7 @@ impl Host for SessionHost {
             Call::RedactDupKids { reverse } => return redact_dup_kids(app, reverse),
             Call::RedactFormChoiceCo { multi_source } => return redact_form_choice_co(app, multi_source),
             Call::RedactDeepActionSweep { reverse_order } => return redact_deep_action_sweep(app, reverse_order),
+            Call::RedactHybridInherited { multi_source } => return redact_hybrid_inherited(app, multi_source),
             Call::Rotate { page } => {
                 ok("rotate", app.doc.apply(Op::Rotate { pages: vec![page], degrees: 90, absolute: false }))?;
             }
@@ -1277,6 +1433,9 @@ impl Test for RedactionTest {
         // Deep >8-hop `/Next` chain + outline/field action sweep preserving live targets.
         all.push((Action::RedactDeepActionSweep { reverse_order: false }, 6));
         all.push((Action::RedactDeepActionSweep { reverse_order: true }, 6));
+        // Retained hybrid widget parents + independent `/V`/`/DV` inheritance isolation.
+        all.push((Action::RedactHybridInherited { multi_source: false }, 6));
+        all.push((Action::RedactHybridInherited { multi_source: true }, 6));
         for i in 0..3 {
             all.push((Action::Rotate { page: i }, 3));
             all.push((Action::Delete { page: i }, 1));
@@ -1347,6 +1506,10 @@ impl Test for RedactionTest {
             }
             Action::RedactDeepActionSweep { reverse_order } => {
                 w.send(HOST, Call::RedactDeepActionSweep { reverse_order });
+                return Ok(());
+            }
+            Action::RedactHybridInherited { multi_source } => {
+                w.send(HOST, Call::RedactHybridInherited { multi_source });
                 return Ok(());
             }
             Action::Rotate { page } => {
@@ -1426,6 +1589,15 @@ impl Test for RedactionTest {
                 expect_eq!("deep-action-keep-submit-uri", out.keep_submit_uri, true);
                 expect_eq!("deep-action-keep-promoted-uri", out.keep_promoted_uri, true);
                 expect_eq!("deep-action-undo-restored", out.undo_restored, true);
+                return Ok(());
+            }
+            (Call::RedactHybridInherited { .. }, Reply::HybridInherited(out)) => {
+                expect_eq!("hybrid-inherited-leaked-secret", out.leaked_secret, false);
+                expect_eq!("hybrid-inherited-group-own", out.group_own_preserved, true);
+                expect_eq!("hybrid-inherited-group-inh", out.group_inh_preserved, true);
+                expect_eq!("hybrid-inherited-total", out.total_preserved, true);
+                expect_eq!("hybrid-inherited-gp-mid", out.gp_mid_preserved, true);
+                expect_eq!("hybrid-inherited-undo-restored", out.undo_restored, true);
                 return Ok(());
             }
             (Call::Save { incremental, .. }, reply) if incremental && st.pending == Some(false) => match reply {
