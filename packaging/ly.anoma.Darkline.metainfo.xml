@@ -57,6 +57,7 @@
     <category>Viewer</category>
   </categories>
   <releases>
+    <release version="1.10.10" date="2027-01-01"/>
     <release version="1.10.9" date="2027-01-01"/>
     <release version="1.10.8" date="2027-01-01"/>
     <release version="1.10.7" date="2027-01-01"/>

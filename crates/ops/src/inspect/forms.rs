@@ -2,7 +2,7 @@
 
 use super::{Inspector, id_str, name, page_transform, rect_of, text, user_rect};
 use crate::util::{decode_text, rect4};
-use hayro_interpret::hayro_syntax::object::{Array, Dict, Object, ObjectIdentifier};
+use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, Object, ObjectIdentifier};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
@@ -145,20 +145,93 @@ impl Inspector {
         m
     }
 
+    /// Resolve a field's `/Parent` dictionary through the xref with a fresh `ReaderContext`.
+    /// Calling `d.get::<Dict>(b"Parent")` on a child resolved via `/Kids` hits `hayro-syntax`'s
+    /// `parent_chain` cycle guard because the parent's object ID is already on the child's chain.
+    /// Returns an `ObjectIdentifier` only for indirect references: inline dicts carry their
+    /// enclosing object's `obj_id()`, which must not be inserted into a cycle-detection `seen` set.
+    fn parent_dict<'a>(&'a self, d: &Dict<'a>) -> Option<(Dict<'a>, Option<ObjectIdentifier>)> {
+        match d.get_raw::<Dict<'a>>(b"Parent")? {
+            MaybeRef::Ref(r) => {
+                let id = ObjectIdentifier::from(r);
+                Some((self.pdf.xref().get::<Dict<'a>>(id)?, Some(id)))
+            }
+            MaybeRef::NotRef(dict) => Some((dict, None)),
+        }
+    }
+
+    /// Resolve every dictionary entry of `/Fields` or `/Kids` with a fresh `ReaderContext` and an
+    /// `ObjectIdentifier` only for indirect entries (never the container's `obj_id()` for inline
+    /// dicts).
+    fn dict_entries<'a>(&'a self, a: Array<'a>) -> Vec<(Dict<'a>, Option<ObjectIdentifier>)> {
+        a.raw_iter()
+            .filter_map(|m| match m {
+                MaybeRef::Ref(r) => {
+                    let id = ObjectIdentifier::from(r);
+                    self.pdf.xref().get::<Dict<'a>>(id).map(|d| (d, Some(id)))
+                }
+                MaybeRef::NotRef(Object::Dict(d)) => Some((d, None)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Prefix of `/T` names from external `/Parent` ancestors above a top-level `/Fields` entry.
+    /// Returns `None` if `/Parent` loops back to `root_ref` (a cycle within the walked subtree).
+    fn external_parent_prefix(&self, d: &Dict<'_>, root_ref: Option<ObjectIdentifier>) -> Option<String> {
+        let first = self.parent_dict(d)?;
+        let mut parts = Vec::new();
+        let mut seen = HashSet::new();
+        if let Some(id) = root_ref {
+            seen.insert(id);
+        }
+        let mut cur = Some(first);
+        let mut n = 0;
+        while let Some((c, via)) = cur {
+            if n > 64 {
+                break;
+            }
+            if let Some(id) = via {
+                if root_ref == Some(id) {
+                    return None;
+                }
+                if !seen.insert(id) {
+                    break;
+                }
+            }
+            n += 1;
+            if let Some(t) = text(&c, b"T") {
+                parts.push(t);
+            }
+            cur = self.parent_dict(&c);
+        }
+        if parts.is_empty() {
+            return None;
+        }
+        parts.reverse();
+        Some(parts.join("."))
+    }
+
     /// The fully qualified field name of a widget or field dictionary.
     pub(crate) fn field_name(&self, d: &Dict<'_>) -> Option<String> {
         let mut parts = Vec::new();
-        let mut cur = Some(d.clone());
+        let mut seen = HashSet::new();
+        let mut cur = Some((d.clone(), d.obj_id()));
         let mut n = 0;
-        while let Some(c) = cur {
+        while let Some((c, via)) = cur {
             if n > 64 {
+                break;
+            }
+            if let Some(id) = via
+                && !seen.insert(id)
+            {
                 break;
             }
             n += 1;
             if let Some(t) = text(&c, b"T") {
                 parts.push(t);
             }
-            cur = c.get::<Dict<'_>>(b"Parent");
+            cur = self.parent_dict(&c);
         }
         if parts.is_empty() {
             return None;
@@ -181,9 +254,14 @@ impl Inspector {
         let pages = self.widget_pages();
         let mut out = Vec::new();
         let mut seen = HashSet::new();
+        let mut ancestors = Vec::new();
         if let Some(fields) = af.get::<Array<'_>>(b"Fields") {
-            for f in fields.iter::<Dict<'_>>() {
-                self.field(&f, &Inherit::default(), &pages, &mut seen, &mut out, 0);
+            for (f, f_ref) in self.dict_entries(fields) {
+                let mut base = Inherit::default();
+                if let Some(prefix) = self.external_parent_prefix(&f, f_ref) {
+                    base.name = prefix;
+                }
+                self.field(&f, f_ref, &base, &mut ancestors, &pages, &mut seen, &mut out);
             }
         }
         Form {
@@ -194,11 +272,21 @@ impl Inspector {
         }
     }
 
-    fn field(&self, d: &Dict<'_>, parent: &Inherit, pages: &HashMap<ObjectIdentifier, usize>, seen: &mut HashSet<ObjectIdentifier>, out: &mut Vec<Field>, depth: usize) {
-        if depth > 32 {
+    #[allow(clippy::too_many_arguments)]
+    fn field<'a>(
+        &'a self,
+        d: &Dict<'a>,
+        d_ref: Option<ObjectIdentifier>,
+        parent: &Inherit,
+        ancestors: &mut Vec<(Dict<'a>, Option<ObjectIdentifier>)>,
+        pages: &HashMap<ObjectIdentifier, usize>,
+        seen: &mut HashSet<ObjectIdentifier>,
+        out: &mut Vec<Field>,
+    ) {
+        if ancestors.len() > 32 {
             return;
         }
-        if let Some(id) = d.obj_id()
+        if let Some(id) = d_ref
             && !seen.insert(id)
         {
             return;
@@ -214,20 +302,51 @@ impl Inspector {
             inh.ff = ff;
         }
         // Kids with their own names are child fields; kids without are this field's widgets.
-        let kids: Vec<Dict<'_>> = d.get::<Array<'_>>(b"Kids").map(|a| a.iter::<Dict<'_>>().collect()).unwrap_or_default();
-        let (children, widgets): (Vec<_>, Vec<_>) = kids.into_iter().partition(|k| k.contains_key(b"T"));
-        for c in &children {
-            self.field(c, &inh, pages, seen, out, depth + 1);
+        let kids = d.get::<Array<'a>>(b"Kids").map(|a| self.dict_entries(a)).unwrap_or_default();
+        let (children, mut widgets): (Vec<_>, Vec<_>) = kids.into_iter().partition(|(k, _)| k.contains_key(b"T"));
+        if !children.is_empty() {
+            ancestors.push((d.clone(), d_ref));
+            for (c, c_ref) in &children {
+                self.field(c, *c_ref, &inh, ancestors, pages, seen, out);
+            }
+            ancestors.pop();
         }
-        let mut widgets: Vec<Dict<'_>> = widgets;
         if name(d, b"Subtype").as_deref() == Some("Widget") {
-            widgets.insert(0, d.clone());
+            widgets.insert(0, (d.clone(), d_ref));
         }
         if widgets.is_empty() && !children.is_empty() {
             return;
         }
-        let ft = inh.ft.clone().unwrap_or_default();
-        let ff = inh.ff;
+        // Build the inheritance chain once via fresh xref lookups (plus walked `/Kids` ancestors as
+        // fallback when a child omits `/Parent`), guarding against cycles.
+        let first_parent = self.parent_dict(d);
+        let mut chain: Vec<Dict<'a>> = vec![d.clone()];
+        if first_parent.is_some() || !ancestors.is_empty() {
+            let mut seen_chain: HashSet<ObjectIdentifier> = HashSet::new();
+            if let Some(id) = d_ref {
+                seen_chain.insert(id);
+            }
+            let mut push_parents = |mut cur: Option<(Dict<'a>, Option<ObjectIdentifier>)>| {
+                while let Some((c, via)) = cur {
+                    if chain.len() > 32 {
+                        break;
+                    }
+                    if let Some(id) = via
+                        && !seen_chain.insert(id)
+                    {
+                        break;
+                    }
+                    cur = self.parent_dict(&c);
+                    chain.push(c);
+                }
+            };
+            push_parents(first_parent);
+            for anc in ancestors.iter().rev() {
+                push_parents(Some(anc.clone()));
+            }
+        }
+        let ft = chain.iter().find_map(|c| name(c, b"FT")).or_else(|| inh.ft.clone()).unwrap_or_default();
+        let ff = chain.iter().find_map(|c| c.get::<i32>(b"Ff")).unwrap_or(inh.ff);
         let kind = match ft.as_str() {
             "Tx" => "text",
             "Btn" if ff & (1 << 16) != 0 => "button",
@@ -240,17 +359,10 @@ impl Inspector {
         };
         // Values inherit too: walk up until one is found.
         let lookup = |key: &[u8]| -> Option<serde_json::Value> {
-            let mut cur = Some(d.clone());
-            let mut n = 0;
-            while let Some(c) = cur {
-                if n > 32 {
-                    break;
-                }
-                n += 1;
+            for c in &chain {
                 if let Some(v) = c.get::<Object<'_>>(key) {
                     return value_json(Some(v));
                 }
-                cur = c.get::<Dict<'_>>(b"Parent");
             }
             None
         };
@@ -286,7 +398,7 @@ impl Inspector {
                 }
             }
         } else if kind == "checkbox" || kind == "radio" {
-            for w in &widgets {
+            for (w, _) in &widgets {
                 if let Some(s) = on_state(w)
                     && !options.contains(&s)
                 {
@@ -295,23 +407,11 @@ impl Inspector {
             }
         }
         // /AA is inheritable too: the nearest field's triggers (or its parent's) name the scripts.
-        let actions = {
-            let mut cur = Some(d.clone());
-            let mut found = Vec::new();
-            let mut n = 0;
-            while let Some(c) = cur {
-                if n > 32 {
-                    break;
-                }
-                n += 1;
-                if let Some(aa) = c.get::<Dict<'_>>(b"AA") {
-                    found = aa.keys().map(|k| String::from_utf8_lossy(&k).into_owned()).collect();
-                    break;
-                }
-                cur = c.get::<Dict<'_>>(b"Parent");
-            }
-            found
-        };
+        let actions = chain
+            .iter()
+            .find_map(|c| c.get::<Dict<'_>>(b"AA"))
+            .map(|aa| aa.keys().map(|k| String::from_utf8_lossy(&k).into_owned()).collect())
+            .unwrap_or_default();
         let selected = match lookup(b"I") {
             Some(serde_json::Value::Array(a)) => a.iter().filter_map(|v| v.as_f64()).filter(|i| *i >= 0.0).map(|i| i as usize).collect(),
             _ => Vec::new(),
@@ -340,8 +440,8 @@ impl Inspector {
             signed: (kind == "signature").then(|| d.contains_key(b"V")),
             widgets: widgets
                 .iter()
-                .map(|w| {
-                    let page = w.obj_id().and_then(|id| pages.get(&id).copied()).or_else(|| w.get_ref(b"P").and_then(|r| self.page_index(r.into())));
+                .map(|(w, w_ref)| {
+                    let page = w_ref.and_then(|id| pages.get(&id).copied()).or_else(|| w.get_ref(b"P").and_then(|r| self.page_index(r.into())));
                     let rect = match (page.and_then(|p| self.pdf.pages().get(p)), rect_of(w, b"Rect")) {
                         (Some(p), Some(r)) => rect4(user_rect(page_transform(p), r)),
                         (None, Some(r)) => r.map(crate::util::r2),
@@ -354,7 +454,7 @@ impl Inspector {
                         read_only: w.get::<i32>(b"Ff").unwrap_or(0) & 1 != 0,
                         state: name(w, b"AS"),
                         flags: w.get::<i32>(b"F").unwrap_or(0).max(0) as u32,
-                        id: w.obj_id().map(id_str),
+                        id: w_ref.map(id_str),
                     }
                 })
                 .collect(),
