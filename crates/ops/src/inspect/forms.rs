@@ -437,7 +437,7 @@ impl Inspector {
             max_len: lookup(b"MaxLen").and_then(|v| v.as_f64()).map(|v| v as i32),
             default_appearance: lookup(b"DA").and_then(|v| v.as_str().map(str::to_string)),
             actions,
-            signed: (kind == "signature").then(|| d.contains_key(b"V")),
+            signed: (kind == "signature").then(|| d.get::<Object<'_>>(b"V").is_some_and(|v| !matches!(v, Object::Null(_)))),
             widgets: widgets
                 .iter()
                 .map(|(w, w_ref)| {
