@@ -287,6 +287,7 @@ impl Ocr {
     }
 
     pub fn recognize_cancellable(&self, req: &OcrRequest<'_>, cancel: &CancelToken) -> Result<TextLayer, OcrError> {
+        cancel.check()?;
         let engine = self.pick(&req.options)?.clone();
         let image = req.image;
         let opts = &req.options;
@@ -327,7 +328,12 @@ impl Ocr {
 /// `region`, lay them out into blocks and build the layer, mapping quads through `transform`
 /// when given.
 pub fn finish_text_layer(image: ImageRef<'_>, gray: Option<&GrayImage>, region: PixelRect, raw: Vec<RawLine>, options: &OcrOptions, transform: Option<Affine>, engine: String) -> TextLayer {
-    let lines = refine::finish_lines(raw, gray, options.min_confidence);
+    let refine_gray = if options.refine_boxes {
+        gray.filter(|g| g.valid_dimensions() && g.width == region.width && g.height == region.height)
+    } else {
+        None
+    };
+    let lines = refine::finish_lines(raw, refine_gray, options.min_confidence);
     let offset = Point::new(region.x as f32, region.y as f32);
     let lines = lines
         .into_iter()

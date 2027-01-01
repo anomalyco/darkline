@@ -133,3 +133,73 @@ fn ocr_cache_is_private_and_never_holds_encrypted_text() {
         case();
     }
 }
+
+/// Scoped cancellation hooks fire immediately when already cancelled, fire once on `cancel()`, and
+/// unregister without retaining closures when the guard drops.
+#[test]
+fn cancel_token_scoped_hooks_fire_and_unregister_cleanly() {
+    use std::sync::Arc;
+
+    // Already cancelled: fires immediately, and repeat `cancel()` does not re-fire.
+    let c = CancelToken::new();
+    c.cancel();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let _g = c.on_cancel_scoped({
+        let hits = Arc::clone(&hits);
+        move || {
+            hits.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    c.cancel();
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    // Uncancelled: fires once when `cancel()` is called, never after dropped guard unregisters.
+    let c = CancelToken::new();
+    let dropped_hits = Arc::new(AtomicUsize::new(0));
+    let live_hits = Arc::new(AtomicUsize::new(0));
+    {
+        let _gone = c.on_cancel_scoped({
+            let dropped_hits = Arc::clone(&dropped_hits);
+            move || {
+                dropped_hits.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+    }
+    let _live = c.on_cancel_scoped({
+        let live_hits = Arc::clone(&live_hits);
+        move || {
+            live_hits.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    assert_eq!(live_hits.load(Ordering::SeqCst), 0);
+    c.cancel();
+    assert_eq!(dropped_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(live_hits.load(Ordering::SeqCst), 1);
+    c.cancel();
+    assert_eq!(live_hits.load(Ordering::SeqCst), 1);
+
+    // Reusing one token across many operations drops each closure as soon as its guard drops.
+    let c = CancelToken::new();
+    let probe = Arc::new(());
+    for _ in 0..1000 {
+        let held = Arc::clone(&probe);
+        let guard = c.on_cancel_scoped(move || drop(held));
+        assert_eq!(Arc::strong_count(&probe), 2);
+        drop(guard);
+        assert_eq!(Arc::strong_count(&probe), 1);
+    }
+
+    // A panicking hook must not suppress sibling cancellation hooks.
+    let c = CancelToken::new();
+    let sibling_hits = Arc::new(AtomicUsize::new(0));
+    let _g1 = c.on_cancel_scoped(|| panic!("boom"));
+    let _g2 = c.on_cancel_scoped({
+        let sibling_hits = Arc::clone(&sibling_hits);
+        move || {
+            sibling_hits.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| c.cancel())).is_err());
+    assert_eq!(sibling_hits.load(Ordering::SeqCst), 1);
+}

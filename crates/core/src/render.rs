@@ -1,7 +1,7 @@
 //! Render requests, bitmaps and cancellation.
 
 use crate::geom::{PixelRect, Size, Transform};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use vello_cpu::color::{AlphaColor, LinearSrgb, Oklab, Srgb};
 
@@ -32,8 +32,8 @@ impl PageTheme {
     pub const SAGE_INK: [u8; 3] = [0x1F, 0x2E, 0x24];
     pub const DARK_PAPER: [u8; 3] = [0x18, 0x18, 0x1A];
     pub const DARK_INK: [u8; 3] = [0xD8, 0xD8, 0xDA];
-    pub const DEFAULT_CUSTOM_PAPER: [u8; 3] = [0xFA, 0xF4, 0xE8];
-    pub const DEFAULT_CUSTOM_INK: [u8; 3] = [0x3B, 0x30, 0x26];
+    pub const DEFAULT_CUSTOM_PAPER: [u8; 3] = Self::CUSTOM_SWATCHES[0].0;
+    pub const DEFAULT_CUSTOM_INK: [u8; 3] = Self::CUSTOM_SWATCHES[0].1;
     /// Six curated `(paper, ink)` pairs for the Custom colour editor, in UI order:
     /// Cream, Soft green, Pale blue, Warm dark, Dark slate, Black.
     pub const CUSTOM_SWATCHES: [([u8; 3], [u8; 3]); 6] = [
@@ -78,9 +78,7 @@ impl PageTheme {
     pub fn keep_images(self) -> bool {
         match self {
             Self::NightInverted => false,
-            Self::Custom { paper, ink, invert_images } => {
-                !(invert_images && relative_luminance(paper) < relative_luminance(ink))
-            }
+            Self::Custom { invert_images, .. } => !(invert_images && self.is_dark()),
             _ => true,
         }
     }
@@ -93,26 +91,30 @@ impl PageTheme {
         }
     }
 
+    const fn opaque([r, g, b]: [u8; 3]) -> [u8; 4] {
+        [r, g, b, 255]
+    }
+
     /// Opaque sRGB, also used behind tiles while a page is loading.
     pub const fn paper(self) -> [u8; 4] {
-        match self {
-            Self::Original => [255, 255, 255, 255],
-            Self::Sepia => [0xF6, 0xEE, 0xDB, 255],
-            Self::Sage => [0xE3, 0xEC, 0xE3, 255],
-            Self::Night | Self::NightInverted => [0x18, 0x18, 0x1A, 255],
-            Self::Custom { paper, .. } => [paper[0], paper[1], paper[2], 255],
-        }
+        Self::opaque(match self {
+            Self::Original => [255, 255, 255],
+            Self::Sepia => Self::SEPIA_PAPER,
+            Self::Sage => Self::SAGE_PAPER,
+            Self::Night | Self::NightInverted => Self::DARK_PAPER,
+            Self::Custom { paper, .. } => paper,
+        })
     }
 
     /// Opaque sRGB ink colour.
     pub const fn ink_color(self) -> [u8; 4] {
-        match self {
-            Self::Original => [0, 0, 0, 255],
-            Self::Sepia => [0x3C, 0x2F, 0x1D, 255],
-            Self::Sage => [0x1F, 0x2E, 0x24, 255],
-            Self::Night | Self::NightInverted => [0xD8, 0xD8, 0xDA, 255],
-            Self::Custom { ink, .. } => [ink[0], ink[1], ink[2], 255],
-        }
+        Self::opaque(match self {
+            Self::Original => [0, 0, 0],
+            Self::Sepia => Self::SEPIA_INK,
+            Self::Sage => Self::SAGE_INK,
+            Self::Night | Self::NightInverted => Self::DARK_INK,
+            Self::Custom { ink, .. } => ink,
+        })
     }
 
     pub fn to_bits(self) -> u64 {
@@ -123,12 +125,7 @@ impl PageTheme {
             Self::Sage => 3,
             Self::Custom { .. } => 4,
         };
-        let mut bits = kind;
-        if matches!(self, Self::NightInverted)
-            || matches!(self, Self::Custom { invert_images: true, .. } if self.is_dark())
-        {
-            bits |= 8;
-        }
+        let mut bits = kind | if self.keep_images() { 0 } else { 8 };
         if let Self::Custom { paper, ink, .. } = self {
             let p = (u64::from(paper[0]) << 16) | (u64::from(paper[1]) << 8) | u64::from(paper[2]);
             let i = (u64::from(ink[0]) << 16) | (u64::from(ink[1]) << 8) | u64::from(ink[2]);
@@ -226,31 +223,22 @@ impl PageAppearance {
     pub const fn id(self) -> &'static str {
         match self {
             Self::FollowApp => "follow-app",
-            Self::Original => "original",
-            Self::Sepia => "sepia",
-            Self::Sage => "sage",
-            Self::Dark => "dark",
-            Self::Custom => "custom",
+            other => other.preset(false).id(),
         }
     }
 
     pub fn parse(s: &str) -> Option<Self> {
         let s = s.trim();
         if s.eq_ignore_ascii_case("follow-app") || s.eq_ignore_ascii_case("system") {
-            Some(Self::FollowApp)
-        } else if s.eq_ignore_ascii_case("original") || s.eq_ignore_ascii_case("light") {
-            Some(Self::Original)
-        } else if s.eq_ignore_ascii_case("sepia") {
-            Some(Self::Sepia)
-        } else if s.eq_ignore_ascii_case("sage") {
-            Some(Self::Sage)
-        } else if s.eq_ignore_ascii_case("dark") || s.eq_ignore_ascii_case("night") {
-            Some(Self::Dark)
-        } else if s.eq_ignore_ascii_case("custom") {
-            Some(Self::Custom)
-        } else {
-            None
+            return Some(Self::FollowApp);
         }
+        Some(match PagePreset::parse(s)? {
+            PagePreset::Original => Self::Original,
+            PagePreset::Sepia => Self::Sepia,
+            PagePreset::Sage => Self::Sage,
+            PagePreset::Dark => Self::Dark,
+            PagePreset::Custom => Self::Custom,
+        })
     }
 
     pub const fn preset(self, app_dark: bool) -> PagePreset {
@@ -306,37 +294,18 @@ fn hex_body(s: &str) -> &str {
 }
 
 pub fn parse_hex_rgb_exact(s: &str) -> Option<[u8; 3]> {
-    let body = hex_body(s);
-    if body.len() != 6 || !body.is_ascii() {
-        return None;
-    }
-    let b = body.as_bytes();
-    let r = hex_nibble(b[0])? * 16 + hex_nibble(b[1])?;
-    let g = hex_nibble(b[2])? * 16 + hex_nibble(b[3])?;
-    let bl = hex_nibble(b[4])? * 16 + hex_nibble(b[5])?;
-    Some([r, g, bl])
+    let &[r0, r1, g0, g1, b0, b1] = hex_body(s).as_bytes() else { return None };
+    Some([
+        hex_nibble(r0)? * 16 + hex_nibble(r1)?,
+        hex_nibble(g0)? * 16 + hex_nibble(g1)?,
+        hex_nibble(b0)? * 16 + hex_nibble(b1)?,
+    ])
 }
 
 pub fn parse_hex_rgb(s: &str) -> Option<[u8; 3]> {
-    let body = hex_body(s);
-    if !body.is_ascii() {
-        return None;
-    }
-    let b = body.as_bytes();
-    match b.len() {
-        6 => {
-            let r = hex_nibble(b[0])? * 16 + hex_nibble(b[1])?;
-            let g = hex_nibble(b[2])? * 16 + hex_nibble(b[3])?;
-            let bl = hex_nibble(b[4])? * 16 + hex_nibble(b[5])?;
-            Some([r, g, bl])
-        }
-        3 => {
-            let r = hex_nibble(b[0])? * 17;
-            let g = hex_nibble(b[1])? * 17;
-            let bl = hex_nibble(b[2])? * 17;
-            Some([r, g, bl])
-        }
-        _ => None,
+    match hex_body(s).as_bytes() {
+        &[r, g, b] => Some([hex_nibble(r)? * 17, hex_nibble(g)? * 17, hex_nibble(b)? * 17]),
+        _ => parse_hex_rgb_exact(s),
     }
 }
 
@@ -464,7 +433,7 @@ impl RenderRequest {
     }
     /// Like [`Self::page`], keeping `scale` at full `f64` precision for page-to-pixel mapping.
     pub fn page_f64(page: usize, scale: f64) -> Self {
-        Self { page, theme: PageTheme::Original, scale: scale as f32, scale_exact: Some(scale), region: None, annotations: true, no_zoom: true, threads: 0, display_list: true, provisional_ok: false, background: [255, 255, 255, 255], hidden_annot: None }
+        Self { scale_exact: Some(scale), ..Self::page(page, scale as f32) }
     }
     /// The exact scale of this request: the `f64` value from [`Self::page_f64`], or the
     /// widened `f32` from [`Self::page`].
@@ -578,18 +547,93 @@ impl Bitmap {
     }
 }
 
+type CancelHook = Box<dyn FnOnce() + Send>;
+
+#[derive(Default)]
+struct CancelInner {
+    cancelled: AtomicBool,
+    hooks: Mutex<Vec<Option<CancelHook>>>,
+}
+
+/// Unregisters a hook attached by [`CancelToken::on_cancel_scoped`] when dropped.
+#[must_use = "dropping the guard unregisters the cancellation hook"]
+pub struct CancelGuard(Option<(Arc<CancelInner>, usize)>);
+
+impl std::fmt::Debug for CancelGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CancelGuard").field("active", &self.0.is_some()).finish()
+    }
+}
+
+impl Drop for CancelGuard {
+    fn drop(&mut self) {
+        if let Some((inner, slot)) = self.0.take() {
+            let removed = {
+                let mut hooks = inner.hooks.lock().unwrap_or_else(|e| e.into_inner());
+                let removed = hooks.get_mut(slot).and_then(Option::take);
+                while matches!(hooks.last(), Some(None)) {
+                    hooks.pop();
+                }
+                removed
+            };
+            drop(removed);
+        }
+    }
+}
+
 /// A flag a caller sets to stop work it no longer needs. Clone it freely.
-#[derive(Clone, Debug, Default)]
-pub struct CancelToken(Arc<AtomicBool>);
+#[derive(Clone, Default)]
+pub struct CancelToken(Arc<CancelInner>);
+
+impl std::fmt::Debug for CancelToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CancelToken").field("cancelled", &self.is_cancelled()).finish()
+    }
+}
 
 impl CancelToken {
     pub fn new() -> Self {
         Self::default()
     }
+
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Release);
+        if !self.0.cancelled.swap(true, Ordering::SeqCst) {
+            let hooks = std::mem::take(&mut *self.0.hooks.lock().unwrap_or_else(|e| e.into_inner()));
+            let mut panic = None;
+            for h in hooks.into_iter().flatten() {
+                if let Err(e) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(h))
+                    && panic.is_none()
+                {
+                    panic = Some(e);
+                }
+            }
+            if let Some(e) = panic {
+                std::panic::resume_unwind(e);
+            }
+        }
     }
+
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.0.cancelled.load(Ordering::Acquire)
+    }
+
+    /// Run `f` when this token is cancelled (immediately if already cancelled). Dropping the
+    /// returned guard unregisters the hook so reusing one token across many operations never
+    /// retains stale closures.
+    pub fn on_cancel_scoped(&self, f: impl FnOnce() + Send + 'static) -> CancelGuard {
+        if !self.is_cancelled() {
+            let mut hooks = self.0.hooks.lock().unwrap_or_else(|e| e.into_inner());
+            if !self.0.cancelled.load(Ordering::SeqCst) {
+                let slot = hooks.iter().position(Option::is_none).unwrap_or(hooks.len());
+                if slot == hooks.len() {
+                    hooks.push(Some(Box::new(f)));
+                } else {
+                    hooks[slot] = Some(Box::new(f));
+                }
+                return CancelGuard(Some((Arc::clone(&self.0), slot)));
+            }
+        }
+        f();
+        CancelGuard(None)
     }
 }
