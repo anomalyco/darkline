@@ -1,20 +1,25 @@
 //! Every tool where a person looks for it, and the start screen's `?tool=` addresses, through the
-//! real window: random orders of addresses followed (known and unknown), PDFs and a file that isn't
-//! one opened, Cancel and Esc on the start screen, Start tabs opened and tabs closed, All tools…
-//! opened under ⋯ and its tools pressed, and tools pinned to the toolbar with Customize toolbar….
+//! real window: random orders of addresses followed (known and unknown), PDFs, a read-only EPUB,
+//! and a file that isn't one opened, Cancel and Esc on the start screen, Start tabs opened and
+//! tabs closed, All tools… opened under ⋯ and its tools pressed, tools pinned to the toolbar with
+//! Customize toolbar…, and Back/Forward navigation on a read-only EPUB.
 //! After every step: the tool asked for before a PDF was open ran once, on the PDF it waited for,
 //! and nothing else opened a dialog; the start screen names the job exactly while one waits; the
-//! panel lists each command that can run, whole and inside the window; and the toolbar's own tools
-//! are the default ones and what was pinned, nothing more.
+//! panel lists each command that can run, whole and inside the window; the toolbar's own tools
+//! are the default ones and what was pinned, nothing more; and on a read-only EPUB, edit-only and
+//! PDF-only tools stay hidden while applicable tools like Back and Forward stay mounted in place
+//! (disabled when unavailable) with zero horizontal layout shift as jump history changes.
 //!
 //! --plant-bug keeps the tool waiting behind the start screen after Cancel, so it runs on the next
-//! PDF. By --bug-name: `desktop-ui-tools-surface-bloat` puts All tools in the toolbar unasked.
+//! PDF. By --bug-name: `desktop-ui-tools-surface-bloat` puts All tools in the toolbar unasked, and
+//! `readonly-toolbar-drops-disabled-nav` drops temporarily disabled tools from a read-only
+//! document's toolbar.
 
 use super::{Desktop, Rt, WINDOW, key, settle};
 use crate::common;
 use reader_desktop::edit::markup::Tool;
 use reader_desktop::rune::{Key, Mods};
-use reader_desktop::{commands, task, toolbox, tools};
+use reader_desktop::{commands, nav, task, toolbox, tools};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
@@ -24,12 +29,14 @@ use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 const HOST: &str = "desktop-ui-tools-surface";
 const BUG: &str = "desktop-ui-tools-surface-cancel-kept";
 const BUG_BLOAT: &str = "desktop-ui-tools-surface-bloat";
+const BUG_READONLY_NAV_DROP: &str = "readonly-toolbar-drops-disabled-nav";
 
-/// Two pages with a form field and a comment, one plain page, and no PDF at all.
-const FILES: [&str; 3] = ["form.pdf", "plain.pdf", "notes.pdf"];
+/// Two pages with a form field and a comment, one plain page, no PDF at all, and a read-only EPUB.
+const FILES: [&str; 4] = ["form.pdf", "plain.pdf", "notes.pdf", "book.epub"];
 const FORM: usize = 0;
 const PLAIN: usize = 1;
 const BROKEN: usize = 2;
+const EPUB: usize = 3;
 
 /// Addresses followed: the site's, other tools', one from a newer or mistyped link.
 const SLUGS: [&str; 14] = ["merge", "images-to-pdf", "split", "compress", "sign", "redact", "check-redaction", "edit", "pdf-to-word", "pdf-to-excel", "metadata", "flatten", "booklet", "unknown"];
@@ -62,8 +69,15 @@ const SHOWS: [(&str, &str); 22] = [
     ("print-all-tabs", "Print all tabs"),
 ];
 
-/// Tools pinned in the trials, one of them the panel's own button.
-const PINS: [&str; 4] = ["make-booklet", "export-word", "show-fonts", toolbox::ID];
+/// Tools pinned in the trials: edit-only, PDF-only, read-only-capable, the panel's own button,
+/// and transiently disabled Back/Forward navigation tools.
+const PINS: [&str; 6] = ["make-booklet", "export-word", "show-fonts", toolbox::ID, "back", "forward"];
+const PIN_BACK: usize = 4;
+const PIN_FORWARD: usize = 5;
+
+fn pin_applies_to_epub(id: &str) -> bool {
+    matches!(id, "export-word" | "back" | "forward") || id == toolbox::ID
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) enum Action {
@@ -85,6 +99,10 @@ pub(super) enum Action {
     Pin(usize),
     /// Customize toolbar…, Reset to default.
     Reset,
+    /// Jump between pages on the read-only EPUB to push onto its navigation history.
+    JumpEpub,
+    /// Click Back or Forward in the toolbar on the read-only EPUB.
+    NavToolbar { forward: bool },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -93,6 +111,9 @@ struct TabM {
     file: Option<usize>,
     /// The tool its file couldn't take.
     left: Option<usize>,
+    /// Navigation jump history depth (back, forward) for the EPUB tab.
+    nav_back: usize,
+    nav_forward: usize,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -121,6 +142,12 @@ impl Model {
     fn document(&self) -> Option<usize> {
         self.tabs.get(self.active).and_then(|t| t.file).filter(|f| *f != BROKEN)
     }
+    fn pdf_document(&self) -> Option<usize> {
+        self.document().filter(|f| *f != EPUB)
+    }
+    fn epub_tab(&self) -> Option<&TabM> {
+        self.tabs.get(self.active).filter(|t| t.file == Some(EPUB))
+    }
     fn names(&self) -> bool {
         self.start_view() && self.waiting.is_some()
     }
@@ -146,6 +173,13 @@ pub(super) struct Snap {
     /// The toolbar's own tools: as listed, and as drawn.
     listed: Vec<String>,
     drawn: Vec<String>,
+    /// Presented rects for every mounted live toolbar button, in toolbar order.
+    drawn_rects: Vec<(String, [f32; 4])>,
+    /// Presented rect and disabled state for `tool-back` and `tool-forward`, when mounted.
+    nav_buttons: [Option<([f32; 4], bool)>; 2],
+    nav_shift: Option<String>,
+    can_back: bool,
+    can_forward: bool,
     panel: Option<PanelSnap>,
 }
 
@@ -270,9 +304,61 @@ fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>, dir: &Path) -> Result<
             click(rt, "tools-reset")?;
             click(rt, "tools-done")?;
         }
+        Action::JumpEpub => {
+            rt.update(|s, _| {
+                let target = if s.tab().is_some_and(|t| t.view.current_page(s.viewport) == 0) { 2 } else { 0 };
+                nav::jump(s, move |s| s.go_to_page(target, None));
+            });
+        }
+        Action::NavToolbar { forward } => {
+            click(rt, if *forward { "tool-forward" } else { "tool-back" })?;
+        }
     }
     settle(rt);
-    let mut snap = snap(rt, bug);
+    let mut snap = if bug == Some(BUG_READONLY_NAV_DROP)
+        && rt.state.tab().and_then(|t| t.doc.as_ref()).is_some_and(|d| !d.is_editable())
+    {
+        // Planted pre-fix regression: filter read-only toolbar tools by `is_enabled` instead of
+        // document applicability so temporarily disabled nav buttons vanish and shift layout.
+        let saved = rt.state.tool_ids.clone();
+        let filtered: Vec<String> = saved
+            .clone()
+            .unwrap_or_else(|| tools::DEFAULT.iter().map(|id| (*id).to_string()).collect())
+            .into_iter()
+            .filter(|id| commands::tool(id).is_some_and(|c| c.is_enabled(&rt.state)))
+            .collect();
+        rt.state.tool_ids = Some(filtered);
+        settle(rt);
+        let mut s_snap = snap(rt, bug);
+        // Restore the user's saved tool list so `listed` stays unchanged while `drawn` and
+        // `nav_buttons` capture the broken live toolbar render.
+        rt.state.tool_ids = saved;
+        settle(rt);
+        s_snap.listed = rt.state.tool_ids.clone().unwrap_or_else(|| tools::DEFAULT.iter().map(|t| t.to_string()).collect());
+        s_snap
+    } else {
+        snap(rt, bug)
+    };
+    if rt.state.tab().and_then(|t| t.doc.as_ref()).is_some_and(|d| !d.is_editable()) {
+        NAV_BASELINE.with(|cell| {
+            let mut base = cell.borrow_mut();
+            match base.as_ref() {
+                Some((listed, prev)) if *listed == snap.listed => {
+                    if prev.len() != snap.drawn_rects.len() {
+                        snap.nav_shift = Some(format!("EPUB toolbar button set changed without tool list change: {:?} -> {:?}", prev, snap.drawn_rects));
+                    } else {
+                        for ((want_id, want), (got_id, got)) in prev.iter().zip(&snap.drawn_rects) {
+                            if want_id != got_id || (0..4).any(|i| (got[i] - want[i]).abs() > 0.05) {
+                                snap.nav_shift = Some(format!("{want_id} shifted on EPUB: {want:?} -> {got_id} {got:?}"));
+                                break;
+                            }
+                        }
+                    }
+                }
+                _ => *base = Some((snap.listed.clone(), snap.drawn_rects.clone())),
+            }
+        });
+    }
     snap.panel = panel;
     // What the step opened goes again, so the next one starts from the window.
     for _ in 0..3 {
@@ -293,7 +379,9 @@ fn snap(rt: &Rt, bug: Option<&str>) -> Snap {
     if bug == Some(BUG_BLOAT) && s.tab().is_some_and(|t| t.doc.is_some()) {
         listed.push(toolbox::ID.into());
     }
-    let words = |k: &str| rt.elements().iter().find(|e| !e.exiting && e.key.as_deref() == Some(k)).map(|e| e.label.clone().or(e.text.clone()).unwrap_or_default());
+    let elems = rt.elements();
+    let words = |k: &str| elems.iter().find(|e| !e.exiting && e.key.as_deref() == Some(k)).map(|e| e.label.clone().or(e.text.clone()).unwrap_or_default());
+    let nav_info = |k: &str| elems.iter().find(|e| !e.exiting && e.key.as_deref() == Some(k)).map(|e| (e.rect, e.disabled));
     let known: Vec<&str> = tools::all_tools().filter_map(|c| c.tool.map(|(id, _)| id)).collect();
     Snap {
         tabs: s.tabs.iter().map(|t| if t.start { "start".into() } else { t.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() }).collect(),
@@ -304,8 +392,13 @@ fn snap(rt: &Rt, bug: Option<&str>) -> Snap {
         surface: surface(rt),
         error: s.edit.error.clone(),
         stuck: None,
-        drawn: rt.elements().iter().filter(|e| !e.exiting).filter_map(|e| e.key.as_deref()?.strip_prefix("tool-").filter(|id| known.contains(id)).map(String::from)).collect(),
+        drawn: elems.iter().filter(|e| !e.exiting).filter_map(|e| e.key.as_deref()?.strip_prefix("tool-").filter(|id| known.contains(id)).map(String::from)).collect(),
+        drawn_rects: elems.iter().filter(|e| !e.exiting).filter_map(|e| Some((e.key.as_deref()?.strip_prefix("tool-").filter(|id| known.contains(id))?.to_string(), e.rect))).collect(),
         listed,
+        nav_buttons: [nav_info("tool-back"), nav_info("tool-forward")],
+        nav_shift: None,
+        can_back: nav::can_back(s),
+        can_forward: nav::can_forward(s),
         panel: None,
     }
 }
@@ -352,7 +445,8 @@ impl Host for ToolsHost {
             "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (Ada) /Rect [40 500 240 530] /P 3 0 R /F 4 /DA (/Helv 12 Tf 0 g) >>".into(),
             "<< /Type /Annot /Subtype /Square /Rect [40 300 140 360] /C [1 0 0] /P 3 0 R /F 4 >>".into(),
         ]);
-        for (name, bytes) in FILES.iter().zip([form, common::pages_by_width(&[400]), b"just notes, not a PDF".to_vec()]) {
+        let epub = three_chapter_epub().map_err(|e| Failure::assert(HOST, e))?;
+        for (name, bytes) in FILES.iter().zip([form, common::pages_by_width(&[400]), b"just notes, not a PDF".to_vec(), epub]) {
             std::fs::write(dir.join(name), bytes).map_err(|e| Failure::assert(HOST, e.to_string()))?;
         }
         reader_desktop::config::set("toolbar.tools", None::<bool>);
@@ -360,6 +454,7 @@ impl Host for ToolsHost {
         Self::run(&app, |rt| {
             rt.state.tabs.clear();
             rt.state.tool_ids = None;
+            NAV_BASELINE.with(|b| *b.borrow_mut() = None);
             settle(rt);
             Ok(Snap::default())
         })?;
@@ -386,6 +481,8 @@ impl Host for ToolsHost {
 thread_local! {
     /// The last step's snapshot, on the app's own thread.
     static LAST: std::cell::RefCell<Option<Snap>> = const { std::cell::RefCell::new(None) };
+    /// Baseline rects of every mounted EPUB toolbar button for the current tool list.
+    static NAV_BASELINE: std::cell::RefCell<Option<(Vec<String>, Vec<(String, [f32; 4])>)>> = const { std::cell::RefCell::new(None) };
 }
 
 pub(super) struct ToolsSurface;
@@ -393,8 +490,11 @@ pub(super) struct ToolsSurface;
 /// The tool `slug` on `file`, open now: what it shows.
 fn runs(slug: usize, file: usize) -> Option<Shown> {
     let task = task_of(slug)?;
-    if file == PLAIN && matches!(task.command, "split" | "flatten-forms-and-markup") {
+    if (file == PLAIN || file == EPUB) && matches!(task.command, "split" | "flatten-forms-and-markup") {
         return Some(Shown::CantUse);
+    }
+    if file == EPUB && !matches!(task.command, "find" | "export-word" | "export-excel") {
+        return None;
     }
     Some(Shown::Surface(task.command.into()))
 }
@@ -415,9 +515,9 @@ fn open(m: &mut Model, file: usize) {
             m.active -= usize::from(from < j);
         }
     } else if start {
-        m.tabs[m.active] = TabM { file: Some(file), left: None };
+        m.tabs[m.active] = TabM { file: Some(file), left: None, nav_back: 0, nav_forward: 0 };
     } else {
-        m.tabs.push(TabM { file: Some(file), left: None });
+        m.tabs.push(TabM { file: Some(file), left: None, nav_back: 0, nav_forward: 0 });
         m.active = m.tabs.len() - 1;
     }
     match slug {
@@ -467,7 +567,7 @@ impl Test for ToolsSurface {
                 out.push(Choice::exact(Action::DropToMerge).weight(6));
             }
         }
-        if let Some(file) = m.document() {
+        if let Some(file) = m.pdf_document() {
             for narrow in [false, true] {
                 out.push(Choice::exact(Action::Panel { narrow }).weight(2));
             }
@@ -479,11 +579,23 @@ impl Test for ToolsSurface {
                     out.push(Choice::exact(Action::Press(i)));
                 }
             }
+        }
+        if m.document().is_some() {
             for i in (0..PINS.len()).filter(|i| !m.pins.contains(i)) {
-                out.push(Choice::exact(Action::Pin(i)).weight(2));
+                let w = if m.epub_tab().is_some() && matches!(i, PIN_BACK | PIN_FORWARD) { 5 } else { 2 };
+                out.push(Choice::exact(Action::Pin(i)).weight(w));
             }
             if !m.pins.is_empty() {
                 out.push(Choice::exact(Action::Reset).weight(2));
+            }
+        }
+        if let Some(tab) = m.epub_tab() {
+            out.push(Choice::exact(Action::JumpEpub).weight(4));
+            if tab.nav_back > 0 && m.pins.contains(&PIN_BACK) {
+                out.push(Choice::exact(Action::NavToolbar { forward: false }).weight(5));
+            }
+            if tab.nav_forward > 0 && m.pins.contains(&PIN_FORWARD) {
+                out.push(Choice::exact(Action::NavToolbar { forward: true }).weight(5));
             }
         }
         out
@@ -518,6 +630,23 @@ impl Test for ToolsSurface {
             Action::Press(i) => m.shown = Some(Shown::Surface(SHOWS[*i].0.into())),
             Action::Pin(i) => m.pins.push(*i),
             Action::Reset => m.pins.clear(),
+            Action::JumpEpub => {
+                if let Some(tab) = m.tabs.get_mut(m.active) {
+                    tab.nav_back += 1;
+                    tab.nav_forward = 0;
+                }
+            }
+            Action::NavToolbar { forward } => {
+                if let Some(tab) = m.tabs.get_mut(m.active) {
+                    if *forward {
+                        tab.nav_forward = tab.nav_forward.saturating_sub(1);
+                        tab.nav_back += 1;
+                    } else {
+                        tab.nav_back = tab.nav_back.saturating_sub(1);
+                        tab.nav_forward += 1;
+                    }
+                }
+            }
         }
         w.send(HOST, action);
         Ok(())
@@ -568,6 +697,31 @@ impl Test for ToolsSurface {
         if snap.listed != own || snap.drawn.iter().any(|id| !own.contains(&id.as_str())) {
             return fail("toolbar", format!("the toolbar's tools should be {own:?}"));
         }
+        if let Some(tab) = m.epub_tab() {
+            let want_drawn: Vec<&str> = m.pins.iter().map(|&i| PINS[i]).filter(|id| pin_applies_to_epub(id)).collect();
+            if snap.drawn != want_drawn {
+                return fail("readonly-toolbar", format!("EPUB live toolbar should draw {want_drawn:?}, got {:?}", snap.drawn));
+            }
+            if snap.can_back != (tab.nav_back > 0) || snap.can_forward != (tab.nav_forward > 0) {
+                return fail("readonly-nav-history", format!("EPUB nav history expected ({}, {}), got ({}, {})", tab.nav_back > 0, tab.nav_forward > 0, snap.can_back, snap.can_forward));
+            }
+            let nav_specs = [(PIN_BACK, "back", snap.can_back), (PIN_FORWARD, "forward", snap.can_forward)];
+            for (slot, (pin_idx, name, can_go)) in nav_specs.into_iter().enumerate() {
+                if m.pins.contains(&pin_idx) {
+                    let Some((_, disabled)) = snap.nav_buttons[slot] else {
+                        return fail("readonly-nav-missing", format!("pinned {name} button vanished on EPUB"));
+                    };
+                    if disabled != !can_go {
+                        return fail("readonly-nav-disabled", format!("pinned {name} disabled={disabled}, expected {}", !can_go));
+                    }
+                } else if snap.nav_buttons[slot].is_some() {
+                    return fail("readonly-nav-extra", format!("unpinned {name} button appeared on EPUB"));
+                }
+            }
+            if let Some(shift) = &snap.nav_shift {
+                return fail("readonly-nav-shift", shift.clone());
+            }
+        }
         if let Some(p) = &snap.panel
             && (!p.missing.is_empty() || !p.extra.is_empty() || !p.off.is_empty() || p.groups != toolbox::GROUPS.len())
         {
@@ -585,9 +739,52 @@ fn new_tab(m: &mut Model) {
     match m.tabs.iter().position(|t| t.file.is_none()) {
         Some(i) => m.active = i,
         None => {
-            m.tabs.push(TabM { file: None, left: None });
+            m.tabs.push(TabM { file: None, left: None, nav_back: 0, nav_forward: 0 });
             m.active = m.tabs.len() - 1;
             m.waiting = None;
         }
     }
+}
+
+fn three_chapter_epub() -> Result<Vec<u8>, String> {
+    let container = r#"<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>"#;
+    let opf = r#"<?xml version="1.0" encoding="UTF-8"?>
+<package version="3.0" xmlns="http://www.idpf.org/2007/opf" unique-identifier="pub-id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="pub-id">urn:uuid:12171217-1217-4217-8217-121712171217</dc:identifier>
+    <dc:title>Tools Surface EPUB</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch3" href="ch3.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+    <itemref idref="ch3"/>
+  </spine>
+</package>"#;
+    let chapter = |n: usize| {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter {n}</title></head>
+<body><h1>Chapter {n}</h1><p>Body text for chapter {n}.</p></body></html>"#
+        )
+    };
+    let entries = vec![
+        ("mimetype".to_string(), b"application/epub+zip".to_vec()),
+        ("META-INF/container.xml".to_string(), container.as_bytes().to_vec()),
+        ("OEBPS/content.opf".to_string(), opf.as_bytes().to_vec()),
+        ("OEBPS/ch1.xhtml".to_string(), chapter(1).into_bytes()),
+        ("OEBPS/ch2.xhtml".to_string(), chapter(2).into_bytes()),
+        ("OEBPS/ch3.xhtml".to_string(), chapter(3).into_bytes()),
+    ];
+    reader_export::images::bundle_zip(&entries).map_err(|e| format!("bundle epub: {e}"))
 }

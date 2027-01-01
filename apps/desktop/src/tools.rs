@@ -87,11 +87,14 @@ fn items(s: &App) -> Vec<&'static Command> {
     own.unwrap_or_else(|| DEFAULT.to_vec()).into_iter().filter_map(commands::tool).collect()
 }
 
-/// The group's tools as the live toolbar shows them: on a read-only document the dead edit
-/// tools are left out. The customizer keeps the full list (`items`) so saving never drops them.
+/// The group's tools as the live toolbar shows them: on a read-only document, tools that do not
+/// apply to the document's format (such as PDF edit tools) are left out, while applicable tools
+/// that are temporarily disabled (such as Back and Forward with empty jump history) stay mounted
+/// in place so the group never shifts horizontally. The customizer keeps the full list (`items`)
+/// so saving never drops them.
 fn visible_items(s: &App) -> Vec<&'static Command> {
     let read_only = s.tab().and_then(|t| t.doc.as_ref()).is_some_and(|d| !d.is_editable());
-    items(s).into_iter().filter(|c| !read_only || c.is_enabled(s)).collect()
+    items(s).into_iter().filter(|c| !read_only || c.applies_to_document(s)).collect()
 }
 
 fn icon_metrics(k: &Kit) -> rune_kit::IconButtonMetrics {
@@ -330,7 +333,8 @@ pub(crate) fn pressed(s: &App, id: &str) -> bool {
 
 fn tool_button(s: &App, k: &Kit, e: &'static Command, labels: bool) -> El {
     let Some((id, glyph)) = e.tool else { return el() };
-    let on = pressed(s, id);
+    let enabled = e.is_enabled(s);
+    let on = enabled && pressed(s, id);
     let keys = crate::keymap::label(id);
     let pair = split(id);
     let open = match pair {
@@ -342,10 +346,10 @@ fn tool_button(s: &App, k: &Kit, e: &'static Command, labels: bool) -> El {
     let active = on || open;
     let k = if active { crate::chrome::toolbar_on_kit(k.dark, s.large_icons) } else { k };
     let main = if labels {
-        let b = Button::new(label(e)).variant(ButtonVariant::GhostMuted).control_size(ControlSize::Large).icon(glyph).pressed(on).help(e.name()).shortcut(keys).on_press(move |s: &mut App, tx: &mut Tx| e.run(s, tx));
+        let b = Button::new(label(e)).variant(ButtonVariant::GhostMuted).control_size(ControlSize::Large).icon(glyph).pressed(on).disabled(!enabled).help(e.name()).shortcut(keys).on_press(move |s: &mut App, tx: &mut Tx| e.run(s, tx));
         if pair.is_some() { b.skin_with(segment) } else { b }.build(k).px(TOOL_PAD)
     } else {
-        let b = IconButton::new(glyph).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Large).pressed(on).help(e.name()).shortcut(keys).on_press(move |s: &mut App, tx: &mut Tx| e.run(s, tx));
+        let b = IconButton::new(glyph).variant(IconButtonVariant::GhostMuted).control_size(ControlSize::Large).pressed(on).disabled(!enabled).help(e.name()).shortcut(keys).on_press(move |s: &mut App, tx: &mut Tx| e.run(s, tx));
         if pair.is_some() { b.skin_with(segment).width(icon_side(k) - 4.0) } else { b }.build(k)
     };
     let main = main.key(format!("tool-{id}")).preserve_focus_on_press(true);
@@ -480,7 +484,7 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
         .key("more")
         .preserve_focus_on_press(true);
     let item = |e: &'static Command| {
-        let mut i = MenuItem::new(e.title()).key(format!("more-{}", e.id())).on_select_tx(move |s: &mut App, tx: &mut Tx| {
+        let mut i = MenuItem::new(e.title()).key(format!("more-{}", e.id())).aria_disabled(!e.is_enabled(s)).on_select_tx(move |s: &mut App, tx: &mut Tx| {
             s.custom.menu = None;
             s.custom.page_appearance_open = false;
             e.run(s, tx);
@@ -583,7 +587,7 @@ pub fn more(s: &App, k: &Kit, rest: &[&'static Command]) -> Menu {
     let mut convert = if crate::commands::can_convert_to_pdf(s) { crate::commands::by_id("convert-to-pdf") } else { None };
     let groups: [(&str, &[&str]); 2] = [(t::more_add(), &["image", "measure"]), (t::more_document(), &["reduce", "encrypt", "flatten-forms-and-markup", "replace-pages", "print"])];
     for (title, ids) in groups {
-        let mut tools: Vec<&'static Command> = ids.iter().filter_map(|id| crate::commands::by_id(id)).filter(|c| !read_only || c.is_enabled(s)).collect();
+        let mut tools: Vec<&'static Command> = ids.iter().filter_map(|id| crate::commands::by_id(id)).filter(|c| !read_only || c.applies_to_document(s)).collect();
         if title == t::more_document() && let Some(e) = convert.take() {
             tools.push(e);
         }
@@ -1903,6 +1907,186 @@ mod tests {
                 rects.push(r);
             }
             assert_no_overlap(rects, "wide grid drop");
+        });
+    }
+
+    fn three_chapter_epub() -> Vec<u8> {
+        let container = r#"<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>"#;
+        let opf = r#"<?xml version="1.0" encoding="UTF-8"?>
+<package version="3.0" xmlns="http://www.idpf.org/2007/opf" unique-identifier="pub-id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="pub-id">urn:uuid:12171217-1217-4217-8217-121712171217</dc:identifier>
+    <dc:title>Toolbar Stability Book</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch3" href="ch3.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+    <itemref idref="ch3"/>
+  </spine>
+</package>"#;
+        let chapter = |n: usize| {
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter {n}</title></head>
+<body><h1>Chapter {n}</h1><p>Paragraph one of chapter {n}.</p></body></html>"#
+            )
+        };
+        let entries = vec![
+            ("mimetype".to_string(), b"application/epub+zip".to_vec()),
+            ("META-INF/container.xml".to_string(), container.as_bytes().to_vec()),
+            ("OEBPS/content.opf".to_string(), opf.as_bytes().to_vec()),
+            ("OEBPS/ch1.xhtml".to_string(), chapter(1).into_bytes()),
+            ("OEBPS/ch2.xhtml".to_string(), chapter(2).into_bytes()),
+            ("OEBPS/ch3.xhtml".to_string(), chapter(3).into_bytes()),
+        ];
+        reader_export::images::bundle_zip(&entries).expect("bundle epub")
+    }
+
+    fn epub_app(canvas: [f32; 2], tool_ids: &[&str]) -> App {
+        let doc = reader_core::Document::from_bytes_named(three_chapter_epub(), Some("book.epub"), None).expect("open epub");
+        assert!(!doc.is_editable() && !doc.is_pdf(), "EPUB fixture must be read-only and non-PDF");
+        let n = doc.page_count();
+        assert!(n >= 3, "EPUB fixture should have at least 3 pages, got {n}");
+        let sizes = std::sync::Arc::new((0..n).map(|p| doc.page_size(p).unwrap_or(reader_core::Size::new(600.0, 800.0))).collect::<Vec<_>>());
+        let mut app = crate::app::init();
+        app.viewport = [canvas[0], canvas[1] - 200.0];
+        app.canvas = canvas;
+        app.scale = 1.0;
+        app.sidebar = false;
+        app.tool_ids = Some(tool_ids.iter().map(|id| (*id).to_string()).collect());
+        let mut tab = crate::tab::Tab::new(1, std::path::PathBuf::from("book.epub"));
+        tab.doc = Some(doc);
+        tab.view.layout = crate::layout::Layout::new(sizes, 1.0, app.viewport, app.scale);
+        tab.view.placed = true;
+        tab.view.viewport = app.viewport;
+        tab.view.vis = crate::tiles::vis_key(&tab.view, app.viewport, app.scale);
+        app.tabs = vec![tab];
+        app.active = 0;
+        app
+    }
+
+    fn element_disabled(rt: &rune::Runtime<App>, key: &str) -> bool {
+        rt.elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing element {key}"))
+            .disabled
+    }
+
+    /// Refs #1217: on a read-only document (EPUB), edit-only and PDF-only tools stay hidden from
+    /// the live toolbar, while applicable non-edit tools like Back and Forward stay mounted in
+    /// place (disabled when unavailable) so navigating never shifts the toolbar horizontally.
+    #[test]
+    fn readonly_toolbar_keeps_disabled_nav_tools_in_place() {
+        crate::config::with_test("", || {
+            let custom = ["highlight", "back", "forward", "print", "properties", "convert-to-pdf"];
+            let mut expected = vec!["back", "forward", "convert-to-pdf"];
+            if commands::built("print") {
+                expected.insert(2, "print");
+            }
+            for (hide_labels, large_icons, rtl) in [(false, false, false), (true, false, false), (false, true, false), (false, false, true)] {
+                let mut app = epub_app([1280.0, 800.0], &custom);
+                app.hide_labels = hide_labels;
+                app.large_icons = large_icons;
+                let view = if rtl { toolbar_view_rtl } else { toolbar_view };
+                let mut rt = rune::Runtime::new(app, view, (1280.0, 800.0), rune::Env::new(false, 1.0));
+                settle(&mut rt);
+
+                let ctx = format!("hide_labels={hide_labels}, large_icons={large_icons}, rtl={rtl}");
+                for c in all_tools() {
+                    let id = c.id();
+                    let expected_applicable = if matches!(id, "back" | "forward") { true } else { c.is_enabled(&rt.state) };
+                    assert_eq!(c.applies_to_document(&rt.state), expected_applicable, "{ctx}: read-only applicability mismatch for tool {id}");
+                }
+                assert!(rt.presented("tool-highlight").is_none(), "{ctx}: edit tool leaked onto EPUB toolbar");
+                assert!(rt.presented("tool-properties").is_none(), "{ctx}: PDF-only tool leaked onto EPUB toolbar");
+                for &id in &expected {
+                    assert!(rt.presented(&format!("tool-{id}")).is_some(), "{ctx}: {id} missing on EPUB toolbar");
+                }
+                assert!(element_disabled(&rt, "tool-back"), "{ctx}: Back should start disabled");
+                assert!(element_disabled(&rt, "tool-forward"), "{ctx}: Forward should start disabled");
+                let baseline: Vec<(&str, [f32; 4])> = expected.iter().map(|&id| (id, rect(&rt, &format!("tool-{id}")))).collect();
+                let issues = rt.a11y_audit();
+                assert!(issues.is_empty(), "{ctx}: toolbar audit defects: {issues:?}");
+
+                // Clicking disabled Back/Forward is a no-op and keeps the page unchanged.
+                click_key(&mut rt, "tool-back");
+                click_key(&mut rt, "tool-forward");
+                assert_eq!(rt.state.tab().unwrap().view.current_page(rt.state.viewport), 0, "{ctx}: disabled nav button moved page");
+
+                // Jump to page 2: Back enables while Forward remains disabled; nothing shifts.
+                rt.update(|s, _| crate::nav::jump(s, |s| s.go_to_page(2, None)));
+                settle(&mut rt);
+                assert!(!element_disabled(&rt, "tool-back"), "{ctx}: Back should enable after jump");
+                assert!(element_disabled(&rt, "tool-forward"), "{ctx}: Forward should stay disabled after jump");
+                for &(id, want) in &baseline {
+                    let got = rect(&rt, &format!("tool-{id}"));
+                    for i in 0..4 {
+                        assert!((got[i] - want[i]).abs() < 0.01, "{ctx}: {id} shifted after jump: {want:?} -> {got:?}");
+                    }
+                }
+
+                // Click Back: Back disables, Forward enables; nothing shifts.
+                click_key(&mut rt, "tool-back");
+                assert_eq!(rt.state.tab().unwrap().view.current_page(rt.state.viewport), 0, "{ctx}: Back did not return to page 0");
+                assert!(element_disabled(&rt, "tool-back"), "{ctx}: Back should disable at history start");
+                assert!(!element_disabled(&rt, "tool-forward"), "{ctx}: Forward should enable after Back");
+                for &(id, want) in &baseline {
+                    let got = rect(&rt, &format!("tool-{id}"));
+                    for i in 0..4 {
+                        assert!((got[i] - want[i]).abs() < 0.01, "{ctx}: {id} shifted after Back: {want:?} -> {got:?}");
+                    }
+                }
+
+                // Click Forward: Back enables, Forward disables; nothing shifts.
+                click_key(&mut rt, "tool-forward");
+                assert_eq!(rt.state.tab().unwrap().view.current_page(rt.state.viewport), 2, "{ctx}: Forward did not return to page 2");
+                assert!(!element_disabled(&rt, "tool-back"), "{ctx}: Back should enable after Forward");
+                assert!(element_disabled(&rt, "tool-forward"), "{ctx}: Forward should disable at history end");
+                for &(id, want) in &baseline {
+                    let got = rect(&rt, &format!("tool-{id}"));
+                    for i in 0..4 {
+                        assert!((got[i] - want[i]).abs() < 0.01, "{ctx}: {id} shifted after Forward: {want:?} -> {got:?}");
+                    }
+                }
+
+                // Open ⋯ on the EPUB: edit-only document commands stay hidden, Print and Convert stay shown.
+                click_key(&mut rt, "more");
+                for hidden in ["more-image", "more-measure", "more-reduce", "more-encrypt", "more-flatten-forms-and-markup", "more-replace-pages"] {
+                    assert!(rt.presented(hidden).is_none(), "{ctx}: {hidden} leaked into EPUB More menu");
+                }
+                assert!(rt.presented("more-convert-to-pdf").is_some(), "{ctx}: Convert to PDF missing in EPUB More menu");
+                if commands::built("print") {
+                    assert!(rt.presented("more-print").is_some(), "{ctx}: Print missing in EPUB More menu");
+                }
+            }
+
+            // Narrow EPUB toolbar: Back and Forward overflow into ⋯ with disabled state matching history.
+            let mut narrow = rune::Runtime::new(epub_app([344.0, 800.0], &custom), toolbar_view, (344.0, 800.0), rune::Env::new(false, 1.0));
+            settle(&mut narrow);
+            assert!(narrow.presented("tool-back").is_none() && narrow.presented("tool-forward").is_none(), "narrow EPUB should fold tools into More");
+            click_key(&mut narrow, "more");
+            assert!(element_disabled(&narrow, "more-back"), "overflowed Back should start disabled in More");
+            assert!(element_disabled(&narrow, "more-forward"), "overflowed Forward should start disabled in More");
+            narrow.update(|s, _| {
+                s.custom.menu = None;
+                crate::nav::jump(s, |s| s.go_to_page(2, None));
+            });
+            settle(&mut narrow);
+            click_key(&mut narrow, "more");
+            assert!(!element_disabled(&narrow, "more-back"), "overflowed Back should enable after jump");
+            assert!(element_disabled(&narrow, "more-forward"), "overflowed Forward should stay disabled after jump");
         });
     }
 }
