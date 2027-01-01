@@ -2910,7 +2910,7 @@ dependencies = [
 
 [[package]]
 name = "reader-desktop"
-version = "1.10.5"
+version = "1.10.6"
 dependencies = [
  "embed-resource",
  "js-sys",
