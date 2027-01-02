@@ -215,7 +215,7 @@ pub struct Report {
 /// Upper bound on explicit worker threads so a caller-supplied count cannot exhaust OS threads.
 const MAX_THREADS: usize = 64;
 
-fn worker_count(threads: usize) -> usize {
+pub(crate) fn worker_count(threads: usize) -> usize {
     if !cfg!(feature = "threads") {
         1
     } else if threads == 0 {
@@ -228,34 +228,48 @@ fn worker_count(threads: usize) -> usize {
 /// Every page of `pages` read with styles, in parallel, in order.
 fn read_pages(doc: &Document, pages: &[usize], ranges: Option<&[Option<std::ops::Range<usize>>]>, how: &page::Read<'_>, threads: usize, cancel: &CancelToken) -> Result<(Vec<page::PageDraft>, Vec<usize>)> {
     let threads = worker_count(threads).min(pages.len().max(1));
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let results: Vec<(usize, Result<page::PageDraft>)> = reader_core::par::scope(|sc| {
-        let workers: Vec<_> = (0..threads)
-            .map(|_| {
-                sc.spawn(|| {
-                    let mut mine = Vec::new();
-                    loop {
-                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        if i >= pages.len() || cancel.is_cancelled() {
-                            break;
+    let mut results: Vec<(usize, Result<page::PageDraft>)> = if threads <= 1 {
+        let mut out = Vec::with_capacity(pages.len());
+        for (i, &p) in pages.iter().enumerate() {
+            if cancel.is_cancelled() {
+                return Err(Error::cancelled());
+            }
+            let range = ranges.and_then(|r| r[i].clone());
+            // A page that breaks the pipeline is reported, not lost with the others.
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| page::read(doc, p, range, how, cancel)))
+                .unwrap_or_else(|_| Err(Error::new(reader_core::ErrorKind::Unsupported, format!("page {} couldn't be converted", p + 1))));
+            out.push((i, r));
+        }
+        out
+    } else {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        reader_core::par::scope(|sc| {
+            let workers: Vec<_> = (0..threads)
+                .map(|_| {
+                    sc.spawn(|| {
+                        let mut mine = Vec::new();
+                        loop {
+                            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if i >= pages.len() || cancel.is_cancelled() {
+                                break;
+                            }
+                            let range = ranges.and_then(|r| r[i].clone());
+                            // A page that breaks the pipeline is reported, not lost with the others
+                            // this thread read.
+                            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| page::read(doc, pages[i], range, how, cancel)))
+                                .unwrap_or_else(|_| Err(Error::new(reader_core::ErrorKind::Unsupported, format!("page {} couldn't be converted", pages[i] + 1))));
+                            mine.push((i, r));
                         }
-                        let range = ranges.and_then(|r| r[i].clone());
-                        // A page that breaks the pipeline is reported, not lost with the others
-                        // this thread read.
-                        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| page::read(doc, pages[i], range, how, cancel)))
-                            .unwrap_or_else(|_| Err(Error::new(reader_core::ErrorKind::Unsupported, format!("page {} couldn't be converted", pages[i] + 1))));
-                        mine.push((i, r));
-                    }
-                    mine
+                        mine
+                    })
                 })
-            })
-            .collect();
-        workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
-    });
+                .collect();
+            workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
+        })
+    };
     if cancel.is_cancelled() {
         return Err(Error::cancelled());
     }
-    let mut results = results;
     results.sort_by_key(|(i, _)| *i);
     // The pages that couldn't be read (1-based) beside the others.
     let (mut drafts, mut failed) = (Vec::with_capacity(results.len()), Vec::new());
@@ -701,7 +715,11 @@ pub fn flow(doc: &Document, pages: &[usize], pass: &Pass, cancel: &CancelToken) 
 
 /// Like [`flow`], with the caller's table detection mode.
 pub fn flow_with_tables(doc: &Document, pages: &[usize], pass: &Pass, tables: Tables, cancel: &CancelToken) -> Result<Flow> {
-    let opts = Options { tables, ..Default::default() };
+    flow_with_threads(doc, pages, pass, tables, 0, cancel)
+}
+
+pub(crate) fn flow_with_threads(doc: &Document, pages: &[usize], pass: &Pass, tables: Tables, threads: usize, cancel: &CancelToken) -> Result<Flow> {
+    let opts = Options { tables, threads, ..Default::default() };
     let (drafts, failed_pages) = flow_drafts(doc, pages, pass.tagged, tables, None, opts.threads, cancel)?;
     let page_ops = drafts.iter().fold(0usize, |acc, d| acc.saturating_add(d.scan_ops));
     let built = doc::build(drafts, pass.tagged, &opts, &[&pass.measures, &flow_edges(doc, pages)], false, cancel)?;
