@@ -1368,11 +1368,16 @@ impl Document {
     /// Surrounding text snippets for every match of `query` on `page`, without computing
     /// highlight rectangles or retaining the page in the text-page cache.
     pub fn search_snippets(&self, page: usize, query: &Query, context: usize) -> Result<Vec<SearchSnippet>> {
-        let (_, matches) = self.find_on_page(page, query, usize::MAX)?;
+        // `find_on_page`, keeping the text layer when the page had to be extracted for it, so it
+        // isn't extracted twice ("the" on the PDF spec's first 200 pages: 343 -> 175 ms).
+        self.page_size(page)?;
+        let (pt, _, extracted) = self.inner.index.page_text_inner(self, page, true)?;
+        let mut matches = Vec::new();
+        query.find_in(&pt, &mut Scratch::default(), &mut matches, usize::MAX);
         if matches.is_empty() {
             return Ok(Vec::new());
         }
-        let tp = self.text_page_transient(page)?;
+        let tp = extracted.map_or_else(|| self.text_page_transient(page), Ok)?;
         Ok(tp.snippets_for(&matches, context))
     }
 

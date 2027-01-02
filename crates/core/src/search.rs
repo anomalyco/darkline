@@ -706,7 +706,9 @@ impl Query {
             return 0;
         }
         let regex_view = matches!(q.kind, Kind::Regex(_)) && need_exc;
-        let exc = if need_exc { page.exceptions() } else { Vec::new() };
+        // Decoded when first needed: a literal search reads them only to check a candidate
+        // (case-sensitive "zzzzqq" over the PDF spec's indexed pages: 0.47 -> 0.16 ms).
+        let exc = std::cell::LazyCell::new(|| page.exceptions());
         let mapped = filter || strip_spaces || regex_view;
         if mapped {
             scratch.view.clear();
@@ -864,6 +866,13 @@ impl Query {
                     let sum_gaps: usize = gaps.iter().sum();
                     let max_gap: usize = gaps.iter().copied().max().unwrap_or(0);
                     let flat_len = flat_needle.len();
+
+                    // A match holds every segment as it is in `hay`, so skip the dash-free view of
+                    // a page without the longest ("self-test" over the PDF spec: 2.4 -> 0.24 ms).
+                    let longest = segs.iter().map(|&(fs, fe, ..)| &flat_needle.as_bytes()[fs..fe]).max_by_key(|s| s.len());
+                    if longest.is_some_and(|s| memmem::find(hb, s).is_none()) {
+                        return 0;
+                    }
 
                     // Build dash-free view of `hay` and O(1) prefix counts.
                     scratch.flat_hay.clear();

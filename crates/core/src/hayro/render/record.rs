@@ -8,7 +8,7 @@
 //! one that isn't serves larger scales too (`DisplayList::serves`).
 
 use super::canvas::Canvas;
-use std::collections::HashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
 use vello_cpu::color::palette::css::BLACK;
 use vello_cpu::filter_effects::Filter;
@@ -618,15 +618,16 @@ impl GlyphOp {
         need
     }
 
-    /// What it can touch at the list's scale, drawn either way.
-    fn bbox(&self) -> Rect {
+    /// What it can touch at the list's scale, drawn either way. `outline_box` is
+    /// `self.outline.control_box()`, which the recorder computes once per distinct outline.
+    fn bbox(&self, outline_box: Rect) -> Rect {
         let at = match &self.at {
             GlyphAt::Bitmap(g, x, y) => g.rect(*x, *y),
             GlyphAt::Path(p, t) => t.transform_rect_bbox(p.bounding_box()),
         };
         // Its unhinted outline's too: hinting and the rounding of its position move it by up to
         // a pixel.
-        at.union(self.transform.transform_rect_bbox(self.outline.control_box())).inflate(1.0, 1.0)
+        at.union(self.transform.transform_rect_bbox(outline_box)).inflate(1.0, 1.0)
     }
 }
 
@@ -984,8 +985,11 @@ pub(crate) struct Recorder {
     blend: BlendMode,
     emitted: EmittedState,
     settings: RenderSettings,
-    images: HashSet<usize>,
-    outlines: HashSet<usize>,
+    /// Fx, not SipHash: probed once per glyph (recording the PDF spec's pages: 4% faster).
+    images: FxHashSet<usize>,
+    /// With each outline's control box, drawn many times a page (recording SR15's: 3% faster).
+    /// Keyed by `Arc` address, which the items keep alive, so it isn't reused while here.
+    outlines: FxHashMap<usize, Rect>,
     bytes: usize,
     max_bytes: usize,
     /// Why the page can't be recorded, if it can't.
@@ -1016,8 +1020,8 @@ impl Recorder {
             blend: BlendMode::default(),
             emitted: EmittedState::default(),
             settings: RenderSettings { num_threads: 0, ..RenderSettings::default() },
-            images: HashSet::new(),
-            outlines: HashSet::new(),
+            images: FxHashSet::default(),
+            outlines: FxHashMap::default(),
             bytes: 0,
             max_bytes,
             unsupported: None,
@@ -1063,8 +1067,8 @@ impl Recorder {
         self.paths = Vec::new();
         self.open = Vec::new();
         self.layer_backdrop = Vec::new();
-        self.images = HashSet::new();
-        self.outlines = HashSet::new();
+        self.images = FxHashSet::default();
+        self.outlines = FxHashMap::default();
         self.bytes = 0;
         // Targets built with `panic = "abort"` (such as wasm32-unknown-unknown) trap on
         // `resume_unwind`; callers without a catch on this path also just let `live()`
@@ -1416,11 +1420,13 @@ impl Canvas for Recorder {
         {
             self.account(c.bytes());
         }
-        if self.outlines.insert(Arc::as_ptr(&g.outline) as usize) {
+        let n = self.outlines.len();
+        let outline_box = *self.outlines.entry(Arc::as_ptr(&g.outline) as usize).or_insert_with(|| g.outline.control_box());
+        if self.outlines.len() > n {
             self.account(g.outline.elements().len() * std::mem::size_of::<PathEl>() + 32);
         }
         self.account(std::mem::size_of::<GlyphOp>());
-        let bbox = g.bbox();
+        let bbox = g.bbox(outline_box);
         self.draw(Op::Glyph(Box::new(g)), bbox);
     }
 }
