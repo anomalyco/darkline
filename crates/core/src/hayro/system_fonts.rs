@@ -169,6 +169,11 @@ fn metric_twins(family: &str) -> &'static [&'static str] {
 
 /// The language a CID collection is written in, and a character its fonts must have.
 fn language(f: &FallbackFontQuery) -> Option<(&'static str, char)> {
+    // Patched: a simple font whose name is GBK-encoded Chinese (e.g. 宋体), with no CID
+    // collection, still needs the system's Simplified Chinese font to draw its text.
+    if f.gbk_name {
+        return Some(("zh-CN", '中'));
+    }
     Some(match f.character_collection.as_ref()?.family {
         CidFamily::AdobeJapan1 => ("ja", 'あ'),
         CidFamily::AdobeGB1 => ("zh-CN", '中'),
@@ -182,7 +187,7 @@ fn language(f: &FallbackFontQuery) -> Option<(&'static str, char)> {
 /// in a family's or a PDF font's name (KozMinPr6N, Ryumin, STSong, MSung), as Poppler reads them.
 fn serif_name(name: &str) -> bool {
     let f = name.to_ascii_lowercase();
-    ["serif", "mincho", "minpr", "heiseimin", "ryumin", "song", "ming", "sung", "simsun", "myeong", "myungjo", "batang", "明朝"].iter().any(|n| f.contains(n)) && !f.contains("sans")
+    ["serif", "mincho", "minpr", "heiseimin", "ryumin", "song", "ming", "sung", "simsun", "myeong", "myungjo", "batang", "明朝", "宋"].iter().any(|n| f.contains(n)) && !f.contains("sans")
 }
 
 /// Whether a family name inside a multi-region CJK `.ttc` (such as `NotoSansCJK-Regular.ttc`

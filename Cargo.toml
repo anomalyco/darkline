@@ -130,7 +130,8 @@ hayro-interpret = { path = "vendor/hayro-interpret" }
 # the loca's length; a glyph's vertical origin and advance, for its box down a column; a non-embedded CJK CID font
 # routes through Fallback with its descendant's FontDescriptor rather than matching a Latin
 # standard-14 font by substring (Sans/Serif/Mono, #688), and an Identity CID font with CJK
-# ToUnicode upgrades to an inferred CJK collection when its substitute lacks those glyphs; a non-embedded Adobe-Identity CIDFontType2 without ToUnicode prefers a wider SFNT fallback over a keyword-matched standard-14 font.
+# ToUnicode upgrades to an inferred CJK collection when its substitute lacks those glyphs; a non-embedded Adobe-Identity CIDFontType2 without ToUnicode prefers a wider SFNT fallback over a keyword-matched standard-14 font;
+# a simple non-embedded TrueType font with a GBK-encoded Chinese name, /WinAnsiEncoding and no /ToUnicode maps its GBK double-byte codes to Unicode and the system's Simplified Chinese font, skipping the producer's trailing separator space.
 hayro-font = { path = "vendor/hayro-font" }
 # hayro-cmap: a CMap's codespace ranges public, what hayro-font needs (backport of upstream #1771);
 # a token it can't read between sections skipped, not the end of the CMap (a stray `>` after
