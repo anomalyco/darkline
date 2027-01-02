@@ -1,5 +1,6 @@
 use super::super::windows_outcome::{
-    Completion, MIN_MODERN_BUILD, ModernRun, Outcome, PRINT_SYSTEM_FAILED, WaitSnapshot, WaitStop, decide, poll_wait, supports_modern_dialog,
+    Completion, MIN_MODERN_BUILD, ModernRun, Outcome, PRINT_SYSTEM_FAILED, SCALE_ACTUAL, SCALE_FIT,
+    SCALE_SHRINK, WaitSnapshot, WaitStop, decide, poll_wait, scale_of, supports_modern_dialog,
 };
 
 #[test]
@@ -337,4 +338,45 @@ fn print_reopens_after_done_or_failed_event() {
     assert_eq!(s.print.active_job, None);
     open(&mut s, &mut tx);
     assert_eq!(s.print.choice.map(|(id, _)| id), Some(1));
+}
+
+#[test]
+fn windows_modern_scale_choice_mapping_and_placement() {
+    use super::super::{Layout, Orientation};
+    use reader_ops::print::{Scale, Sheet, place};
+
+    // First choice ("shrink") and unknown IDs match Layout::sheet's default (Scale::Printable).
+    let default_sheet = Layout { mode: Orientation::Auto, landscape: false }.sheet(Sheet::new(595.28, 841.89), true);
+    assert_eq!(default_sheet.scale, Scale::Printable);
+    assert_eq!(scale_of(SCALE_SHRINK), Scale::Printable);
+    assert_eq!(scale_of(SCALE_FIT), Scale::Fit);
+    assert_eq!(scale_of(SCALE_ACTUAL), Scale::Actual);
+    assert_eq!(scale_of(""), Scale::Printable);
+    assert_eq!(scale_of("unexpected"), Scale::Printable);
+
+    // Small page (467.7 x 680.3 pt) on A4 (595.28 x 841.89 pt) with 18 pt margins:
+    // Fit enlarges (> 1.0), while Shrink/Printable and Actual stay at 1.0.
+    let mut a4 = Sheet::new(595.28, 841.89);
+    a4.margins = [18.0; 4];
+
+    a4.scale = scale_of(SCALE_FIT);
+    let fit = place((467.7, 680.3), &a4);
+    assert!(fit.scale > 1.15, "Fit must enlarge small page, got {}", fit.scale);
+
+    a4.scale = scale_of(SCALE_SHRINK);
+    let shrink = place((467.7, 680.3), &a4);
+    assert!((shrink.scale - 1.0).abs() < 1e-6, "Shrink keeps small page at 100%, got {}", shrink.scale);
+
+    a4.scale = scale_of(SCALE_ACTUAL);
+    let actual = place((467.7, 680.3), &a4);
+    assert!((actual.scale - 1.0).abs() < 1e-6, "Actual keeps small page at 100%, got {}", actual.scale);
+
+    // Full-bleed A4 page with hardware margins: Printable shrinks inside margins, Actual stays 100%.
+    a4.scale = scale_of(SCALE_SHRINK);
+    let full_shrink = place((595.28, 841.89), &a4);
+    assert!(full_shrink.scale < 1.0, "Printable shrinks full-bleed inside margins, got {}", full_shrink.scale);
+
+    a4.scale = scale_of(SCALE_ACTUAL);
+    let full_actual = place((595.28, 841.89), &a4);
+    assert!((full_actual.scale - 1.0).abs() < 1e-6, "Actual keeps full-bleed at 100%, got {}", full_actual.scale);
 }

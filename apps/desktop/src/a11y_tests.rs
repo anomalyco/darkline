@@ -229,6 +229,141 @@ fn sidebar_outline_filtered_and_pages_audit_clean() {
 }
 
 #[test]
+fn outline_truncated_title_tooltip_gating_sanitization_and_a11y() {
+    use crate::edit::bookmarks;
+    use crate::tab::OutlineRow;
+    use reader_core::outline::OutlineSource;
+    use reader_ops::edit::outline::{Entry, Target};
+
+    fn hover_tip(rt: &mut rune::Runtime<App>, key: &str) -> Option<String> {
+        let rect = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .map(|e| e.rect)
+            .unwrap_or_else(|| panic!("missing row {key}"));
+        let (cx, cy) = (rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5);
+        rt.pointer_move(-10.0, -10.0);
+        rt.frame(FRAME);
+        rt.pointer_move(cx, cy);
+        rt.frame(FRAME);
+        rt.frame(FRAME);
+        rt.frame(rt.help_delay.max(0.6) + 0.1);
+        rt.help_tooltip().map(|(t, _)| t.to_owned())
+    }
+
+    let short = "Intro";
+    let medium = "Chapter 2: Outline Title Truncated Narrow";
+    let delim_raw = "Section 3: Untrusted\u{1f}Ctrl+K\u{1e}Injected Row Long Enough To Truncate Everywhere In Sidebar";
+    let delim_clean = "Section 3: Untrusted Ctrl+K Injected Row Long Enough To Truncate Everywhere In Sidebar";
+    let blank = "                                                                              ";
+
+    let mut rt = with_pdf(false);
+    rt.update(move |s, _| {
+        s.sidebar = true;
+        s.sidebar_w = crate::chrome::SIDEBAR_MIN_W;
+        crate::edit::show_panel(s, crate::edit::Panel::Outline);
+        let tab = s.tab_mut().unwrap();
+        tab.outline = vec![
+            OutlineRow { depth: 0, title: short.into(), page: Some(0), top: None, open: true, action: None },
+            OutlineRow { depth: 0, title: medium.into(), page: Some(1), top: None, open: true, action: None },
+            OutlineRow { depth: 0, title: delim_raw.into(), page: Some(2), top: None, open: true, action: None },
+            OutlineRow { depth: 0, title: blank.into(), page: Some(2), top: None, open: true, action: None },
+        ];
+        tab.ov.rebuild(&tab.outline, false);
+    });
+    settle(&mut rt);
+
+    // Regular outline: short has no tooltip, truncated shows full title, delimiters are sanitized, blank has none.
+    assert_eq!(hover_tip(&mut rt, "o0"), None);
+    assert_eq!(hover_tip(&mut rt, "o1").as_deref(), Some(medium));
+    let sanitized = hover_tip(&mut rt, "o2").expect("truncated sanitized row tooltip");
+    assert_eq!(sanitized, delim_clean);
+    assert!(!sanitized.contains('\u{1e}') && !sanitized.contains('\u{1f}'));
+    assert_eq!(hover_tip(&mut rt, "o3"), None);
+    assert_audit_clean("outline truncated regular", &rt);
+
+    // Renaming a truncated row suppresses its tooltip and introduces no tooltip/row a11y issues
+    // (ignoring Rune's pre-existing small-target height on SidebarRow's inline "rename" input).
+    rt.update(|s, _| bookmarks::rename(s, 1));
+    settle(&mut rt);
+    assert_eq!(hover_tip(&mut rt, "o1"), None);
+    let rename_issues: Vec<_> = rt
+        .a11y_audit()
+        .into_iter()
+        .filter(|i| !(i.rule == rune::A11yAuditRule::SmallTarget && i.key.as_deref() == Some("rename")))
+        .collect();
+    assert!(rename_issues.is_empty(), "unexpected a11y issues while renaming: {rename_issues:?}");
+    rt.update(|s, _| bookmarks::rename_cancel(s));
+    settle(&mut rt);
+
+    // Widening the sidebar so the medium title fits removes its tooltip.
+    rt.update(|s, _| s.sidebar_w = crate::chrome::SIDEBAR_MAX_W);
+    settle(&mut rt);
+    assert_eq!(hover_tip(&mut rt, "o1"), None);
+    rt.update(|s, _| s.sidebar_w = crate::chrome::SIDEBAR_MIN_W);
+    settle(&mut rt);
+
+    // Filtered outline: truncated matching row still exposes full title tooltip.
+    rt.update(|s, tx| {
+        crate::outline::filter_open(s, tx);
+        s.edit.ol.filter = rune::TextEdit::new("Truncated");
+        crate::outline::filter_changed(s);
+    });
+    settle(&mut rt);
+    assert_eq!(hover_tip(&mut rt, "o0").as_deref(), Some(medium));
+    assert_audit_clean("outline truncated filtered", &rt);
+    rt.update(crate::outline::filter_close);
+    settle(&mut rt);
+
+    // Generated outline preview: truncated row exposes full title, short row does not.
+    rt.update(move |s, _| {
+        let tab_id = s.tab().unwrap().id;
+        let rows = vec![
+            OutlineRow { depth: 0, title: short.into(), page: Some(0), top: None, open: true, action: None },
+            OutlineRow { depth: 0, title: medium.into(), page: Some(1), top: None, open: true, action: None },
+            OutlineRow { depth: 0, title: delim_raw.into(), page: Some(2), top: None, open: true, action: None },
+            OutlineRow { depth: 0, title: blank.into(), page: Some(2), top: None, open: true, action: None },
+        ];
+        let off = vec![false; rows.len()];
+        let items = rows
+            .iter()
+            .map(|r| Entry {
+                title: r.title.clone(),
+                target: Target::None,
+                open: true,
+                children: Vec::new(),
+                style: Vec::new(),
+                id: None,
+            })
+            .collect();
+        s.edit.ol.preview = Some(bookmarks::Preview {
+            tab: tab_id,
+            found: vec![bookmarks::Found { source: OutlineSource::Text, items, rows, off }],
+            pick: 0,
+        });
+    });
+    settle(&mut rt);
+    assert_eq!(hover_tip(&mut rt, "o0"), None);
+    assert_eq!(hover_tip(&mut rt, "o1").as_deref(), Some(medium));
+    assert_eq!(hover_tip(&mut rt, "o2").as_deref(), Some(delim_clean));
+    assert_audit_clean("outline truncated preview", &rt);
+    rt.update(|s, _| s.edit.ol.preview = None);
+    settle(&mut rt);
+
+    // Reading-mode Contents: truncated row exposes full title, short row does not.
+    rt.update(|s, _| {
+        crate::reading::toggle(s);
+        s.sidebar = true;
+    });
+    settle(&mut rt);
+    assert_eq!(hover_tip(&mut rt, "c0"), None);
+    assert_eq!(hover_tip(&mut rt, "c1").as_deref(), Some(medium));
+    assert_eq!(hover_tip(&mut rt, "c2").as_deref(), Some(delim_clean));
+    assert_audit_clean("outline truncated reading contents", &rt);
+}
+
+#[test]
 fn command_palette_audit_clean_and_exposes_shortcuts() {
     let mut rt = with_pdf(false);
     rt.update(crate::palette::open);

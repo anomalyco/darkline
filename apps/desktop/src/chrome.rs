@@ -2545,7 +2545,7 @@ fn sidebar_at(s: &App, k: &Kit, dark: bool, side_w: f32) -> Option<El> {
                 if let Some(p) = page {
                     r = r.detail((p + 1).to_string());
                 }
-                return r.build(k).key(format!("o{i}"));
+                return outline_title_help(r.build(k).key(format!("o{i}")), &item.title);
             }
             let Some(r) = tab.ov.shown.get(i).map(|&r| r as usize) else { return el() };
             let item = &tab.outline[r];
@@ -2555,7 +2555,7 @@ fn sidebar_at(s: &App, k: &Kit, dark: bool, side_w: f32) -> Option<El> {
             // The picked entries, else the one picked or it's folded into.
             let picked = crate::outline::picked(s, r, bookmarks::target(s).and_then(|p| tab.ov.listed_at(p)) == Some(i));
             if tab.ov.filtering() {
-                let row = filtered_row(tab, r, picked, k, dark).on_press(go);
+                let row = outline_title_help(filtered_row(tab, r, picked, k, dark), &item.title).on_press(go);
                 let row = if editable { row.on_secondary_press(menu) } else { row };
                 return row.key(format!("o{i}"));
             }
@@ -2586,10 +2586,9 @@ fn sidebar_at(s: &App, k: &Kit, dark: bool, side_w: f32) -> Option<El> {
                         bookmarks::rename_cancel(s);
                     }
                 })
-            } else if editable {
-                el.on_secondary_press(menu)
             } else {
-                el
+                let el = outline_title_help(el, &item.title);
+                if editable { el.on_secondary_press(menu) } else { el }
             }
         },
     );
@@ -2777,6 +2776,37 @@ fn disclosure(tab: &crate::tab::Tab, r: usize, k: &Kit) -> El {
         .focusable(false)
         .child(icon(glyph, 16.0).color(k.c.icon_muted).mirror_in_rtl())
         .on_press(move |s: &mut App, tx: &mut Tx| crate::outline::toggle(s, r, tx.mods().alt))
+}
+
+/// Upper bound on tooltip characters for crafted multi-KB PDF/EPUB outline titles.
+const MAX_OUTLINE_TIP_CHARS: usize = 512;
+
+/// Shows an outline or contents row's full title in a tooltip only while its `"label"` child is
+/// truncated (relies on `SidebarRow` having no `subtitle`, which keeps its text at `"label"`).
+/// Replaces control characters so untrusted PDF/EPUB titles cannot inject Rune's in-band tooltip
+/// row (`\u{1e}`) or keycap (`\u{1f}`) delimiters, skips whitespace-only titles, and bounds
+/// pathological lengths.
+pub(crate) fn outline_title_help(e: El, title: &str) -> El {
+    if title.trim().is_empty() {
+        return e;
+    }
+    let has_ctrl = title.chars().any(char::is_control);
+    let over_cap = title.len() > MAX_OUTLINE_TIP_CHARS && title.chars().nth(MAX_OUTLINE_TIP_CHARS).is_some();
+    if !has_ctrl && !over_cap {
+        return e.help_when_descendant_truncated("label", title, None);
+    }
+    let mut clean = String::with_capacity(title.len().min(MAX_OUTLINE_TIP_CHARS + 4));
+    for (n, c) in title.chars().enumerate() {
+        if n == MAX_OUTLINE_TIP_CHARS {
+            clean.push('…');
+            break;
+        }
+        clean.push(if c.is_control() { ' ' } else { c });
+    }
+    if clean.trim().is_empty() {
+        return e;
+    }
+    e.help_when_descendant_truncated("label", clean, None)
 }
 
 /// A row while the outline is filtered: matches with what matched marked, their ancestors

@@ -276,11 +276,7 @@ pub fn register(root: &Path) -> Result<(), String> {
     // PDF and EPUB files: "Open with", and capable handlers Default apps lists.
     let icon = default_icon_value(&exe.display().to_string());
     let command = open_command(&exe);
-    let classes = format!(r"Software\Classes\{}", progid());
-    CURRENT_USER.create(&classes).and_then(|k| k.set_string("", "PDF document")).map_err(r)?;
-    CURRENT_USER.create(format!(r"{classes}\DefaultIcon")).and_then(|k| k.set_string("", icon.as_str())).map_err(r)?;
-    CURRENT_USER.create(format!(r"{classes}\shell\open\command")).and_then(|k| k.set_string("", command.as_str())).map_err(r)?;
-    CURRENT_USER.create(r"Software\Classes\.pdf\OpenWithProgids").and_then(|k| k.set_string(progid(), "")).map_err(r)?;
+    register_pdf_progid(&mut HkcuStore, &progid(), &icon, &command)?;
     let epub_classes = format!(r"Software\Classes\{}", epub_progid());
     CURRENT_USER.create(&epub_classes).and_then(|k| k.set_string("", "EPUB publication")).map_err(r)?;
     CURRENT_USER.create(format!(r"{epub_classes}\DefaultIcon")).and_then(|k| k.set_string("", icon.as_str())).map_err(r)?;
@@ -417,6 +413,20 @@ fn make_shortcut(path: &Path, target: &Path, workdir: &Path) -> Result<(), Strin
     Ok(())
 }
 
+/// Registers the PDF ProgID and OpenWithProgids entry, writing an empty `TypeOverlay` so
+/// Explorer does not draw the app's icon over the corner of PDF thumbnails.
+fn register_pdf_progid(store: &mut impl RegistryStore, progid: &str, icon: &str, command: &str) -> Result<(), String> {
+    let classes = format!(r"Software\Classes\{progid}");
+    store.set_string(&classes, "", "PDF document")?;
+    // Empty, not missing: without the value Explorer draws the app's icon over the corner of
+    // every PDF thumbnail, hiding part of the page.
+    store.set_string(&classes, "TypeOverlay", "")?;
+    store.set_string(&format!(r"{classes}\DefaultIcon"), "", icon)?;
+    store.set_string(&format!(r"{classes}\shell\open\command"), "", command)?;
+    store.set_string(r"Software\Classes\.pdf\OpenWithProgids", progid, "")?;
+    Ok(())
+}
+
 /// PDF and EPUB files' open command: the file after `--`, so a name starting with `-` isn't an option.
 fn open_command(exe: &Path) -> String {
     format!("\"{}\" -- \"%1\"", exe.display())
@@ -524,5 +534,34 @@ mod tests {
         assert!(remove_shortcuts_in(&[empty_dir]).is_empty());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn pdf_progid_sets_empty_type_overlay_idempotently_and_cleans_up() {
+        use reader_win_shell::registry::MemoryRegistry;
+
+        let mut reg = MemoryRegistry::default();
+        let pid = progid();
+        let classes = format!(r"Software\Classes\{pid}");
+        let icon = r#""C:\D\app.exe",0"#;
+        let cmd = open_command(Path::new(r"C:\D\app.exe"));
+
+        // Fresh install: TypeOverlay is present and empty (not missing).
+        register_pdf_progid(&mut reg, &pid, icon, &cmd).unwrap();
+        assert_eq!(reg.get_string(&classes, "").unwrap().as_deref(), Some("PDF document"));
+        assert_eq!(reg.get_string(&classes, "TypeOverlay").unwrap().as_deref(), Some(""));
+        assert_eq!(reg.get_string(&format!(r"{classes}\DefaultIcon"), "").unwrap().as_deref(), Some(icon));
+        assert_eq!(reg.get_string(&format!(r"{classes}\shell\open\command"), "").unwrap().as_deref(), Some(cmd.as_str()));
+        assert_eq!(reg.get_string(r"Software\Classes\.pdf\OpenWithProgids", &pid).unwrap().as_deref(), Some(""));
+
+        // Upgrade over an existing install (even with a non-empty stale TypeOverlay) restores "".
+        reg.set_string(&classes, "TypeOverlay", icon).unwrap();
+        register_pdf_progid(&mut reg, &pid, icon, &cmd).unwrap();
+        assert_eq!(reg.get_string(&classes, "TypeOverlay").unwrap().as_deref(), Some(""));
+
+        // Uninstall removes the whole ProgID tree including TypeOverlay.
+        reg.remove_tree(&classes).unwrap();
+        assert_eq!(reg.get_string(&classes, "TypeOverlay").unwrap(), None);
+        assert_eq!(reg.get_string(&classes, "").unwrap(), None);
     }
 }

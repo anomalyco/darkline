@@ -3,6 +3,23 @@
 //! Kept free of WinRT types so the version gate, wait loop, and fallback state machine compile
 //! and run in tests on every platform.
 
+use reader_ops::print::Scale;
+
+/// Choice IDs for the Windows 11 print dialog's Scale option list.
+pub const SCALE_SHRINK: &str = "shrink";
+pub const SCALE_FIT: &str = "fit";
+pub const SCALE_ACTUAL: &str = "actual";
+
+/// Maps the Windows 11 print dialog's Scale option choice `id` to core's `Scale`.
+/// Any other value falls back to the first choice (`Scale::Printable`), matching `Layout::sheet`.
+pub fn scale_of(id: &str) -> Scale {
+    match id {
+        SCALE_FIT => Scale::Fit,
+        SCALE_ACTUAL => Scale::Actual,
+        _ => Scale::Printable,
+    }
+}
+
 /// Minimum Windows build where unpackaged Win32 apps reliably host the modern WinRT print dialog
 /// (`IPrintManagerInterop`): Windows 11 21H2 (build 22000).
 ///
