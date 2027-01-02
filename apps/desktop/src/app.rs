@@ -185,6 +185,14 @@ pub enum Opened {
     Form { tab: u64, source: u64, fields: Vec<reader_ops::edit::forms::FormField>, scripts: bool, signed: bool },
 }
 
+impl Opened {
+    fn tab_id(&self) -> u64 {
+        match *self {
+            Opened::Doc { tab, .. } | Opened::Outline { tab, .. } | Opened::Sizes { tab, .. } | Opened::Form { tab, .. } => tab,
+        }
+    }
+}
+
 /// How often rapid page turns or zoom changes may announce: a change inside the window is held
 /// to one trailing announcement of the settled value.
 const ANNOUNCE_SETTLE: f64 = 0.25;
@@ -470,6 +478,8 @@ pub struct App {
     pub synctex: crate::synctex::State,
     /// Hover preview card for internal PDF links (`link_preview.rs`).
     pub link_preview: crate::link_preview::State,
+    /// Live peer windows and the parked per-window states (`windows.rs`).
+    pub windows: crate::windows::Windows,
 }
 
 /// How many recent files the empty window lists.
@@ -551,15 +561,16 @@ pub fn set_smooth_scroll(s: &mut App, on: bool, tx: &mut Tx) {
 /// scroll views on the next `poll`.
 pub fn apply_smooth_scroll(s: &mut App) {
     if !smooth_scroll() {
-        for t in &mut s.tabs {
+        for t in s.tabs.iter_mut().chain(s.windows.parked.values_mut().flat_map(|w| w.tabs.iter_mut())) {
             t.view.stop_notch();
             if let Some(v) = &mut t.second {
                 v.stop_notch();
             }
         }
-        s.stop_key_scroll();
+        crate::windows::for_each_window(s, App::stop_key_scroll);
     }
     s.sync_wheel_glide = true;
+    s.windows.mark_parked_wheel_glide();
 }
 
 /// The settings file read again (changed on disk, or imported): what it sets in use at once.
@@ -569,6 +580,7 @@ pub fn apply_config(s: &mut App, agents: [bool; 2]) {
     crate::theme_color::reread();
     if crate::appearance::reread() {
         s.sync_color_scheme = true;
+        s.windows.mark_parked_color_scheme();
     }
     s.apply_page_theme_default();
     crate::reading::reread(s);
@@ -579,7 +591,7 @@ pub fn apply_config(s: &mut App, agents: [bool; 2]) {
     apply_smooth_scroll(s);
     crate::ocr::reread(s);
     crate::tools::load(s);
-    crate::edit::tool_palette::load(s);
+    crate::windows::for_each_window(s, crate::edit::tool_palette::load);
     crate::keymap::reread();
     crate::synctex::reread(s);
     let [opencode, local] = agents_prefs();
@@ -728,6 +740,7 @@ fn restored(headless: bool) -> App {
         gotor_notice: None,
         synctex: Default::default(),
         link_preview: Default::default(),
+        windows: Default::default(),
         gpu,
         recent: Vec::new(),
         recents: Default::default(),
@@ -809,7 +822,13 @@ fn restored(headless: bool) -> App {
             tab.book.restore_second = restored_second.or(second_loc);
             app.tabs.push(tab);
         }
-        crate::session::clear_restored_locations(state_dir.as_deref());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            app.windows.pending_restore = b.extra_windows.lock().unwrap().drain(..).collect();
+        }
+        if app.windows.pending_restore.is_empty() {
+            crate::session::clear_restored_locations(state_dir.as_deref());
+        }
         app.prune_tab_groups();
         app.active = b.active.min(app.tabs.len().saturating_sub(1));
         app.sync_two = b.sync_two;
@@ -864,7 +883,13 @@ fn restored(headless: bool) -> App {
                 let _ = id;
             }
         }
-        crate::session::clear_restored_locations(state_dir.as_deref());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            app.windows.pending_restore = sess.windows.clone();
+        }
+        if app.windows.pending_restore.is_empty() {
+            crate::session::clear_restored_locations(state_dir.as_deref());
+        }
         app.prune_tab_groups();
         app.active = sess.active.min(app.tabs.len().saturating_sub(1));
         app.sync_two = sess.sync_two;
@@ -961,6 +986,13 @@ pub fn mark(s: &App, what: &str) {
 pub fn setup(s: &mut App, waker: Waker) {
     crate::launch::mark("app.setup");
     mark(s, "setup");
+    // Rune's setup waker targets the primary host slot only. Latch an atomic flag on every
+    // external wake so the primary (or retired owner) poll returns true once and wakes live peers.
+    let ext_wake = Arc::clone(&s.windows.ext_wake);
+    let waker: Waker = Arc::new(move || {
+        ext_wake.store(true, Ordering::Release);
+        waker();
+    });
     let landed = s.landed.clone();
     let w = waker.clone();
     let trace = s.trace;
@@ -1201,8 +1233,52 @@ fn announce(s: &mut App, now: f64, tx: &mut Tx) {
     }
 }
 
+/// Drain process-wide background channels when Rune wakes the retired windowless primary host
+/// (after `"main"` closed while peer windows remain alive). Returning `true` wakes the live peers
+/// without pushing per-window `Tx` updates (title, scale, edited dot, focus) onto the retired host.
+fn poll_retired_owner(s: &mut App, tx: &mut Tx) -> bool {
+    let mut changed = s.windows.take_peer_wake();
+    changed |= crate::windows::flush_pending(s, tx);
+    if crate::store::take_config_changed() {
+        reload_config(s);
+        changed = true;
+    }
+    while let Ok(o) = s.opened_rx.try_recv() {
+        s.on_opened(o);
+        changed = true;
+    }
+    let recognised = crate::ocr::finished(s);
+    if !recognised.is_empty() {
+        crate::windows::for_each_window(s, |s| s.on_recognised(&recognised));
+        changed = true;
+    }
+    if s.landed.swap(false, Ordering::AcqRel) {
+        s.windows.mark_all_tiles_dirty();
+        changed = true;
+    }
+    if s.gpu.as_ref().is_some_and(|g| g.take_landed()) {
+        s.windows.mark_all_tiles_dirty();
+        changed = true;
+    }
+    changed |= crate::recents::poll(s);
+    changed |= crate::default_app::news();
+    if let Some(t) = s.session_dirty
+        && t.elapsed() > Duration::from_millis(800)
+    {
+        s.session_dirty = None;
+        s.save_session(false);
+    } else if let Some(t) = s.session_dirty {
+        tx.wake_after(Duration::from_millis(900).saturating_sub(t.elapsed()));
+    }
+    changed
+}
+
 pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
-    let mut changed = false;
+    if !crate::windows::is_own_tx(s, tx) {
+        return poll_retired_owner(s, tx);
+    }
+    let mut changed = s.windows.take_peer_wake();
+    changed |= crate::windows::flush_pending(s, tx);
     s.flush_quit(tx);
     if std::mem::take(&mut s.reveal_tab)
         && let Some(t) = s.tabs.get(s.active)
@@ -1240,9 +1316,11 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         changed = true;
     }
     if crate::store::take_blobs_ready() {
-        crate::edit::sign::sync_store(s);
-        crate::edit::stamping::sync_store(s);
-        s.edit.placement.invalidate();
+        crate::windows::for_each_window(s, |s| {
+            crate::edit::sign::sync_store(s);
+            crate::edit::stamping::sync_store(s);
+            s.edit.placement.invalidate();
+        });
         changed = true;
     }
     // Let deferred work go once the first page is up (or after a second and a half, whatever
@@ -1319,6 +1397,11 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     // The recogniser's models arrived: the pages in view that found none are asked for again now,
     // not when the view next changes.
     if crate::ocr::models_changed(s) {
+        s.windows.mark_all_tiles_dirty();
+        if !s.windows.parked.is_empty() {
+            changed = true;
+        }
+        s.windows.current_tiles_dirty = false;
         changed |= tiles::sync(s);
     }
     while let Ok(o) = s.opened_rx.try_recv() {
@@ -1356,7 +1439,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     let recognised = crate::ocr::finished(s);
     if !recognised.is_empty() {
         changed = true;
-        s.on_recognised(&recognised);
+        crate::windows::for_each_window(s, |s| s.on_recognised(&recognised));
     }
     changed |= crate::ocr::web_prompt(s) != prompt;
     changed |= crate::ocr::done_toast(s).map(|(k, _, c)| (k, c.until)) != done_until;
@@ -1370,11 +1453,7 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         t.title = reader_i18n::t::mobile_new_tab().into();
         changed = true;
     }
-    let title = match s.tab() {
-        Some(t) if t.edit.dirty() => reader_i18n::t::window_title_edited(&t.title, brand::NAME),
-        Some(t) => format!("{} — {}", t.title, brand::NAME),
-        None => brand::NAME.to_string(),
-    };
+    let title = crate::windows::window_title(&s.tabs, s.active);
     if title != s.title {
         tx.set_title(title.clone());
         s.title = title;
@@ -1417,11 +1496,17 @@ pub fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     changed |= crate::edit::elements::follow(s);
     crate::edit::bookmarks::reveal_active(s, tx);
     if s.landed.swap(false, Ordering::AcqRel) {
-        changed |= tiles::sync(s);
+        s.windows.mark_all_tiles_dirty();
+        if !s.windows.parked.is_empty() {
+            changed = true;
+        }
     }
     if s.gpu.as_ref().is_some_and(|g| g.take_landed()) {
-        tiles::sync(s);
+        s.windows.mark_all_tiles_dirty();
         changed = true;
+    }
+    if std::mem::take(&mut s.windows.current_tiles_dirty) {
+        changed |= tiles::sync(s);
     }
     if s.snapshot_blocks() && s.renderer.busy() {
         s.renderer.wait_idle(Duration::from_secs(10));
@@ -1552,7 +1637,7 @@ impl App {
         !self.renderer.busy()
             && !self.ocr.busy()
             && self.gpu.as_ref().is_none_or(|g| g.idle())
-            && self.tabs.iter().all(|t| t.scene3d.is_idle())
+            && self.all_tabs().all(|t| t.scene3d.is_idle())
             && !crate::overlay::busy(self)
             && !crate::edit::elements::busy(self)
             && !self.landed.load(Ordering::Acquire)
@@ -1563,6 +1648,24 @@ impl App {
     }
     pub fn tab_mut(&mut self) -> Option<&mut Tab> {
         self.tabs.get_mut(self.active)
+    }
+
+    /// Every open tab across the resident window and all parked peer windows.
+    pub fn all_tabs(&self) -> impl Iterator<Item = &Tab> {
+        self.tabs.iter().chain(self.windows.parked.values().flat_map(|w| w.tabs.iter()))
+    }
+
+    /// Whether no live window has any tab open.
+    pub fn all_tabs_empty(&self) -> bool {
+        self.tabs.is_empty() && self.windows.parked.values().all(|w| w.tabs.is_empty())
+    }
+
+    /// Mutable access to tab `id` in whichever live window currently owns it.
+    pub fn tab_mut_any(&mut self, id: u64) -> Option<&mut Tab> {
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.id == id) {
+            return Some(t);
+        }
+        self.windows.parked.values_mut().find_map(|w| w.tabs.iter_mut().find(|t| t.id == id))
     }
 
     pub fn app_dark(&self) -> bool {
@@ -1591,15 +1694,22 @@ impl App {
 
     fn reapply_page_themes(&mut self) -> bool {
         let (prefs, app_dark) = (self.page_prefs, self.app_dark());
-        let presenting = crate::present::tab_id(self);
         let mut changed = false;
-        for tab in &mut self.tabs {
-            // A presentation keeps the theme it started with; present::exit restores this.
-            if Some(tab.id) == presenting {
-                continue;
+        crate::windows::for_each_window(self, |s| {
+            let presenting = crate::present::tab_id(s);
+            let mut here = false;
+            for tab in &mut s.tabs {
+                // A presentation keeps the theme it started with; present::exit restores this.
+                if Some(tab.id) == presenting {
+                    continue;
+                }
+                here |= tab.apply_page_theme_prefs(prefs, app_dark);
             }
-            changed |= tab.apply_page_theme_prefs(prefs, app_dark);
-        }
+            if here {
+                s.windows.current_tiles_dirty = true;
+                changed = true;
+            }
+        });
         changed
     }
 
@@ -1820,6 +1930,30 @@ impl App {
             }
             return;
         }
+        // Already open in another window: bring that tab and window forward instead of opening a
+        // second conflicting copy (Duplicate tab remains available for intentional copies).
+        if !crate::split::choosing(self)
+            && let Some((other_key, other_i)) = crate::windows::other_window_with_path(self, &path)
+        {
+            let scope = _scope.clone();
+            crate::windows::with_window(self, &other_key, |s| {
+                if let Some(tab) = s.tabs.get_mut(other_i) {
+                    tab.task = task;
+                    if scope.is_active() {
+                        tab._scope = scope;
+                    }
+                }
+                crate::settings::close(s);
+                s.activate(other_i);
+            });
+            self.windows.pending_focus = Some(other_key);
+            if self.tabs.len() > 1
+                && let Some(j) = start.and_then(|id| self.tabs.iter().position(|t| t.id == id))
+            {
+                self.close_tab(j);
+            }
+            return;
+        }
         // A document opened anew starts in the view last used (`session::LastView`).
         let view = self.current_last_view();
         let id = match start.and_then(|id| self.tabs.iter().position(|t| t.id == id)) {
@@ -1919,6 +2053,17 @@ impl App {
     }
 
     fn on_opened(&mut self, o: Opened) {
+        let tab_id = o.tab_id();
+        if !self.windows.parked.is_empty() && !self.tabs.iter().any(|t| t.id == tab_id) {
+            if let Some(owner) = crate::windows::owner_of_tab(self, tab_id) {
+                let _ = crate::windows::with_window(self, &owner, |s| s.on_opened_here(o));
+            }
+            return;
+        }
+        self.on_opened_here(o);
+    }
+
+    fn on_opened_here(&mut self, o: Opened) {
         let (viewport, scale, trace) = (self.viewport, self.scale, self.trace);
         let text_scale = sanitize_text_scale(self.text_scale);
         let (id, result, ms) = match o {
@@ -2296,7 +2441,7 @@ impl App {
         let tab_id = tab.id;
         // Its model's decode stops now, not when the last copy of the tab's state goes.
         crate::scene3d::on_doc_close(&mut tab);
-        let still_open = self.tabs.iter().any(|t| t.path == tab.path);
+        let still_open = self.all_tabs().any(|t| t.path == tab.path);
         #[cfg(target_arch = "wasm32")]
         if !tab.start {
             crate::drive::tab_closed(&tab.path, still_open);
@@ -2396,14 +2541,68 @@ impl App {
         }
     }
 
+    /// Release every tab and per-document cache owned by the resident window when that window
+    /// closes while another peer window stays open. `on_close_request` has already approved the
+    /// close, so this never prompts.
+    pub(crate) fn release_window_tabs(&mut self) {
+        crate::edit::markup::leave_tab(self);
+        crate::link_preview::dismiss(self);
+        for i in 0..self.tabs.len() {
+            crate::js::closing(self, i);
+        }
+        self.split = None;
+        self.compare = None;
+        self.staged.clear();
+        self.tiles.clear();
+        self.edit.thumbs.clear();
+        let tabs = std::mem::take(&mut self.tabs);
+        self.active = 0;
+        for mut tab in tabs {
+            let tab_id = tab.id;
+            crate::edit::replace_pages::on_tab_closed(self, tab_id);
+            crate::rename::on_tab_closed(self, tab_id);
+            tab.search.stop();
+            if tab.edit.untitled {
+                crate::edit::image_pages::forget(&tab.path);
+            } else if tab.error.is_none() && crate::recents::enabled() && !tab.start {
+                self.recent.retain(|p| *p != tab.path);
+                self.recent.insert(0, tab.path.clone());
+                self.recent.truncate(RECENT);
+                crate::recents::closed(self, &tab);
+            }
+            if let Some(doc) = &tab.doc {
+                let id = doc.id();
+                crate::media::closed(&mut self.media, id);
+                self.renderer.forget(id);
+                self.ocr.forget(id);
+                if let Some(gpu) = &self.gpu {
+                    gpu.forget(id);
+                }
+                crate::link_preview::forget_doc(self, id);
+                self.edit.pi.forget_doc(id);
+                self.prefetch.forget(id);
+                self.prefetched.retain(|(d, _)| *d != id);
+            }
+            crate::scene3d::on_doc_close(&mut tab);
+            let still_open = self.all_tabs().any(|t| t.path == tab.path);
+            let closed_path = tab.path.clone();
+            drop(tab);
+            crate::synctex::on_tab_closed(&closed_path, still_open);
+            crate::scan::tab_closed(self, tab_id);
+        }
+        let _ = crate::background::spawn_after("trim-heap", Duration::from_millis(1500), crate::ocr::trim_heap);
+    }
+
     /// If closing the last tab asked to quit (`close_app_on_last_tab`) and no tab has opened since,
-    /// quit cleanly (still running `on_quit_request` so an in-flight signing job defers it).
+    /// close only this window when peer windows remain open, or quit cleanly when it is the last
+    /// (still running `on_quit_request` so an in-flight signing job defers it).
     pub fn flush_quit(&mut self, tx: &mut Tx) {
-        if std::mem::take(&mut self.quit_requested)
-            && self.tabs.is_empty()
-            && matches!(crate::edit::on_quit_request(self, tx), rune::QuitResponse::Quit)
-        {
-            tx.quit();
+        if std::mem::take(&mut self.quit_requested) && self.tabs.is_empty() {
+            if self.windows.count() > 1 {
+                crate::windows::close_current_window(self, tx);
+            } else if matches!(crate::edit::on_quit_request(self, tx), rune::QuitResponse::Quit) {
+                tx.quit();
+            }
         }
     }
 
@@ -2428,7 +2627,11 @@ impl App {
     /// A view's camera: where it is, its zoom, fit and layout, and its flow place for a
     /// reflowable book.
     fn camera(&self, v: &crate::tab::View, path: &std::path::Path, doc: Option<&Document>) -> SavedTab {
-        let viewport = if v.viewport[0] > 0.0 { v.viewport } else { self.viewport };
+        self.camera_in(v, path, doc, self.viewport)
+    }
+
+    pub(crate) fn camera_in(&self, v: &crate::tab::View, path: &std::path::Path, doc: Option<&Document>, fallback_viewport: [f32; 2]) -> SavedTab {
+        let viewport = if v.viewport[0] > 0.0 { v.viewport } else { fallback_viewport };
         let location = doc.filter(|d| d.capabilities().is_reflowable()).and_then(|d| {
             if v.layout.is_empty() || v.layout.zoom <= 0.0 {
                 return None;
@@ -2472,44 +2675,43 @@ impl App {
     }
 
     /// The session as it is kept: `reopen_once` marks an update restart so the next launch
-    /// restores the tabs once even when Reopen documents on launch is off.
+    /// restores the tabs and windows once even when Reopen documents on launch is off.
     pub fn session_with(&self, reopen_once: bool) -> Session {
         // Untitled documents live in the cache until saved: not brought back, nor Start tabs,
         // which have no file. No tab is, when they don't reopen (Settings ▸ General): none is left
-        // in the session either.
+        // in the session either. Always snapshotted in deterministic window creation order so the
+        // saved file never depends on which window's poll triggered the save.
         let reopen = session::reopens() || reopen_once;
-        let kept = || self.tabs.iter().filter(move |t| reopen && !t.edit.untitled && !t.start);
-        let active = self.tabs.iter().take(self.active).filter(|t| reopen && !t.edit.untitled && !t.start).count();
-        let tabs: Vec<SavedTab> = kept()
-            .map(|t| {
-                let doc = t.doc.as_ref();
-                let mut saved = SavedTab { group: t.group, second: t.second.as_ref().map(|v| Box::new(self.camera(v, &t.path, doc))), ..self.camera(&t.view, &t.path, doc) };
-                if let Some((page, offset)) = crate::reading::kept_place(t) {
-                    (saved.page, saved.page_offset) = (page, offset);
-                }
-                saved
-            })
-            .collect();
-        let reopen_once = reopen_once && !tabs.is_empty();
+        let (first, windows) = crate::windows::snapshot_all(self, reopen);
+        let reopen_once = reopen_once && (!first.tabs.is_empty() || windows.iter().any(|w| !w.tabs.is_empty()));
+        let (settings_page, view) = if self.windows.is_focused() {
+            (self.settings.page_id(), self.current_last_view())
+        } else if let Some(w) = self.windows.parked.get(&self.windows.focused) {
+            let v = w.tabs.get(w.active).and_then(|t| self.last_view_of(&t.view)).or_else(|| self.last_view.clone());
+            (w.settings.page_id(), v)
+        } else {
+            (self.settings.page_id(), self.current_last_view())
+        };
         Session {
             version: session::VERSION,
-            active,
-            sidebar: self.sidebar,
-            sidebar_panel: self.edit.preferred_panel.as_pref_str().into(),
-            sidebar_w: self.saved_sidebar_w(),
+            active: first.active,
+            sidebar: first.sidebar,
+            sidebar_panel: first.sidebar_panel,
+            sidebar_w: first.sidebar_w,
             tab_layout: self.tab_layout,
-            tab_groups: self.tab_groups.clone(),
+            tab_groups: first.tab_groups,
             recent: self.recent.clone(),
             recent_meta: crate::recents::saved(self),
             folds: self.folds.clone(),
             reading: self.reading_docs.clone(),
-            tabs,
+            tabs: first.tabs,
             reopen_once,
-            split: crate::split::saved(self, |id| kept().position(|t| t.id == id)),
+            split: first.split,
             sync_two: self.sync_two,
-            settings_page: self.settings.page_id(),
-            window: self.window.filter(session::SavedWindow::valid),
-            view: self.current_last_view(),
+            settings_page,
+            window: first.window,
+            windows,
+            view,
         }
     }
 
@@ -2532,6 +2734,7 @@ impl App {
     /// The window moved, resized, or was maximized (`rune::App::on_placement`): kept for the
     /// session. Full screen (presenting) and minimized aren't: the place from before them is.
     pub fn placed(s: &mut App, p: rune::WindowPlacement, _tx: &mut Tx) -> bool {
+        s.windows.current_minimized = p.minimized;
         if p.full_screen || p.minimized {
             return false;
         }

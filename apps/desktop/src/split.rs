@@ -892,18 +892,19 @@ pub fn tear_move(s: &mut App, at: [f32; 2], torn: bool) {
 }
 
 /// The tab dropped: on an edge, it opens in a split on that side, beside the tab shown before
-/// it (the press selected the dragged tab).
-pub fn tear_out(s: &mut App, id: &str, at: Option<[f32; 2]>) {
+/// it (the press selected the dragged tab). True when it consumed the drop (opened the split).
+pub fn tear_out(s: &mut App, id: &str, at: Option<[f32; 2]>) -> bool {
     let side = at.and_then(|at| edge(s, at)).filter(|_| s.split_drop.is_some());
     s.split_drop = None;
-    let (Some(side), Ok(id)) = (side, id.parse::<u64>()) else { return };
+    let (Some(side), Ok(id)) = (side, id.parse::<u64>()) else { return false };
     let beside = if s.tab().is_some_and(|t| t.id == id) { s.prev_tab } else { s.tab().map(|t| t.id) };
-    let Some(i) = beside.filter(|b| *b != id).and_then(|b| s.tabs.iter().position(|t| t.id == b && !t.start)) else { return };
+    let Some(i) = beside.filter(|b| *b != id).and_then(|b| s.tabs.iter().position(|t| t.id == b && !t.start)) else { return false };
     s.activate(i);
     open_with(s, id);
     if side == 0 {
         swap_sides(s);
     }
+    true
 }
 
 /// Which outer third of the canvas window point `at` is over.
@@ -1217,11 +1218,16 @@ fn chooser(s: &App, k: &Kit) -> El {
     el().key("chooser").w_full().grow(1.0).min_h(0.0).fill(c.bg_base).clip_soft(0.0).child(crate::start::view(s, k, Some(list)))
 }
 
-/// The panes as the session keeps them.
-pub fn saved(s: &App, index: impl Fn(u64) -> Option<usize>) -> Option<crate::session::SavedSplit> {
-    let sp = s.split.as_ref()?;
+/// The panes as the session keeps them, from a window's split.
+pub fn saved_of(sp: Option<&Split>, index: impl Fn(u64) -> Option<usize>) -> Option<crate::session::SavedSplit> {
+    let sp = sp?;
     let tabs = [index(sp.sides[0]?)?, index(sp.sides[1]?)?];
     Some(crate::session::SavedSplit { tabs, focus: sp.focus, stacked: sp.stacked, ratio: sp.ratio, sync: sp.sync.map(|l| [l.d, l.dx]), compare: sp.compare })
+}
+
+/// The panes as the session keeps them.
+pub fn saved(s: &App, index: impl Fn(u64) -> Option<usize>) -> Option<crate::session::SavedSplit> {
+    saved_of(s.split.as_ref(), index)
 }
 
 /// A saved split again, its tabs by id.

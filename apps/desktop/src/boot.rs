@@ -48,6 +48,8 @@ pub struct Boot {
     /// The window as the session left it, and the view last used (`session::LastView`).
     pub window: Option<crate::session::SavedWindow>,
     pub view: Option<crate::session::LastView>,
+    /// Additional windows from the saved session, opened once the first window has a `Tx`.
+    pub extra_windows: Mutex<Vec<crate::session::SavedWindowSession>>,
     /// The OS dark-mode guess used to plan the first frame before Rune creates its window.
     pub system_dark: bool,
 }
@@ -188,7 +190,7 @@ pub fn open_args(app: &mut crate::app::App, launch: rune::LaunchArgs) -> bool {
 pub fn start(session_on: bool) {
     // Set the core budgets before the first page opens and queues its renders.
     configure_budgets();
-    let args: Vec<PathBuf> = file_args(rune::extra_args())
+    let mut args: Vec<PathBuf> = file_args(rune::extra_args())
         .into_iter()
         .map(|a| {
             let (resolved, _scope) = crate::files::resolve_scope(std::path::Path::new(a));
@@ -202,18 +204,29 @@ pub fn start(session_on: bool) {
         None
     };
     if let Some(s) = sess.as_mut() {
-        for t in &mut s.tabs {
-            let (resolved, _scope) = crate::files::resolve_scope(&t.path);
-            if resolved != t.path {
-                t.path = resolved;
-            }
-            if let Some(second) = t.second.as_mut() {
-                let (resolved, _scope) = crate::files::resolve_scope(&second.path);
-                if resolved != second.path {
-                    second.path = resolved;
+        fn resolve_tabs(tabs: &mut [session::SavedTab]) {
+            for t in tabs {
+                let (resolved, _scope) = crate::files::resolve_scope(&t.path);
+                if resolved != t.path {
+                    t.path = resolved;
+                }
+                if let Some(second) = t.second.as_mut() {
+                    let (resolved, _scope) = crate::files::resolve_scope(&second.path);
+                    if resolved != second.path {
+                        second.path = resolved;
+                    }
                 }
             }
         }
+        resolve_tabs(&mut s.tabs);
+        for w in &mut s.windows {
+            resolve_tabs(&mut w.tabs);
+        }
+        // A file given on the command line that a restored secondary window already shows
+        // opens in that window instead of being duplicated into the first.
+        args.retain(|a| {
+            !a.exists() || !s.windows.iter().any(|w| w.tabs.iter().any(|t| t.path == *a || t.second.as_ref().is_some_and(|second| second.path == *a)))
+        });
     }
     let window = sess.as_ref().and_then(|s| s.window).filter(crate::session::SavedWindow::valid);
     if let Some(w) = window {
@@ -238,8 +251,8 @@ pub fn start(session_on: bool) {
     let sidebar_panel = sess.as_ref().map(|s| s.sidebar_panel.clone()).unwrap_or_default();
     let sync_two = sess.as_ref().is_some_and(|s| s.sync_two);
     let settings_page = sess.as_ref().map(|s| s.settings_page.clone()).unwrap_or_default();
-    let (recent, recent_meta, folds, reading, tab_layout, tab_groups) = sess.map(|s| (s.recent, s.recent_meta, s.folds, s.reading, s.tab_layout, s.tab_groups)).unwrap_or_default();
-    let _ = BOOT.set(Boot { tab_layout, tab_groups, renderer, tx, rx: Mutex::new(Some(rx)), tabs: Mutex::new(tabs), active, sidebar, sidebar_panel, sidebar_w, recent, recent_meta, folds, reading, split, sync_two, settings_page, window, view, system_dark });
+    let (recent, recent_meta, folds, reading, tab_layout, tab_groups, extra_windows) = sess.map(|s| (s.recent, s.recent_meta, s.folds, s.reading, s.tab_layout, s.tab_groups, s.windows)).unwrap_or_default();
+    let _ = BOOT.set(Boot { tab_layout, tab_groups, renderer, tx, rx: Mutex::new(Some(rx)), tabs: Mutex::new(tabs), active, sidebar, sidebar_panel, sidebar_w, recent, recent_meta, folds, reading, split, sync_two, settings_page, window, view, extra_windows: Mutex::new(extra_windows), system_dark });
 }
 
 /// The tabs a launch shows, in order, and the one in front: the session's (none when they don't

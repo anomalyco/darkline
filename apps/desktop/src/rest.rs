@@ -50,17 +50,21 @@ fn trim_idle_to(s: &mut App, render_target: usize, list_target: usize) -> (usize
     let mut keep_scenes: Vec<(u64, Range<usize>, PageTheme)> = Vec::new();
     let mut keep_docs_owned: Vec<(Document, Range<usize>)> = Vec::new();
     let mut known_visible = true;
-    if let Some(tab) = s.tab()
-        && let Some(doc) = &tab.doc
-    {
-        add_pane(&mut keep_pages, &mut keep_scenes, &mut keep_docs_owned, &mut known_visible, doc, &tab.view, s.viewport[1]);
-    }
-    if crate::split::two(s)
-        && let Some((tab, v)) = crate::split::other_view(s)
-        && let Some(doc) = &tab.doc
-    {
-        add_pane(&mut keep_pages, &mut keep_scenes, &mut keep_docs_owned, &mut known_visible, doc, v, s.viewport[1]);
-    }
+    // A resting window keeps every live window's visible pages, scenes and tiles: another
+    // window on screen must never lose its caches.
+    crate::windows::for_each_window(s, |s| {
+        if let Some(tab) = s.tab()
+            && let Some(doc) = &tab.doc
+        {
+            add_pane(&mut keep_pages, &mut keep_scenes, &mut keep_docs_owned, &mut known_visible, doc, &tab.view, s.viewport[1]);
+        }
+        if crate::split::two(s)
+            && let Some((tab, v)) = crate::split::other_view(s)
+            && let Some(doc) = &tab.doc
+        {
+            add_pane(&mut keep_pages, &mut keep_scenes, &mut keep_docs_owned, &mut known_visible, doc, v, s.viewport[1]);
+        }
+    });
     let keep_list_docs: Vec<(&Document, Range<usize>)> = keep_docs_owned.iter().map(|(d, r)| (d, r.clone())).collect();
     let keep_doc_refs: Vec<&Document> = keep_docs_owned.iter().map(|(d, _)| d).collect();
     let (freed_scenes, freed_lists, freed_tiles) = if known_visible {
@@ -78,7 +82,7 @@ fn trim_idle_to(s: &mut App, render_target: usize, list_target: usize) -> (usize
                 })
                 .or_insert_with(|| r.clone());
         }
-        for tab in &s.tabs {
+        for tab in s.all_tabs() {
             let Some(doc) = &tab.doc else { continue };
             let keep = match keep_by_doc.get(&doc.id()) {
                 Some(r) => {
@@ -98,11 +102,14 @@ fn trim_idle_to(s: &mut App, render_target: usize, list_target: usize) -> (usize
     crate::link_preview::trim_cache(s);
     #[cfg(feature = "fs")]
     crate::signatures::trim_cache();
-    if !s.edit.pi.is_busy() {
-        s.edit.pi.clear_caches();
-    }
-    let freed_editors = crate::edit::release_clean_editors(s);
-    let _ = s.ocr.release_idle_engine(s.tabs.is_empty());
+    let mut freed_editors = 0;
+    crate::windows::for_each_window(s, |s| {
+        if !s.edit.pi.is_busy() {
+            s.edit.pi.clear_caches();
+        }
+        freed_editors += crate::edit::release_clean_editors(s);
+    });
+    let _ = s.ocr.release_idle_engine(s.all_tabs_empty());
     reader_core::trim_thread_caches();
     if known_visible {
         reader_core::trim_idle_render_caches(&keep_doc_refs);
@@ -144,30 +151,37 @@ pub fn on_visibility(_: &mut App, visible: bool, _: &mut Tx) {
     }
 }
 
-/// One of this thread's windows (on the UI thread: the app's) is minimised.
+/// Every visible window of this thread (on the UI thread: the app's) is minimised. Invisible
+/// helper windows don't count, and one visible normal window keeps the working set.
 #[cfg(windows)]
 #[allow(unsafe_code)]
 fn minimised() -> bool {
     use windows::Win32::Foundation::{HWND, LPARAM};
-    use windows::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, IsIconic};
+    use windows::Win32::UI::WindowsAndMessaging::{EnumThreadWindows, IsIconic, IsWindowVisible};
     use windows::core::BOOL;
     unsafe extern "system" fn check(hwnd: HWND, found: LPARAM) -> BOOL {
-        // SAFETY: a window this enumeration handed over; `found` is the caller's bool, alive
-        // until the enumeration returns.
+        // SAFETY: a window this enumeration handed over; `found` is the caller's
+        // (any_iconic, any_visible_normal), alive until the enumeration returns.
         unsafe {
+            if !IsWindowVisible(hwnd).as_bool() {
+                return true.into();
+            }
+            let state = &mut *(found.0 as *mut (bool, bool));
             if IsIconic(hwnd).as_bool() {
-                *(found.0 as *mut bool) = true;
+                state.0 = true;
+            } else {
+                state.1 = true;
                 return false.into();
             }
         }
         true.into()
     }
-    let mut found = false;
-    // SAFETY: enumerates this thread's windows with `check`; `found` outlives the call.
+    let mut state = (false, false);
+    // SAFETY: enumerates this thread's windows with `check`; `state` outlives the call.
     unsafe {
-        let _ = EnumThreadWindows(windows_sys::Win32::System::Threading::GetCurrentThreadId(), Some(check), LPARAM(&mut found as *mut bool as isize));
+        let _ = EnumThreadWindows(windows_sys::Win32::System::Threading::GetCurrentThreadId(), Some(check), LPARAM(&mut state as *mut (bool, bool) as isize));
     }
-    found
+    state.0 && !state.1
 }
 
 #[cfg(test)]

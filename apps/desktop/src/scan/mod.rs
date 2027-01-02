@@ -148,6 +148,8 @@ pub struct Scan {
     pub open: bool,
     /// Where pages go: a tab (its id), or a new document until the first page makes one.
     tab: Option<u64>,
+    /// The window the scan was opened in, for a new document and the shared row.
+    window: Option<String>,
     /// The page index the next page goes before.
     at: usize,
     /// The page the view was last taken to: it follows the scan while the reader stays there.
@@ -250,6 +252,7 @@ pub fn insert_at(s: &mut App, at: usize, _tx: &mut Tx) {
 
 fn open(s: &mut App, into: Option<(u64, usize)>) {
     if s.scan.run.is_none() {
+        s.scan.window = Some(s.windows.current.clone());
         s.scan.tab = into.map(|(id, _)| id);
         s.scan.at = into.map_or(0, |(_, at)| at);
         s.scan.joined = None;
@@ -520,6 +523,33 @@ fn flush(s: &mut App) {
     if s.scan.waiting.is_empty() {
         return;
     }
+    if let Some(id) = s.scan.tab {
+        let Some(owner) = crate::windows::owner_of_tab(s, id) else {
+            // Its tab was closed: the scan has nowhere to go.
+            s.scan.waiting.clear();
+            if let Some(w) = &s.scan.worker {
+                w.stop();
+            }
+            return;
+        };
+        if owner != s.windows.current {
+            let _ = crate::windows::with_window(s, &owner, flush_resident);
+            return;
+        }
+    } else {
+        let key = s.scan.window.clone().filter(|k| s.windows.contains(k)).unwrap_or_else(|| s.windows.focused.clone());
+        if key != s.windows.current {
+            let _ = crate::windows::with_window(s, &key, flush_resident);
+            return;
+        }
+    }
+    flush_resident(s);
+}
+
+fn flush_resident(s: &mut App) {
+    if s.scan.waiting.is_empty() {
+        return;
+    }
     let i = match s.scan.tab {
         Some(id) => match tab_index(s, id) {
             Some(i) => i,
@@ -691,6 +721,7 @@ fn new_file(s: &mut App, page: &ScanPage) -> Result<(), String> {
         tab.edit.untitled = true;
         tab.title = title;
         let id = tab.id;
+        s.scan.window = Some(s.windows.current.clone());
         s.scan.tab = Some(id);
         s.scan.at = 0;
         s.scan.file_page = Some(id);
@@ -858,6 +889,7 @@ pub fn rescan(s: &mut App, tx: &mut Tx) {
     }
     let first = queue.remove(0);
     insert(s, tx);
+    s.scan.window = Some(s.windows.current.clone());
     s.scan.tab = Some(id);
     s.scan.rescan = Some((id, first));
     s.scan.rescan_next = queue;
@@ -1097,14 +1129,22 @@ pub fn poll(s: &mut App, _tx: &mut Tx) -> bool {
         match s.scan.acks[i].1.try_recv() {
             Ok(Ok(())) => {
                 let (id, ..) = s.scan.acks.remove(i);
-                if let Some(t) = tab_index(s, id) {
-                    shown_now(s, t);
+                if let Some(owner) = crate::windows::owner_of_tab(s, id) {
+                    crate::windows::with_window(s, &owner, |s| {
+                        if let Some(t) = tab_index(s, id) {
+                            shown_now(s, t);
+                        }
+                    });
                 }
                 changed = true;
             }
             Ok(Err(e)) => {
-                s.scan.acks.remove(i);
-                s.edit.error = Some(e);
+                let (id, ..) = s.scan.acks.remove(i);
+                if let Some(owner) = crate::windows::owner_of_tab(s, id) {
+                    crate::windows::with_window(s, &owner, |s| s.edit.error = Some(e));
+                } else {
+                    s.edit.error = Some(e);
+                }
                 changed = true;
             }
             Err(_) => {
@@ -1124,13 +1164,17 @@ pub fn poll(s: &mut App, _tx: &mut Tx) -> bool {
     read.extend(s.scan.reader.as_ref().map(|r| r.rx.try_iter().collect::<Vec<_>>()).unwrap_or_default());
     for (id, old, p, key) in read {
         s.scan.reading.remove(&(id, key));
-        if let Some(i) = tab_index(s, id)
-            && let Some(cur) = s.tabs[i].doc.clone()
-            && cur.id() != old.id()
-            && let Some(j) = index_of(s, i, key)
-            && let Some(o) = old.ocr_page(p)
-        {
-            let _ = cur.set_ocr(j, (*o).clone());
+        if let Some(owner) = crate::windows::owner_of_tab(s, id) {
+            crate::windows::with_window(s, &owner, |s| {
+                if let Some(i) = tab_index(s, id)
+                    && let Some(cur) = s.tabs[i].doc.clone()
+                    && cur.id() != old.id()
+                    && let Some(j) = index_of(s, i, key)
+                    && let Some(o) = old.ocr_page(p)
+                {
+                    let _ = cur.set_ocr(j, (*o).clone());
+                }
+            });
         }
         changed = true;
     }
@@ -1141,14 +1185,18 @@ pub fn poll(s: &mut App, _tx: &mut Tx) -> bool {
         && !s.scan.acks.iter().any(|(t, ..)| *t == id)
     {
         s.scan.save_after = None;
-        if let Some(i) = tab_index(s, id) {
-            if crate::edit::save(s, i, to) {
-                if let Some(closing) = closing {
-                    crate::edit::go_on(s, closing, _tx);
+        if let Some(owner) = crate::windows::owner_of_tab(s, id) {
+            crate::windows::with_window(s, &owner, |s| {
+                if let Some(i) = tab_index(s, id) {
+                    if crate::edit::save(s, i, to) {
+                        if let Some(closing) = closing {
+                            crate::edit::go_on(s, closing, _tx);
+                        }
+                    } else if let Some(closing) = closing {
+                        s.edit.closing = Some(closing);
+                    }
                 }
-            } else if let Some(closing) = closing {
-                s.edit.closing = Some(closing);
-            }
+            });
         }
         changed = true;
     }

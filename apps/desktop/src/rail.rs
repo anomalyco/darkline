@@ -288,7 +288,12 @@ pub(crate) fn drag_tab(s: &mut App, id: u64, d: &mut Drag, tx: &mut Tx) {
                     let index = |id| s.tabs.iter().position(|t| t.id == id);
                     if let (Some(from), Some(to)) = (index(id), index(other)) { s.move_tab(from, to); }
                 }
-                None => crate::split::tear_out(s, &id.to_string(), Some([x,y])),
+                None => {
+                    let across = if s.tab_layout.vertical { d.dx.abs() } else { d.dy.abs() };
+                    if s.split_drop.is_some() || across > 20.0 {
+                        crate::windows::tear_out_tab(s, &id.to_string(), Some([x, y]), tx);
+                    }
+                }
             }
         }
         tx.instant();

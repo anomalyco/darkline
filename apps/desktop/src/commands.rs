@@ -52,6 +52,9 @@ enum Needs {
     Drive,
     /// A local filesystem (not the browser's in-memory files).
     Fs,
+    /// Desktop native peer windows; on `wasm32` the browser manages its own windows and tabs,
+    /// see `docs/plans.md`.
+    MultiWindow,
 }
 
 impl Needs {
@@ -66,6 +69,7 @@ impl Needs {
             Needs::NativeOcr => cfg!(feature = "ocr-native"),
             Needs::Drive => cfg!(target_arch = "wasm32"),
             Needs::Fs => cfg!(feature = "fs"),
+            Needs::MultiWindow => !cfg!(target_arch = "wasm32"),
         }
     }
 }
@@ -1031,6 +1035,8 @@ fn table() -> Vec<Command> {
     let mut list = vec![
         // A Start tab, as the tab strip's +: its recent files, Open… and a place to drop PDFs.
         item("File", msg::MOBILE_NEW_TAB, same("mod+t"), |s, _| s.new_start_tab(None)).id_("new-tab"),
+        // Multiple peer windows are desktop only; the browser manages its own windows (docs/plans.md).
+        item("File", msg::NEW_WINDOW, same("mod+n"), |s, tx| { crate::windows::new_window(s, tx); }).id_("new-window").always_().needs(Needs::MultiWindow),
         plain("File", msg::SCAN_NEW, crate::scan::new_document).needs(Needs::Scanner).id_("new-from-scanner").sub_only(msg::MENU_NEW),
         plain("File", msg::CREATE_PDF_FROM_IMAGES, crate::edit::split_merge::create_from_images).pinned_always("create-pdf-from-images", &crate::toolbox::FROM_IMAGES).sub_only(msg::MENU_NEW),
         plain("File", msg::MERGE_PDFS, crate::edit::split_merge::open_merge).pinned_always("merge-pdfs", &crate::toolbox::MERGE).sub_only(msg::MENU_NEW),
@@ -1049,6 +1055,7 @@ fn table() -> Vec<Command> {
             s.flush_quit(tx);
         })
         .when(|s| !s.tabs.is_empty()),
+        item("File", msg::CLOSE_WINDOW, same("mod+shift+w"), crate::windows::close_current_window).id_("close-window").needs(Needs::MultiWindow),
         separator("File"),
         item("File", msg::SAVE, same("mod+s"), crate::edit::save_command).edit_doc(),
         // The browser's Google Drive: a new file in Drive, from a Drive file's tab (where Save is
@@ -1371,6 +1378,12 @@ fn table() -> Vec<Command> {
         separator("Window"),
         item("Window", msg::SHOW_NEXT_TAB, same("ctrl+tab"), |s, _| step_tab(s, true)).when(more_than_one),
         item("Window", msg::SHOW_PREVIOUS_TAB, same("ctrl+shift+tab"), |s, _| step_tab(s, false)).when(more_than_one),
+        separator("Window").needs(Needs::MultiWindow),
+        plain("Window", msg::MOVE_TAB_TO_NEW_WINDOW, crate::windows::move_active_to_new_window).id_("move-tab-to-new-window").when(more_than_one).needs(Needs::MultiWindow),
+        // A submenu of the other open windows in the menus (`menu.rs`); from the palette or a key,
+        // opens a picker menu under the titlebar's menu button.
+        plain("Window", msg::MOVE_TAB_TO_WINDOW, crate::windows::open_move_picker).id_("move-tab-to-window").when(|s| !s.tabs.is_empty() && s.windows.count() > 1).needs(Needs::MultiWindow),
+        plain("", msg::SWITCH_WINDOW, crate::windows::open_switch_picker).listed().id_("switch-window").when(|s| s.windows.count() > 1).needs(Needs::MultiWindow),
         // ---- In no menu: the keys that move around and work in a part of the window ----
         // A tab by its place: ⌘1–8 and ⌘9 for the last, as browsers; Alt on Windows, as
         // SumatraPDF, where Ctrl+0 and Ctrl+2 fit the page.

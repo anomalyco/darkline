@@ -102,6 +102,7 @@ pub fn set(s: &mut App, n: usize, tx: &mut Tx) {
     let _ = swap(n as u8);
     crate::config::set(KEY, ALL[n].1);
     s.sync_color_scheme = true;
+    s.windows.mark_parked_color_scheme();
     s.sync_app_dark();
     tx.instant();
 }

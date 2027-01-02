@@ -605,10 +605,13 @@ fn rename_title_trigger(el: El, tab_id: u64, vertical: bool) -> El {
             rune::Phase::Up => {
                 if d.cancelled() {
                     s.split_drop = None;
-                } else if s.split_drop.is_some() {
-                    crate::split::tear_out(s, &tab_id.to_string(), Some(d.window_point()));
                 } else {
-                    tx.live_only();
+                    let across = if vertical { d.dx.abs() } else { d.dy.abs() };
+                    if s.split_drop.is_some() || across > 20.0 {
+                        crate::windows::tear_out_tab(s, &tab_id.to_string(), Some(d.window_point()), tx);
+                    } else {
+                        tx.live_only();
+                    }
                 }
             }
             }
@@ -1013,10 +1016,11 @@ fn horizontal_strip(s: &App, k: &Kit, strip_w: Option<f32>, bar_h: f32, row_pad:
         .words(words)
         .trailing_action(new_tab)
         .drag_state(&s.tab_drag, |s: &mut App| &mut s.tab_drag)
-        // A tab pulled down over the pages' left or right third opens in a split there.
+        // A tab pulled down over the pages' outer thirds opens in a split there; off the strip
+        // elsewhere it tears off to another or a new window.
         .tear_out(Some(rune_kit::shell::TearOutSpec::default()))
         .on_tear_move(|s: &mut App, m: rune_kit::shell::TabTearMove, _tx: &mut Tx| crate::split::tear_move(s, m.window_point, m.torn))
-        .on_tear_out(|s: &mut App, t: rune_kit::shell::TabTearOut, _tx: &mut Tx| crate::split::tear_out(s, &t.id, t.window_point))
+        .on_tear_out(|s: &mut App, t: rune_kit::shell::TabTearOut, tx: &mut Tx| crate::windows::tear_out_tab(s, &t.id, t.window_point, tx))
         .on_select(|s: &mut App, id, _| {
             if let Some(i) = s.tabs.iter().position(|t| t.id.to_string() == id) {
                 // A tab picked from Settings: back to the documents, that one.
@@ -1114,10 +1118,11 @@ pub(crate) fn strip(s: &App, k: &Kit, strip_w: Option<f32>, vertical: bool, comp
         .words(words)
         .trailing_action(new_tab)
         .drag_state(&s.tab_drag, |s: &mut App| &mut s.tab_drag)
-        // A tab pulled down over the pages' left or right third opens in a split there.
+        // A tab pulled down over the pages' outer thirds opens in a split there; off the strip
+        // elsewhere it tears off to another or a new window.
         .tear_out(Some(rune_kit::shell::TearOutSpec::default()))
         .on_tear_move(|s: &mut App, m: rune_kit::shell::TabTearMove, _tx: &mut Tx| crate::split::tear_move(s, m.window_point, m.torn))
-        .on_tear_out(|s: &mut App, t: rune_kit::shell::TabTearOut, _tx: &mut Tx| crate::split::tear_out(s, &t.id, t.window_point))
+        .on_tear_out(|s: &mut App, t: rune_kit::shell::TabTearOut, tx: &mut Tx| crate::windows::tear_out_tab(s, &t.id, t.window_point, tx))
         .on_select(|s: &mut App, id, _| {
             if let Some(i) = s.tabs.iter().position(|t| t.id.to_string() == id) {
                 // A tab picked from Settings: back to the documents, that one.
@@ -1201,12 +1206,21 @@ fn tab_menu(s: &mut App, id: u64, p: PointerPress, _tx: &mut Tx) {
     // An untitled document lives only in the cache: nothing on disk to open again.
     let can_duplicate = s.tabs[i].doc.is_some() && !s.tabs[i].edit.untitled;
     let can_rename = crate::rename::can_rename_tab(s, &s.tabs[i]);
+    let can_move_new = !cfg!(target_arch = "wasm32") && n > 1;
+    let other_windows = if cfg!(target_arch = "wasm32") { Vec::new() } else { crate::windows::others(s) };
     let rows = Rows::new()
         .item(Item::new("close", t::close_tab()).icon(&ic::CLOSE).shortcut_of("close-tab"))
         .item_if(n > 1, Item::new("others", t::close_other_tabs()))
         .item_if(i + 1 < n, Item::new("right", t::close_tabs_right()))
         .group()
         .item_if(can_duplicate, Item::new("duplicate", t::duplicate_tab()))
+        .item_if(can_move_new, Item::new("move-new-window", t::move_tab_to_new_window()))
+        .item_if(
+            !other_windows.is_empty(),
+            Item::new("move-to-window", t::move_tab_to_window()).submenu(
+                other_windows.into_iter().fold(Rows::new(), |r, (key, label)| r.item(Item::new(format!("move-win-{key}"), label))).done(),
+            ),
+        )
         .item_if(
             can_mute,
             Item::new("mute-tab", if muted { t::unmute_tab() } else { t::mute_tab() })
@@ -1229,6 +1243,14 @@ fn tab_menu(s: &mut App, id: u64, p: PointerPress, _tx: &mut Tx) {
     crate::own_menu::open(s, t::close_tab(), rows, p, move |s, picked, tx| {
         if picked == "orientation" {
             crate::groups::toggle_vertical(s, tx);
+            return;
+        }
+        if picked == "move-new-window" {
+            crate::windows::move_tab_to_new_window(s, id, tx);
+            return;
+        }
+        if let Some(key) = picked.strip_prefix("move-win-") {
+            crate::windows::move_tab_to_window(s, id, key, tx);
             return;
         }
         if crate::groups::pick(s, id, picked, tx) { return; }

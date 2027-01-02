@@ -567,6 +567,16 @@ discard-generated-outline = Discard generated outline
 show-next-tab = Show next tab
 # Window menu item.
 show-previous-tab = Show previous tab
+# File menu item: opens a new desktop window.
+new-window = New window
+# File menu item: closes the current desktop window.
+close-window = Close window
+# Window menu and tab context menu item: moves the tab into a new desktop window.
+move-tab-to-new-window = Move tab to new window
+# Window menu and tab context menu item: moves the tab into another open desktop window.
+move-tab-to-window = Move tab to window
+# Command palette item: switches focus to another open desktop window.
+switch-window = Switch window
 # File menu item in the ≡ menu (Windows): closes the app.
 exit = Exit
 # File menu item in the ≡ menu (Linux): closes the app.

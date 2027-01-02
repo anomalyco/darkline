@@ -29,6 +29,7 @@ pub fn for_launch(mut s: Session) -> Session {
     let reopen = reopens() || once;
     if !reopen {
         (s.tabs, s.split, s.active) = (Vec::new(), None, 0);
+        s.windows.clear();
     }
     if !crate::recents::enabled() {
         (s.recent, s.recent_meta) = (Vec::new(), Vec::new());
@@ -149,6 +150,10 @@ pub struct Session {
     /// The window as it was left: it opens there again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<SavedWindow>,
+    /// Additional open windows beyond the first, in creation order. Omitted when only one window
+    /// is open so single-window session files stay identical to before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<SavedWindowSession>,
     /// The view the reader last chose: a document opened for the first time starts in it, as
     /// most readers do (Preview, Evince, SumatraPDF), rather than at the fit to width.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -192,6 +197,29 @@ impl SavedWindow {
         let (w, h) = self.size_points();
         self.scale.is_finite() && self.scale > 0.0 && w >= 480.0 && h >= 360.0
     }
+}
+
+/// One additional open window's tabs, layout and placement (`Session::windows`).
+/// The first window stays in `Session`'s top-level fields so older builds and legacy
+/// single-window sessions keep reading and writing without a breaking format bump.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct SavedWindowSession {
+    #[serde(default)]
+    pub active: usize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sidebar: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sidebar_panel: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_w: Option<f32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tabs: Vec<SavedTab>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<SavedSplit>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tab_groups: Vec<TabGroup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<SavedWindow>,
 }
 
 /// The fit, zoom and pages per row of the view last used (`SavedTab`'s, without a place).
@@ -266,6 +294,7 @@ fn remember_locations(dir: &Path, s: &Session) {
     let tabs = s
         .tabs
         .iter()
+        .chain(s.windows.iter().flat_map(|w| w.tabs.iter()))
         .map(|tab| RestoredLocation {
             path: tab.path.clone(),
             primary: tab.location.clone(),
@@ -309,7 +338,8 @@ pub fn load(state_dir: &Path) -> Option<Session> {
         }
     };
     remember_locations(state_dir, &s);
-    tracing::debug!("restoring {} tab(s)", s.tabs.len());
+    let tabs: usize = s.tabs.len() + s.windows.iter().map(|w| w.tabs.len()).sum::<usize>();
+    tracing::debug!("restoring {tabs} tab(s) in {} window(s)", 1 + s.windows.len());
     Some(s)
 }
 
@@ -329,13 +359,14 @@ pub fn save(state_dir: &Path, s: &Session) -> std::io::Result<()> {
 pub fn load_for_launch(state_dir: &Path) -> Option<Session> {
     let s = load(state_dir)?;
     let had_reopen_once = s.reopen_once;
-    let stale_tabs = !reopens() && (!s.tabs.is_empty() || s.split.is_some());
+    let stale_tabs = !reopens() && (!s.tabs.is_empty() || s.split.is_some() || !s.windows.is_empty());
     let stale_recent = !crate::recents::enabled() && (!s.recent.is_empty() || !s.recent_meta.is_empty());
     let launch = for_launch(s);
     if had_reopen_once || stale_tabs || stale_recent {
         let mut on_disk = launch.clone();
         if !reopens() {
             (on_disk.tabs, on_disk.split, on_disk.active) = (Vec::new(), None, 0);
+            on_disk.windows.clear();
         }
         save_or_log(state_dir, &on_disk);
     }
@@ -673,5 +704,61 @@ mod saved_tests {
         }
         let older: Session = serde_json::from_slice(br#"{"version":1,"active":0,"sidebar":false,"tabs":[{"path":"a.pdf","page":0,"page_offset":0.0,"zoom":1.0,"fit":"width"}]}"#).unwrap();
         assert_eq!((older.tabs[0].per_row, older.tabs[0].per_row_locked), (1, false));
+    }
+
+    /// #677: a second window's state round-trips beside the first, single-window sessions
+    /// stay byte-compatible (no `windows` field), and `reopen-documents = false` drops extra
+    /// windows like the first window's tabs, one-shot after an update restart.
+    #[test]
+    fn multi_window_session_round_trip_and_legacy_compat() {
+        let legacy: Session = serde_json::from_slice(br#"{"version":1,"active":0,"sidebar":false,"tabs":[]}"#).unwrap();
+        assert!(legacy.windows.is_empty());
+        let single = Session { version: VERSION, tabs: vec![SavedTab { path: "/a.pdf".into(), ..Default::default() }], ..Default::default() };
+        let json = serde_json::to_string(&single).unwrap();
+        assert!(!json.contains("\"windows\""), "single-window session must omit windows: {json}");
+        assert_eq!(serde_json::from_slice::<Session>(json.as_bytes()).unwrap(), single);
+
+        let extra = SavedWindowSession {
+            active: 1,
+            sidebar: true,
+            sidebar_panel: "outline".into(),
+            sidebar_w: Some(312.0),
+            tabs: vec![
+                SavedTab { path: "/x.pdf".into(), page: 3, page_offset: 0.5, zoom: 1.5, fit: "page".into(), ..Default::default() },
+                SavedTab { path: "/y.pdf".into(), ..Default::default() },
+            ],
+            split: Some(SavedSplit { tabs: [0, 1], focus: 0, stacked: true, ratio: 0.6, ..Default::default() }),
+            tab_groups: Vec::new(),
+            window: Some(SavedWindow { position: (40, 60), size: (1000, 700), scale: 1.5, maximized: true }),
+        };
+        let mut multi = restart_session();
+        multi.reopen_once = false;
+        multi.windows = vec![extra.clone()];
+        assert!(serde_json::to_string(&multi).unwrap().contains("\"windows\""));
+
+        let root = TempRoot::new("multi-window");
+        let state = root.0.join("state");
+        save(&state, &multi).unwrap();
+        assert_eq!(load(&state), Some(multi.clone()), "extra window round-trips through save/load");
+
+        let mut once = multi.clone();
+        once.reopen_once = true;
+        save(&state, &once).unwrap();
+        crate::config::with_test("version = 1\nreopen-documents = false\n", || {
+            let first = load_for_launch(&state).expect("saved session");
+            assert_eq!(first.windows, vec![extra.clone()]);
+            assert_eq!(first.tabs, once.tabs);
+            assert!(!first.reopen_once);
+            assert!(load(&state).expect("session on disk").windows.is_empty());
+            let second = load_for_launch(&state).expect("saved session");
+            assert!(second.windows.is_empty() && second.tabs.is_empty());
+        });
+
+        save(&state, &multi).unwrap();
+        crate::config::with_test("version = 1\nreopen-documents = false\n", || {
+            let first = load_for_launch(&state).expect("saved session");
+            assert!(first.windows.is_empty() && first.tabs.is_empty());
+            assert!(load(&state).expect("session on disk").windows.is_empty());
+        });
     }
 }

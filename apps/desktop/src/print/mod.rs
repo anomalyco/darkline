@@ -12,7 +12,23 @@
 //! picked (DESIGN.md: errors), the engine's words under Details, and go to the log.
 
 mod orientation;
-pub use orientation::{Layout, Orientation, dialog, dialog_open};
+pub use orientation::{Layout, Orientation};
+
+/// The orientation dialog belongs to the window that opened it (or to any live window once that
+/// window has closed).
+fn dialog_in_window(s: &App) -> bool {
+    s.print.window.as_deref().is_none_or(|k| k == s.windows.current || !s.windows.contains(k))
+}
+
+pub fn dialog_open(s: &App) -> bool {
+    dialog_in_window(s) && orientation::dialog_open(s)
+}
+
+pub fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
+    if dialog_in_window(s) {
+        orientation::dialog(s, k, layer);
+    }
+}
 
 #[cfg(target_os = "macos")]
 mod macos;
@@ -259,18 +275,51 @@ impl PrintPath for Unsupported {
 }
 
 thread_local! {
-    /// The window, for parenting the dialogs (`App::on_window`).
-    static WINDOW: RefCell<Option<rune::WindowHandle>> = const { RefCell::new(None) };
+    /// Each live window's handle, for parenting the dialogs (`App::on_window`). A short list:
+    /// there are only a handful of windows.
+    static WINDOWS: RefCell<Vec<(String, rune::WindowHandle)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Keep the window's handle for the dialogs as it opens.
+/// Keep every window's handle for the dialogs as it opens.
 pub fn attach(app: rune::App<App>) -> rune::App<App> {
-    app.on_window(on_window)
+    app.on_window(on_window).on_window_released(on_window_released)
 }
 
-/// `App::on_window`: keep the window's handle for the dialogs.
+/// The same hooks for a peer window opened later through a `SharedWindowSpec`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn attach_shared(spec: rune::SharedWindowSpec<App>) -> rune::SharedWindowSpec<App> {
+    spec.on_window(on_window).on_window_released(on_window_released)
+}
+
+/// `App::on_window`: keep this window's handle for the dialogs.
 fn on_window(w: &rune::WindowHandle) {
-    WINDOW.with(|c| *c.borrow_mut() = Some(w.clone()));
+    WINDOWS.with(|c| {
+        let mut windows = c.borrow_mut();
+        let key = w.key();
+        if let Some(slot) = windows.iter_mut().find(|(k, _)| k.as_str() == key) {
+            slot.1 = w.clone();
+        } else {
+            windows.push((key.to_string(), w.clone()));
+        }
+    });
+}
+
+/// `App::on_window_released`: forget the closed window's handle.
+fn on_window_released(w: &rune::WindowHandle) {
+    WINDOWS.with(|c| c.borrow_mut().retain(|(k, _)| k.as_str() != w.key()));
+}
+
+/// The window to parent a dialog to: the window that started the print job, else the focused
+/// window, else the current window, else any live handle.
+fn current_window(s: &App) -> Option<rune::WindowHandle> {
+    WINDOWS.with(|c| {
+        let windows = c.borrow();
+        let live = |key: &str| windows.iter().find(|(k, h)| k.as_str() == key && !h.is_closed()).map(|(_, h)| h.clone());
+        s.print.window.as_deref().and_then(live)
+            .or_else(|| live(&s.windows.focused))
+            .or_else(|| live(&s.windows.current))
+            .or_else(|| windows.iter().find(|(_, h)| !h.is_closed()).map(|(_, h)| h.clone()))
+    })
 }
 
 /// A batch print job being prepared: its generation (to ignore stale events), how many tabs
@@ -284,6 +333,8 @@ pub struct BatchProgress {
 
 /// The app's printing state.
 pub struct Printing {
+    /// The window that opened the dialog or started the job.
+    pub window: Option<String>,
     /// The tab that asked to print and the choice for this invocation only.
     pub choice: Option<(u64, Orientation)>,
     /// The orientation choice for File ▸ Print all tabs… while its dialog is open.
@@ -323,7 +374,7 @@ pub struct Error {
 impl Default for Printing {
     fn default() -> Self {
         let (tx, rx) = channel();
-        Printing { tx, rx, choice: None, batch_choice: None, busy: false, preparing: None, error: None, batch: None, active_job: None, next_gen: 0, batch_is_active_job: false }
+        Printing { window: None, tx, rx, choice: None, batch_choice: None, busy: false, preparing: None, error: None, batch: None, active_job: None, next_gen: 0, batch_is_active_job: false }
     }
 }
 
@@ -443,15 +494,19 @@ fn refused(title: &str, path: &Path) -> Failure {
 /// File ▸ Print… (⌘P).
 pub fn open(s: &mut App, _tx: &mut Tx) {
     if !s.print.busy && !dialog_open(s)
-        && let Some(tab) = s.tab().filter(|tab| tab.doc.is_some())
+        && let Some(tab_id) = s.tab().filter(|tab| tab.doc.is_some()).map(|tab| tab.id)
     {
-        s.print.choice = Some((tab.id, Orientation::configured()));
+        s.print.window = Some(s.windows.current.clone());
+        s.print.batch_choice = None;
+        s.print.choice = Some((tab_id, Orientation::configured()));
     }
 }
 
 /// File ▸ Print all tabs…: ask the orientation for every open PDF tab.
 pub fn open_all(s: &mut App, _tx: &mut Tx) {
     if !s.print.busy && !dialog_open(s) && has_printable_tabs(s) {
+        s.print.window = Some(s.windows.current.clone());
+        s.print.choice = None;
         s.print.batch_choice = Some(Orientation::configured());
     }
 }
@@ -502,6 +557,7 @@ fn start(s: &mut App) {
     if s.tab().is_none_or(|t| t.id != tab) {
         return;
     }
+    s.print.window = Some(s.windows.current.clone());
     // What's being typed goes into the job, then the document's Will Print scripts (their change
     // too); the job is written without scripts (`reader_ops::print`), and Did Print runs once the
     // dialog closes.
@@ -581,6 +637,7 @@ fn start(s: &mut App) {
 /// File ▸ Print all tabs… ▸ Continue: prepare every non-start tab as one print-ready PDF.
 pub(super) fn start_all(s: &mut App) {
     let Some(mode) = s.print.batch_choice.take() else { return };
+    s.print.window = Some(s.windows.current.clone());
     crate::edit::commit_typing(s);
     let items = collect_batch_items(s);
     if items.is_empty() || !has_printable_tabs(s) {
@@ -774,7 +831,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 s.print.preparing = None;
                 trace("print dialog opening");
                 if let Some(sys) = system() {
-                    let window = WINDOW.with(|w| w.borrow().clone());
+                    let window = current_window(s);
                     sys.print(*job, window.as_ref(), events(s, job_id));
                 }
             }
@@ -866,7 +923,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
                     fail(s, p);
                 }
                 if let Some(sys) = system() {
-                    let window = WINDOW.with(|w| w.borrow().clone());
+                    let window = current_window(s);
                     sys.print(*job, window.as_ref(), events(s, generation));
                 }
             }
@@ -882,6 +939,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
 /// File ▸ Export ▸ Print-ready PDF…: the print-ready PDF of every page (annotations flattened by their Print
 /// flag, form values drawn, nothing interactive left) written to a file.
 pub fn save_as_pdf(s: &mut App, tx: &mut Tx) {
+    s.print.window = Some(s.windows.current.clone());
     crate::edit::commit_typing(s);
     let Some(Source { doc, path, title, displayed, .. }) = source(s) else { return };
     let stem = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| t::print_document().into());

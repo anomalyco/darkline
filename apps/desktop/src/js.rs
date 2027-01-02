@@ -508,13 +508,19 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     {
         let tab = *tab;
         s.js.submit = None;
-        if let Some(i) = s.tabs.iter().position(|t| t.id == tab) {
-            s.tabs[i].js.said = Some(outcome_said(outcome));
+        if let Some(owner) = crate::windows::owner_of_tab(s, tab) {
+            crate::windows::with_window(s, &owner, |s| {
+                if let Some(i) = s.tabs.iter().position(|t| t.id == tab) {
+                    s.tabs[i].js.said = Some(outcome_said(outcome));
+                }
+            });
         }
         changed = true;
     }
     for (tab, effect, user_initiated) in std::mem::take(&mut s.js.queue) {
-        act(s, tab, effect, user_initiated, tx);
+        if let Some(owner) = crate::windows::owner_of_tab(s, tab) {
+            crate::windows::with_window(s, &owner, |s| act(s, tab, effect, user_initiated, tx));
+        }
         changed = true;
     }
     let i = s.active;
@@ -822,8 +828,13 @@ pub fn will_print(s: &mut App) {
 /// The print dialog closed (`DP`).
 #[cfg(feature = "printing")]
 pub fn printed(s: &mut App) {
-    let Some(i) = s.js.printing.take().and_then(|id| s.tabs.iter().position(|t| t.id == id)) else { return };
-    run(s, i, Event::DidPrint, PromptAnswers::new());
+    let Some(id) = s.js.printing.take() else { return };
+    let Some(owner) = crate::windows::owner_of_tab(s, id) else { return };
+    crate::windows::with_window(s, &owner, |s| {
+        if let Some(i) = s.tabs.iter().position(|t| t.id == id) {
+            run(s, i, Event::DidPrint, PromptAnswers::new());
+        }
+    });
 }
 
 /// Tab `i` is closing (`WC`): its scripts run a last time, and what they'd change or ask goes
