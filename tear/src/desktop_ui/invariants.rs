@@ -33,6 +33,7 @@ pub const BUG_FIT_PAGE_DRIFT: &str = "desktop-ui-fit-page-drift";
 pub const BUG_EMPTY_TAB_MENU: &str = "desktop-ui-empty-tab-menu";
 pub const BUG_PILL_CORNERS: &str = "annotation-pill-square-corners";
 pub const BUG_ALL_TOOLS_EMPTY_COLUMNS: &str = "all-tools-empty-columns";
+pub const BUG_EPUB_NOTE_CLIPS_CJK: &str = "epub-note-preview-clips-cjk";
 
 pub const NARROW: (f32, f32) = (580.0, 480.0);
 const SCRATCH_ID: u64 = u64::MAX - 100;
@@ -47,6 +48,7 @@ pub fn build_app(bug: Option<&str>) -> reader_desktop::rune::App<App> {
         Some(BUG_TOP_EDGE_TAB_MISS) => view_top_edge_miss,
         Some(BUG_PILL_CORNERS) => view_pill_square_corners,
         Some(BUG_ALL_TOOLS_EMPTY_COLUMNS) => view_all_tools_empty_columns,
+        Some(BUG_EPUB_NOTE_CLIPS_CJK) => view_epub_note_preview_clips_cjk,
         _ => return reader_desktop::build_headless_app(WINDOW),
     };
     let spec = AppSpec {
@@ -112,6 +114,24 @@ fn view_all_tools_empty_columns(s: &App, cx: &mut Cx<App>) -> El {
         let four_col_w = (s.canvas[0] - 16.0).min(856.0);
         widen_popover(&mut root, four_col_w);
     }
+    root
+}
+
+fn view_epub_note_preview_clips_cjk(s: &App, cx: &mut Cx<App>) -> El {
+    // Pre-#1263: whitespace-splitting counted CJK and unspaced URLs as one line, clamping the
+    // note preview scroll viewport to 80 pt and clipping the remaining wrapped lines.
+    fn clamp_note_scroll(e: &mut El) {
+        if e.key_ref() == Some("link-preview-note-scroll-scroll-area") {
+            let owned = std::mem::replace(e, el());
+            *e = owned.h(80.0);
+            return;
+        }
+        for c in &mut e.children {
+            clamp_note_scroll(c);
+        }
+    }
+    let mut root = reader_desktop::view(s, cx);
+    clamp_note_scroll(&mut root);
     root
 }
 
