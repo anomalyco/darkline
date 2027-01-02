@@ -3989,3 +3989,22 @@ rename-file-trailing = Ein Dateiname kann nicht mit einem Leerzeichen oder einem
 rename-file-denied = Diese Datei konnte nicht umbenannt werden. Prüfe die Ordnerberechtigungen oder speichere stattdessen eine Kopie.
 rename-file-failed = Diese Datei konnte nicht umbenannt werden. Versuche einen anderen Namen oder speichere stattdessen eine Kopie.
 rename-file-done = Umbenannt in { $name }
+
+## Find form fields: a form with no fields gets them, its blanks (empty cells, lines to write on, boxes to tick) looked over on the pages first.
+
+find-form-fields = Formularfelder finden
+kw-form-fields = ausfüllbar, Formular ausfüllen, ausfüllbar machen, Felder erkennen, Textfeld, Kontrollkästchen, Lücken
+fields-finding = Suche nach leeren Stellen …
+fields-found = { $count ->
+    [one] { $count } leere Stelle gefunden
+   *[other] { $count } leere Stellen gefunden
+}
+fields-leave-out = Zum Auslassen anklicken
+fields-add = { $count ->
+    [one] { $count } Feld hinzufügen
+   *[other] { $count } Felder hinzufügen
+}
+fields-add-all = Formularfelder hinzufügen
+fields-none = Keine leeren Stellen gefunden
+fields-failed = Die Suche nach leeren Stellen ist fehlgeschlagen
+fields-add-failed = Die Felder konnten nicht hinzugefügt werden

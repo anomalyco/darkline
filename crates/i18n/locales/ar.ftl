@@ -4383,3 +4383,30 @@ rename-file-trailing = لا يمكن أن ينتهي اسم الملف بمسا�
 rename-file-denied = تعذّرت إعادة تسمية هذا الملف. تحقق من أذونات المجلد، أو احفظ نسخة بدلًا من ذلك.
 rename-file-failed = تعذّرت إعادة تسمية هذا الملف. جرّب اسمًا آخر، أو احفظ نسخة بدلًا من ذلك.
 rename-file-done = أُعيدت التسمية إلى { $name }
+
+## Find form fields: a form with no fields gets them, its blanks (empty cells, lines to write on, boxes to tick) looked over on the pages first.
+
+find-form-fields = البحث عن حقول النموذج
+kw-form-fields = قابل للتعبئة, تعبئة نموذج, اكتشاف الحقول, حقل نص, مربع اختيار, فراغات
+fields-finding = جارٍ البحث عن الفراغات…
+fields-found = { $count ->
+    [zero] لا فراغات
+    [one] عُثر على فراغ واحد
+    [two] عُثر على فراغين
+    [few] عُثر على { $count } فراغات
+    [many] عُثر على { $count } فراغًا
+   *[other] عُثر على { $count } فراغ
+}
+fields-leave-out = انقر على أحدها لاستبعاده
+fields-add = { $count ->
+    [zero] إضافة { $count } حقل
+    [one] إضافة حقل واحد
+    [two] إضافة حقلين
+    [few] إضافة { $count } حقول
+    [many] إضافة { $count } حقلًا
+   *[other] إضافة { $count } حقل
+}
+fields-add-all = إضافة حقول النموذج
+fields-none = لم يُعثر على فراغات
+fields-failed = تعذّر البحث عن الفراغات
+fields-add-failed = تعذّرت إضافة الحقول

@@ -3766,3 +3766,20 @@ rename-file-trailing = 파일 이름은 공백이나 마침표로 끝날 수 없
 rename-file-denied = 이 파일의 이름을 변경할 수 없습니다. 폴더 권한을 확인하거나 대신 복사본을 저장하십시오.
 rename-file-failed = 이 파일의 이름을 변경할 수 없습니다. 다른 이름을 시도하거나 대신 복사본을 저장하십시오.
 rename-file-done = 이름이 { $name }(으)로 변경되었습니다
+
+## Find form fields: a form with no fields gets them, its blanks (empty cells, lines to write on, boxes to tick) looked over on the pages first.
+
+find-form-fields = 양식 필드 찾기
+kw-form-fields = 채울 수 있는, 양식 작성, 필드 감지, 텍스트 필드, 체크상자, 빈칸
+fields-finding = 빈칸을 찾는 중…
+fields-found = { $count ->
+   *[other] 빈칸 { $count }개를 찾음
+}
+fields-leave-out = 클릭하여 제외
+fields-add = { $count ->
+   *[other] 필드 { $count }개 추가
+}
+fields-add-all = 양식 필드 추가
+fields-none = 빈칸을 찾지 못했습니다
+fields-failed = 빈칸을 찾을 수 없었습니다
+fields-add-failed = 필드를 추가할 수 없습니다

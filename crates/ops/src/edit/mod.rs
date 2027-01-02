@@ -244,6 +244,15 @@ pub struct PageGeom {
     pub rotate: i32,
 }
 
+/// Each requested page's `/Rotate`: 0, 90, 180 or 270.
+pub fn page_rotations(doc: &EditDoc, pages: impl IntoIterator<Item = usize>) -> std::collections::HashMap<usize, i32> {
+    let mut out = std::collections::HashMap::new();
+    for p in pages {
+        out.entry(p).or_insert_with(|| doc.page(p).map_or(0, |r| PageGeom::of(doc, r).rotate));
+    }
+    out
+}
+
 impl PageGeom {
     pub fn of(doc: &EditDoc, page: Ref) -> PageGeom {
         let media = doc.inherited(page, b"MediaBox").and_then(|o| rect_of(doc, &o)).unwrap_or([0.0, 0.0, 612.0, 792.0]);

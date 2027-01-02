@@ -257,3 +257,176 @@ fn t14_005_hybrid_many_rules_stay_linear_and_honor_cancel() {
     cancelled.cancel();
     assert_eq!(flow(&doc_l, &[0], &pass_l, &cancelled).unwrap_err().kind, reader_core::ErrorKind::Cancelled);
 }
+
+fn blanks_doc(size: Size, content: PageContent) -> Document {
+    Document::from_backend(Box::new(SyntheticBackend { pages: 1, size, content }))
+}
+
+/// `blanks` rejects non-finite and non-positive page sizes instead of feeding them to the ruler
+/// and answer geometry.
+#[test]
+fn blanks_rejects_non_finite_and_non_positive_page_sizes() {
+    let content = PageContent {
+        glyphs: vec![glyph("☐", 100.0, 100.0, 110.0, 110.0, 10.0)],
+        ..Default::default()
+    };
+    for size in [
+        Size { w: f32::NAN, h: 792.0 },
+        Size { w: 0.0, h: 792.0 },
+        Size { w: -10.0, h: 792.0 },
+        Size { w: f32::INFINITY, h: 792.0 },
+        Size { w: 612.0, h: f32::NAN },
+        Size { w: 612.0, h: 0.0 },
+        Size { w: 612.0, h: -10.0 },
+        Size { w: 612.0, h: f32::INFINITY },
+    ] {
+        let doc = blanks_doc(size, content.clone());
+        let cancel = CancelToken::new();
+        let got = reader_export::blanks(&doc, 0, &cancel).unwrap_or_else(|e| panic!("size {size:?}: {e}"));
+        assert!(got.is_empty(), "size {size:?} produced {} blanks: {got:?}", got.len());
+    }
+}
+
+/// A continuous run of alternating letters and box glyphs is one word with far more characters
+/// than a form page holds: `blanks` must bound it by the page's character count, not its word
+/// count, and return no boxes.
+#[test]
+fn blanks_bounds_a_single_dense_box_glyph_run() {
+    let pairs = 50_000usize;
+    let mut glyphs = Vec::with_capacity(pairs * 2);
+    let mut x = 10.0f32;
+    for _ in 0..pairs {
+        glyphs.push(glyph("a", x, 20.0, x + 5.0, 30.0, 10.0));
+        glyphs.push(glyph("☐", x + 5.0, 20.0, x + 10.0, 30.0, 10.0));
+        x += 10.0;
+    }
+    let content = PageContent { glyphs, ..Default::default() };
+    let doc = blanks_doc(Size { w: x + 20.0, h: 100.0 }, content);
+    let tp = doc.styled_page(0).unwrap().0;
+    assert!(tp.words.len() <= 20_001, "the run must not already be rejected by its word count: {} words", tp.words.len());
+    assert!(tp.chars.len() >= pairs * 2, "the run reached only {} characters", tp.chars.len());
+    let got = reader_export::blanks(&doc, 0, &CancelToken::new()).unwrap();
+    assert!(got.is_empty(), "a dense box-glyph run produced {} blanks", got.len());
+}
+
+/// Box glyphs too small to be a tick, and glyphs with non-finite geometry, are not check boxes; a
+/// normal 10 pt box glyph still is.
+#[test]
+fn blanks_filters_tiny_and_non_finite_box_glyphs() {
+    let tiny = PageContent {
+        glyphs: vec![glyph("☐", 100.0, 100.0, 100.005, 100.005, 0.005), glyph("☐", 200.0, 100.0, 210.0, 110.0, 10.0)],
+        ..Default::default()
+    };
+    let huge = PageContent {
+        glyphs: vec![
+            glyph("☐", 200.0, 400.0, 210.0, 410.0, 10.0),
+            glyph("☐", 300.0, 100.0, f32::INFINITY, 110.0, 10.0),
+        ],
+        ..Default::default()
+    };
+    let nan = PageContent {
+        glyphs: vec![
+            glyph("☐", 200.0, 400.0, 210.0, 410.0, 10.0),
+            RawGlyph {
+                text: "☐".into(),
+                quad: Quad { points: [Point::new(f32::NAN, 200.0), Point::new(310.0, 200.0), Point::new(310.0, 210.0), Point::new(f32::NAN, 210.0)] },
+                size: 10.0,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    for (what, content, normal) in [("tiny", tiny, (200.0, 100.0)), ("infinite", huge, (200.0, 400.0)), ("NaN", nan, (200.0, 400.0))] {
+        let doc = blanks_doc(Size { w: 612.0, h: 792.0 }, content);
+        let got = reader_export::blanks(&doc, 0, &CancelToken::new()).unwrap();
+        assert_eq!(got.len(), 1, "{what}: only the normal tick belongs: {got:?}");
+        assert_eq!(got[0].kind, reader_export::BlankKind::Checkbox);
+        assert!((got[0].rect.x0 - normal.0).abs() < 0.5 && (got[0].rect.y0 - normal.1).abs() < 0.5, "{what}: {:?}", got[0].rect);
+    }
+}
+
+/// Duplicate collinear rule segments covering a fifth of a box's top must not add up past 100%
+/// and close a box that isn't drawn.
+#[test]
+fn blanks_does_not_sum_overlapping_rules_into_a_closed_box() {
+    let mut rules = vec![
+        Rect::new(100.0, 200.0, 200.0, 201.0),
+        Rect::new(100.0, 100.0, 101.0, 200.0),
+        Rect::new(200.0, 100.0, 201.0, 200.0),
+    ];
+    for _ in 0..10 {
+        rules.push(Rect::new(100.0, 100.0, 120.0, 101.0));
+    }
+    let doc = blanks_doc(Size { w: 612.0, h: 792.0 }, PageContent { rules, ..Default::default() });
+    let got = reader_export::blanks(&doc, 0, &CancelToken::new()).unwrap();
+    let area = |a: &Rect, b: &Rect| (a.x1.min(b.x1) - a.x0.max(b.x0)).max(0.0) * (a.y1.min(b.y1) - a.y0.max(b.y0)).max(0.0);
+    let box_rect = Rect::new(100.0, 100.0, 200.0, 200.0);
+    assert!(!got.iter().any(|b| area(&b.rect, &box_rect) > 0.3 * box_rect.area()), "duplicate short rules fabricated a box: {got:?}");
+}
+
+/// A right-to-left page is mirrored to find its labels and then reported at the left-to-right
+/// coordinates, with Arabic labels, punctuation and boxes intact.
+#[test]
+fn blanks_finds_rtl_blanks_at_their_unmirrored_coordinates() {
+    let content = PageContent {
+        glyphs: vec![
+            glyph("الاسم:", 500.0, 40.0, 580.0, 54.0, 12.0),
+            glyph("________", 400.0, 40.0, 480.0, 54.0, 12.0),
+            glyph("نعم", 460.0, 80.0, 500.0, 94.0, 12.0),
+            glyph("☐", 520.0, 80.0, 532.0, 94.0, 12.0),
+            glyph("هل توافق؟", 420.0, 120.0, 560.0, 136.0, 12.0),
+            glyph("هل توافق؟", 100.0, 170.0, 230.0, 186.0, 12.0),
+        ],
+        rules: vec![
+            Rect::new(300.0, 114.0, 390.0, 115.0),
+            Rect::new(300.0, 135.0, 390.0, 136.0),
+            Rect::new(300.0, 114.0, 301.0, 136.0),
+            Rect::new(389.0, 114.0, 390.0, 136.0),
+            Rect::new(100.0, 190.0, 400.0, 191.0),
+        ],
+        ..Default::default()
+    };
+    let doc = blanks_doc(Size { w: 612.0, h: 792.0 }, content);
+    let got = reader_export::blanks(&doc, 0, &CancelToken::new()).unwrap();
+
+    let run = got.iter().find(|b| b.kind == reader_export::BlankKind::Text && (b.rect.x0 - 400.0).abs() < 2.0).unwrap_or_else(|| panic!("no unwrapped underscore blank: {got:?}"));
+    assert!((run.rect.x1 - 480.0).abs() < 2.0, "{:?}", run.rect);
+    assert_eq!(run.label, "الاسم", "{run:?}");
+
+    let tick = got.iter().find(|b| b.kind == reader_export::BlankKind::Checkbox).unwrap_or_else(|| panic!("no checkbox: {got:?}"));
+    assert!((tick.rect.x0 - 520.0).abs() < 2.0 && (tick.rect.x1 - 532.0).abs() < 2.0, "{:?}", tick.rect);
+    assert_eq!(tick.label, "نعم", "{tick:?}");
+
+    let cell = got.iter().find(|b| b.kind == reader_export::BlankKind::Text && (b.rect.x0 - 301.0).abs() < 2.0 && (b.rect.y0 - 115.0).abs() < 2.0).unwrap_or_else(|| panic!("no box blank: {got:?}"));
+    assert!(cell.label.contains("توافق"), "{cell:?}");
+
+    let line = got.iter().find(|b| b.kind == reader_export::BlankKind::Text && (b.rect.x0 - 232.0).abs() < 2.0 && (b.rect.y0 - 176.0).abs() < 3.0).unwrap_or_else(|| panic!("Arabic question mark did not keep its rule blank: {got:?}"));
+    assert!((line.rect.x1 - 400.0).abs() < 2.0, "{:?}", line.rect);
+}
+
+/// A pre-cancelled token stops `blanks` before it reads the page.
+#[test]
+fn blanks_honors_a_pre_cancelled_token() {
+    let content = PageContent { glyphs: vec![glyph("☐", 100.0, 100.0, 110.0, 110.0, 10.0)], ..Default::default() };
+    let doc = blanks_doc(Size { w: 612.0, h: 792.0 }, content);
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    assert_eq!(reader_export::blanks(&doc, 0, &cancel).unwrap_err().kind, reader_core::ErrorKind::Cancelled);
+}
+
+/// A box glyph drawn over a rule stays a check box; the rule's blank must not replace it.
+#[test]
+fn blanks_keeps_a_glyph_tick_that_overlaps_a_rule() {
+    let content = PageContent {
+        glyphs: vec![
+            glyph("Yes", 44.0, 98.0, 78.0, 110.0, 12.0),
+            glyph("☐", 100.0, 100.0, 112.0, 112.0, 12.0),
+        ],
+        rules: vec![Rect::new(80.0, 110.0, 200.0, 111.0)],
+        ..Default::default()
+    };
+    let doc = blanks_doc(Size { w: 612.0, h: 792.0 }, content);
+    let got = reader_export::blanks(&doc, 0, &CancelToken::new()).unwrap();
+    let tick = got.iter().find(|b| b.kind == reader_export::BlankKind::Checkbox).unwrap_or_else(|| panic!("the glyph tick was dropped for the line: {got:?}"));
+    assert!((tick.rect.x0 - 100.0).abs() < 2.0 && (tick.rect.y0 - 100.0).abs() < 2.0, "{:?}", tick.rect);
+}

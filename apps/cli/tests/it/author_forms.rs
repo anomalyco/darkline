@@ -298,7 +298,7 @@ fn font_size_edit_keeps_the_frame_on_every_widget() {
     assert_eq!(looks.len(), 2, "{looks:?}");
     for (page, raw) in &looks {
         assert_eq!(raw["MK"]["BG"], serde_json::json!([0.9, 0.9, 0.9]), "page {page}: {raw}");
-        assert!(raw["MK"].get("BC").is_none(), "page {page} gained a border: {raw}");
+        assert_eq!(raw["MK"]["BC"], serde_json::json!([]), "page {page} gained a border: {raw}");
         assert!(raw["DA"].as_str().unwrap().contains("20.00 Tf"), "page {page}: {raw}");
     }
     // The appearances were redrawn at 20 pt, on both pages.
@@ -363,7 +363,7 @@ fn mcp_forms_edit_keeps_the_frame_and_sets_flags() {
     assert_eq!(looks.len(), 2, "{looks:?}");
     for (page, raw) in &looks {
         assert_eq!(raw["MK"]["BG"], serde_json::json!([0.9, 0.9, 0.9]), "page {page}: {raw}");
-        assert!(raw["MK"].get("BC").is_none(), "page {page}: {raw}");
+        assert_eq!(raw["MK"]["BC"], serde_json::json!([]), "page {page}: {raw}");
         assert!(raw["DA"].as_str().unwrap().contains("20.00 Tf"), "page {page}: {raw}");
     }
     // hidden and no_export through the tool, and an edit that clears them.
@@ -512,4 +512,241 @@ fn mcp_pictures_a_push_button() {
     let wd = doc.get_dict(field.widgets[0].annot).unwrap();
     let mk = doc.dget(&wd, b"MK").and_then(|m| m.as_dict().cloned()).unwrap_or_default();
     assert!(mk.get(b"I").is_none(), "image: null left /MK /I");
+}
+
+/// A form drawn with no fields: `form detect` lists its blanks by their labels, makes them fields
+/// that fill, keeps the printed box around a tick, and finds nothing more once they're there. A box
+/// is named by the word before it where its row's words come first, a table's by the cell before, a line
+/// by the words under it when none are over it.
+#[test]
+fn a_flat_forms_blanks_become_fields() {
+    let d = tmp("author-forms-detect");
+    let flat = two_page(&d);
+    let mut doc = Document::load(&flat).unwrap();
+    let page = doc.get_pages()[&1];
+    let drawn = b"BT /F1 11 Tf 72 700 Td (Surname:) Tj 0 -40 Td (Phone: ______________) Tj ET \
+        130 694 200 18 re S 72 620 10 10 re S BT /F1 11 Tf 88 621 Td (I agree) Tj ET 72 560 m 540 560 l S \
+        BT /F1 11 Tf 72 521 Td (Yes) Tj 44 0 Td (No) Tj ET 96 520 10 10 re S 134 520 10 10 re S \
+        72 470 128 20 re 200 470 200 20 re 72 450 128 20 re 200 450 200 20 re S BT /F1 11 Tf 76 476 Td (Mobile) Tj 0 -20 Td (Email) Tj ET \
+        72 400 m 250 400 l S BT /F1 11 Tf 72 388 Td (Signature) Tj ET".to_vec();
+    doc.change_page_content(page, drawn).unwrap();
+    doc.save(&flat).unwrap();
+
+    let found = json(&["form", "detect", s(&flat)]);
+    let names: Vec<(&str, &str)> = found["blanks"].as_array().unwrap().iter().map(|b| (b["kind"].as_str().unwrap(), b["name"].as_str().unwrap())).collect();
+    assert_eq!(names, [("text", "Surname"), ("text", "Phone"), ("checkbox", "I agree"), ("checkbox", "Yes"), ("checkbox", "No"), ("text", "Mobile"), ("text", "Email"), ("text", "Signature")], "{found}");
+
+    let (form, filled) = (d.join("form.pdf"), d.join("filled.pdf"));
+    ok(&["form", "detect", s(&flat), "--skip", "2", "-o", s(&form)]);
+    assert_eq!(json(&["form", "detect", s(&form)])["count"], 1, "only the one left out");
+    ok(&["form", "fill", s(&form), "--set", "Surname=Okafor", "--set", "I agree=true", "-o", s(&filled)]);
+    let fields = json(&["forms", s(&filled)]);
+    assert_eq!(fields["fields"][0]["value"], "Okafor");
+    assert_eq!(fields["fields"][1]["checked"], true);
+    // The form as printed: a field paints nothing of its own until it's filled.
+    let same = json(&["diff", s(&flat), s(&form), "--schema", "1"]);
+    assert_eq!(same["identical"], true, "{same}");
+
+    // On a page stored sideways, what's typed reads as the page does.
+    let page = doc.get_pages()[&1];
+    doc.get_object_mut(page).unwrap().as_dict_mut().unwrap().set("Rotate", 90);
+    doc.change_page_content(page, b"0 1 -1 0 612 0 cm BT /F1 11 Tf 72 500 Td (Surname:) Tj ET 130 494 200 18 re S".to_vec()).unwrap();
+    let (turned, form, filled) = (d.join("turned.pdf"), d.join("turned-form.pdf"), d.join("turned-filled.pdf"));
+    doc.save(&turned).unwrap();
+    ok(&["form", "detect", s(&turned), "-o", s(&form)]);
+    ok(&["form", "fill", s(&form), "--set", "Surname=Okafor", "-o", s(&filled)]);
+    let wd = Document::load(&filled).unwrap();
+    let mk = wd.objects.values().filter_map(|o| o.as_dict().ok()).find_map(|o| o.get(b"MK").ok()).unwrap().as_dict().unwrap();
+    assert_eq!(mk.get(b"R").unwrap().as_i64().unwrap(), 90);
+}
+
+/// A one-page flat PDF of `content` with an optional `/CropBox`, written by the test.
+fn flat_pdf(d: &Path, name: &str, content: &[u8], crop: Option<[i64; 4]>) -> PathBuf {
+    let mut doc = Document::with_version("1.7");
+    let pages_id = doc.new_object_id();
+    let font = doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica", "Encoding" => "WinAnsiEncoding" });
+    let resources = doc.add_object(dictionary! { "Font" => dictionary! { "F1" => font } });
+    let c = doc.add_object(Stream::new(Dictionary::new(), content.to_vec()));
+    let p = doc.new_object_id();
+    let mut page = dictionary! { "Type" => "Page", "Parent" => pages_id, "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()], "Contents" => c, "Resources" => resources };
+    if let Some([x0, y0, x1, y1]) = crop {
+        page.set("CropBox", Object::Array(vec![x0.into(), y0.into(), x1.into(), y1.into()]));
+    }
+    doc.objects.insert(p, Object::Dictionary(page));
+    doc.objects.insert(pages_id, Object::Dictionary(dictionary! { "Type" => "Pages", "Count" => 1, "Kids" => vec![p.into()] }));
+    let cat = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+    doc.trailer.set("Root", cat);
+    let path = d.join(name);
+    doc.save(&path).unwrap();
+    path
+}
+
+fn mcp_result(dir: &Path, tool: &str, args: serde_json::Value) -> serde_json::Value {
+    let msg = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": args}});
+    let o = run_stdin(&["mcp", "--root", s(dir)], format!("{msg}\n").as_bytes());
+    let out = String::from_utf8(o.stdout).unwrap();
+    let line = out.lines().find(|l| !l.trim().is_empty()).unwrap_or_else(|| panic!("no reply: {out}"));
+    serde_json::from_str(line).unwrap()
+}
+
+/// A flat form on a page with a `/CropBox` is detected and filled in the displayed page's
+/// coordinates, not shifted by the crop box origin.
+#[test]
+fn form_detect_handles_crop_box_origin() {
+    let d = tmp("author-forms-detect-crop");
+    let flat = flat_pdf(&d, "cropped.pdf", b"BT /F1 11 Tf 72 690 Td (Surname:) Tj ET 130 684 200 18 re S", Some([50, 60, 550, 750]));
+    let found = json(&["form", "detect", s(&flat)]);
+    assert_eq!(found["count"], 1, "{found}");
+    let blank = &found["blanks"][0];
+    assert_eq!(blank["name"], "Surname", "{found}");
+    assert_eq!(blank["kind"], "text", "{found}");
+    let rect: Vec<f64> = blank["rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let want = [81.0, 49.0, 279.0, 65.0];
+    for (i, (got, expected)) in rect.iter().zip(want).enumerate() {
+        assert!((*got - expected).abs() <= 2.0, "rect[{i}] = {got}, expected ~{expected}: {found}");
+    }
+    let (form, filled) = (d.join("form.pdf"), d.join("filled.pdf"));
+    ok(&["form", "detect", s(&flat), "-o", s(&form)]);
+    let same = json(&["diff", s(&flat), s(&form), "--schema", "1"]);
+    assert_eq!(same["identical"], true, "{same}");
+    ok(&["form", "fill", s(&form), "--set", "Surname=Okafor", "-o", s(&filled)]);
+    let (before, after) = (d.join("before.png"), d.join("after.png"));
+    render(&flat, "1", &before);
+    render(&filled, "1", &after);
+    let inside = [170, 104, 550, 124];
+    let (was, now) = (non_white(&before, inside), non_white(&after, inside));
+    assert!(now > was + 20, "the filled text isn't drawn inside the box: before {was}, after {now}");
+    let shifted = [260, 216, 660, 252];
+    assert_eq!(non_white(&after, shifted), non_white(&before, shifted), "the field was shifted by the crop origin");
+}
+
+/// `form add --bg none --border none` and `form edit --bg none --border none` write explicit
+/// transparent `/MK /BG []` and `/MK /BC []`, keep an unchecked box invisible, and let the printed
+/// background show through when filled.
+#[test]
+fn transparent_check_boxes_keep_the_printed_background() {
+    let d = tmp("author-forms-transparent");
+    let flat = flat_pdf(&d, "blue.pdf", b"0 0 1 rg 60 110 100 50 re f", None);
+    let added = d.join("added.pdf");
+    ok(&["form", "add", s(&flat), "-o", s(&added), "-p", "1", "--name", "cb", "--type", "checkbox", "--box", "72,640,30,30", "--bg", "none", "--border", "none"]);
+    let looks = widget_looks(&added);
+    assert_eq!(looks.len(), 1, "{looks:?}");
+    assert_eq!(looks[0].1["MK"]["BG"], serde_json::json!([]), "{:?}", looks[0]);
+    assert_eq!(looks[0].1["MK"]["BC"], serde_json::json!([]), "{:?}", looks[0]);
+    let same = json(&["diff", s(&flat), s(&added), "--schema", "1"]);
+    assert_eq!(same["identical"], true, "an unchecked transparent box paints something: {same}");
+    let interior = [152, 1288, 196, 1332];
+    let total = ((interior[2] - interior[0]) * (interior[3] - interior[1])) as usize;
+    let unchecked = d.join("unchecked.png");
+    render(&added, "1", &unchecked);
+    let ink = non_white(&unchecked, interior);
+    assert!(ink > total * 8 / 10, "the unchecked box painted over the blue background: {ink}/{total}");
+    let checked = d.join("checked.pdf");
+    ok(&["form", "fill", s(&added), "--set", "cb=true", "-o", s(&checked)]);
+    let checked_png = d.join("checked.png");
+    render(&checked, "1", &checked_png);
+    let ink = non_white(&checked_png, interior);
+    assert!(ink > total / 2, "the checked box painted a white background: {ink}/{total}");
+
+    // Editing a styled check box to no background and no border clears its frame too.
+    let styled = d.join("styled.pdf");
+    ok(&["form", "add", s(&flat), "-o", s(&styled), "-p", "1", "--name", "cb", "--type", "checkbox", "--box", "72,640,30,30"]);
+    let edited = d.join("edited.pdf");
+    ok(&["form", "edit", s(&styled), "-o", s(&edited), "--name", "cb", "--bg", "none", "--border", "none", "--border-width", "0"]);
+    let looks = widget_looks(&edited);
+    assert_eq!(looks.len(), 1, "{looks:?}");
+    assert_eq!(looks[0].1["MK"]["BG"], serde_json::json!([]), "{:?}", looks[0]);
+    assert_eq!(looks[0].1["MK"]["BC"], serde_json::json!([]), "{:?}", looks[0]);
+    assert_eq!(looks[0].1["BS"]["W"].as_f64(), Some(0.0), "{:?}", looks[0]);
+    let same = json(&["diff", s(&flat), s(&edited), "--schema", "1"]);
+    assert_eq!(same["identical"], true, "an edited transparent box paints something: {same}");
+    let edited_png = d.join("edited.png");
+    render(&edited, "1", &edited_png);
+    let ink = non_white(&edited_png, interior);
+    assert!(ink > total * 8 / 10, "the edited box painted over the blue background: {ink}/{total}");
+}
+
+/// CLI `form detect` refuses `--skip` across several files, lists file headers for several files,
+/// and refuses `--skip` or `--dry-run` without a destination to write.
+#[test]
+fn form_detect_cli_edge_cases() {
+    let d = tmp("author-forms-detect-edges");
+    let one = flat_pdf(&d, "one.pdf", b"BT /F1 11 Tf 72 700 Td (Alpha:) Tj ET 130 694 200 18 re S", None);
+    let two = flat_pdf(&d, "two.pdf", b"BT /F1 11 Tf 72 700 Td (Bravo:) Tj ET 130 694 200 18 re S", None);
+    let plain = ok(&["form", "detect", s(&one), s(&two)]);
+    assert!(plain.contains(s(&one)) && plain.contains(s(&two)), "missing filename headers: {plain}");
+    assert!(plain.contains("Alpha") && plain.contains("Bravo"), "missing blanks: {plain}");
+    assert!(plain.find(s(&one)).unwrap() < plain.find("Alpha").unwrap() && plain.find(s(&two)).unwrap() < plain.find("Bravo").unwrap(), "headers don't precede their blanks: {plain}");
+
+    let failed = run(&["form", "detect", s(&one), s(&two), "--skip", "1", "--in-place"]);
+    assert!(!failed.status.success(), "skip across files was accepted");
+    assert!(String::from_utf8_lossy(&failed.stderr).to_lowercase().contains("skip"), "{}", String::from_utf8_lossy(&failed.stderr));
+    assert_eq!(json(&["forms", s(&one)])["count"], 0, "a file was modified");
+    assert_eq!(json(&["forms", s(&two)])["count"], 0, "a file was modified");
+    for args in [vec!["form", "detect", s(&one), "--skip", "1"], vec!["form", "detect", s(&one), "--dry-run"]] {
+        let f = run(&args);
+        assert!(!f.status.success(), "{args:?} was accepted");
+        assert!(!String::from_utf8_lossy(&f.stderr).trim().is_empty(), "{args:?}: no error message");
+    }
+}
+
+/// MCP `forms` `detect` lists blanks without changing the file, rejects `skip` without `apply`,
+/// and applies all but the skipped blanks.
+#[test]
+fn mcp_forms_detect_lists_applies_and_skips() {
+    let d = tmp("author-forms-mcp-detect");
+    let flat = flat_pdf(&d, "flat.pdf", b"BT /F1 11 Tf 72 700 Td (Alpha:) Tj ET 130 694 200 18 re S BT /F1 11 Tf 72 640 Td (Bravo:) Tj ET 130 634 200 18 re S", None);
+    let listed = mcp_call(&d, "forms", serde_json::json!({"file": s(&flat), "op": "detect"}));
+    assert_eq!(listed["count"], 2, "{listed}");
+    let blanks = listed["blanks"].as_array().unwrap();
+    assert_eq!(blanks.len(), 2, "{listed}");
+    assert_eq!(blanks[0]["index"], 1);
+    assert_eq!(blanks[0]["page"], 1);
+    assert_eq!(blanks[0]["kind"], "text");
+    assert_eq!(blanks[0]["name"], "Alpha");
+    assert_eq!(blanks[0]["label"], "Alpha");
+    assert_eq!(blanks[0]["rect"].as_array().unwrap().len(), 4);
+    assert_eq!(blanks[1]["index"], 2);
+    assert_eq!(blanks[1]["name"], "Bravo");
+    assert_eq!(json(&["forms", s(&flat)])["count"], 0, "detect added fields without apply");
+
+    let reply = mcp_result(&d, "forms", serde_json::json!({"file": s(&flat), "op": "detect", "skip": [1]}));
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    assert!(reply["result"]["content"][0]["text"].as_str().is_some_and(|t| t.to_lowercase().contains("skip")), "{reply}");
+
+    let out = d.join("applied.pdf");
+    let applied = mcp_call(&d, "forms", serde_json::json!({"file": s(&flat), "output": s(&out), "op": "detect", "apply": true, "skip": [2]}));
+    assert_eq!(applied["added"], 1, "{applied}");
+    assert_eq!(applied["names"], serde_json::json!(["Alpha"]), "{applied}");
+    let left = mcp_call(&d, "forms", serde_json::json!({"file": s(&out), "op": "detect"}));
+    assert_eq!(left["count"], 1, "{left}");
+    assert_eq!(left["blanks"][0]["name"], "Bravo", "{left}");
+}
+
+/// Existing widgets only suppress a blank when they are visible, comparable in size and
+/// overlapping it: hidden, 1 pt and full-page background widgets leave the blank detectable.
+#[test]
+fn blanks_ignore_hidden_tiny_and_background_widgets() {
+    let d = tmp("author-forms-overlap-guard");
+    let base = flat_pdf(&d, "base.pdf", b"BT /F1 11 Tf 72 700 Td (Surname:) Tj ET 130 684 200 18 re S", None);
+    for (name, args) in [
+        ("hidden", vec!["--name", "hidden", "--type", "text", "--box", "130,90,200,18", "--hidden"]),
+        ("tiny", vec!["--name", "tiny", "--type", "text", "--box", "200,95,1,1"]),
+        ("background", vec!["--name", "background", "--type", "text", "--box", "0,0,612,792"]),
+    ] {
+        let variant = d.join(format!("{name}.pdf"));
+        std::fs::copy(&base, &variant).unwrap();
+        let mut command = vec!["form", "add", s(&variant), "--in-place", "-p", "1"];
+        command.extend(args);
+        ok(&command);
+        let found = json(&["form", "detect", s(&variant)]);
+        assert_eq!(found["count"], 1, "{name} widget suppressed the blank: {found}");
+        assert_eq!(found["blanks"][0]["name"], "Surname", "{name}: {found}");
+    }
+
+    let matching = d.join("matching.pdf");
+    std::fs::copy(&base, &matching).unwrap();
+    ok(&["form", "add", s(&matching), "--in-place", "-p", "1", "--name", "real", "--type", "text", "--box", "130,90,200,18"]);
+    let after = json(&["form", "detect", s(&matching)]);
+    assert_eq!(after["count"], 0, "a matching visible widget must suppress the blank: {after}");
 }

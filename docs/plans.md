@@ -11,6 +11,10 @@ do yet: one line each, and the features planned but deferred by the owner, their
 ### OpenCode handoff
 - **Desktop only (2026-12-29):** More, the tab menu, All commands and the text selection menu offer a handoff for open PDFs when OpenCode is enabled. The browser and phone apps lack the native local client MCP socket and desktop URL handler. Revisit when those platforms can register tools with a local project. A selected passage travels only on the clipboard.
 
+### Find form fields
+- **Desktop, web, CLI and MCP first (2026-12-30):** a flat form's blanks are looked over on the pages, then added as fields. Mobile web, iOS and Android are deferred for now: the finder (`reader_export::blanks`) builds, but there is no C call or review yet, and the touch reader has no review. Back when: the desktop's review has settled.
+- **Out:** scans (they draw no rules to read), filling from saved details, one field over a row of single-letter boxes.
+
 ### Agents: find, patterns and acting on matches
 - **Out:** replace over two runs of a line, or a line whose next words are another run (refused with the reason: a line edited a run at a time would leave a gap); highlight and replace on the CLI's command line (its MCP server has them, and `redact --pattern`, `--id`); patterns beyond the six (national ids, postcodes) until one is asked for; web addresses without a scheme or www (file names look like them).
 

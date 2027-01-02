@@ -613,6 +613,10 @@ pub(crate) fn parse_da(s: &str) -> Da {
 pub(crate) struct Look {
     pub bg: Option<[f64; 3]>,
     pub bc: Option<[f64; 3]>,
+    /// `/MK /BG` was explicitly `[]` (no fill, ISO 32000-1 Table 189).
+    pub transparent_bg: bool,
+    /// `/MK /BC` was explicitly `[]` (no border, ISO 32000-1 Table 189).
+    pub transparent_bc: bool,
     pub bw: f64,
     /// The text's colour, RGB 0..1 (for marks and on-screen typing).
     pub color: [f64; 3],
@@ -633,20 +637,34 @@ pub(crate) fn look_of(d: &EditDoc, af: &Dict, field: Ref, w: Ref) -> Look {
         let in_dict = |dict: &Dict| d.dget(dict, b"MK").and_then(|m| m.as_dict().and_then(|md| d.dget(md, key)));
         in_dict(&wd).or_else(|| d.get_dict(field).and_then(|fd| in_dict(&fd)))
     };
-    let bg = mk(b"BG").and_then(|o| color_arr(d, &o));
-    let bc = mk(b"BC").and_then(|o| color_arr(d, &o));
+    let bg_obj = mk(b"BG");
+    let bc_obj = mk(b"BC");
+    let transparent_bg = bg_obj.as_ref().is_some_and(|o| empty_color(d, o));
+    let transparent_bc = bc_obj.as_ref().is_some_and(|o| empty_color(d, o));
+    let bg = bg_obj.as_ref().and_then(|o| color_arr(d, o));
+    let bc = bc_obj.as_ref().and_then(|o| color_arr(d, o));
     let bs_w = |dict: &Dict| d.dget(dict, b"BS").and_then(|b| b.as_dict().and_then(|bd| d.dget(bd, b"W"))).and_then(|w| w.as_f64());
     let bw = bs_w(&wd).or_else(|| d.get_dict(field).and_then(|fd| bs_w(&fd))).unwrap_or(1.0).clamp(0.0, 24.0);
     let da = parse_da(&inherited(d, w, b"DA").or_else(|| d.dget(af, b"DA")).and_then(|x| text_of(d, &x)).unwrap_or_default());
     let align = inherited(d, w, b"Q").and_then(|x| x.as_f64()).or_else(|| d.dget(af, b"Q").and_then(|x| x.as_f64())).unwrap_or(0.0) as i64;
     let rotate = mk(b"R").and_then(|r| r.as_f64()).unwrap_or(0.0) as i64;
     let caption = mk(b"CA").and_then(|o| text_of(d, &o));
-    Look { bg, bc, bw, color: rgb(&da.color), paint: da.text_state(), align: align.clamp(0, 2), rotate: rotate.rem_euclid(360) / 90 * 90, caption }
+    Look { bg, bc, transparent_bg, transparent_bc, bw, color: rgb(&da.color), paint: da.text_state(), align: align.clamp(0, 2), rotate: rotate.rem_euclid(360) / 90 * 90, caption }
 }
 
-/// `/MK /BG` or `/BC`: grey, RGB or CMYK converted, 0..1.
+/// Whether `/MK /BG` or `/BC` is the empty array: explicit transparency (ISO 32000-1, Table 189).
+fn empty_color(d: &EditDoc, o: &Obj) -> bool {
+    matches!(d.resolve(o), Obj::Array(a) if a.is_empty())
+}
+
+/// `/MK /BG` or `/BC`: grey, RGB or CMYK converted, 0..1. An empty array is transparent (no paint).
 fn color_arr(d: &EditDoc, o: &Obj) -> Option<[f64; 3]> {
-    let v: Vec<f64> = d.resolve(o).as_array()?.iter().filter_map(|x| d.resolve(x).as_f64()).map(|v| v.clamp(0.0, 1.0)).collect();
+    let resolved = d.resolve(o);
+    let items = resolved.as_array()?;
+    if items.is_empty() {
+        return None;
+    }
+    let v: Vec<f64> = items.iter().filter_map(|x| d.resolve(x).as_f64()).map(|v| v.clamp(0.0, 1.0)).collect();
     match v.as_slice() {
         [g] => Some([*g; 3]),
         [r, g, b] => Some([*r, *g, *b]),
@@ -1131,18 +1149,30 @@ pub(crate) fn form_xobject(w: f64, h: f64, content: String, font: Option<&Font>,
     Obj::Stream(Box::new(StreamObj { dict: f, data: Data::Bytes(content.into_bytes().into()) }))
 }
 
+/// Turns an appearance `w` by `h` as its widget is (/MK /R).
+fn turn_form(xo: &mut Obj, look: &Look, w: f64, h: f64) {
+    let m = match look.rotate.rem_euclid(360) {
+        90 => [0.0, 1.0, -1.0, 0.0, h, 0.0],
+        180 => [-1.0, 0.0, 0.0, -1.0, w, h],
+        270 => [0.0, -1.0, 1.0, 0.0, 0.0, w],
+        _ => return,
+    };
+    if let Obj::Stream(s) = xo {
+        s.dict.set("Matrix", Obj::Array(m.iter().map(|x| real(*x)).collect()));
+    }
+}
+
 /// A check box or radio button's appearances: both states, each with the box (or circle) and its
 /// background, and the mark in the on state. Viewers that ignore `/NeedAppearances` still show an
 /// unchecked box, and no symbol font is needed for the mark.
 pub(crate) fn check_states(d: &mut EditDoc, on: &str, radio: bool, style: super::form_author::CheckStyle, look: &Look, w: f64, h: f64) -> Obj {
-    let mut base = look.clone();
-    if base.bg.is_none() && base.bc.is_none() {
-        base.bg = Some([1.0; 3]);
-        base.bc = Some([0.4; 3]);
-    }
-    let boxed = if radio { circle_frame(w, h, &base) } else { frame(w, h, &base) };
-    let on_ref = d.add(form_xobject(w, h, format!("{boxed}{}", mark_content(style, radio, &base, w, h)), None, &[]));
-    let off_ref = d.add(form_xobject(w, h, boxed, None, &[]));
+    let boxed = if radio { circle_frame(w, h, look) } else { frame(w, h, look) };
+    let mut on_form = form_xobject(w, h, format!("{boxed}{}", mark_content(style, radio, look, w, h)), None, &[]);
+    let mut off_form = form_xobject(w, h, boxed, None, &[]);
+    turn_form(&mut on_form, look, w, h);
+    turn_form(&mut off_form, look, w, h);
+    let on_ref = d.add(on_form);
+    let off_ref = d.add(off_form);
     let mut n = Dict::new();
     n.set(on.as_bytes(), on_ref);
     n.set("Off", off_ref);
@@ -1463,9 +1493,17 @@ fn appear(d: &mut EditDoc, af: &Dict, f: &FormField, w: &Widget, v: &Value, show
     match (&f.kind, v) {
         (Kind::Check | Kind::Radio, Value::On(on)) => {
             let mine = w.on.clone().unwrap_or_else(|| "Yes".into());
-            let has = d.dget(&wd, b"AP").and_then(|ap| ap.as_dict().and_then(|a| d.dget(a, b"N"))).and_then(|n| n.as_dict().map(|n| n.has(mine.as_bytes()))).unwrap_or(false);
+            let states = d.dget(&wd, b"AP").and_then(|ap| ap.as_dict().and_then(|a| d.dget(a, b"N"))).and_then(|n| n.as_dict().cloned()).unwrap_or_default();
+            let has = states.has(mine.as_bytes());
             if force || !has {
                 let style = style_of(d, f.field, &wd);
+                // One that says nothing of its look gets a box to be seen by; explicit transparency
+                // (/MK /BG [], /MK /BC [] or /BS /W 0) is kept.
+                let mut look = look.clone();
+                let silent = !look.transparent_bg && !look.transparent_bc && look.bw > 0.0 && look.bg.is_none() && look.bc.is_none();
+                if silent {
+                    (look.bg, look.bc) = (Some([1.0; 3]), Some([0.4; 3]));
+                }
                 let generated = check_states(d, &mine, f.kind == Kind::Radio, style, &look, bw, bh);
                 merge_states(d, &mut wd, generated);
             }
@@ -1494,16 +1532,7 @@ fn appear(d: &mut EditDoc, af: &Dict, f: &FormField, w: &Widget, v: &Value, show
             };
             let fallbacks = set.fonts(d);
             let mut xo = form_xobject(bw, bh, content, Some(&font), &fallbacks);
-            if look.rotate != 0
-                && let Obj::Stream(s) = &mut xo
-            {
-                let m = match look.rotate.rem_euclid(360) {
-                    90 => [0.0, 1.0, -1.0, 0.0, bh, 0.0],
-                    180 => [-1.0, 0.0, 0.0, -1.0, bw, bh],
-                    _ => [0.0, -1.0, 1.0, 0.0, 0.0, bw],
-                };
-                s.dict.set("Matrix", Obj::Array(m.iter().map(|x| real(*x)).collect()));
-            }
+            turn_form(&mut xo, &look, bw, bh);
             let r = d.add(xo);
             let (ap_ref, mut ap) = sub_dict(d, &wd, b"AP");
             ap.set("N", r);
@@ -1540,16 +1569,7 @@ fn appear(d: &mut EditDoc, af: &Dict, f: &FormField, w: &Widget, v: &Value, show
                 let fallbacks = set.fonts(d);
                 form_xobject(bw, bh, content, Some(&font), &fallbacks)
             };
-            if look.rotate != 0
-                && let Obj::Stream(s) = &mut xo
-            {
-                let m = match look.rotate.rem_euclid(360) {
-                    90 => [0.0, 1.0, -1.0, 0.0, bh, 0.0],
-                    180 => [-1.0, 0.0, 0.0, -1.0, bw, bh],
-                    _ => [0.0, -1.0, 1.0, 0.0, 0.0, bw],
-                };
-                s.dict.set("Matrix", Obj::Array(m.iter().map(|x| real(*x)).collect()));
-            }
+            turn_form(&mut xo, &look, bw, bh);
             let r = d.add(xo);
             let (ap_ref, mut ap) = sub_dict(d, &wd, b"AP");
             ap.set("N", r);
@@ -1599,9 +1619,10 @@ pub fn ensure_appearances(d: &mut EditDoc) -> Result<usize> {
 /// frame of a signature field. Returns how many widgets were drawn.
 pub(crate) fn redraw(d: &mut EditDoc, only: Option<&[String]>) -> Result<usize> {
     let Some(af) = d.catalog().and_then(|c| d.dget(&c, b"AcroForm")).and_then(|a| a.as_dict().cloned()) else { return Ok(0) };
+    let only: Option<HashSet<&str>> = only.map(|names| names.iter().map(String::as_str).collect());
     let mut n = 0;
     for f in fields(d) {
-        if only.is_some_and(|names| !names.contains(&f.name)) {
+        if only.as_ref().is_some_and(|names| !names.contains(f.name.as_str())) {
             continue;
         }
         for w in &f.widgets {
@@ -1728,9 +1749,8 @@ fn apply_mk(d: &mut EditDoc, wd: &mut Dict, change: &FieldChange) {
         let Some(spec) = spec else { continue };
         match spec.and_then(|s| s.array()) {
             Some(parts) => mk.set(key, Obj::Array(parts)),
-            None => {
-                mk.remove(key);
-            }
+            // Table 189: the empty array is explicit transparency, not an absent entry.
+            None => mk.set(key, Obj::Array(Vec::new())),
         }
     }
     if let Some(caption) = &change.caption {

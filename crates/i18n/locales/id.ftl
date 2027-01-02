@@ -3765,3 +3765,20 @@ rename-file-trailing = Nama file tidak boleh diakhiri dengan spasi atau titik.
 rename-file-denied = Tidak dapat mengganti nama file ini. Periksa izin folder, atau simpan salinan sebagai gantinya.
 rename-file-failed = Tidak dapat mengganti nama file ini. Coba nama lain, atau simpan salinan sebagai gantinya.
 rename-file-done = Diganti nama menjadi { $name }
+
+## Find form fields: a form with no fields gets them, its blanks (empty cells, lines to write on, boxes to tick) looked over on the pages first.
+
+find-form-fields = Temukan bidang formulir
+kw-form-fields = dapat diisi, isi formulir, jadikan dapat diisi, deteksi bidang, bidang teks, kotak centang, bagian kosong
+fields-finding = Mencari bagian kosong…
+fields-found = { $count ->
+   *[other] { $count } bagian kosong ditemukan
+}
+fields-leave-out = Klik salah satu untuk mengecualikannya
+fields-add = { $count ->
+   *[other] Tambahkan { $count } bidang
+}
+fields-add-all = Tambahkan bidang formulir
+fields-none = Tidak ada bagian kosong yang ditemukan
+fields-failed = Tidak dapat mencari bagian kosong
+fields-add-failed = Tidak dapat menambahkan bidang

@@ -450,6 +450,7 @@ pub fn set_tool(s: &mut App, t: Tool) {
     if t != Tool::Select && super::measure::active(s) {
         super::measure::close(s);
     }
+    super::find_fields::close(s);
     close_note(s);
     super::text_edit::commit(s);
     super::text_box::commit(s);
@@ -537,6 +538,7 @@ fn start_sample_style(s: &mut App, target: SampleTarget) {
     if super::measure::active(s) {
         super::measure::close(s);
     }
+    super::find_fields::close(s);
     close_note(s);
     super::text_edit::commit(s);
     super::elements::reset(s);
@@ -570,7 +572,7 @@ fn start_sample_style(s: &mut App, target: SampleTarget) {
 /// Whether a press on the pages goes to a tool (armed, or a signature or stamp waiting to be
 /// placed) rather than to links and form fields.
 pub fn busy(s: &App) -> bool {
-    !(s.edit.mk.tool == Tool::Select || s.edit.mk.tool.marks()) || super::placement::active(s)
+    !(s.edit.mk.tool == Tool::Select || s.edit.mk.tool.marks()) || super::placement::active(s) || super::find_fields::active(s)
 }
 
 // ---- Acting ----
@@ -1272,6 +1274,9 @@ fn pick(s: &mut App, page: usize, pt: [f64; 2]) -> Option<Ref> {
 /// tool armed, only a text mark is picked so it can be recoloured or deleted without disarming.
 /// True when one was.
 pub fn click(s: &mut App, page: usize, pt: [f64; 2]) -> bool {
+    if super::find_fields::active(s) {
+        return false;
+    }
     let tool = s.edit.mk.tool;
     if tool != Tool::Select && !tool.marks() {
         return false;
@@ -2235,7 +2240,7 @@ pub fn delete_selected(s: &mut App) {
 
 /// A tool other than Select is armed (Esc puts it down, leaving Drawing or a text mark).
 pub fn armed(s: &App) -> bool {
-    (s.edit.mk.tool != Tool::Select && s.tab().is_some_and(|t| t.doc.is_some())) || super::measure::active(s)
+    (s.edit.mk.tool != Tool::Select && s.tab().is_some_and(|t| t.doc.is_some())) || super::measure::active(s) || super::find_fields::active(s)
 }
 
 /// Redaction is the tool (⌫ takes back its last mark).

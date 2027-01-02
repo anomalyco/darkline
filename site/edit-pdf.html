@@ -204,7 +204,7 @@ pre .c{color:var(--soft);}
         <div><dt>Drawings</dt><dd>Draw freehand, lines, arrows, rectangles and ellipses, and pick a line width from 1 to 8 points. Hold Shift to snap, so an ellipse becomes a circle. A drawing you pick can be moved, turned with its rotate handle, or, for a line or an arrow, reshaped by dragging its ends.</dd></div>
         <div><dt>Measurements</dt><dd>Set an architectural or metric scale, or calibrate between two points on the page. Measure length, perimeter, area, volume and counts using standard ISO 32000 viewports, and export a takeoff to CSV.</dd></div>
         <div><dt>Markups and review</dt><dd>Review every markup in a collapsible list with filters, sorting, review statuses and calibrated totals, then export to CSV or a summary PDF. Save frequent markups and measurements in the optional Saved tools panel, and import or export sets as JSON.</dd></div>
-        <div><dt>Forms</dt><dd>Type into fields where they are. Create text fields, check boxes, radio buttons, lists and buttons, or flatten a finished form.</dd></div>
+        <div><dt>Forms</dt><dd>Type into fields where they are. Create text fields, check boxes, radio buttons, lists and buttons, or flatten a finished form. Find form fields marks the blanks of a form that has no fields, for you to check before they become fields. It doesn’t read scans.</dd></div>
         <div><dt>Signatures</dt><dd>Draw or type a signature, or sign a copy with a certificate.</dd></div>
         <div><dt>Pages</dt><dd>Merge files or page ranges, split, reorder, duplicate, delete, rotate, crop to the content and resize to A4, Letter or any size. Replace revised pages while keeping existing markups, measurements and links. More on <a href="../merge-pdf/">merging</a>, <a href="../split-pdf/">splitting</a> and <a href="../compare-pdf/">comparing revisions</a>.</dd></div>
         <div><dt>The file</dt><dd>Reduce the file size, repair a damaged file, or protect it with a password.</dd></div>
@@ -236,8 +236,10 @@ darkline edit-table invoice.pdf --page 1 --table 1 --add-row 3 -o invoice-row.pd
 darkline merge cover.pdf exhibit-a.pdf:1-4 exhibit-b.pdf -o packet.pdf
 darkline number packet.pdf --bates EXH -o packet-numbered.pdf
 
-<span class="c"># Fill a form, then flatten it</span>
-darkline form fill contract.pdf --set ClientName="Acme Corp" -o contract-filled.pdf
+<span class="c"># Find the blanks of a form with no fields, then fill and flatten it</span>
+darkline form detect contract.pdf
+darkline form detect contract.pdf --skip 2 -o contract-fields.pdf
+darkline form fill contract-fields.pdf --set ClientName="Acme Corp" -o contract-filled.pdf
 darkline form flatten contract-filled.pdf -o contract-final.pdf
 
 <span class="c"># Set a drawing scale and export measurements to CSV</span>

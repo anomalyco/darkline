@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
 use std::sync::mpsc::channel;
+use std::time::{Duration, Instant};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 
 const HOST: &str = "desktop-ui-tools-surface";
@@ -105,6 +106,10 @@ pub(super) enum Action {
     JumpEpub,
     /// Click Back or Forward in the toolbar on the read-only EPUB.
     NavToolbar { forward: bool },
+    /// Find form fields on flat forms: 0 toggles a blank off and adds the rest, 1 adds both and
+    /// undoes them in one step, 2 checks the no-blanks note fits in each language; temp tabs
+    /// restored afterwards.
+    FindFields { kind: u8 },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -198,6 +203,8 @@ pub(super) struct PanelSnap {
     popover_rect: Option<[f32; 4]>,
     group_rects: Vec<[f32; 4]>,
     a11y_issues: Vec<String>,
+    /// All tools listed find-form-fields.
+    find_form_fields: bool,
 }
 
 /// What's over the window: the last dialog's name, else the page tool armed.
@@ -225,6 +232,235 @@ fn click(rt: &mut Rt, k: &str) -> Result<(), String> {
 fn open_panel(rt: &mut Rt) -> Result<(), String> {
     click(rt, "more")?;
     click(rt, "more-all-tools")
+}
+
+fn flat_form_pdf() -> Vec<u8> {
+    let content = "0.05 0.05 0.05 RG 1 w 80 180 150 20 re S\n0.05 0.05 0.05 RG 1 w 80 120 150 20 re S\n0 0 0 rg BT /F1 10 Tf 30 186 Td (Surname:) Tj ET\nBT /F1 10 Tf 30 126 Td (Email:) Tj ET\n";
+    common::pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 260] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+    ])
+}
+
+fn has_key(rt: &Rt, key: &str) -> bool {
+    rt.elements().into_iter().any(|e| !e.exiting && e.opacity > 0.01 && e.key.as_deref() == Some(key))
+}
+
+fn key_words(rt: &Rt, key: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for e in rt.elements() {
+        if e.exiting || e.opacity <= 0.01 || e.layer_opacity <= 0.01 {
+            continue;
+        }
+        if e.key.as_deref() == Some(key) {
+            for w in [e.label.clone(), e.accessible_name.clone(), e.text.clone()].into_iter().flatten() {
+                if !w.is_empty() && !out.contains(&w) {
+                    out.push(w);
+                }
+            }
+        }
+        if e.role == "text"
+            && e.path.contains(key)
+            && let Some(t) = &e.text
+            && !t.is_empty()
+            && !out.contains(t)
+        {
+            out.push(t.clone());
+        }
+    }
+    out
+}
+
+fn pump(rt: &mut Rt) {
+    rt.frame(super::FRAME);
+    rt.settle_all();
+}
+
+fn wait_for(rt: &mut Rt, what: &str, done: impl Fn(&Rt) -> bool) -> Result<(), String> {
+    let start = Instant::now();
+    let mut n = 0u32;
+    while !done(rt) {
+        if let Some(e) = &rt.state.edit.error {
+            return Err(format!("{what}: edit error {e}"));
+        }
+        if start.elapsed() > Duration::from_secs(5) {
+            return Err(format!("{what}: timed out"));
+        }
+        n += 1;
+        if n % 16 == 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        } else {
+            std::thread::yield_now();
+        }
+        pump(rt);
+    }
+    settle(rt);
+    Ok(())
+}
+
+fn set_language(rt: &mut Rt, tag: &str) {
+    reader_desktop::config::set("language", Some(tag));
+    reader_desktop::i18n::reread();
+    rt.invalidate();
+    settle(rt);
+}
+
+fn trigger_find_fields(rt: &mut Rt) -> Result<(), String> {
+    open_panel(rt)?;
+    click(rt, "all-tools-find-form-fields")
+}
+
+/// Open `bytes` as a temp tab, run `f` on it, then remove it and put the original tab, sidebar
+/// and panel back, so the test's model and snapshot stay untouched.
+fn with_temp_pdf(rt: &mut Rt, dir: &Path, name: &str, bytes: Vec<u8>, f: impl FnOnce(&mut Rt) -> Result<(), String>) -> Result<(), String> {
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).map_err(|e| format!("write {name}: {e}"))?;
+    let before_ids: Vec<u64> = rt.state.tabs.iter().map(|t| t.id).collect();
+    let orig_active_id = rt.state.tabs.get(rt.state.active).map(|t| t.id);
+    let prev_sidebar = rt.state.sidebar;
+    let prev_notes = rt.state.edit.nt.open;
+    let prev_panel = rt.state.edit.panel;
+    let prev_preferred = rt.state.edit.preferred_panel;
+    let prev_popup = rt.state.popup.take();
+    rt.state.open_path(path);
+    settle(rt);
+    let Some(temp) = rt.state.tabs.iter().find(|t| !before_ids.contains(&t.id)).map(|t| t.id) else {
+        rt.state.popup = prev_popup;
+        return Err(format!("{name}: no tab opened"));
+    };
+    let outcome = (|| -> Result<(), String> {
+        if let Some(i) = rt.state.tabs.iter().position(|t| t.id == temp) {
+            rt.state.active = i;
+        }
+        rt.invalidate();
+        wait_for(rt, &format!("{name} layout"), |rt| rt.state.tab().is_some_and(|t| t.id == temp && t.doc.is_some() && t.view.layout.len() > 0))?;
+        f(rt)
+    })();
+    reader_desktop::edit::find_fields::close(&mut rt.state);
+    rt.state.edit.ff = Default::default();
+    rt.state.edit.error = None;
+    if rt.state.edit.fm.focus.is_some_and(|f| f.0 == temp) {
+        rt.state.edit.fm.focus = None;
+    }
+    if let Some(i) = rt.state.tabs.iter().position(|t| t.id == temp) {
+        rt.state.tabs.remove(i);
+    }
+    rt.state.edit.panel = prev_panel;
+    rt.state.edit.preferred_panel = prev_preferred;
+    rt.state.sidebar = prev_sidebar;
+    rt.state.edit.nt.open = prev_notes;
+    rt.state.popup = prev_popup;
+    if let Some(id) = orig_active_id
+        && let Some(i) = rt.state.tabs.iter().position(|t| t.id == id)
+    {
+        rt.state.active = i;
+    } else {
+        rt.state.active = rt.state.active.min(rt.state.tabs.len().saturating_sub(1));
+    }
+    settle(rt);
+    outcome
+}
+
+fn check_note_fit(rt: &Rt, tag: &str) -> Result<String, String> {
+    let elems = rt.elements();
+    let note = elems
+        .iter()
+        .find(|e| !e.exiting && e.opacity > 0.01 && e.key.as_deref() == Some("fields-note"))
+        .ok_or_else(|| format!("{tag}: fields-note is missing"))?;
+    let note_rect = note.rect;
+    if note_rect[0] < -0.5 || note_rect[1] < -0.5 || note_rect[0] + note_rect[2] > WINDOW.0 + 0.5 || note_rect[1] + note_rect[3] > WINDOW.1 + 0.5 || note_rect[2] > WINDOW.0 + 0.5 {
+        return Err(format!("{tag}: fields-note {note_rect:?} leaves the window {WINDOW:?}"));
+    }
+    let text = elems
+        .iter()
+        .filter(|e| !e.exiting && e.opacity > 0.01 && e.role == "text" && e.path.contains("fields-note"))
+        .find(|e| e.text.as_deref().is_some_and(|t| !t.trim().is_empty()))
+        .ok_or_else(|| format!("{tag}: fields-note has no text"))?;
+    let text_rect = text.rect;
+    let laid = text.text_size.map_or(text_rect[2], |s| s[0].max(text_rect[2]));
+    if text.text_cut {
+        return Err(format!("{tag}: fields-note text was cut"));
+    }
+    if note_rect[2] + 0.5 < laid {
+        return Err(format!("{tag}: fields-note width {:.1} doesn't fit its text {:.1}", note_rect[2], laid));
+    }
+    if text_rect[0] < note_rect[0] - 0.5 || text_rect[0] + text_rect[2] > note_rect[0] + note_rect[2] + 0.5 {
+        return Err(format!("{tag}: fields-note text {text_rect:?} escapes note {note_rect:?}"));
+    }
+    Ok(text.text.clone().unwrap_or_default())
+}
+
+fn run_find_fields(rt: &mut Rt, dir: &Path, kind: u8) -> Result<(), String> {
+    set_language(rt, "en");
+    match kind {
+        0 => with_temp_pdf(rt, dir, "tools-find-toggled.pdf", flat_form_pdf(), |rt| {
+            trigger_find_fields(rt)?;
+            wait_for(rt, "find fields review", |rt| has_key(rt, "fields-pill") && has_key(rt, "fields-add") && has_key(rt, "blank-0") && has_key(rt, "blank-1"))?;
+            let before = key_words(rt, "fields-add").join(" ");
+            click(rt, "blank-0")?;
+            if has_key(rt, "fields-add") {
+                let after = key_words(rt, "fields-add").join(" ");
+                if !before.is_empty() && !after.is_empty() && before == after {
+                    return Err(format!("toggling blank-0 off didn't update fields-add ({before:?} -> {after:?})"));
+                }
+            }
+            click(rt, "fields-add")?;
+            wait_for(rt, "one field added", |rt| rt.state.tab().is_some_and(|t| t.edit.fields.len() == 1))?;
+            Ok(())
+        }),
+        1 => with_temp_pdf(rt, dir, "tools-find-undo.pdf", flat_form_pdf(), |rt| {
+            trigger_find_fields(rt)?;
+            wait_for(rt, "find fields review for undo", |rt| has_key(rt, "fields-pill") && has_key(rt, "fields-add") && has_key(rt, "blank-0") && has_key(rt, "blank-1"))?;
+            click(rt, "fields-add")?;
+            wait_for(rt, "two fields added", |rt| rt.state.tab().is_some_and(|t| t.edit.fields.len() == 2))?;
+            wait_for(rt, "first added field focused", |rt| rt.elements().into_iter().any(|e| !e.exiting && e.focused && e.key.as_deref().is_some_and(|k| k.starts_with("form-"))))?;
+            if !rt.state.edit.fm.text.text.is_empty() {
+                return Err("typing present before single-step undo".into());
+            }
+            key(rt, Key::Text("z".into()), super::primary_mod());
+            settle(rt);
+            let left = rt.state.tab().map_or(usize::MAX, |t| t.edit.fields.len());
+            if left != 0 {
+                return Err(format!("single-step undo left {left} of 2 added fields"));
+            }
+            Ok(())
+        }),
+        2 => with_temp_pdf(rt, dir, "tools-find-empty.pdf", common::pages_by_width(&[400]), |rt| {
+            trigger_find_fields(rt)?;
+            wait_for(rt, "no blanks note", |rt| has_key(rt, "fields-note"))?;
+            let mut en_text: Option<String> = None;
+            let mut outcome = Ok(());
+            for tag in ["en", "es", "de", "pt-BR", "id"] {
+                set_language(rt, tag);
+                if !has_key(rt, "fields-note") {
+                    outcome = Err(format!("{tag}: fields-note disappeared"));
+                    break;
+                }
+                match check_note_fit(rt, tag) {
+                    Ok(text) => {
+                        if tag == "en" {
+                            en_text = Some(text);
+                        } else if en_text.as_deref() == Some(text.as_str()) {
+                            outcome = Err(format!("{tag}: fields-note stayed in English"));
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        outcome = Err(e);
+                        break;
+                    }
+                }
+            }
+            set_language(rt, "en");
+            outcome
+        }),
+        _ => Err(format!("unknown find-fields check {kind}")),
+    }?;
+    rt.state.edit.error = None;
+    Ok(())
 }
 
 fn panel_snap(rt: &mut Rt, narrow: bool, baseline_a11y: &[String]) -> PanelSnap {
@@ -264,6 +500,7 @@ fn panel_snap(rt: &mut Rt, narrow: bool, baseline_a11y: &[String]) -> PanelSnap 
         popover_rect: rt.presented("all-tools-content").map(|(r, _)| r),
         group_rects,
         a11y_issues,
+        find_form_fields: has("find-form-fields"),
     }
 }
 
@@ -335,6 +572,9 @@ fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>, dir: &Path) -> Result<
         }
         Action::NavToolbar { forward } => {
             click(rt, if *forward { "tool-forward" } else { "tool-back" })?;
+        }
+        Action::FindFields { kind } => {
+            run_find_fields(rt, dir, *kind)?;
         }
     }
     settle(rt);
@@ -547,7 +787,8 @@ fn open(m: &mut Model, file: usize) {
     match slug {
         Some(s) if file == BROKEN => m.tabs[m.active].left = Some(s),
         Some(s) => m.shown = runs(s, file),
-        None => {}
+        // Re-opening an already-open tab replaces its pending task with None (App::open_path).
+        None => m.tabs[m.active].left = None,
     }
 }
 
@@ -595,6 +836,9 @@ impl Test for ToolsSurface {
             let wide_w = if m.epub_tab().is_some() { 5 } else { 2 };
             out.push(Choice::exact(Action::Panel { narrow: false }).weight(wide_w));
             out.push(Choice::exact(Action::Panel { narrow: true }).weight(2));
+            for kind in 0..3 {
+                out.push(Choice::exact(Action::FindFields { kind }).weight(5));
+            }
         }
         if let Some(file) = m.pdf_document() {
             for (i, (id, _)) in SHOWS.iter().enumerate() {
@@ -673,6 +917,9 @@ impl Test for ToolsSurface {
                     }
                 }
             }
+            // The action opens a temp form in a temp tab and restores the window, so the model
+            // keeps its tabs and nothing changed.
+            Action::FindFields { .. } => {}
         }
         w.send(HOST, action);
         Ok(())
@@ -724,6 +971,13 @@ impl Test for ToolsSurface {
             return fail("toolbar", format!("the toolbar's tools should be {own:?}"));
         }
         if let Some(tab) = m.epub_tab() {
+            if pin_applies_to_epub("find-form-fields")
+                || snap.listed.iter().any(|id| id == "find-form-fields")
+                || snap.drawn.iter().any(|id| id == "find-form-fields")
+                || snap.panel.as_ref().is_some_and(|p| p.find_form_fields)
+            {
+                return fail("readonly-find-fields", "find-form-fields is an edit tool and must stay hidden on a read-only EPUB".into());
+            }
             let want_drawn: Vec<&str> = m.pins.iter().map(|&i| PINS[i]).filter(|id| pin_applies_to_epub(id)).collect();
             if snap.drawn != want_drawn {
                 return fail("readonly-toolbar", format!("EPUB live toolbar should draw {want_drawn:?}, got {:?}", snap.drawn));
@@ -749,6 +1003,9 @@ impl Test for ToolsSurface {
             }
         }
         if let Some(p) = &snap.panel {
+            if m.epub_tab().is_none() && !p.find_form_fields {
+                return fail("panel-find-fields", "All tools on a PDF should list find-form-fields".into());
+            }
             let want_groups = if m.epub_tab().is_some() { 2 } else { toolbox::GROUPS.len() };
             if !p.missing.is_empty() || !p.extra.is_empty() || !p.off.is_empty() || p.groups != want_groups {
                 return fail("panel", format!("All tools should list every tool that can run now ({want_groups} groups), each in its place"));

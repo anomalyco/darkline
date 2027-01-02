@@ -1344,6 +1344,7 @@ fn table() -> Vec<Command> {
         #[cfg(not(feature = "fs"))]
         plain("Tools", msg::CERT_COMMAND, |s, _| crate::signatures::sign(s)).edit_doc(),
         item("Tools", msg::STAMPS, per("ctrl+cmd+j", "ctrl+shift+j", "ctrl+shift+j"), |s, _| crate::edit::stamping::start(s)).edit_tool("stamps", &crate::edit::stamping::ICON),
+        plain("Tools", msg::FIND_FORM_FIELDS, crate::edit::find_fields::open).edit_tool("find-form-fields", &crate::toolbox::FORM_FIELDS).keywords_(msg::KW_FORM_FIELDS),
         plain("Tools", msg::STAMP, |s, tx| crate::edit::document::pick(s, "stamp", tx)).edit_tool("stamp", &crate::tools::STAMP),
         plain("Tools", msg::REMOVE_WATERMARKS, crate::edit::watermarks::open).edit_pinned("remove-watermarks", &crate::toolbox::NO_WATERMARK).keywords_(msg::KW_WATERMARKS),
         separator("Tools"),
@@ -1485,6 +1486,7 @@ fn table() -> Vec<Command> {
         key(Picked, msg::MARKUP_MOVE_UP, same("shift+up"), |s, _| crate::edit::markup::nudge(s, [0.0, -10.0])).when(crate::edit::markup::nudgeable).id_("move-picked-up-far"),
         key(Picked, msg::MARKUP_MOVE_DOWN, same("shift+down"), |s, _| crate::edit::markup::nudge(s, [0.0, 10.0])).when(crate::edit::markup::nudgeable).id_("move-picked-down-far"),
         key(Markup, msg::ADD_TEXT_BOX, same("enter"), |s, _| crate::edit::markup::place_in_view(s)).when(crate::edit::markup::boxing).instead(&["grid-open", "choose", "scan-next-page"]).id_("place-text-box"),
+        key(Markup, msg::FIELDS_ADD_ALL, same("enter"), crate::edit::find_fields::add).when(crate::edit::find_fields::ready).instead(&["grid-open", "rename-bookmark"]).id_("add-form-fields"),
         key(Markup, msg::MEASURE_FINISH_SHAPE, same("enter"), |s, _| {
             crate::edit::measure::finish_draft(s);
         })
