@@ -178,7 +178,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let dark = appearance::dark(system_dark);
     let insets = cx.chrome_insets();
     // The strip's width matters only while the tabs can't all have their full width.
-    let fits = chrome::full_strip_w(s.tabs.len());
+    let fits = chrome::full_strip_w(s.tabs.len() + usize::from(s.windows.current_incoming_active));
     let strip_w = cx.layout_with(chrome::STRIP, move |r| (r[2] < fits).then_some(r[2])).flatten();
     chrome::set_increased_contrast(cx.system_increased_contrast() || cx.system_contrast().is_some());
     let k = chrome::kit(dark);

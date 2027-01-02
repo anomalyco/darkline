@@ -2016,8 +2016,9 @@ pub fn transfer_layer(s: &App, k: &Kit, cx: &mut Cx<App>, layer: &mut Vec<El>) {
                 if *vertical {
                     (r[0], r[1] + 1.0, r[2], (r[3] - 2.0).min(crate::rail::row_height()))
                 } else {
+                    let top_inset = crate::chrome::tab_bar_metrics(cx.chrome_insets(), s.observed_text_scale.get()).3;
                     let ph = 28.0_f32.min(r[3]);
-                    let py = r[1] + ((r[3] - ph) * 0.5).max(0.0);
+                    let py = r[1] + top_inset.min((r[3] - ph).max(0.0));
                     (r[0], py, r[2], ph)
                 }
             } else if *vertical {
@@ -2030,7 +2031,8 @@ pub fn transfer_layer(s: &App, k: &Kit, cx: &mut Cx<App>, layer: &mut Vec<El>) {
                 let w = 168.0_f32.min((sr[2] - 8.0).max(80.0));
                 let h = 28.0;
                 let x = (local[0] - tr.grab[0].clamp(12.0, w - 12.0)).clamp(sr[0], (sr[0] + sr[2] - w).max(sr[0]));
-                let y = sr[1] + ((sr[3] - h) * 0.5).max(0.0);
+                let top_inset = crate::chrome::tab_bar_metrics(cx.chrome_insets(), s.observed_text_scale.get()).3;
+                let y = sr[1] + top_inset.min((sr[3] - h).max(0.0));
                 (x, y, w, h)
             };
             drop(geom);

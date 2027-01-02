@@ -433,7 +433,7 @@ fn horizontal_tab_kit(dark: bool) -> &'static Kit {
 }
 
 /// Titlebar height, top row padding, leading padding, and visual 28 pt pill top inset.
-fn tab_bar_metrics(insets: rune::ChromeInsets, text_scale: f32) -> (f32, f32, f32, f32) {
+pub(crate) fn tab_bar_metrics(insets: rune::ChromeInsets, text_scale: f32) -> (f32, f32, f32, f32) {
     // Rune draws the window's caption buttons in this row (Windows, frameless Linux).
     let caption_row = cfg!(target_os = "windows") || (cfg!(target_os = "linux") && insets.height > 0.0);
     let (row_pad, leading_pad) = match () {
@@ -1113,7 +1113,7 @@ pub(crate) fn strip(s: &App, k: &Kit, strip_w: Option<f32>, vertical: bool, comp
                     if !compact {
                         let (left, right) = (32.0, 26.0);
                         let is_active = s.tab().is_some_and(|t| t.id == tab_id);
-                        let ink = if is_active && s.window_focused { c.text_strong } else if is_active { c.text_muted } else { c.text_base };
+                        let ink = if is_active && s.window_focused { c.text_strong } else if is_active || s.window_focused { c.text_base } else { c.text_muted };
                         let label = text(label.to_owned()).font(k.ty.ui_compact).color(ink).truncate_middle().w_full().a11y_hidden();
                         let title_row = row().pin(Some(left), Some(0.0), Some(right), Some(0.0)).center_y().child(label);
                         let title_row = if is_active && !s.settings.open && crate::rename::can_rename_tab(s, tab) {
