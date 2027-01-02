@@ -344,6 +344,7 @@ markup-move-left = Sola taşı
 markup-move-right = Sağa taşı
 markup-move-up = Yukarı taşı
 markup-move-down = Aşağı taşı
+markup-move-pill = Araç çubuğunu taşı
 markup-delete-note = Notu sil
 markup-remove-highlight = Vurguyu kaldır
 markup-remove-underline = Alt çizgiyi kaldır

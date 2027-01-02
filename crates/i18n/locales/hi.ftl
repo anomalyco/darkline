@@ -341,6 +341,7 @@ markup-move-left = बाएँ ले जाएँ
 markup-move-right = दाएँ ले जाएँ
 markup-move-up = ऊपर ले जाएँ
 markup-move-down = नीचे ले जाएँ
+markup-move-pill = टूलबार ले जाएँ
 markup-delete-note = नोट हटाएँ
 markup-remove-highlight = हाइलाइट हटाएँ
 markup-remove-underline = अंडरलाइन हटाएँ

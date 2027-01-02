@@ -377,14 +377,23 @@ pub fn layers(s: &App, k: &Kit, layer: &mut Vec<El>) {
     }
 }
 
+/// The selected pages' strip is showing, across the canvas's top: its height, one strip's (`STRIP_H`),
+/// is what Drawing's pill drops by when it sits along the top.
+pub fn strip_shown(s: &App) -> bool {
+    page_commands::count(s) > 0 && !s.custom.open && page_commands::ALL.iter().any(|c| c.is_bar() && c.applies(s))
+}
+
+/// A strip's height: its large buttons (28) and their inset (4) above and below.
+pub const STRIP_H: f32 = 36.0;
+
 /// The pages selected in the sidebar or the grid: their strip, at the top left of the pages
 /// (beside the sidebar), with how many, the commands marked for it (Rotate, Extract, Delete) and
 /// ⋯ for the rest.
 pub fn strip(s: &App, k: &Kit) -> Option<El> {
-    let n = page_commands::count(s);
-    if n == 0 || s.custom.open || !page_commands::ALL.iter().any(|c| c.is_bar() && c.applies(s)) {
+    if !strip_shown(s) {
         return None;
     }
+    let n = page_commands::count(s);
     use crate::edit::markup::strip_button as b;
     let ck = crate::chrome::capsule_kit(k.dark);
     let first = page_commands::selected(s).and_then(|sel| sel.first().copied()).unwrap_or(0);

@@ -369,6 +369,7 @@ markup-move-left = Сдвинуть влево
 markup-move-right = Сдвинуть вправо
 markup-move-up = Сдвинуть вверх
 markup-move-down = Сдвинуть вниз
+markup-move-pill = Переместить панель инструментов
 markup-delete-note = Удалить примечание
 markup-remove-highlight = Убрать выделение
 markup-remove-underline = Убрать подчёркивание

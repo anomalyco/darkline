@@ -372,6 +372,7 @@ markup-move-left = Sposta a sinistra
 markup-move-right = Sposta a destra
 markup-move-up = Sposta in alto
 markup-move-down = Sposta in basso
+markup-move-pill = Sposta barra degli strumenti
 markup-delete-note = Elimina nota
 markup-remove-highlight = Rimuovi evidenziazione
 markup-remove-underline = Rimuovi sottolineatura

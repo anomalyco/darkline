@@ -372,6 +372,7 @@ markup-move-left = Mover a la izquierda
 markup-move-right = Mover a la derecha
 markup-move-up = Mover arriba
 markup-move-down = Mover abajo
+markup-move-pill = Mover barra de herramientas
 markup-delete-note = Eliminar nota
 markup-remove-highlight = Quitar resaltado
 markup-remove-underline = Quitar subrayado

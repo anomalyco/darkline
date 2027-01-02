@@ -372,6 +372,7 @@ markup-move-left = Mover para a esquerda
 markup-move-right = Mover para a direita
 markup-move-up = Mover para cima
 markup-move-down = Mover para baixo
+markup-move-pill = Mover barra de ferramentas
 markup-delete-note = Apagar nota
 markup-remove-highlight = Remover realce
 markup-remove-underline = Remover sublinhado

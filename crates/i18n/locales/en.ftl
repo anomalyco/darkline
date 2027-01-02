@@ -677,6 +677,8 @@ markup-move-left = Move left
 markup-move-right = Move right
 markup-move-up = Move up
 markup-move-down = Move down
+# Tooltip and menu title of the drawing pill's grip, which moves the pill to a corner or an edge's middle.
+markup-move-pill = Move toolbar
 # All apps, the trash button for a sticky note.
 markup-delete-note = Delete note
 # All apps, the selected object’s menu.

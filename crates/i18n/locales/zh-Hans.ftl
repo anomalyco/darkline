@@ -329,6 +329,7 @@ markup-move-left = 左移
 markup-move-right = 右移
 markup-move-up = 上移
 markup-move-down = 下移
+markup-move-pill = 移动工具栏
 markup-delete-note = 删除备注
 markup-remove-highlight = 移除高亮
 markup-remove-underline = 移除下划线

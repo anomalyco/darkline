@@ -359,6 +359,7 @@ markup-move-left = Nach links verschieben
 markup-move-right = Nach rechts verschieben
 markup-move-up = Nach oben verschieben
 markup-move-down = Nach unten verschieben
+markup-move-pill = Werkzeugleiste verschieben
 markup-delete-note = Notiz löschen
 markup-remove-highlight = Hervorhebung entfernen
 markup-remove-underline = Unterstreichung entfernen

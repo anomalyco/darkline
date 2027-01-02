@@ -47,6 +47,7 @@ How Darkline moves, looks and reads. One rule a line; the note after it says whe
 - Its items share its width equally (a word that doesn't fit its cell drops every item's word, never one), or keep one gap between them when they're as wide as their words. *(Material navigation bar)*
 - A selected item's highlight is its own cell's concentric capsule, the item's full height, never a smaller mark with a radius of its own. *(opencode-ios: `ConcentricRectangle` inside the glass)*
 - A trailing action (Done) is an item like the rest: the same height and inset, a concentric capsule, in the primary style (the theme colour, white on it). *(opencode-ios composer's send button; owner)*
+- A pill that moves (Drawing's) does so by a grip, to an edge's middle or a corner, one inset from the edges all round. In a corner it stands as a panel listing its items with their words, as wide as the widest, its rows concentric with its corners. *(owner)*
 
 ### Words
 

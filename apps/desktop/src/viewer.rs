@@ -902,8 +902,10 @@ pub fn pane(app: &App, k: &Kit, dark: bool, side: Option<usize>) -> El {
     over.extend(crate::edit::pages::strip(app, k));
     let drawing = crate::edit::markup::pill(app, k);
     let measuring = if crate::edit::measure::active(app) { crate::edit::measure::pill(app, k) } else { None };
-    // An agent's pill and the status pills stack over Drawing's or redaction's pill.
-    let foot = if drawing.is_some() || measuring.is_some() { 76.0 } else { 12.0 };
+    // An agent's pill and the status pills stack over Measure's, or over Drawing's, Format
+    // painter's or redaction's when it lies along the foot.
+    let along_foot = drawing.is_some() && !(app.edit.mk.tool.draws() && (app.edit.mk.pill_at < 3 || crate::edit::markup::upright(app)));
+    let foot = if measuring.is_some() { 76.0 } else if along_foot { 64.0 } else { 12.0 };
     over.extend(drawing);
     over.extend(measuring);
     over.extend(crate::chrome::find_bar(app, k));

@@ -1291,6 +1291,7 @@ fn perform(rt: &mut Rt, a: Action, m: &Model, dir: &std::path::Path, planted: bo
             markup::set_tool(&mut rt.state, if rect { Tool::Rect } else { Tool::Ink });
             settle(rt);
             let mut keys = vec![
+                "pill-grip",
                 "pill-Pen",
                 "pill-Rectangle",
                 "pill-Ellipse",
