@@ -1,12 +1,15 @@
 //! A mouse wheel's notches gliding (#491) through the real app on Rune's headless Runtime, on its
 //! frame clock: a notch moves a quarter of the way on its own frame and glides a frame at a time,
 //! never past where it goes, landing exactly there within its 0.24 s (16 frames at 60 Hz);
-//! notches in a row add up and a turn goes back from where the view is. A trackpad, a jump to a
+//! notches in a row add up, each going on at the glide's speed with no jump of its own (#1286),
+//! and a turn goes back from where the view is. A trackpad, a jump to a
 //! page, a zoom or a press ends a glide where it is, and nothing moves the view after; under
 //! Reduce Motion a notch lands at once. A synced split's other pane keeps following every frame.
 //!
-//! --plant-bug sends the wheel's notches as plain line steps, as the desktop had them before
-//! #491: they jump instead of gliding.
+//! --plant-bug (`wheel-notch-jumps`) sends the wheel's notches as plain line steps, as the desktop
+//! had them before #491: they jump instead of gliding. --bug-name `wheel-notch-resets-speed`
+//! reproduces the pre-#1288 regression where a same-direction mid-glide notch drops its velocity
+//! to zero and restarts with a quarter-distance lurch.
 
 use super::{Desktop, FRAME, MULTI, finish_tiles, name, primary_mod, settle, snap, write_fixtures};
 use crate::common;
@@ -19,6 +22,9 @@ use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 
 const HOST: &str = "desktop-ui-wheel-glide";
 const BUG: &str = "wheel-notch-jumps";
+const BUG_RESETS_SPEED: &str = "wheel-notch-resets-speed";
+/// Angular frequency ω = 2π / 0.24 rad/s of `WheelCurve::FAST_START_SPRING`.
+const OMEGA: f64 = std::f64::consts::TAU / 0.24;
 /// Frames a glide may take at 60 Hz: its 0.24 s, and one for the frame it lands on.
 const LANDS_IN: u32 = 16;
 /// Rune's run of wheel deltas (`RUN_IDLE`): a notch within it of a precision touchpad's last
@@ -54,6 +60,39 @@ struct Track {
     since: u32,
     reduced: bool,
     precise_at: Option<f64>,
+    /// Momentum carry-over `(dir, prev_step)` to verify on the frame immediately after a
+    /// same-direction mid-glide notch so velocity-reset stalls cannot hide.
+    carried: Option<(f32, f32)>,
+}
+
+fn check_bounds(rt: &Rt, what: &str) -> Result<(), String> {
+    let now = y(rt);
+    let bot = bottom(rt);
+    if !now.is_finite() || now < -0.5 || now > bot + 0.5 {
+        return Err(format!("{what}: scroll {now} escaped document bounds [0, {bot}]"));
+    }
+    Ok(())
+}
+
+/// Checks that a glide continuing with preserved momentum advances strictly faster than a
+/// zero-velocity restart on the frame immediately following a same-direction mid-glide notch.
+fn check_carried_step(was: f32, now: f32, g: f32, dir: f32, prev_step: f32) -> Result<(), String> {
+    let rem = (g - was).abs();
+    if (g - was) * dir <= 0.0 || rem < 20.0 {
+        return Ok(());
+    }
+    let wt = OMEGA * FRAME;
+    let zero_vel_frac = (1.0 - (-wt).exp() * (1.0 + wt)) as f32;
+    let step = (now - was) * dir;
+    let zero_vel = rem * zero_vel_frac;
+    let extra = (prev_step * 0.35).min(rem * 0.22);
+    let min_step = zero_vel + extra - 1.5;
+    if step < min_step {
+        return Err(format!(
+            "a mid-glide notch stalled on the next frame: moved {step} from {was} toward {g} (need >= {min_step}, zero-velocity is {zero_vel}, prev step {prev_step})"
+        ));
+    }
+    Ok(())
 }
 
 pub(super) struct Glide {
@@ -123,12 +162,17 @@ fn frame(rt: &mut Rt, t: &mut Track) -> Result<(), String> {
 
 /// The view after a frame that began at `was`.
 fn framed(rt: &Rt, t: &mut Track, was: f32) -> Result<(), String> {
+    check_bounds(rt, "frame")?;
     let now = y(rt);
+    let carried = t.carried.take();
     match t.goal {
         Some(g) => {
             t.since += 1;
             if now < was.min(g) - 0.5 || now > was.max(g) + 0.5 {
                 return Err(format!("a glide from {was} to {g} went to {now}"));
+            }
+            if let Some((dir, prev_step)) = carried {
+                check_carried_step(was, now, g, dir, prev_step)?;
             }
             if !gliding(rt) {
                 if (now - g).abs() > 0.5 {
@@ -152,20 +196,53 @@ fn ended(rt: &Rt, t: &mut Track, what: &str) -> Result<(), String> {
         return Err(format!("a glide carried on after {what}"));
     }
     t.goal = None;
+    t.carried = None;
     Ok(())
 }
 
-fn notch(rt: &mut Rt, t: &mut Track, down: bool, n: u8, planted: bool) -> Result<(), String> {
+fn notch(rt: &mut Rt, t: &mut Track, down: bool, n: u8, bug: Option<&str>) -> Result<(), String> {
+    let planted_jumps = bug == Some(BUG);
+    let planted_reset = bug == Some(BUG_RESETS_SPEED);
     let (x, yy) = middle(rt)?;
     let before = y(rt);
     let d = f32::from(n) * if down { 100.0 } else { -100.0 };
     let bottom = bottom(rt);
     let flying = t.goal.filter(|_| gliding(rt));
+    let carried = t.carried.take();
     let synced = off_sync(rt);
-    // The frame that takes it starts it, on its clock; one on its way steps a frame first.
-    rt.pointer_move(x, yy);
-    rt.wheel_event(WheelEvent::new(0.0, -d).at(x, yy).notch(!planted));
-    rt.frame(FRAME);
+    let idle_before = t.precise_at.map(|at| rt.clock() - at);
+    let in_touchpad_run = idle_before.is_some_and(|i| i <= RUN_IDLE + 2.0 * FRAME);
+    if planted_reset
+        && !t.reduced
+        && !in_touchpad_run
+        && let Some(g) = flying
+        && (g - before) * d > 0.0
+    {
+        // Pre-#1288 regression: step the running glide one frame, then drop its velocity to zero
+        // and restart from rest with a quarter-distance lurch toward the same `g + d` target.
+        rt.pointer_move(x, yy);
+        rt.frame(FRAME);
+        let cur = y(rt);
+        let total_d = if gliding(rt)
+            && let Some(old_to) = rt.state.tab().and_then(|tab| tab.view.notch_to())
+            && (old_to[1] - before) * d > 0.0
+        {
+            if let Some(tab) = rt.state.tab_mut() {
+                tab.view.stop_notch();
+            }
+            (old_to[1] - cur) + d
+        } else {
+            d
+        };
+        let now = rt.clock();
+        rt.state.notch(0.0, total_d, now);
+    } else {
+        // The frame that takes it starts it, on its clock; one on its way steps a frame first.
+        rt.pointer_move(x, yy);
+        rt.wheel_event(WheelEvent::new(0.0, -d).at(x, yy).notch(!planted_jumps));
+        rt.frame(FRAME);
+    }
+    check_bounds(rt, "notch")?;
     let after = y(rt);
     followed(rt, synced)?;
     // In a precision touchpad's run (a frame either side of its end: either).
@@ -215,11 +292,27 @@ fn notch(rt: &mut Rt, t: &mut Track, down: bool, n: u8, planted: bool) -> Result
     if flying.is_none() && (after - first).abs() > 1.0 {
         return Err(format!("a notch from {before} to {goal} went to {after} on its frame, not a quarter of the way ({first})"));
     }
-    // On a glide, its frame steps the old one first: a quarter of what's left from there, a
-    // place on the old glide's way.
+    // On a glide, its frame steps the old one first. On the same way it goes on from there at its
+    // speed: no further in the frame than the non-overshooting spring's max 1-frame fraction
+    // `(1 - e^{-ω·FRAME})` of what was left (one that lands on that frame starts the notch from
+    // rest). Back, or landed, it's a quarter of what's left from a place on the old glide's way.
     if let Some(g) = flying {
         let mid = (after - goal * 0.25) / 0.75;
-        if mid < before.min(g) - 1.0 || mid > before.max(g) + 1.0 {
+        let max_frac = (1.0 - (-OMEGA * FRAME).exp()) as f32;
+        let most = (g - before).abs() * max_frac;
+        if (g - before) * d > 0.0 && (mid - g).abs() > 1.0 {
+            if (after - before) * d < 0.0 || (after - before).abs() > most + 1.5 {
+                return Err(format!("a notch on a glide from {before} to {g} went to {after} on its frame, not on at its speed ({most} at most)"));
+            }
+            if let Some((dir, prev_step)) = carried
+                && dir * d > 0.0
+            {
+                check_carried_step(before, after, g, dir, prev_step)?;
+            }
+            if gliding(rt) && (after - before).abs() >= 6.0 && (goal - after).abs() >= 20.0 {
+                t.carried = Some((d.signum(), (after - before).abs()));
+            }
+        } else if mid < before.min(g) - 1.0 || mid > before.max(g) + 1.0 {
             return Err(format!("a notch on a glide from {before} to {g} went to {after} on its frame, not a quarter of the way to {goal} from a place on that glide ({mid})"));
         }
     }
@@ -233,9 +326,9 @@ fn notch(rt: &mut Rt, t: &mut Track, down: bool, n: u8, planted: bool) -> Result
     Ok(())
 }
 
-fn apply(rt: &mut Rt, t: &mut Track, action: Action, planted: bool) -> Result<(), String> {
+fn apply(rt: &mut Rt, t: &mut Track, action: Action, bug: Option<&str>) -> Result<(), String> {
     match action {
-        Action::Notch { down, n } => notch(rt, t, down, n, planted)?,
+        Action::Notch { down, n } => notch(rt, t, down, n, bug)?,
         Action::Frames { n } => {
             for _ in 0..n {
                 frame(rt, t)?;
@@ -277,6 +370,7 @@ fn apply(rt: &mut Rt, t: &mut Track, action: Action, planted: bool) -> Result<()
             frame(rt, t)?;
         }
         Action::Reduce { on } => {
+            t.carried = None;
             rt.set_system_reduced_motion(on);
             rt.invalidate();
             frame(rt, t)?;
@@ -286,6 +380,7 @@ fn apply(rt: &mut Rt, t: &mut Track, action: Action, planted: bool) -> Result<()
             t.reduced = on;
         }
         Action::Split => {
+            t.carried = None;
             while t.goal.is_some() {
                 frame(rt, t)?;
             }
@@ -326,12 +421,12 @@ impl Host for WheelGlide {
     }
 
     fn act(&self, app: &mut Glide, action: Action, ctx: &HostCtx) -> Result<(), Failure> {
-        let planted = ctx.bug.as_deref() == Some(BUG);
+        let bug = ctx.bug.clone();
         let track = app.track.clone();
         app.app
             .run(move |rt| {
                 let mut t = track.lock().map_err(|_| "the track is poisoned".to_string())?;
-                apply(rt, &mut t, action, planted)?;
+                apply(rt, &mut t, action, bug.as_deref())?;
                 Ok(snap(rt))
             })
             .map(drop)

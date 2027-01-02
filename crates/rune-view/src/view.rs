@@ -1009,13 +1009,96 @@ impl TrackpadTrack {
     }
 }
 
-/// A notched mouse wheel's step on its way: from `from` at `start` (the frame clock, seconds)
-/// to `to`, last put at `last`, in a layout `size` points across and down.
-struct Notch {
+/// A notched mouse wheel's motion: from `from` at `vel` (points a second) at `start` (the frame
+/// clock, seconds) to `to`, within `NOTCH_GLIDE`.
+pub struct NotchGlide {
     start: f64,
     from: [f32; 2],
-    last: [f32; 2],
+    vel: [f32; 2],
     to: [f32; 2],
+}
+
+impl NotchGlide {
+    /// A notch at `now` sending a view at `at` to `to`, `running` the glide it came on, if any.
+    /// From rest, or turning back, it starts a quarter of the way there. On the way it goes on
+    /// from where that glide is at its speed: starting each from rest, a quarter of the way on,
+    /// made steady scrolling lurch and all but stop at every notch (#1286). Velocity is capped at
+    /// `ω * |to - from|` (matching Rune's critically damped `retarget_v`) so shrinking bounds
+    /// can never overshoot.
+    pub fn new(running: Option<&Self>, at: [f32; 2], to: [f32; 2], now: f64) -> Self {
+        const OMEGA: f32 = std::f32::consts::TAU / NOTCH_GLIDE as f32;
+        if !now.is_finite() {
+            return Self { start: now, from: to, vel: [0.0; 2], to };
+        }
+        let mut glide = Self { start: now, from: at, vel: [0.0; 2], to };
+        let active = running.filter(|r| !r.done(now));
+        for i in 0..2 {
+            if let Some(r) = active.filter(|r| (r.to[i] - at[i]) * (to[i] - at[i]) > 0.0) {
+                let (pos, vel) = r.sample(i, now);
+                if pos.is_finite() && vel.is_finite() {
+                    let dir = r.to[i] - at[i];
+                    let pos = if dir > 0.0 { pos.max(at[i]) } else { pos.min(at[i]) };
+                    let rem = to[i] - pos;
+                    if rem * dir <= 0.0 {
+                        glide.from[i] = to[i];
+                        glide.vel[i] = 0.0;
+                    } else {
+                        let max_vel = OMEGA * rem.abs();
+                        glide.from[i] = pos;
+                        glide.vel[i] = if rem > 0.0 { vel.clamp(0.0, max_vel) } else { vel.clamp(-max_vel, 0.0) };
+                    }
+                    continue;
+                }
+            }
+            glide.from[i] += (to[i] - glide.from[i]) * 0.25;
+        }
+        glide
+    }
+
+    /// Where axis `i` is at `now`, and its speed.
+    fn sample(&self, i: usize, now: f64) -> (f32, f32) {
+        if self.done(now) {
+            return (self.to[i], 0.0);
+        }
+        if now == self.start {
+            return if self.from[i].is_finite() && self.vel[i].is_finite() {
+                (self.from[i], self.vel[i])
+            } else {
+                (self.to[i], 0.0)
+            };
+        }
+        let (pos, vel) = rune::WheelCurve::FAST_START_SPRING.sample(self.from[i], self.vel[i], self.to[i], (now - self.start) as f32);
+        if !pos.is_finite() || !vel.is_finite() {
+            return (self.to[i], 0.0);
+        }
+        let past_to = (self.to[i] >= self.from[i] && pos >= self.to[i]) || (self.to[i] < self.from[i] && pos <= self.to[i]);
+        if past_to {
+            return (self.to[i], 0.0);
+        }
+        let lo = self.from[i].min(self.to[i]);
+        let hi = self.from[i].max(self.to[i]);
+        (pos.clamp(lo, hi), vel)
+    }
+
+    /// Where it is at `now`: at `to` once `done`.
+    pub fn at(&self, now: f64) -> [f32; 2] {
+        [0, 1].map(|i| self.sample(i, now).0)
+    }
+
+    pub fn to(&self) -> [f32; 2] {
+        self.to
+    }
+
+    pub fn done(&self, now: f64) -> bool {
+        !now.is_finite() || !self.start.is_finite() || now < self.start || now - self.start >= NOTCH_GLIDE
+    }
+}
+
+/// A notch's glide over the pages, which it last put at `last`, in a layout `size` points across
+/// and down.
+struct Notch {
+    glide: NotchGlide,
+    last: [f32; 2],
     size: [f32; 2],
 }
 
@@ -1329,8 +1412,9 @@ impl View {
 
     /// A notched mouse wheel's step by `d` content points at `now` (the frame clock, seconds):
     /// a quarter of the way on this frame, the rest gliding (`Self::step_notch`), or, without
-    /// `glide` (Reduce Motion), all of it at once. A step that comes on the way goes on from where
-    /// the last was going, or turns back from where it is. An exception to direct input landing
+    /// `glide` (Reduce Motion), all of it at once. A step that comes on the way goes on to where
+    /// the last was going and its own distance more, at the speed it has (`NotchGlide::new`), or
+    /// turns back from where it is. An exception to direct input landing
     /// 1:1, approved by the owner (DESIGN.md, #491).
     pub fn notch(&mut self, d: [f32; 2], viewport: [f32; 2], scale: f32, now: f64, glide: bool) {
         let d = [if d[0].is_finite() { d[0] } else { 0.0 }, if d[1].is_finite() { d[1] } else { 0.0 }];
@@ -1339,10 +1423,11 @@ impl View {
         self.stop_key_scroll();
         let size = [self.layout.width, self.layout.height];
         let mut to = self.scroll;
-        if let Some(n) = self.notch.take().filter(|n| n.last == self.scroll && n.size == size) {
+        let running = self.notch.take().filter(|n| n.last == self.scroll && n.size == size).map(|n| n.glide);
+        if let Some(g) = &running {
             for i in 0..2 {
-                if (n.to[i] - self.scroll[i]) * d[i] >= 0. {
-                    to[i] = n.to[i];
+                if (g.to[i] - self.scroll[i]) * d[i] >= 0. {
+                    to[i] = g.to[i];
                 }
             }
         }
@@ -1354,8 +1439,15 @@ impl View {
             return;
         }
         // Begin on the input frame. Only the remaining distance eases.
-        self.pan([(to[0] - self.scroll[0]) * 0.25, (to[1] - self.scroll[1]) * 0.25], false, viewport, scale);
-        self.notch = Some(Notch { start: now, from: self.scroll, last: self.scroll, to, size });
+        let mut glide = NotchGlide::new(running.as_ref(), self.scroll, to, now);
+        self.pan([glide.from[0] - self.scroll[0], glide.from[1] - self.scroll[1]], false, viewport, scale);
+        // From rest, on from where the pan put it (a rubber band takes its part of it first).
+        for i in 0..2 {
+            if glide.vel[i] == 0.0 {
+                glide.from[i] = self.scroll[i];
+            }
+        }
+        self.notch = (!glide.done(now)).then_some(Notch { glide, last: self.scroll, size });
     }
 
     /// One frame of a notch's glide at `now` (the frame clock, seconds), in the actual camera so
@@ -1366,14 +1458,10 @@ impl View {
         if n.last != self.scroll || self.pinch != 1. || n.size != [self.layout.width, self.layout.height] {
             return false;
         }
-        let elapsed = now - n.start;
-        let curve = rune::WheelCurve::FAST_START_SPRING;
-        for i in 0..2 {
-            self.scroll[i] = if elapsed >= NOTCH_GLIDE { n.to[i] } else { curve.sample(n.from[i], 0., n.to[i], elapsed.max(0.) as f32).0 };
-        }
+        self.scroll = n.glide.at(now);
         self.apply_scroll(viewport, scale);
         let changed = n.last != self.scroll;
-        if elapsed < NOTCH_GLIDE && (0..2).any(|i| (n.to[i] - self.scroll[i]).abs() * scale > 0.5) {
+        if !n.glide.done(now) && (0..2).any(|i| (n.glide.to[i] - self.scroll[i]).abs() * scale > 0.5) {
             n.last = self.scroll;
             self.notch = Some(n);
         }
@@ -1387,7 +1475,7 @@ impl View {
 
     /// Where a notch's glide is going.
     pub fn notch_to(&self) -> Option<[f32; 2]> {
-        self.notch.as_ref().map(|n| n.to)
+        self.notch.as_ref().map(|n| n.glide.to)
     }
 
     pub fn stop_notch(&mut self) {
@@ -2508,6 +2596,171 @@ mod tests {
         assert!(v.scroll[1] < at, "the turn didn't start back: {} from {at}", v.scroll[1]);
         glide(&mut v, 1.0 + 2.0 * FRAME);
         assert_eq!(v.scroll[1], at - 100.0);
+    }
+
+    #[test]
+    fn notch_glide_keeps_speed_mid_glide_without_lurch_or_stall() {
+        let omega = std::f64::consts::TAU / NOTCH_GLIDE;
+        let zero_vel_frac = (1.0 - (-omega * FRAME).exp() * (1.0 + omega * FRAME)) as f32;
+        let max_frame_frac = (1.0 - (-omega * FRAME).exp()) as f32;
+
+        let g1 = NotchGlide::new(None, [0.0, 0.0], [0.0, 100.0], 1.0);
+        assert_eq!(g1.at(1.0), [0.0, 25.0]);
+        let t_mid = 1.0 + 3.0 * FRAME;
+        let before = g1.at(1.0 + 2.0 * FRAME)[1];
+        let (expected_pos, expected_vel) = g1.sample(1, t_mid);
+        assert!(expected_vel > 500.0, "expected strong mid-glide speed, got {expected_vel}");
+
+        let g2 = NotchGlide::new(Some(&g1), [0.0, before], [0.0, 200.0], t_mid);
+        let after = g2.at(t_mid)[1];
+        assert!((after - expected_pos).abs() < 1e-3, "mid-glide notch lurched from {expected_pos} to {after}");
+        assert!(after - before <= (100.0 - before) * max_frame_frac + 1e-3);
+
+        // Next frame must advance strictly faster than a zero-velocity restart.
+        let next = g2.at(t_mid + FRAME)[1];
+        let step1 = next - after;
+        let zero_vel_step = (200.0 - after) * zero_vel_frac;
+        assert!(step1 > zero_vel_step + 4.0, "mid-glide notch stalled: step1={step1}, zero_vel={zero_vel_step}");
+
+        // Monotonic and lands exactly at NOTCH_GLIDE.
+        let mut prev = after;
+        for f in 1..=20 {
+            let y = g2.at(t_mid + f as f64 * FRAME)[1];
+            assert!(y >= prev && y <= 200.0, "frame {f}: y={y}, prev={prev}");
+            prev = y;
+        }
+        assert!(g2.done(t_mid + NOTCH_GLIDE));
+        assert_eq!(g2.at(t_mid + NOTCH_GLIDE), [0.0, 200.0]);
+    }
+
+    #[test]
+    fn notch_glide_clamps_speed_and_snaps_without_overshoot_when_target_shrinks() {
+        // Positive direction: fast glide toward 1000, retargeted to shrunk target.
+        let g1 = NotchGlide::new(None, [0.0, 0.0], [0.0, 1000.0], 0.0);
+        let t = 2.0 * FRAME;
+        let (pos, vel) = g1.sample(1, t);
+        assert!(vel > 5000.0, "expected fast speed, got {vel}");
+
+        // Case 1: shrunk target is still ahead of `pos`, but velocity exceeds omega * rem.
+        let shrunk_ahead = pos + 15.0;
+        let g_ahead = NotchGlide::new(Some(&g1), [0.0, pos - 5.0], [0.0, shrunk_ahead], t);
+        let mut prev = g_ahead.at(t)[1];
+        for step in 1..=100 {
+            let now = t + NOTCH_GLIDE * (step as f64 / 100.0);
+            let y = g_ahead.at(now)[1];
+            assert!(y.is_finite() && y >= prev - 1e-4 && y <= shrunk_ahead, "positive overshoot at step {step}: y={y}, prev={prev}, to={shrunk_ahead}");
+            prev = y;
+        }
+        assert_eq!(g_ahead.at(t + NOTCH_GLIDE)[1], shrunk_ahead);
+
+        // Case 2: `g1` has already passed the shrunk target -> snaps cleanly to `to` with vel 0.
+        let shrunk_behind = pos - 2.0;
+        let g_past = NotchGlide::new(Some(&g1), [0.0, pos - 20.0], [0.0, shrunk_behind], t);
+        assert_eq!(g_past.at(t)[1], shrunk_behind);
+        assert_eq!(g_past.at(t + FRAME)[1], shrunk_behind);
+        assert_eq!(g_past.at(t + NOTCH_GLIDE)[1], shrunk_behind);
+
+        // Negative direction: fast glide from 1000 toward 0, retargeted to shrunk target.
+        let g_neg = NotchGlide::new(None, [0.0, 1000.0], [0.0, 0.0], 0.0);
+        let (pos_n, vel_n) = g_neg.sample(1, t);
+        assert!(vel_n < -5000.0);
+        let shrunk_neg = pos_n - 15.0;
+        let g_neg_ahead = NotchGlide::new(Some(&g_neg), [0.0, pos_n + 5.0], [0.0, shrunk_neg], t);
+        let mut prev_n = g_neg_ahead.at(t)[1];
+        for step in 1..=100 {
+            let now = t + NOTCH_GLIDE * (step as f64 / 100.0);
+            let y = g_neg_ahead.at(now)[1];
+            assert!(y.is_finite() && y <= prev_n + 1e-4 && y >= shrunk_neg, "negative overshoot at step {step}: y={y}, prev={prev_n}, to={shrunk_neg}");
+            prev_n = y;
+        }
+        assert_eq!(g_neg_ahead.at(t + NOTCH_GLIDE)[1], shrunk_neg);
+    }
+
+    #[test]
+    fn notch_glide_guards_backwards_and_non_finite_clocks() {
+        let g = NotchGlide::new(None, [0.0, 0.0], [0.0, 100.0], 10.0);
+        // Backwards clock in `new` must not rewind `from` back to `g.from` (25.0).
+        let at_now = [0.0, 70.0];
+        let back = NotchGlide::new(Some(&g), at_now, [0.0, 200.0], 5.0);
+        assert!(back.at(5.0)[1] >= at_now[1], "backwards clock rewound position: {}", back.at(5.0)[1]);
+        assert_eq!(back.at(5.0)[1], 70.0 + (200.0 - 70.0) * 0.25);
+
+        // Backwards and non-finite clocks on `sample` / `at` / `done` stay finite and in-bounds.
+        for bad in [9.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(g.done(bad), "expected done({bad}) to be true");
+            let p = g.at(bad);
+            assert!(p[0].is_finite() && p[1].is_finite(), "non-finite sample for {bad}: {p:?}");
+            assert_eq!(p, [0.0, 100.0]);
+        }
+
+        // Constructing with non-finite `now` finishes cleanly without NaN or a dangling glide.
+        let mut v = column();
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let g_bad = NotchGlide::new(Some(&g), [0.0, 50.0], [0.0, 150.0], bad);
+            assert!(g_bad.done(bad));
+            assert!(g_bad.done(11.0));
+            assert_eq!(g_bad.at(11.0), [0.0, 150.0]);
+
+            v.scroll = [0.0, 0.0];
+            v.stop_notch();
+            v.notch([0.0, 100.0], VP, 1.0, bad, true);
+            assert_eq!(v.scroll[1], 100.0);
+            assert!(!v.notching());
+        }
+
+        // Non-finite `at` falls back to `to` even on the `now == start` fast path.
+        let g_nan = NotchGlide::new(None, [0.0, f32::NAN], [0.0, 100.0], 1.0);
+        assert_eq!(g_nan.at(1.0), [0.0, 100.0]);
+    }
+
+    #[test]
+    fn notch_glide_same_timestamp_double_notch_does_not_compound_quarter_jump() {
+        // Two notches at the exact same timestamp from rest: only the first takes the 25% step.
+        let mut v = column();
+        v.notch([0.0, 100.0], VP, 1.0, 10.0, true);
+        assert_eq!(v.scroll[1], 25.0);
+        v.notch([0.0, 100.0], VP, 1.0, 10.0, true);
+        assert_eq!(v.scroll[1], 25.0, "same-timestamp second notch compounded a 25% jump");
+        assert_eq!(v.notch_to(), Some([0.0, 200.0]));
+        let ys = glide(&mut v, 10.0);
+        assert!(ys.windows(2).all(|w| w[0] <= w[1]), "{ys:?}");
+        assert_eq!(v.scroll[1], 200.0);
+
+        // Two notches at the exact same timestamp mid-glide: keeps position and speed.
+        let g1 = NotchGlide::new(None, [0.0, 0.0], [0.0, 100.0], 0.0);
+        let t = 2.0 * FRAME;
+        let (pos, vel) = g1.sample(1, t);
+        let g2 = NotchGlide::new(Some(&g1), [0.0, pos], [0.0, 200.0], t);
+        let g3 = NotchGlide::new(Some(&g2), [0.0, pos], [0.0, 300.0], t);
+        assert!((g3.at(t)[1] - pos).abs() < 1e-4);
+        assert!((g3.sample(1, t).1 - vel).abs() < 1e-3);
+
+        // After `done(now)`, a new notch starts from rest with its 25% step.
+        let g_after = NotchGlide::new(Some(&g1), [0.0, 95.0], [0.0, 200.0], NOTCH_GLIDE + 0.01);
+        assert_eq!(g_after.at(NOTCH_GLIDE + 0.01)[1], 95.0 + (200.0 - 95.0) * 0.25);
+    }
+
+    #[test]
+    fn notch_glide_multi_axis_orthogonal_and_reversing() {
+        // Running horizontally; a vertical notch starts Y with 25% while X keeps its speed.
+        let gx = NotchGlide::new(None, [0.0, 0.0], [100.0, 0.0], 0.0);
+        let t = 2.0 * FRAME;
+        let (x_pos, x_vel) = gx.sample(0, t);
+        let gxy = NotchGlide::new(Some(&gx), [x_pos - 2.0, 0.0], [100.0, 100.0], t);
+        assert!((gxy.at(t)[0] - x_pos).abs() < 1e-3);
+        assert!((gxy.sample(0, t).1 - x_vel).abs() < 1e-3);
+        assert_eq!(gxy.at(t)[1], 25.0);
+
+        // Now reverse Y while continuing X: X keeps its speed, Y takes a 25% reverse step.
+        let t2 = t + 2.0 * FRAME;
+        let (x_pos2, x_vel2) = gxy.sample(0, t2);
+        let (y_pos2, _) = gxy.sample(1, t2);
+        let grev = NotchGlide::new(Some(&gxy), [x_pos2 - 1.0, y_pos2], [200.0, 0.0], t2);
+        assert!((grev.at(t2)[0] - x_pos2).abs() < 1e-3);
+        assert!((grev.sample(0, t2).1 - x_vel2).abs() < 1e-3);
+        assert!((grev.at(t2)[1] - (y_pos2 + (0.0 - y_pos2) * 0.25)).abs() < 1e-3);
+        assert_eq!(grev.sample(1, t2).1, 0.0);
+        assert_eq!(grev.at(t2 + NOTCH_GLIDE), [200.0, 0.0]);
     }
 
     /// A jump, a trackpad, a zoom or a scroll by other means ends a glide where they put the view:
