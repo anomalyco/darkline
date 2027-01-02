@@ -253,7 +253,7 @@ fn sync_view(s: &mut App, uncapped_grid: bool, uncovered: Option<&mut Vec<TileKe
             // them made both them and the window later (src/gpu.rs).
             let l = &tab.view.layout;
             let on = l.range(tab.view.scroll[1], tab.view.scroll[1] + vh);
-            if s.headless || s.sharp.is_some() || g.on_gpu() {
+            if s.headless || s.sharp.is_some() || g.active() {
                 // Queue both split panes' on-screen pages before either pane's off-screen
                 // prefetch under one lock/prune so KEEP cannot evict the stationary pane's scenes.
                 let on_pages: Vec<usize> = on.clone().collect();
@@ -301,7 +301,9 @@ fn sync_view(s: &mut App, uncapped_grid: bool, uncovered: Option<&mut Vec<TileKe
     // screen and a screen either side) twice over, not 256 MB of pages flung past. With the GPU
     // drawing every visible page, the CPU renderer only keeps thumbnails and previews; a visible
     // page falling back to CPU tiles keeps the full budget.
-    let gpu_on = s.gpu.as_ref().is_some_and(|g| g.on_gpu()) && !grid;
+    let gpu_on = s.gpu.as_ref().is_some_and(|g| g.on_gpu())
+        && s.windows.parked.values().all(|w| w.tabs.is_empty() || w.gpu.as_ref().is_some_and(|g| g.on_gpu()))
+        && !grid;
     let cpu_fallback = gpu_on && {
         let g = s.gpu.as_ref().expect("checked above");
         vis.clone().any(|i| !g.draws_themed(id, i, theme))

@@ -126,6 +126,7 @@ pub struct WindowState {
     pub pending_gotor_pick_dest: Option<reader_core::gotor::RemoteDest>,
     pub gotor_notice: Option<(String, Option<crate::nav::PendingGoToR>)>,
     pub link_preview: crate::link_preview::State,
+    pub gpu: Option<crate::gpu::Scenes>,
     pub tiles_dirty: bool,
     pub wanted_tiles: Vec<TileJob>,
     pub minimized: bool,
@@ -214,6 +215,7 @@ impl WindowState {
             pending_gotor_pick_dest: None,
             gotor_notice: None,
             link_preview: Default::default(),
+            gpu: s.gpu.as_ref().map(|g| g.for_window(s.headless)),
             tiles_dirty: false,
             wanted_tiles: Vec::new(),
             minimized: false,
@@ -297,6 +299,7 @@ impl WindowState {
         swap(&mut self.pending_gotor_pick_dest, &mut s.pending_gotor_pick_dest);
         swap(&mut self.gotor_notice, &mut s.gotor_notice);
         swap(&mut self.link_preview, &mut s.link_preview);
+        swap(&mut self.gpu, &mut s.gpu);
         swap(&mut self.tiles_dirty, &mut s.windows.current_tiles_dirty);
         swap(&mut self.wanted_tiles, &mut s.windows.current_wanted);
         swap(&mut self.minimized, &mut s.windows.current_minimized);
