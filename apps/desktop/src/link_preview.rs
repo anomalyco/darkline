@@ -18,6 +18,7 @@ use crate::app::App;
 use crate::background::Lane;
 use reader_core::{CancelToken, DestFrame, DestPlace, Document, NotePreview, PageTheme, PixelRect, RenderRequest, Size};
 use reader_i18n::t;
+use reader_rune_view::view::NotchGlide;
 use rune::{Color, Cursor, Direction, Drag, El, Live, MagnifyEvent, OverscrollBehavior, Phase, Pixels, ScrollSpec, Tx, WheelEvent, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar};
 use rune_theme_opencode::icons as ic;
@@ -57,8 +58,6 @@ const AROUND_LEAST: f64 = 0.15;
 const AROUND_LEFT: f64 = 0.05;
 /// Zooming renders once the zoom has rested this long; until then the last bitmap is scaled.
 const ZOOM_SETTLE: f64 = 0.1;
-/// How long a notched wheel's step glides, as over the pages.
-const NOTCH_GLIDE: f64 = 0.24;
 /// Height of the footer inside the card, and its controls' inset.
 const FOOTER_H: f32 = 32.0;
 const FOOTER_INSET: f32 = 4.0;
@@ -306,13 +305,6 @@ struct Shot {
     crop: Crop,
 }
 
-/// A notched mouse wheel's step on its way, as the pages' (DESIGN.md: approved exception): page
-/// points from and to, since `start` on the frame clock.
-struct Glide {
-    start: f64,
-    from: [f32; 2],
-    to: [f32; 2],
-}
 /// A preview as it opens.
 #[derive(Clone)]
 struct Opened {
@@ -339,7 +331,9 @@ struct Ready {
     /// The last render failed; tried again once the view changes.
     failed: bool,
     dragging: bool,
-    glide: Option<Glide>,
+    /// A notched mouse wheel's step on its way, as the pages' (DESIGN.md: approved exception), in
+    /// page points.
+    glide: Option<NotchGlide>,
 }
 
 impl Ready {
@@ -356,15 +350,16 @@ impl Ready {
         self.offset.snap([0, 1].map(|i| snap((r[i] - self.camera.at[i]) * self.camera.zoom)));
     }
 
-    /// A notched wheel's step by `d` display points: a quarter of the way now, the rest gliding.
+    /// A notched wheel's step by `d` display points, gliding as the pages do (`NotchGlide::new`).
     fn notch(&mut self, d: [f32; 2], now: f64) -> bool {
         let from = self.camera.at;
         let mut to = self.camera;
         // On from where the last step was going, unless this one turns back.
-        if let Some(g) = self.glide.take() {
+        let running = self.glide.take();
+        if let Some(g) = &running {
             for i in 0..2 {
-                if (g.to[i] - from[i]) * d[i] <= 0.0 {
-                    to.at[i] = g.to[i];
+                if (g.to()[i] - from[i]) * d[i] <= 0.0 {
+                    to.at[i] = g.to()[i];
                 }
             }
         }
@@ -373,20 +368,18 @@ impl Ready {
         if to == from {
             return false;
         }
-        self.camera.at = [0, 1].map(|i| from[i] + (to[i] - from[i]) * 0.25);
-        self.glide = Some(Glide { start: now, from: self.camera.at, to });
+        let glide = NotchGlide::new(running.as_ref(), from, to, now);
+        self.camera.at = glide.at(now);
+        self.glide = Some(glide);
         true
     }
 
     /// One frame of it.
     fn glide(&mut self, now: f64) {
         let Some(g) = &self.glide else { return };
-        let elapsed = now - g.start;
-        if elapsed >= NOTCH_GLIDE {
-            self.camera.at = g.to;
+        self.camera.at = g.at(now);
+        if g.done(now) {
             self.glide = None;
-        } else {
-            self.camera.at = [0, 1].map(|i| rune::WheelCurve::FAST_START_SPRING.sample(g.from[i], 0.0, g.to[i], elapsed.max(0.0) as f32).0);
         }
         self.place();
     }

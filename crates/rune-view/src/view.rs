@@ -1009,13 +1009,61 @@ impl TrackpadTrack {
     }
 }
 
-/// A notched mouse wheel's step on its way: from `from` at `start` (the frame clock, seconds)
-/// to `to`, last put at `last`, in a layout `size` points across and down.
-struct Notch {
+/// A notched mouse wheel's motion: from `from` at `vel` (points a second) at `start` (the frame
+/// clock, seconds) to `to`, within `NOTCH_GLIDE`.
+pub struct NotchGlide {
     start: f64,
     from: [f32; 2],
-    last: [f32; 2],
+    vel: [f32; 2],
     to: [f32; 2],
+}
+
+impl NotchGlide {
+    /// A notch at `now` sending a view at `at` to `to`, `running` the glide it came on, if any.
+    /// From rest, or turning back, it starts a quarter of the way there. On the way it goes on
+    /// from where that glide is at its speed: starting each from rest, a quarter of the way on,
+    /// made steady scrolling lurch and all but stop at every notch (#1286). `to` is never short of
+    /// where `running` goes that way, so the speed kept can't carry it past.
+    pub fn new(running: Option<&Self>, at: [f32; 2], to: [f32; 2], now: f64) -> Self {
+        let mut glide = Self { start: now, from: at, vel: [0.0; 2], to };
+        for i in 0..2 {
+            if let Some(r) = running.filter(|r| (r.to[i] - at[i]) * (to[i] - at[i]) > 0.0) {
+                (glide.from[i], glide.vel[i]) = r.sample(i, now);
+            }
+            if glide.vel[i] == 0.0 {
+                glide.from[i] += (to[i] - glide.from[i]) * 0.25;
+            }
+        }
+        glide
+    }
+
+    /// Where axis `i` is at `now`, and its speed.
+    fn sample(&self, i: usize, now: f64) -> (f32, f32) {
+        if self.done(now) {
+            return (self.to[i], 0.0);
+        }
+        rune::WheelCurve::FAST_START_SPRING.sample(self.from[i], self.vel[i], self.to[i], (now - self.start).max(0.0) as f32)
+    }
+
+    /// Where it is at `now`: at `to` once `done`.
+    pub fn at(&self, now: f64) -> [f32; 2] {
+        [0, 1].map(|i| self.sample(i, now).0)
+    }
+
+    pub fn to(&self) -> [f32; 2] {
+        self.to
+    }
+
+    pub fn done(&self, now: f64) -> bool {
+        now - self.start >= NOTCH_GLIDE
+    }
+}
+
+/// A notch's glide over the pages, which it last put at `last`, in a layout `size` points across
+/// and down.
+struct Notch {
+    glide: NotchGlide,
+    last: [f32; 2],
     size: [f32; 2],
 }
 
@@ -1329,8 +1377,9 @@ impl View {
 
     /// A notched mouse wheel's step by `d` content points at `now` (the frame clock, seconds):
     /// a quarter of the way on this frame, the rest gliding (`Self::step_notch`), or, without
-    /// `glide` (Reduce Motion), all of it at once. A step that comes on the way goes on from where
-    /// the last was going, or turns back from where it is. An exception to direct input landing
+    /// `glide` (Reduce Motion), all of it at once. A step that comes on the way goes on to where
+    /// the last was going and its own distance more, at the speed it has (`NotchGlide::new`), or
+    /// turns back from where it is. An exception to direct input landing
     /// 1:1, approved by the owner (DESIGN.md, #491).
     pub fn notch(&mut self, d: [f32; 2], viewport: [f32; 2], scale: f32, now: f64, glide: bool) {
         let d = [if d[0].is_finite() { d[0] } else { 0.0 }, if d[1].is_finite() { d[1] } else { 0.0 }];
@@ -1339,10 +1388,11 @@ impl View {
         self.stop_key_scroll();
         let size = [self.layout.width, self.layout.height];
         let mut to = self.scroll;
-        if let Some(n) = self.notch.take().filter(|n| n.last == self.scroll && n.size == size) {
+        let running = self.notch.take().filter(|n| n.last == self.scroll && n.size == size).map(|n| n.glide);
+        if let Some(g) = &running {
             for i in 0..2 {
-                if (n.to[i] - self.scroll[i]) * d[i] >= 0. {
-                    to[i] = n.to[i];
+                if (g.to[i] - self.scroll[i]) * d[i] >= 0. {
+                    to[i] = g.to[i];
                 }
             }
         }
@@ -1354,8 +1404,15 @@ impl View {
             return;
         }
         // Begin on the input frame. Only the remaining distance eases.
-        self.pan([(to[0] - self.scroll[0]) * 0.25, (to[1] - self.scroll[1]) * 0.25], false, viewport, scale);
-        self.notch = Some(Notch { start: now, from: self.scroll, last: self.scroll, to, size });
+        let mut glide = NotchGlide::new(running.as_ref(), self.scroll, to, now);
+        self.pan([glide.from[0] - self.scroll[0], glide.from[1] - self.scroll[1]], false, viewport, scale);
+        // From rest, on from where the pan put it (a rubber band takes its part of it first).
+        for i in 0..2 {
+            if glide.vel[i] == 0.0 {
+                glide.from[i] = self.scroll[i];
+            }
+        }
+        self.notch = Some(Notch { glide, last: self.scroll, size });
     }
 
     /// One frame of a notch's glide at `now` (the frame clock, seconds), in the actual camera so
@@ -1366,14 +1423,10 @@ impl View {
         if n.last != self.scroll || self.pinch != 1. || n.size != [self.layout.width, self.layout.height] {
             return false;
         }
-        let elapsed = now - n.start;
-        let curve = rune::WheelCurve::FAST_START_SPRING;
-        for i in 0..2 {
-            self.scroll[i] = if elapsed >= NOTCH_GLIDE { n.to[i] } else { curve.sample(n.from[i], 0., n.to[i], elapsed.max(0.) as f32).0 };
-        }
+        self.scroll = n.glide.at(now);
         self.apply_scroll(viewport, scale);
         let changed = n.last != self.scroll;
-        if elapsed < NOTCH_GLIDE && (0..2).any(|i| (n.to[i] - self.scroll[i]).abs() * scale > 0.5) {
+        if !n.glide.done(now) && (0..2).any(|i| (n.glide.to[i] - self.scroll[i]).abs() * scale > 0.5) {
             n.last = self.scroll;
             self.notch = Some(n);
         }
@@ -1387,7 +1440,7 @@ impl View {
 
     /// Where a notch's glide is going.
     pub fn notch_to(&self) -> Option<[f32; 2]> {
-        self.notch.as_ref().map(|n| n.to)
+        self.notch.as_ref().map(|n| n.glide.to)
     }
 
     pub fn stop_notch(&mut self) {

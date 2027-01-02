@@ -1,7 +1,8 @@
 //! A mouse wheel's notches gliding (#491) through the real app on Rune's headless Runtime, on its
 //! frame clock: a notch moves a quarter of the way on its own frame and glides a frame at a time,
 //! never past where it goes, landing exactly there within its 0.24 s (16 frames at 60 Hz);
-//! notches in a row add up and a turn goes back from where the view is. A trackpad, a jump to a
+//! notches in a row add up, each going on at the glide's speed with no jump of its own (#1286),
+//! and a turn goes back from where the view is. A trackpad, a jump to a
 //! page, a zoom or a press ends a glide where it is, and nothing moves the view after; under
 //! Reduce Motion a notch lands at once. A synced split's other pane keeps following every frame.
 //!
@@ -215,11 +216,18 @@ fn notch(rt: &mut Rt, t: &mut Track, down: bool, n: u8, planted: bool) -> Result
     if flying.is_none() && (after - first).abs() > 1.0 {
         return Err(format!("a notch from {before} to {goal} went to {after} on its frame, not a quarter of the way ({first})"));
     }
-    // On a glide, its frame steps the old one first: a quarter of what's left from there, a
-    // place on the old glide's way.
+    // On a glide, its frame steps the old one first. On the same way it goes on from there at its
+    // speed: no further in the frame than the spring's top speed for what was left takes it (one
+    // that lands on that frame starts the notch from rest). Back, or landed, it's a quarter of
+    // what's left from a place on the old glide's way.
     if let Some(g) = flying {
         let mid = (after - goal * 0.25) / 0.75;
-        if mid < before.min(g) - 1.0 || mid > before.max(g) + 1.0 {
+        let most = (g - before).abs() * (std::f64::consts::TAU / 0.24 * FRAME) as f32;
+        if (g - before) * d > 0.0 && (mid - g).abs() > 1.0 {
+            if (after - before) * d < 0.0 || (after - before).abs() > most + 1.0 {
+                return Err(format!("a notch on a glide from {before} to {g} went to {after} on its frame, not on at its speed ({most} at most)"));
+            }
+        } else if mid < before.min(g) - 1.0 || mid > before.max(g) + 1.0 {
             return Err(format!("a notch on a glide from {before} to {g} went to {after} on its frame, not a quarter of the way to {goal} from a place on that glide ({mid})"));
         }
     }
