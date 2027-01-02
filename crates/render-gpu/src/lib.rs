@@ -269,6 +269,9 @@ pub struct Renderer {
     over: bool,
     /// The last frame ran out of room: its output is incomplete.
     failed: bool,
+    /// The last submitted frame drew at least one visible page covering >= 1x1 device pixels, so a
+    /// valid bump-allocator readback cannot be all zeros.
+    expects_work: bool,
 }
 
 use vello::BumpAllocators;
@@ -286,7 +289,33 @@ fn size_key(b: &BumpAllocators) -> [u32; 7] {
 }
 
 fn work_bytes_of(s: &BumpAllocators, ptcl_fixed: u64) -> u64 {
-    s.lines as u64 * 24 + s.binning as u64 * 4 + s.tile as u64 * 8 + s.seg_counts as u64 * 8 + s.segments as u64 * 24 + s.ptcl as u64 * 4 + s.blend as u64 * 4 + ptcl_fixed * 4
+    let dynamic = s.lines as u64 * 24 + s.binning as u64 * 4 + s.tile as u64 * 8 + s.seg_counts as u64 * 8 + s.segments as u64 * 24 + s.ptcl as u64 * 4 + s.blend as u64 * 4;
+    dynamic.saturating_add(ptcl_fixed.saturating_mul(4))
+}
+
+fn visible_tile_count(r: Rect) -> u64 {
+    let x0 = (r.x0 / 16.0).floor().max(0.0);
+    let y0 = (r.y0 / 16.0).floor().max(0.0);
+    let x1 = (r.x1 / 16.0).ceil().max(x0);
+    let y1 = (r.y1 / 16.0).ceil().max(y0);
+    ((x1 - x0) as u64).saturating_mul((y1 - y0) as u64)
+}
+
+fn presize_sizes(sizes: &mut BumpAllocators, max_elems: u32, ptcl_fixed: u64, segments: u64, page_tiles: u64) {
+    let before = *sizes;
+    let max = max_elems as u64;
+    for (size, k) in [(&mut sizes.lines, 3.0), (&mut sizes.seg_counts, 1.5), (&mut sizes.segments, 1.5), (&mut sizes.ptcl, 1.5), (&mut sizes.binning, 0.15)] {
+        *size = ((segments as f64 * k) as u64).max(*size as u64).min(max) as u32;
+    }
+    let want_tiles = ((segments as f64 * 10.0) as u64).saturating_add(page_tiles.saturating_mul(3));
+    sizes.tile = want_tiles.max(sizes.tile as u64).min(max) as u32;
+    if work_bytes_of(sizes, ptcl_fixed) > MAX_WORK_BYTES {
+        *sizes = before;
+    }
+}
+
+fn bump_report_empty(used: &BumpAllocators) -> bool {
+    used.failed == 0 && used.lines == 0 && used.binning == 0 && used.tile == 0
 }
 
 /// Fold the GPU's report on a frame into the work-buffer sizes. True when the frame fit.
@@ -399,7 +428,7 @@ impl Renderer {
         .map_err(|e| Error::new(ErrorKind::Render, format!("GPU renderer: {e}")))?;
         // The largest element is 24 bytes (a line); stay inside one binding.
         let max_elems = (device.limits().max_storage_buffer_binding_size / 24).min(1 << 28) as u32;
-        Ok(Self { vello, frame: vello::Scene::new(), sizes: DEFAULT_SIZES, max_elems, quiet_frames: 0, peak: ZERO_SIZES, ptcl_fixed: 0, submitted: None, frames: 0, over: false, failed: false })
+        Ok(Self { vello, frame: vello::Scene::new(), sizes: DEFAULT_SIZES, max_elems, quiet_frames: 0, peak: ZERO_SIZES, ptcl_fixed: 0, submitted: None, frames: 0, over: false, failed: false, expects_work: false })
     }
 
     /// Fold the GPU's report on a frame into the buffer sizes. True when the frame fit.
@@ -407,20 +436,13 @@ impl Renderer {
         account_sizes(&mut self.sizes, &mut self.peak, &mut self.quiet_frames, &mut self.over, self.max_elems, self.ptcl_fixed, used)
     }
 
-    /// Before drawing new scenes, raise the work buffers to what `segments` path segments
-    /// usually need (measured on maps and text: lines 1.7-2.8x segments, tiles 6-9.4x), so a
-    /// heavy page's first frame doesn't retry. The trim after a complete frame takes back the
-    /// excess.
-    fn presize(&mut self, segments: u64) {
-        let before = self.sizes;
-        let max = self.max_elems as u64;
-        let s = &mut self.sizes;
-        for (size, k) in [(&mut s.lines, 3.0), (&mut s.tile, 10.0), (&mut s.seg_counts, 1.5), (&mut s.segments, 1.5), (&mut s.ptcl, 1.5), (&mut s.binning, 0.15)] {
-            *size = ((segments as f64 * k) as u64).max(*size as u64).min(max) as u32;
-        }
-        if self.work_bytes() > MAX_WORK_BYTES {
-            self.sizes = before;
-        }
+    /// Before drawing new scenes, raise the work buffers to what `segments` path segments and
+    /// `page_tiles` visible 16x16 page tiles usually need (measured on maps and text: lines
+    /// 1.7-2.8x segments, tiles 6-9.4x plus ~3 full-page tile passes for paper fill, isolated
+    /// layer, and page clip), so a page's first frame doesn't retry. The trim after a complete
+    /// frame takes back the excess.
+    fn presize(&mut self, segments: u64, page_tiles: u64, ptcl_fixed: u64) {
+        presize_sizes(&mut self.sizes, self.max_elems, ptcl_fixed, segments, page_tiles);
     }
 
     /// Size the work buffers at 1.5x what a complete frame used, and let go of the larger ones
@@ -453,6 +475,11 @@ impl Renderer {
     pub fn last_frame_ok(&mut self, gpu: &Gpu, wait: bool) -> Option<bool> {
         let used = self.vello.bump_usage(&gpu.device, wait.then_some(WATCHDOG))?;
         self.submitted = None;
+        let expects_work = std::mem::replace(&mut self.expects_work, false);
+        if expects_work && bump_report_empty(&used) {
+            self.failed = true;
+            return Some(false);
+        }
         let ok = self.account(used);
         if std::env::var_os("READER_GPU_DEBUG").is_some() {
             eprintln!("gpu work buffers: used {:?}\n  sizes now {:?}", used, self.sizes);
@@ -481,10 +508,12 @@ impl Renderer {
             return Err(too_big());
         }
         self.frame.reset();
+        let mut expects_work = false;
         for p in pages {
             let Some((visible, clip, bounds)) = p.visible(width, height) else {
                 continue;
             };
+            expects_work |= visible.width() >= 1.0 && visible.height() >= 1.0;
             let [r, g, b, a] = p.scene.theme().paper();
             let paper = peniko::Brush::Solid(Color::from_rgba8(r, g, b, a));
             // Axis-aligned transforms (including 90°/270° rotations) map the page rectangle onto
@@ -535,7 +564,9 @@ impl Renderer {
         }
         self.vello
             .render_to_texture_sized(&gpu.device, &gpu.queue, &self.frame, target, &params, &sizes)
-            .map_err(|e| Error::new(ErrorKind::Render, format!("GPU render: {e}")))
+            .map_err(|e| Error::new(ErrorKind::Render, format!("GPU render: {e}")))?;
+        self.expects_work = expects_work && self.frame.encoding().n_path_segments > 0;
+        Ok(())
     }
 
     /// Give back the work buffers and the reusable frame scene; the next render allocates them
@@ -565,6 +596,7 @@ impl Renderer {
     pub fn discard_pending(&mut self) {
         self.over = false;
         self.failed = false;
+        self.expects_work = false;
         self.submitted = None;
         self.vello.discard_pending_bump();
     }
@@ -573,37 +605,50 @@ impl Renderer {
     /// buffers) until the frame is complete.
     pub fn render_complete(&mut self, gpu: &Gpu, target: &wgpu::TextureView, width: u32, height: u32, background: Color, pages: &[Placement<'_>]) -> Result<()> {
         self.discard_pending();
-        self.presize(pages.iter().filter(|p| p.visible(width, height).is_some()).map(|p| p.scene.segments() as u64).sum());
+        let (mut segments, mut page_tiles) = (0u64, 0u64);
+        for p in pages {
+            if let Some((visible, _, _)) = p.visible(width, height) {
+                segments = segments.saturating_add(p.scene.segments() as u64);
+                page_tiles = page_tiles.saturating_add(visible_tile_count(visible));
+            }
+        }
+        let ptcl_fixed = width.div_ceil(16) as u64 * height.div_ceil(16) as u64 * PTCL_INITIAL_ALLOC;
+        self.presize(segments, page_tiles, ptcl_fixed);
+        let mut last_empty = false;
         for _ in 0..RETRIES {
             self.render(gpu, target, width, height, background, pages)?;
             let used = self.vello.bump_usage(&gpu.device, Some(WATCHDOG));
-            if used.is_none() {
+            let Some(used) = used else {
+                self.discard_pending();
                 return Err(timed_out());
-            }
+            };
             self.submitted = None;
-            if let Some(u) = &used
-                && std::env::var_os("READER_GPU_DEBUG").is_some()
-            {
-                eprintln!("gpu work buffers: used {u:?}\n  sizes were {:?}", self.sizes);
+            let expects_work = std::mem::replace(&mut self.expects_work, false);
+            if std::env::var_os("READER_GPU_DEBUG").is_some() {
+                eprintln!("gpu work buffers: used {used:?}\n  sizes were {:?}", self.sizes);
             }
-            match used {
-                Some(used) if !self.account(used) => {
-                    self.failed = true;
-                    if self.over {
-                        self.over = false;
-                        return Err(too_big());
-                    }
-                    continue;
-                }
-                Some(used) => {
-                    self.failed = false;
-                    self.trim_to(used);
-                    return Ok(());
-                }
-                None => return Ok(()),
+            // Every visible >= 1x1 px page fills its paper rectangle, so a completed coarse pass
+            // always records non-zero lines/bins/tiles. An all-zero report means the readback copy
+            // did not land; retry instead of treating `failed == 0` as a finished frame.
+            if expects_work && bump_report_empty(&used) {
+                self.failed = true;
+                last_empty = true;
+                continue;
             }
+            last_empty = false;
+            if !self.account(used) {
+                self.failed = true;
+                if self.over {
+                    self.over = false;
+                    return Err(too_big());
+                }
+                continue;
+            }
+            self.failed = false;
+            self.trim_to(used);
+            return Ok(());
         }
-        Err(too_big())
+        Err(if last_empty { empty_report() } else { too_big() })
     }
 
     /// Run an end-to-end 64x64 GPU self-test exercising Vello compute rasterisation (paper fill,
@@ -612,7 +657,15 @@ impl Renderer {
     /// `surface_format` with no intermediate readback in between. Fails if any GPU validation
     /// error occurs or if either the rendered or presented pixels diverge from expected geometry.
     pub fn self_test(&mut self, gpu: &Gpu, presenter: &mut Presenter, surface_format: wgpu::TextureFormat) -> Result<()> {
-        selftest::run(self, gpu, presenter, surface_format)
+        // The 64x64 self-test runs through `render_complete`, whose `trim_to` would shrink
+        // `self.sizes` from `DEFAULT_SIZES` down to `FLOOR` (32k tiles) and force the first
+        // high-DPI page render (~43k tiles at 2360x1720) to overflow `STAGE_TILE_ALLOC` and retry.
+        let saved = (self.sizes, self.peak, self.quiet_frames, self.ptcl_fixed);
+        let res = selftest::run(self, gpu, presenter, surface_format);
+        self.discard_pending();
+        (self.sizes, self.peak, self.quiet_frames, self.ptcl_fixed) = saved;
+        self.free_work();
+        res
     }
 }
 
@@ -630,6 +683,10 @@ fn too_big() -> Error {
 
 fn timed_out() -> Error {
     Error::new(ErrorKind::Render, format!("the GPU didn't finish a frame within {} s", WATCHDOG.as_secs()))
+}
+
+fn empty_report() -> Error {
+    Error::new(ErrorKind::Render, "the GPU returned an empty work-buffer report")
 }
 
 #[cfg(test)]
@@ -694,5 +751,108 @@ mod tests {
         assert!(!account_sizes(&mut sizes, &mut peak, &mut quiet, &mut over, 1 << 28, 0, over_budget));
         assert!(over);
         assert_eq!(size_key(&sizes), size_key(&DEFAULT_SIZES));
+    }
+
+    #[test]
+    fn presize_covers_sparse_high_dpi_page_tiles_and_empty_report_is_detected() {
+        // A sparse 1-page PDF (844 segments) clipped to [40, 168, 2321, 1704] inside a 2360x1720
+        // target uses ~43.5k tiles across paper fill, isolated layer, page clip, and glyphs.
+        let mut sizes = FLOOR;
+        let page_tiles = visible_tile_count(Rect::new(40.0, 168.0, 2321.0, 1704.0));
+        assert_eq!(page_tiles, 144 * 97);
+        presize_sizes(&mut sizes, 1 << 24, 0, 844, page_tiles);
+        assert!(sizes.tile > 43_461, "expected tile presize > 43461, got {}", sizes.tile);
+
+        // Exceeding MAX_WORK_BYTES leaves sizes unchanged.
+        let mut capped = FLOOR;
+        presize_sizes(&mut capped, 1 << 28, 0, 0, 1 << 27);
+        assert_eq!(size_key(&capped), size_key(&FLOOR));
+
+        assert!(bump_report_empty(&ZERO_SIZES));
+        assert!(!bump_report_empty(&BumpAllocators { failed: 2, ..ZERO_SIZES }));
+        assert!(!bump_report_empty(&BumpAllocators { lines: 4, ..ZERO_SIZES }));
+        assert!(!bump_report_empty(&BumpAllocators { tile: 1, ..ZERO_SIZES }));
+        assert!(!bump_report_empty(&BumpAllocators { binning: 1, ..ZERO_SIZES }));
+    }
+
+    /// Forces a `STAGE_TILE_ALLOC` overflow (so `path_tiling_setup` sets `indirect = (0, 1, 1)` and
+    /// `ptcl[0] = !0`) on a top-clipped page and verifies the post-fine bump readback reports the
+    /// overflow, grows `sizes.tile`, and retries to opaque inked pixels. Opt-in via `READER_TEST_GPU=1`.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn tile_overflow_on_clipped_page_is_reported_and_retried_to_ink() {
+        if std::env::var_os("READER_TEST_GPU").is_none() {
+            return;
+        }
+        rune_render_core::register_wgsl_compiler();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = rune_core::task::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) = rune_core::task::block_on(adapter.request_device(&Default::default())).unwrap();
+        let gpu = Gpu { device, queue, adapter: adapter.get_info().name };
+        let mut renderer = Renderer::new(&gpu.device).unwrap();
+
+        let scene = selftest::self_test_scene();
+        let (w, h) = (256u32, 256u32);
+        let target = target_texture(&gpu.device, w, h);
+        let view = target.create_view(&Default::default());
+        // Simulate a restored non-zero page_offset: page starts above the clip's top edge.
+        let placement = Placement {
+            scene: &scene,
+            transform: Affine::translate((0.0, -12.0)) * Affine::scale(4.0),
+            clip: Some(Rect::new(0.0, 16.0, w as f64, h as f64)),
+        };
+
+        // Force STAGE_TILE_ALLOC overflow on the first submission (16x16 grid needs >> 4 tiles).
+        renderer.sizes.tile = 4;
+        renderer.render(&gpu, &view, w, h, Color::TRANSPARENT, &[placement]).unwrap();
+        assert_eq!(renderer.last_frame_ok(&gpu, true), Some(false), "overflow must not be masked by a zeroed bump readback");
+        assert!(renderer.sizes.tile > 4, "tile buffer should grow after overflow, stayed {}", renderer.sizes.tile);
+
+        // Also force `render_complete`'s own `STAGE_TILE_ALLOC` retry loop: each full-page rect
+        // adds only 4 segments (+40 presized tiles) while occupying ~240 tiles on a 256x256 target,
+        // so 10 stacked rects overflow the presized tile buffer on attempt 1 and must retry.
+        let mut heavy = selftest::self_test_scene();
+        for _ in 0..10 {
+            heavy.scene.fill(Fill::NonZero, Affine::IDENTITY, Color::from_rgba8(20, 40, 80, 16), None, &Rect::new(0.0, 0.0, 64.0, 64.0));
+        }
+        let retry_placement = Placement { scene: &heavy, ..placement };
+        renderer.sizes.tile = 4;
+        let frames_before = renderer.frames;
+        renderer.render_complete(&gpu, &view, w, h, Color::TRANSPARENT, &[retry_placement]).unwrap();
+        assert!(renderer.frames >= frames_before + 2, "render_complete must retry after overflow (ran {} frame(s))", renderer.frames - frames_before);
+        let bpr = w * 4;
+        let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (bpr * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = gpu.device.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &staging, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(bpr), rows_per_image: None } },
+            target.size(),
+        );
+        gpu.queue.submit([enc.finish()]);
+        let slice = staging.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        let _ = gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(WATCHDOG) });
+        let data = slice.get_mapped_range().unwrap();
+        let (mut opaque, mut non_white) = (0usize, 0usize);
+        for y in 20..240usize {
+            for x in 8..248usize {
+                let i = y * bpr as usize + x * 4;
+                if data[i + 3] == 255 {
+                    opaque += 1;
+                    if data[i] < 240 || data[i + 1] < 240 || data[i + 2] < 240 {
+                        non_white += 1;
+                    }
+                }
+            }
+        }
+        drop(data);
+        staging.unmap();
+        assert!(opaque > 40_000, "expected opaque rendered page inside clip, got {opaque}");
+        assert!(non_white > 100, "expected rendered non-white ink inside clip, got {non_white}");
     }
 }

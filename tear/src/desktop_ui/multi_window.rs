@@ -407,12 +407,51 @@ fn run_session_roundtrip(rt: &mut Rt, bug: Option<&str>) -> Result<RestoredSnap,
         .map(|d| d.state().to_path_buf())
         .ok_or("the app has no state folder")?;
     let mut to_save = sess;
+    // Exercise non-zero page_offset restoration across both the primary and secondary windows.
+    const PRIMARY_OFFSET: f32 = 0.017;
+    const PEER_OFFSET: f32 = 0.5;
+    if let Some(t) = to_save.tabs.get_mut(to_save.active) {
+        t.page = 0;
+        t.page_offset = PRIMARY_OFFSET;
+        t.fit = "width".into();
+    }
+    for (wi, w) in to_save.windows.iter_mut().enumerate() {
+        if let Some(t) = w.tabs.get_mut(w.active) {
+            t.page = 0;
+            t.page_offset = if wi % 2 == 0 { PEER_OFFSET } else { PRIMARY_OFFSET };
+            t.fit = "width".into();
+        }
+    }
     if bug == Some(BUG_DROPS_WINDOWS) {
         to_save.windows.clear();
     }
     session::save(&state_dir, &to_save).map_err(|e| format!("session save: {e}"))?;
     let loaded =
         session::load_for_launch(&state_dir).ok_or("session load_for_launch returned nothing")?;
+    if let Some(t) = loaded.tabs.get(loaded.active)
+        && (t.page_offset - PRIMARY_OFFSET).abs() > 1e-4
+    {
+        return Err(format!(
+            "primary session page_offset {} did not round-trip {PRIMARY_OFFSET}",
+            t.page_offset
+        ));
+    }
+    let expected_peer_offsets: Vec<f32> = loaded
+        .windows
+        .iter()
+        .enumerate()
+        .map(|(wi, _)| if wi % 2 == 0 { PEER_OFFSET } else { PRIMARY_OFFSET })
+        .collect();
+    for (wi, (w, &want)) in loaded.windows.iter().zip(&expected_peer_offsets).enumerate() {
+        if let Some(t) = w.tabs.get(w.active)
+            && (t.page_offset - want).abs() > 1e-4
+        {
+            return Err(format!(
+                "peer window {wi} session page_offset {} did not round-trip {want}",
+                t.page_offset
+            ));
+        }
+    }
     let primary_paths: Vec<PathBuf> = loaded.tabs.iter().map(|t| t.path.clone()).collect();
     let extra = loaded.windows.clone();
     let loaded_active = loaded.active;
@@ -446,18 +485,45 @@ fn run_session_roundtrip(rt: &mut Rt, bug: Option<&str>) -> Result<RestoredSnap,
     for k in &peer_keys {
         let _ = fresh.with_window(k, |w| {
             w.invalidate();
-            w.frame(FRAME);
+            for _ in 0..4 {
+                w.frame(FRAME);
+            }
         });
     }
     let fresh_order = fresh.state.windows.order.clone();
     let mut wins = Vec::with_capacity(fresh_order.len());
-    for key in &fresh_order {
-        let rw = with_key(&mut fresh, key, |s, _| RestoredWin {
-            tabs: s.tabs.iter().map(|t| file_name_str(&t.path)).collect(),
-            active: s.active,
-            sidebar: s.sidebar,
-            window: s.window,
-        })?;
+    for (idx, key) in fresh_order.iter().enumerate() {
+        let rw = with_key(&mut fresh, key, |s, _| -> Result<RestoredWin, String> {
+            let tab = s
+                .tabs
+                .get(s.active)
+                .ok_or_else(|| format!("restored window {key} has no active tab"))?;
+            if tab.doc.is_none() {
+                return Err(format!("restored window {key} active tab did not load"));
+            }
+            let vh = s.viewport[1].max(1.0);
+            let vis = tab.view.layout.range(tab.view.scroll[1], tab.view.scroll[1] + vh);
+            if vis.is_empty() {
+                return Err(format!(
+                    "restored window {key} has empty visible page range at scroll {:?} viewport {:?} placed={} pages={}",
+                    tab.view.scroll, s.viewport, tab.view.placed, tab.view.layout.len()
+                ));
+            }
+            if let Some(&want) = idx.checked_sub(1).and_then(|i| expected_peer_offsets.get(i))
+                && tab.view.scroll[1] <= 0.0
+            {
+                return Err(format!(
+                    "restored peer window {key} lost non-zero page_offset {want}: scroll_y={}",
+                    tab.view.scroll[1]
+                ));
+            }
+            Ok(RestoredWin {
+                tabs: s.tabs.iter().map(|t| file_name_str(&t.path)).collect(),
+                active: s.active,
+                sidebar: s.sidebar,
+                window: s.window,
+            })
+        })??;
         wins.push(rw);
     }
     Ok(RestoredSnap {
