@@ -184,6 +184,10 @@ pub struct SaveOptions {
     pub object_streams: Option<bool>,
     pub compress: Option<CompressOptions>,
     pub encrypt: Option<EncryptOptions>,
+    /// Append to an encrypted file with the key it already has. A signature is an update that has
+    /// to land in the file it signs, and the file must open with the password it had. Without this
+    /// an encrypted input is written whole and decrypted.
+    pub keep_encryption: bool,
     /// The output is a new file ("save as", export): rewrite unless told otherwise.
     pub new_file: bool,
     /// Refuse to replace an existing file at the destination (`durable::publish_new` instead of
@@ -1144,7 +1148,11 @@ impl EditDoc {
         }
         let Some(base) = base else { return (false, "a new document".into()) };
         if base.trailer.encrypted {
-            return (false, "the input is encrypted; the output is written decrypted".into());
+            return if o.keep_encryption && matches!(o.mode, SaveMode::Incremental) {
+                (true, "an appended update keeps the file's encryption".into())
+            } else {
+                (false, "the input is encrypted; the output is written decrypted".into())
+            };
         }
         if self.st.pages.is_some() || self.sources.len() > 1 {
             return (false, "the page list changed: only the kept pages are written".into());
@@ -1241,7 +1249,7 @@ impl EditDoc {
                     }
                 }
                 f.write_all(base.data()).map_err(io)?;
-                self.write_incremental(std::io::BufWriter::with_capacity(1 << 20, &mut f), len, &mut report)?;
+                self.write_incremental(std::io::BufWriter::with_capacity(1 << 20, &mut f), len, &mut report, o)?;
                 let end = f.metadata().map_err(io)?.len();
                 report.mode = "incremental".into();
                 self.warn_appended(&mut report);
@@ -1262,7 +1270,12 @@ impl EditDoc {
             };
             // Closed before it's read back and renamed (Windows can't rename an open file).
             drop(f);
-            self.check_written(&tmp, base_len, o.encrypt.as_ref().map(|e| e.user_password.as_str()))?;
+            let check_password = match (&o.encrypt, o.keep_encryption) {
+                (Some(e), _) => Some(e.user_password.as_str()),
+                (None, true) => self.sources.first().and_then(|s| s.password()),
+                _ => None,
+            };
+            self.check_written(&tmp, base_len, check_password)?;
             // T11-002: when no_overwrite is set, publish atomically without replacing a file that
             // appeared at path after any pre-flight existence check.
             if o.no_overwrite {
@@ -1341,7 +1354,11 @@ impl EditDoc {
         use std::io::{Seek, SeekFrom};
         let (incremental, mut report) = self.save_plan(o, || holds_base)?;
         let io = |e: std::io::Error| Error::new(ErrorKind::Io, format!("the file: {e}"));
-        let password = o.encrypt.as_ref().map(|e| e.user_password.as_str());
+        let password = match (&o.encrypt, o.keep_encryption) {
+            (Some(e), _) => Some(e.user_password.as_str()),
+            (None, true) => self.sources.first().and_then(|s| s.password()),
+            _ => None,
+        };
         let mut f = file;
         if incremental && holds_base {
             let base = self.sources[0].data();
@@ -1351,7 +1368,7 @@ impl EditDoc {
             }
             f.seek(SeekFrom::Start(len)).map_err(io)?;
             let mut w = std::io::BufWriter::with_capacity(1 << 20, f);
-            self.write_incremental(&mut w, len, &mut report)?;
+            self.write_incremental(&mut w, len, &mut report, o)?;
             w.flush().map_err(io)?;
             drop(w);
             let end = f.stream_position().map_err(io)?;
@@ -1385,7 +1402,7 @@ impl EditDoc {
         let base_len = if incremental {
             let base = self.sources[0].data();
             buf.extend_from_slice(base);
-            let end = self.write_incremental(&mut buf, base.len() as u64, &mut report)?;
+            let end = self.write_incremental(&mut buf, base.len() as u64, &mut report, o)?;
             report.mode = "incremental".into();
             self.warn_appended(&mut report);
             // Nothing changed appends no update: the document's bytes as they are, nothing after
@@ -1422,7 +1439,7 @@ impl EditDoc {
             let mut w = std::io::BufWriter::with_capacity(1 << 20, w);
             w.write_all(self.sources[0].data()).map_err(|e| Error::new(ErrorKind::Io, e.to_string()))?;
             let len = self.sources[0].data().len() as u64;
-            report.bytes = self.write_incremental(w, len, &mut report)?;
+            report.bytes = self.write_incremental(w, len, &mut report, o)?;
             report.mode = "incremental".into();
             self.warn_appended(&mut report);
         } else {
@@ -1434,11 +1451,11 @@ impl EditDoc {
 
     /// The update section: changed objects with their numbers, new and foreign objects
     /// reachable from them with fresh numbers. Returns the end position.
-    fn write_incremental(&self, w: impl Write, start: u64, report: &mut SaveReport) -> Result<u64> {
-        self.write_update(w, start, report, None)
+    fn write_incremental(&self, w: impl Write, start: u64, report: &mut SaveReport, o: &SaveOptions) -> Result<u64> {
+        self.write_update(w, start, report, None, o.keep_encryption)
     }
 
-    pub(crate) fn write_update(&self, mut w: impl Write, start: u64, report: &mut SaveReport, reserved: Option<(Ref, &[u8], &mut u64)>) -> Result<u64> {
+    pub(crate) fn write_update(&self, mut w: impl Write, start: u64, report: &mut SaveReport, reserved: Option<(Ref, &[u8], &mut u64)>, keep_encryption: bool) -> Result<u64> {
         let mut reserved = reserved;
         let base = &self.sources[0];
         let io = |e: std::io::Error| Error::new(ErrorKind::Io, e.to_string());
@@ -1448,6 +1465,7 @@ impl EditDoc {
             w.flush().map_err(io)?;
             return Ok(start);
         }
+        let crypt = if keep_encryption { super::crypt::Encryptor::existing(base)? } else { None };
         let mut wr = PdfWriter::new(w, start);
         wr.raw(b"\n").map_err(io)?;
         // Above every object the file uses: a stale `/Size` below the highest object number used
@@ -1462,7 +1480,7 @@ impl EditDoc {
         let mut written = 0;
         for r in changed {
             let o = self.st.objs[&r].clone();
-            self.emit(&mut wr, &mut m, r.num, r.gn, o, None)?;
+            self.emit(&mut wr, &mut m, r.num, r.gn, o, crypt.as_ref())?;
             written += 1;
         }
         while let Some(r) = m.queue.pop_front() {
@@ -1471,7 +1489,7 @@ impl EditDoc {
                 **offset = wr.plain_object(num, 0, body).map_err(io)?;
             } else {
                 let o = self.get(r).unwrap_or(Obj::Null);
-                self.emit(&mut wr, &mut m, num, 0, o, None)?;
+                self.emit(&mut wr, &mut m, num, 0, o, crypt.as_ref())?;
             }
             written += 1;
         }
@@ -1487,8 +1505,14 @@ impl EditDoc {
             t.set("ID", Obj::Array(vec![Obj::Str(first.clone()), Obj::Str(random_id()?)]));
         }
         t.set("Prev", Obj::Int(base.trailer.startxref.unwrap_or(0) as i64));
+        if crypt.is_some()
+            && let Some(id) = crate::inspect::find_encrypt_ref(base.data())
+        {
+            // The file's own /Encrypt dictionary, untouched: the update is encrypted with its key.
+            t.set("Encrypt", fixed(id.obj_number, id.gen_number.max(0) as u16));
+        }
         let next = m.next;
-        let (end, mut w) = wr.finish(next, t, base.trailer.xref_stream, None).map_err(io)?;
+        let (end, mut w) = wr.finish(next, t, base.trailer.xref_stream, crypt.as_ref()).map_err(io)?;
         w.flush().map_err(io)?;
         drop(w);
         report.objects = written;
@@ -1754,8 +1778,14 @@ impl EditDoc {
         }
         let mut next = m.next;
         if let Some(c) = &crypt {
+            let Some(d) = c.dict() else {
+                return Err(Error::new(
+                    ErrorKind::Unsupported,
+                    "a rewritten copy can't carry the file's own encryption dictionary: save it decrypted first",
+                ));
+            };
             let mut b = Vec::new();
-            write_obj(&mut b, &Obj::Dict(c.dict().clone()), &mut super::obj::Identity);
+            write_obj(&mut b, &Obj::Dict(d.clone()), &mut super::obj::Identity);
             wr.object(next, 0, b, false).map_err(io)?;
             t.set("Encrypt", fixed(next, 0));
             next += 1;
@@ -2014,9 +2044,19 @@ impl EditDoc {
             emit_lin_object(self, &mut buf, num, r, &fetch, &mut lmap, crypt.as_ref(), o, compress_metadata, doc_xmp, &recompressed)?;
         }
         if let (Some(c), Some(en)) = (crypt.as_ref(), encrypt_num) {
+            // A rewritten copy is a new file, so its /Encrypt dictionary has to be written into it.
+            // `Encryptor::existing` keeps none (an appended update points at the file's own), and
+            // nothing linearizes such a file today: rather than write a reference to an object that
+            // isn't there, say so.
+            let Some(d) = c.dict() else {
+                return Err(Error::new(
+                    ErrorKind::Unsupported,
+                    "a rewritten copy can't carry the file's own encryption dictionary: save it decrypted first",
+                ));
+            };
             offsets[en as usize] = buf.len() as u64;
             let mut b = Vec::new();
-            write_obj(&mut b, &Obj::Dict(c.dict().clone()), &mut super::obj::Identity);
+            write_obj(&mut b, &Obj::Dict(d.clone()), &mut super::obj::Identity);
             buf.extend_from_slice(format!("{en} 0 obj\n").as_bytes());
             buf.extend_from_slice(&b);
             buf.extend_from_slice(b"\nendobj\n");

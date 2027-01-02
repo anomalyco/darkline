@@ -195,6 +195,12 @@ pub(crate) fn sans_bold() -> Option<Data> {
     bundled(SANS, true, false)
 }
 
+/// The chain's own regular sans (Liberation Sans), for the signature panel's details.
+#[cfg(feature = "signing")]
+pub(crate) fn sans() -> Option<Data> {
+    bundled(SANS, false, false)
+}
+
 /// A bundled face's family name (none for any other face).
 fn bundled_name(data: &Data) -> Option<&'static str> {
     let p = (**data).as_ref().as_ptr();

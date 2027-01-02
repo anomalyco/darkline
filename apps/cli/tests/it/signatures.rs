@@ -668,3 +668,49 @@ fn mcp_verify_rejects_eutl_and_network_args() {
         );
     }
 }
+
+/// A signed copy of an encrypted input stays encrypted with the same password: the appended
+/// signature and update are written under the file's key, and `/Contents` stays readable.
+#[test]
+fn sign_an_encrypted_pdf_and_keep_its_password() {
+    let dir = tmp("signatures-encrypted");
+    let input = fixture(&dir);
+    let keys = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/signing");
+    let p12 = keys.join("test.p12");
+    let secret_file = |name: &str, text: &str| {
+        let path = dir.join(name);
+        fs::write(&path, text).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        path
+    };
+    let pdf_password = secret_file("pdf-password", "open sesame\n");
+    let key_password = secret_file("key-password", "fixture\n");
+    let wrong_password = secret_file("wrong-password", "not the password\n");
+    let encrypted = dir.join("encrypted.pdf");
+    ok(&["encrypt", s(&input), "-o", s(&encrypted), "--user-password-file", s(&pdf_password)]);
+
+    let unsigned = dir.join("unsigned-signed.pdf");
+    let no_pdf_password = run(&[
+        "sign", "--p12", s(&p12), "--password-file", s(&key_password), s(&encrypted), "-o", s(&unsigned),
+    ]);
+    assert!(!no_pdf_password.status.success(), "signed an encrypted PDF without its password");
+    assert!(!unsigned.exists(), "a refused signature left a copy");
+
+    let signed = dir.join("signed.pdf");
+    ok(&[
+        "sign", "--p12", s(&p12), "--password-file", s(&key_password), "--input-password-file", s(&pdf_password),
+        s(&encrypted), "-o", s(&signed),
+    ]);
+    let wrong = run(&["signatures", s(&signed), "--password-file", s(&wrong_password)]);
+    assert!(!wrong.status.success(), "the signed copy opened with another password");
+    let report = json(&["signatures", s(&signed), "--password-file", s(&pdf_password)]);
+    assert_eq!(report["signatures"][0]["integrity"], "valid", "{report}");
+    assert_eq!(report["signatures"][0]["later_revision"], false, "{report}");
+    // The signed copy still renders the same pages.
+    let render = run(&["render", s(&signed), "-o", s(&dir.join("page.png")), "-p", "1", "--password-file", s(&pdf_password)]);
+    assert!(render.status.success(), "{}", String::from_utf8_lossy(&render.stderr));
+}

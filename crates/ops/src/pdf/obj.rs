@@ -377,6 +377,9 @@ pub fn write_obj(out: &mut Vec<u8>, o: &Obj, m: &mut dyn RefMap) {
 
 /// A dictionary, leaving out `skip` keys and entries whose reference goes nowhere.
 pub fn write_dict(out: &mut Vec<u8>, d: &Dict, m: &mut dyn RefMap, skip: &[&[u8]]) {
+    // A signature's value is never encrypted (ISO 32000-2 §7.6.2): a validator reads it without
+    // the password, so `/Contents` is written as stored even in a document that encrypts the rest.
+    let signature = d.has(b"ByteRange");
     out.extend_from_slice(b"<<");
     for (k, v) in &d.0 {
         if skip.contains(&k.as_slice()) || dropped(v, m) {
@@ -386,7 +389,10 @@ pub fn write_dict(out: &mut Vec<u8>, d: &Dict, m: &mut dyn RefMap, skip: &[&[u8]
         if !matches!(v, Obj::Name(_) | Obj::Array(_) | Obj::Dict(_) | Obj::Str(_)) {
             out.push(b' ');
         }
-        write_obj(out, v, m);
+        match v {
+            Obj::Str(s) if signature && k.as_slice() == b"Contents" => write_string(out, s),
+            _ => write_obj(out, v, m),
+        }
     }
     out.extend_from_slice(b">>");
 }

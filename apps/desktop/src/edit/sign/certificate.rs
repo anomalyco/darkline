@@ -60,8 +60,6 @@ pub(in crate::edit) struct State {
     archive: bool,
     menu: Option<&'static str>,
     error: Option<String>,
-    // The document can't be signed: the dialog says why and offers only Cancel.
-    refused: bool,
     missing_pin: bool,
     bad_password: bool,
     invalid_url: bool,
@@ -321,23 +319,26 @@ fn begin(s: &mut App, target: Option<String>) {
     }
     super::super::find_fields::close(s);
     super::super::markup::set_tool(s, super::Tool::Select);
-    let Some(editor) = super::super::editor(s) else {
+    if super::super::editor(s).is_none() {
         return;
-    };
-    // Signing appends to the file, and an appended update can't keep its encryption.
-    // Refuse before a PIN, a token or a timestamp server is asked for anything.
-    let refused = editor.doc.source(0).trailer.encrypted;
-    if !refused {
-        library(s);
     }
+    library(s);
+    // A card is the likely key for a person with the eID middleware, so it is offered first.
+    #[cfg(not(feature = "mas"))]
+    let card = certificate::eid_module();
+    #[cfg(feature = "mas")]
+    let card: Option<std::path::PathBuf> = None;
     if let Some((id, revision)) = s.tab().map(|t| (t.id, t.edit.rev())) {
         let mut state = State::default();
         state.tab = Some(id);
         state.revision = revision;
         state.show_details = target.is_some();
         state.target = target;
-        state.refused = refused;
-        state.error = refused.then(|| t::cert_encrypted().into());
+        #[cfg(not(feature = "mas"))]
+        {
+            state.source = if card.is_some() { Provider::Card } else { Provider::File };
+        }
+        state.file = card;
         state.cloud.init(s.dirs.as_ref());
         s.edit.sg.cert = state;
     }
@@ -1238,6 +1239,7 @@ fn save(s: &mut App, tx: &mut Tx) {
                     crls: read_crls(&crls)?,
                     ocsps: vec![],
                     archive,
+                    fetch: false,
                 })
             } else {
                 None
@@ -1472,6 +1474,10 @@ fn pick_source(s: &mut App, i: usize, tx: &mut Tx) {
             st.local_name.anchor = 0;
         }
         tx.focus_when_shown("cert-local-name", false);
+    }
+    #[cfg(not(feature = "mas"))]
+    if st.source == Provider::Card {
+        st.file = certificate::eid_module();
     }
 }
 
@@ -2158,7 +2164,7 @@ pub(super) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     metrics.padding = 20.0;
     kit.metrics.dialog = Some(metrics);
     let k = &kit;
-    if !st.refused && st.source == Provider::Cloud {
+    if st.source == Provider::Cloud {
         cloud::dialog(s, k, layer);
         return;
     }
@@ -2169,15 +2175,13 @@ pub(super) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     #[cfg(feature = "mas")]
     let unlocking = false;
     let can_sign = !st.reloading && st.choices.get(st.identity).is_some_and(Choice::is_eligible);
-    let mut body = if st.refused {
-        col().w_full()
-    } else if ready {
+    let mut body = if ready {
         details(s, k, layer)
     } else {
         source(s, k, layer)
     };
     #[cfg(not(feature = "mas"))]
-    if !st.refused && !ready && unlocking {
+    if !ready && unlocking {
         body = unlock(st, k, layer);
     }
     if !ready && let Some(e) = &st.error {
@@ -2233,7 +2237,7 @@ pub(super) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
         )
     };
     let working = busy && st.store != Store::Opening;
-    if !st.refused && (!ready || can_sign) {
+    if !ready || can_sign {
         actions = actions.child(
             crate::chrome::busy_button(label, working, ButtonVariant::Submit, k)
                 .on_press(act)

@@ -56,8 +56,6 @@ struct State {
     preview: Option<preview::Page>,
     problem: Option<Problem>,
     job: Option<Receiver<Result<Outcome, Problem>>>,
-    // The document can't be signed: the dialog says why and offers only Cancel.
-    refused: bool,
 }
 
 #[derive(Default)]
@@ -256,12 +254,11 @@ fn begin(s: &mut App, signing: bool) {
         return;
     }
     close(s);
-    let mut refused = false;
     if signing {
         edit::markup::set_tool(s, edit::markup::Tool::Select);
-        let Some(editor) = edit::editor(s) else { return };
-        // As on the desktop: an appended update can't keep the file's encryption.
-        refused = editor.doc.source(0).trailer.encrypted;
+        if edit::editor(s).is_none() {
+            return;
+        }
     }
     let Some(tab) = s.tab() else { return };
     let Some(doc) = tab.doc.clone() else { return };
@@ -284,7 +281,6 @@ fn begin(s: &mut App, signing: bool) {
         preview: None,
         problem: changed.then_some(Problem::Changed),
         job: None,
-        refused,
     });
     if !signing && !changed {
         check_with(s, None);
@@ -513,7 +509,8 @@ fn signing_document(s: &App) -> Result<reader_ops::edit::EditDoc, String> {
     let tab = s.tab().ok_or_else(|| t::open_unreadable().to_owned())?;
     if !tab.edit.dirty() && tab.doc.as_ref().is_some_and(|doc| doc.engine_file().is_none()) {
         let bytes = files::bytes(&tab.path).map_err(t::cert_failure)?;
-        return reader_ops::edit::open(Arc::new(bytes), None, None).map_err(t::cert_failure);
+        let password = edit::document::password(&tab.path).map(Zeroizing::new);
+        return reader_ops::edit::open(Arc::new(bytes), password.as_deref().map(String::as_str), None).map_err(t::cert_failure);
     }
     tab.edit.editor.as_ref().map(|ed| ed.doc.clone()).ok_or_else(|| t::open_unreadable().to_owned())
 }
@@ -836,15 +833,12 @@ pub(crate) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>, size: (f32, f32), in
     let form = &s.signatures.form;
     let ready = !form.choices.is_empty();
     let busy = st.job.is_some();
-    let mut body = if st.refused {
-        col().w_full()
-    } else if ready {
+    let mut body = if ready {
         details(form, k, layer)
     } else {
         source(form, k)
     };
-    let refusal = st.refused.then(t::cert_encrypted);
-    if let Some(words) = refusal.or(form.error.as_deref()).or_else(|| st.problem.map(|_| t::cert_open_failed())) {
+    if let Some(words) = form.error.as_deref().or_else(|| st.problem.map(|_| t::cert_open_failed())) {
         body = body.child(chrome::inline_error("web-sign-error", words.to_owned(), k).w_full());
     }
     let mut actions = row().w_full().gap(8.0).center_y();
@@ -874,9 +868,7 @@ pub(crate) fn dialog(s: &App, k: &Kit, layer: &mut Vec<El>, size: (f32, f32), in
     actions = actions
         .child(el().grow(1.0))
         .child(Button::new(t::cancel()).variant(ButtonVariant::Ghost).on_press(close).build(k).key("web-sign-cancel"));
-    if !st.refused {
-        actions = actions.child(chrome::busy_button(label, busy, ButtonVariant::Submit, k).on_press(action).build(k).key("web-sign-ok"));
-    }
+    actions = actions.child(chrome::busy_button(label, busy, ButtonVariant::Submit, k).on_press(action).build(k).key("web-sign-ok"));
     let scroll = col()
         .w_full()
         .shrink()

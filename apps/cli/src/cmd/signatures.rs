@@ -36,6 +36,11 @@ pub struct SignaturesArgs {
     /// Directory holding a verified EU Trusted List cache (eutl-v1.bin, or signed eu-lotl.xml with national TSLs). Implies --eutl; never uses the network unless --eutl-refresh is given.
     #[arg(long, value_name = "DIR")]
     eutl_dir: Option<PathBuf>,
+    /// Ask each certificate's issuer over the network for missing revocation material (the CRL its
+    /// distribution point names, else its OCSP responder). Off unless named: nothing in a document
+    /// causes a request.
+    #[arg(long)]
+    fetch_revocation: bool,
     /// Extract the exact revision covered by signature NUMBER, starting at 1 in report order.
     /// Requires intact signed bytes. Extraction does not establish signer trust.
     #[arg(long, value_name = "NUMBER", requires = "output")]
@@ -151,7 +156,7 @@ pub fn run(a: &SignaturesArgs, g: &Global, strict: bool) -> Result<(), Fail> {
         Trust::new(a.trust_root.as_deref().map(Path::new), timestamp_root)
     }
     .map_err(|e| Fail::usage(format!("verification root: {e}")))?;
-    let trust = trust.with_eutl(eutl_store(a)?);
+    let trust = trust.with_fetch(a.fetch_revocation).with_eutl(eutl_store(a)?);
     let password = a.password.get()?;
     let input = Input::open(&a.file, password)?;
     let signatures = certificate::verify_bytes(input.bytes.clone(), password, &trust).map_err(|e| Fail::from(e).file(&a.file))?;
@@ -312,6 +317,9 @@ fn show(number: usize, s: &SignatureReport) -> Result<(), Fail> {
     }
     for subject in &v.chain {
         detail("Embedded certificate", subject)?;
+    }
+    for note in &v.revocation_notes {
+        detail("Revocation fetch", note)?;
     }
     Ok(())
 }

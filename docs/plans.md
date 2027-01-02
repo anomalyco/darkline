@@ -216,7 +216,7 @@ their entries.
 - **Ready when:** a two-column paper is read column by column with no running head or page number spoken; the highlight stays on the spoken word over 50 pages; playback continues locked and in the background with no gap over 300 ms between paragraphs.
 
 #### Certificate signatures
-- **Additional revocation sources, deferred 2026-12-21.** Long-term signing accepts local issuer CRLs. Add OCSP and network retrieval when explicit per-service consent, response validation and offline interoperability fixtures are available.
+- **Remote qualified signing with BOSA eSign for eID 1.8, deferred 2026-12-27.** The eID 1.8 generation moves qualified signing off the card to esign.belgium.be's remote certificate (`eSign CA eID`); the PKCS#11 path stays for earlier cards and in-card keys. Back when: eID 1.8 cards are in use and BOSA's client or a remote signing interface is available.
 - **Post-quantum signatures, deferred 2026-12-21.** Revisit when PDF standards and the major validators support them.
 - **Browser (wasm32) CSC API v2 signing and live EUTL download, deferred 2026-12-29.** CSC API v2 and EU/national trusted list servers do not guarantee CORS headers, and loopback `127.0.0.1` OAuth 2.0 redirect listeners are unavailable in a browser sandbox. Back when: a user-configured CORS-enabled endpoint or server-side proxy is requested.
 - **Mobile (iOS/Android) certificate and CSC API v2 signing UI, deferred 2026-12-21, updated 2026-12-29.** Mobile now inspects and verifies cryptographic signatures and displays eIDAS qualification details offline (with optional local EUTL directory via FFI). Back when: mobile certificate signing is requested; revisit mobile CSC signing and in-app EUTL download then.

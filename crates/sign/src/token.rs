@@ -144,7 +144,8 @@ fn token_name(info: &TokenInfo) -> String {
 }
 
 fn can_login(info: &TokenInfo) -> bool {
-    !info.serial_number().trim().is_empty() && (info.login_required() || info.protected_authentication_path())
+    !info.serial_number().trim().is_empty()
+        && (info.login_required() || info.protected_authentication_path() || info.user_pin_initialized())
 }
 
 pub(super) fn tokens(path: &Path) -> Result<Vec<Token>> {
@@ -209,6 +210,14 @@ pub(super) fn open(path: &Path, login: Option<(&str, &str)>, policy: UsagePolicy
                 issuers.push(der.clone());
                 continue;
             };
+            let label = session
+                .get_attributes(object, &[AttributeType::Label])
+                .ok()
+                .and_then(|attrs| attrs.into_iter().find_map(|a| match a {
+                    Attribute::Label(v) => Some(String::from_utf8_lossy(&v).trim_end_matches(['\0', ' ']).to_string()),
+                    _ => None,
+                }))
+                .filter(|l| !l.is_empty());
             let key = TokenKey {
                 module: module.clone(),
                 slot,
@@ -228,12 +237,14 @@ pub(super) fn open(path: &Path, login: Option<(&str, &str)>, policy: UsagePolicy
             {
                 match Candidate::new(der, key, policy) {
                     Ok(Candidate::Eligible(mut identity)) => {
-                        identity.needs_pin = info.login_required() && !info.protected_authentication_path();
+                        identity.needs_pin = (info.login_required() || info.user_pin_initialized()) && !info.protected_authentication_path();
                         identity.token = Some(token_name(&info));
+                        identity.label = label;
                         out.push(Candidate::Eligible(identity));
                     }
                     Ok(Candidate::Ineligible(mut candidate)) => {
                         candidate.token = Some(token_name(&info));
+                        candidate.label = label;
                         out.push(Candidate::Ineligible(candidate));
                     }
                     Err(_) => issuers.push(der.clone()),
@@ -278,7 +289,7 @@ impl Key for TokenKey {
         if !self.private_cert {
             self.check_cert(&session)?;
         }
-        let _login = if self.login_discovery || self.info.login_required() {
+        let _login = if self.login_discovery || self.info.login_required() || self.info.user_pin_initialized() {
             authenticate(&session, &self.info, UserType::User, pin)?;
             Some(Login(&session))
         } else {

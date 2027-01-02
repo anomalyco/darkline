@@ -103,7 +103,7 @@ pub fn verify(doc: &EditDoc, trust: &Trust) -> Result<Vec<SignatureReport>> {
 }
 
 pub(super) fn check_copy(path: &Path, original: &EditDoc, field: &str, length: u64, options: &Options<'_>) -> Result<()> {
-    let doc = open_for_verification(Arc::new(Bytes::open(path)?), None)?;
+    let doc = open_for_verification(Arc::new(Bytes::open(path)?), original.sources[0].password())?;
     let last = crate::pdf::Source::check_parsed(&doc.sources[0].pdf, original.expected_pages()).map_err(invalid)?;
     if last < original.source(0).data().len() as u64 {
         return Err(invalid("the signed copy is missing its incremental cross-reference data"));
@@ -111,11 +111,11 @@ pub(super) fn check_copy(path: &Path, original: &EditDoc, field: &str, length: u
     check_new(&doc, field, length, options)
 }
 
-pub(super) fn check_bytes(bytes: Vec<u8>, field: &str, options: &Options<'_>) -> Result<Vec<u8>> {
+pub(super) fn check_bytes(bytes: Vec<u8>, field: &str, password: Option<&str>, options: &Options<'_>) -> Result<Vec<u8>> {
     let length = bytes.len() as u64;
     let bytes = Arc::new(Bytes::Owned(bytes));
     {
-        let doc = crate::edit::open(bytes.clone(), None, None)?;
+        let doc = crate::edit::open(bytes.clone(), password, None)?;
         check_new(&doc, field, length, options)?;
     }
     let Some(Bytes::Owned(bytes)) = Arc::into_inner(bytes) else { return Err(invalid("cannot recover the signed copy")) };

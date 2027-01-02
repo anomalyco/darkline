@@ -43,7 +43,7 @@ const EXTENDED_KEY_USAGE_OID: Oid = Oid::new_unwrap("2.5.29.37");
 // The TLS bundle omits DigiCert Trusted Root G4. Pin the self-signed certificate
 // for timestamping only, independent of any cross-certificate in the response.
 // SHA-256 from DigiCert's root directory: 552f7bdcf1a7af9e6ce672017f4f12abf77240c78e761ac203d1d9d20ac89988.
-static DIGICERT_G4: CertificateDer<'static> = CertificateDer::from_slice(include_bytes!("../digicert-trusted-root-g4.der"));
+pub(super) static DIGICERT_G4: CertificateDer<'static> = CertificateDer::from_slice(include_bytes!("../digicert-trusted-root-g4.der"));
 
 pub struct TimestampServer {
     #[cfg(not(target_arch = "wasm32"))]
@@ -590,16 +590,63 @@ pub fn document_timestamp(server: &TimestampServer, parts: &[&[u8]]) -> Result<V
     Ok(server.token(&hash_parts(SHA256, parts)?)?.to_der()?)
 }
 
+/// The certificates a document timestamp token carries, in DER, for its `/DSS` entry. The
+/// certificate the timestamp was signed with comes first, because CMS certificates are a set in
+/// DER order and not leaf-first.
+pub fn document_timestamp_certs(token: &[u8]) -> Vec<Vec<u8>> {
+    let Ok(ci) = ContentInfo::from_der(token) else { return Vec::new() };
+    let Ok(content) = ci.content.decode_as::<SignedData>() else { return Vec::new() };
+    let Some(set) = &content.certificates else { return Vec::new() };
+    let signer = content.signer_infos.0.get(0);
+    let mut leaf = None;
+    let mut others = Vec::new();
+    for choice in set.0.iter() {
+        let CertificateChoices::Certificate(cert) = choice else { continue };
+        let Ok(der) = cert.to_der() else { continue };
+        if signer.is_some_and(|s| SignerIdentifier::from(cert) == s.sid) && leaf.is_none() {
+            leaf = Some(der);
+        } else {
+            others.push(der);
+        }
+    }
+    let mut certs = leaf.into_iter().collect::<Vec<_>>();
+    certs.extend(others);
+    certs
+}
+
 pub fn verify_document_timestamp(cms: &[u8], parts: &[&[u8]], trust: &crate::Trust) -> crate::Verification {
+    let mut notes = Vec::new();
     let checked = (|| -> Result<_> {
         let data = decode_cms(cms, true)?;
-        let (time, provider, _, _) = verify(&data, Expected::Document(parts), trust.timestamp.as_ref(), trust.evidence(), trust.eutl.as_deref())?;
+        let mut crls = Vec::new();
+        let mut ocsps = Vec::new();
+        if trust.fetch_enabled() {
+            let mut certs = Vec::new();
+            if let Some(set) = &data.certificates {
+                for choice in set.0.iter() {
+                    if let CertificateChoices::Certificate(cert) = choice
+                        && let Ok(der) = cert.to_der()
+                    {
+                        certs.push(der);
+                    }
+                }
+            }
+            certs.extend(trust.anchor_certs());
+            (crls, ocsps, notes) = trust.fetch_evidence(&certs);
+        }
+        let evidence = if trust.fetch_enabled() {
+            crate::validation::Evidence { intermediates: trust.intermediates(), crls: &crls, ocsps: &ocsps }
+        } else {
+            trust.evidence()
+        };
+        let (time, provider, covered, _) = verify(&data, Expected::Document(parts), trust.timestamp.as_ref(), evidence, trust.eutl.as_deref())?;
         let date = der::DateTime::from_unix_duration(Duration::from_secs(time.as_secs()))?;
-        Ok((date.to_string(), provider))
+        Ok((date.to_string(), provider, covered))
     })();
     let mut report = crate::Verification::invalid("invalid document timestamp");
+    report.revocation_notes = notes;
     match checked {
-        Ok((time, provider)) => {
+        Ok((time, provider, covered)) => {
             report.integrity = "valid".into();
             report.error = None;
             report.signer = Some(provider.clone());
@@ -607,6 +654,7 @@ pub fn verify_document_timestamp(cms: &[u8], parts: &[&[u8]], trust: &crate::Tru
             report.timestamp_time = Some(time);
             report.timestamp = "valid".into();
             report.trust = "trusted".into();
+            report.revocation = if covered { "good".into() } else { "not_checked".into() };
             report.content_changed = Some(false);
             report.certificate_valid = Some(true);
             report.certificate_usage = Some(true);

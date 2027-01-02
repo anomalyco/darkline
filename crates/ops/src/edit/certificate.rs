@@ -9,7 +9,7 @@ use crate::util::{encode_text, invalid};
 use reader_core::{Error, ErrorKind, Result};
 pub use reader_sign::{
     Algorithm, Candidate, CertificateInfo, CertPurpose, Identity, IneligibleCertificate, IneligibleReason, NoIdentities, Source,
-    TimestampServer, Token, Trust, UsagePolicy, Verification, create_local, csc, eutl, tokens,
+    TimestampServer, Token, Trust, UsagePolicy, Verification, check_evidence, crl_der, create_local, csc, eid_module, eutl, tokens,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -37,6 +37,26 @@ pub struct LongTerm {
     /// DER OCSP responses signed by the issuing CA.
     pub ocsps: Vec<Vec<u8>>,
     pub archive: bool,
+    /// Ask each certificate's issuer over the network for missing revocation material, once the
+    /// person has consented on the command or screen. Nothing here causes a request by itself.
+    pub fetch: bool,
+}
+
+/// The outcome of signing a copy.
+pub struct Signed {
+    pub field: String,
+    pub bytes: u64,
+    /// What fetching revocation material reported, to show as warnings beside the signature.
+    pub notes: Vec<String>,
+}
+
+/// The outcome of appending a standalone document timestamp.
+pub struct Timestamped {
+    pub bytes: u64,
+    pub field: String,
+    pub notes: Vec<String>,
+    pub crls: usize,
+    pub ocsps: usize,
 }
 
 pub struct Options<'a> {
@@ -150,7 +170,10 @@ fn check_pending(doc: &EditDoc) -> Result<()> {
     if doc.st.images_changed || doc.st.text_changed {
         return Err(invalid("save and reopen the edited PDF first so replaced content is removed"));
     }
-    let (_, report) = doc.save_plan(&SaveOptions { mode: SaveMode::Incremental, ..Default::default() }, || false)?;
+    let (_, report) = doc.save_plan(
+        &SaveOptions { mode: SaveMode::Incremental, keep_encryption: doc.sources[0].trailer.encrypted, ..Default::default() },
+        || false,
+    )?;
     if report.signatures > 0 && (!doc.st.objs.is_empty() || doc.st.info.is_some()) {
         return Err(invalid("save and reopen the edited PDF before adding another signature"));
     }
@@ -437,7 +460,8 @@ impl Revision {
         body.extend_from_slice(b">>>");
         let mut update = Vec::with_capacity(body.len() + 2048);
         let mut offset = 0;
-        let end = doc.write_update(&mut update, base as u64, &mut SaveReport::default(), Some((value, &body, &mut offset)))?;
+        let keep_encryption = doc.sources[0].trailer.encrypted;
+        let end = doc.write_update(&mut update, base as u64, &mut SaveReport::default(), Some((value, &body, &mut offset)), keep_encryption)?;
         let start = usize::try_from(offset)
             .ok()
             .and_then(|o| o.checked_sub(base))
@@ -470,6 +494,15 @@ impl Revision {
     }
 }
 
+/// A signature dictionary's text is encrypted with the rest of the update in an encrypted file;
+/// `/Contents` itself is never encrypted (ISO 32000-2 §7.6.2).
+fn write_text(out: &mut Vec<u8>, text: &[u8], crypt: Option<&crate::pdf::crypt::Encryptor>) {
+    match crypt {
+        Some(c) => crate::pdf::obj::write_string(out, &c.encrypt(text)),
+        None => crate::pdf::obj::write_string(out, text),
+    }
+}
+
 fn prepare(doc: &mut EditDoc, options: &Options<'_>) -> Result<(String, Revision)> {
     check_pending(doc)?;
     if options.certify.is_some_and(|level| !(1..=3).contains(&level) || doc.is_signed()) {
@@ -482,13 +515,17 @@ fn prepare(doc: &mut EditDoc, options: &Options<'_>) -> Result<(String, Revision
         if options.timestamp.is_none() {
             return Err(invalid("long-term signing needs a timestamp server"));
         }
-        reader_sign::check_evidence(&evidence.crls, &evidence.ocsps).map_err(|e| invalid(e.to_string()))?;
+        if !evidence.fetch || !evidence.crls.is_empty() || !evidence.ocsps.is_empty() {
+            reader_sign::check_evidence(&evidence.crls, &evidence.ocsps).map_err(|e| invalid(e.to_string()))?;
+        }
     }
+    let crypt = crate::pdf::crypt::Encryptor::existing(&doc.sources[0])?;
     let value = doc.add(Obj::Null);
     let date = pages::now_pdf_date();
     let name = attach(doc, options, value, &date)?;
     let subfilter = if options.pkcs7 { "adbe.pkcs7.detached" } else { "ETSI.CAdES.detached" };
-    let mut body = format!("<</Type/Sig/Filter/Adobe.PPKLite/SubFilter/{subfilter}/M({date})").into_bytes();
+    let mut body = format!("<</Type/Sig/Filter/Adobe.PPKLite/SubFilter/{subfilter}/M").into_bytes();
+    write_text(&mut body, date.as_bytes(), crypt.as_ref());
     if let Some(level) = options.certify {
         let root = doc.sources[0].root();
         write!(
@@ -502,7 +539,7 @@ fn prepare(doc: &mut EditDoc, options: &Options<'_>) -> Result<(String, Revision
         let text = text.trim();
         if !text.is_empty() {
             body.extend_from_slice(key.as_bytes());
-            crate::pdf::obj::write_string(&mut body, &encode_text(text));
+            write_text(&mut body, &encode_text(text), crypt.as_ref());
         }
     }
     // Never repeat a hardware operation to grow a reservation: a second PIN
@@ -530,22 +567,24 @@ fn seal(doc: &EditDoc, revision: &mut Revision, options: &Options<'_>) -> Result
 /// For in-memory documents, including browser file handles. Check the exact
 /// result again before returning it to the download/save dialog.
 pub fn sign_bytes(doc: EditDoc, options: Options<'_>) -> Result<Vec<u8>> {
-    signed_bytes(doc, &options).map(|(_, bytes)| bytes)
+    signed_bytes(doc, &options).map(|(_, bytes, _)| bytes)
 }
 
-fn signed_bytes(mut doc: EditDoc, options: &Options<'_>) -> Result<(String, Vec<u8>)> {
+fn signed_bytes(mut doc: EditDoc, options: &Options<'_>) -> Result<(String, Vec<u8>, Vec<String>)> {
     let (name, mut revision) = prepare(&mut doc, options)?;
     let cms = seal(&doc, &mut revision, options)?;
     let base = doc.sources[0].data();
     let mut bytes = Vec::with_capacity(base.len() + revision.update.len());
     bytes.extend_from_slice(base);
     bytes.extend_from_slice(&revision.update);
+    let password = doc.sources[0].password().map(str::to_owned);
     drop(doc);
-    let mut bytes = verify::check_bytes(bytes, &name, options)?;
+    let mut bytes = verify::check_bytes(bytes, &name, password.as_deref(), options)?;
+    let mut notes = Vec::new();
     if let Some(evidence) = options.long_term {
-        bytes = validation::extend(bytes, options, evidence, &revision, &cms)?;
+        (bytes, notes) = validation::extend(bytes, options, evidence, &revision, &cms, password.as_deref())?;
     }
-    Ok((name, bytes))
+    Ok((name, bytes, notes))
 }
 
 // The provider (including any PIN request) stays on the caller's thread.
@@ -566,14 +605,20 @@ fn alongside_io<T>(bytes: usize, disk: impl FnOnce() -> std::io::Result<()> + Se
 
 /// Publish only a new file. A failed signing operation, timestamp or read-back
 /// leaves no partial output and never replaces an existing document.
-pub fn sign_copy(mut doc: EditDoc, path: &Path, options: Options<'_>) -> Result<(String, u64)> {
+pub fn sign_copy(doc: EditDoc, path: &Path, options: Options<'_>) -> Result<(String, u64)> {
+    sign_copy_report(doc, path, options).map(|signed| (signed.field, signed.bytes))
+}
+
+pub fn sign_copy_report(mut doc: EditDoc, path: &Path, options: Options<'_>) -> Result<Signed> {
     if path.try_exists().map_err(io)? {
         return Err(invalid("choose a new file name for the signed copy"));
     }
     let (tmp, mut file) = durable::create_beside(path, "sign").map_err(io)?;
     let result = (|| {
+        let mut notes = Vec::new();
         let (name, end) = if options.long_term.is_some() {
-            let (name, bytes) = signed_bytes(doc, &options)?;
+            let (name, bytes, fetched) = signed_bytes(doc, &options)?;
+            notes = fetched;
             file.write_all(&bytes).and_then(|_| durable::sync_file(&file)).map_err(io)?;
             (name, bytes.len() as u64)
         } else {
@@ -600,7 +645,41 @@ pub fn sign_copy(mut doc: EditDoc, path: &Path, options: Options<'_>) -> Result<
         };
         drop(file);
         durable::publish_new(&tmp, path).map_err(io)?;
-        Ok((name, end))
+        Ok(Signed { field: name, bytes: end, notes })
+    })();
+    if result.is_err() {
+        durable::remove_temp(&tmp);
+    }
+    result
+}
+
+/// Append a standalone document timestamp to a new copy. Like signing, it never replaces an
+/// existing file and keeps an encrypted document encrypted.
+pub fn document_timestamp_copy(
+    doc: EditDoc,
+    path: &Path,
+    server: &TimestampServer,
+    field: Option<&str>,
+    crls: Vec<Vec<u8>>,
+    ocsps: Vec<Vec<u8>>,
+    fetch: bool,
+) -> Result<Timestamped> {
+    if path.try_exists().map_err(io)? {
+        return Err(invalid("choose a new file name for the stamped copy"));
+    }
+    let (tmp, mut file) = durable::create_beside(path, "stamp").map_err(io)?;
+    let result = (|| {
+        let stamped = validation::document_timestamp(doc, server, field, crls, ocsps, fetch)?;
+        file.write_all(&stamped.bytes).and_then(|_| durable::sync_file(&file)).map_err(io)?;
+        drop(file);
+        durable::publish_new(&tmp, path).map_err(io)?;
+        Ok(Timestamped {
+            bytes: stamped.bytes.len() as u64,
+            field: stamped.field,
+            notes: stamped.notes,
+            crls: stamped.crls,
+            ocsps: stamped.ocsps,
+        })
     })();
     if result.is_err() {
         durable::remove_temp(&tmp);

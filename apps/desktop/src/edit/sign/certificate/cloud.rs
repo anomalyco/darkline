@@ -1289,6 +1289,7 @@ fn sign_action(s: &mut App, tx: &mut Tx) {
                         crls: lists,
                         ocsps: vec![],
                         archive,
+                        fetch: false,
                     }),
                     Err(error) => {
                         return Ok(super::Outcome::Cloud(Outcome::SignFailedPlain(error)));
