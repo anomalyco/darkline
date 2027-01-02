@@ -86,7 +86,7 @@ brew install darkline-cli
 - File > New creates documents and File > Export writes other formats. Pages changes the pages themselves. View > Layout changes how they appear. Tools includes text recognition, signing, protection and inspection. All tools opens the panel of tools grouped by task from Tools or the toolbar menu.
 - App appearance: follow the system, or keep the app light or dark, on desktop, web, iOS and Android.
 - Page appearance: follow the app, or show pages as Original, Sepia, Sage, Dark or Custom. Custom sets paper and text hex colours, with six starter pairs and a low-contrast check. Override the page appearance for one tab, and choose whether dark pages keep or invert image colours. Prints and exports keep the original colours.
-- Desktop File menu: `Print…` opens the system print dialog, `Print all tabs…` combines every open PDF tab into one print-ready job, and `Export > Print-ready PDF…` writes the print-ready PDF to a file.
+- Desktop File menu: `Print…` opens the system print dialog (on Windows 11 its Scale option shrinks or fits pages to the printable area, or keeps their actual size), `Print all tabs…` combines every open PDF tab into one print-ready job, and `Export > Print-ready PDF…` writes the print-ready PDF to a file.
 - A touch reader for phone browsers with a selection loupe and inline form filling.
 - Open PDFs reload when another app rewrites or replaces them. With unsaved changes, Darkline asks first (Save a copy, Save anyway, Discard changes).
 - Text markup on desktop and web: Highlight, Underline and Strike-through are separate default toolbar buttons. Each remembers its own colour for the session. Use its arrow to recolour a selected mark of the same kind. Customize toolbar lets you remove or reorder the buttons.
@@ -125,6 +125,7 @@ brew install darkline-cli
 - Supports single-run inline edits (including optional font, size and colour overrides via Format painter, `darkline edit-text`, and MCP `edit_text`), paragraph block editing with aligned line breaking, selecting, moving, resizing width to reflow and deleting existing text blocks and runs, document-wide Find & Replace (literal or pattern-based), and direct editing of existing and added images (move, arrow nudge, eight handle resize, replace, delete, with shared XObjects on other pages kept intact and unused ones retired on save).
 - Supports direct editing of existing bordered, hybrid and borderless tables: edit or clear cells in place with Tab navigation, add or delete rows and columns with updated borders and cell shading, and delete tables, all as atomic undo steps.
 - The desktop apps and the browser (WebAssembly) app share the same Edit tool, including bundled fallback fonts (Liberation, Carlito and Caladea) for missing glyphs when system fonts are absent, and image drop onto pages.
+- Tools > Find form fields (`darkline form detect`, MCP `forms` op `detect`) finds the empty cells, writing lines and tick boxes of a form that has no fields, from its lines and text. It lists them for review; with `-o` or `--in-place` (MCP `apply: true`) it makes the ones you keep fields, leaving out `--skip` (MCP `skip`) numbers. It doesn't read scans.
 - Also supports vector drawing, adding text/images, standards-compliant annotations, interactive AcroForm filling/authoring/flattening, reusable signatures/stamps, and full page assembly (merge, split, reorder, rotate, crop, resize, page/Bates numbering, compression, damaged-file repair, AES-256 encryption).
 
 ### Permanent, Verified PDF Redaction (%SITE_URL%/redact-pdf/)
@@ -187,6 +188,10 @@ darkline export report.pdf --to xlsx -o report.xlsx
 # Edit text in place preserving original embedded fonts
 darkline edit-text invoice.pdf --page 1 --match "Net 30" --text "Net 15" -o invoice-new.pdf
 
+# Find the blanks of a form that has no fields, then make them fields
+darkline form detect flyer.pdf --json
+darkline form detect flyer.pdf --skip 2 -o flyer-form.pdf
+
 # Permanently redact PII patterns and hidden metadata with verification
 darkline redact filing.pdf --pattern email --pattern iban --remove-hidden -o filing-redacted.pdf --json
 
@@ -213,6 +218,7 @@ Serves Darkline's document and CLI tools over JSON-RPC on stdio. Tool definition
 - `--allow-any-scanner`: opt-in flag to permit network scanner addresses beyond `scan_devices` discovery (off by default).
 - `--allow-printing`: opt-in flag to expose `printers` and let `print` send jobs to a printer with `--printer` or `--default-printer` (off by default; without it `print` only writes a PDF file).
 - Values are passed strictly as `--flag=value` before `--` to prevent flag injection from untrusted document text.
+- Document tools include `forms`; its `detect` op lists the blanks of a form with no fields, and with `apply: true` adds them as fields (leaving out `skip` numbers).
 
 Example `mcpServers` JSON config (OpenCode, Claude Desktop, Cursor):
 ```json

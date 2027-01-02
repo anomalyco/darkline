@@ -726,6 +726,10 @@ print-markups = Komentar dan markup
 print-as-image = Cetak sebagai gambar
 print-on = Aktif
 print-off = Nonaktif
+print-scale = Skala
+print-scale-shrink = Perkecil ke area cetak
+print-scale-fit = Sesuaikan dengan area cetak
+print-scale-actual = Ukuran sebenarnya
 print-all-tabs-title = Cetak semua tab
 print-all-tabs-about = Gabungkan tab PDF yang terbuka ({ $count }) menjadi satu pekerjaan cetak. Mode otomatis memutar setiap halaman agar sesuai dengan kertas.
 print-all-tabs-preparing = Menyiapkan tab { $done } dari { $total }…
@@ -2222,9 +2226,9 @@ settings-close-on-last-tab-about = Menutup aplikasi saat Anda menutup tab terbuk
 settings-recent-files = Ingat file terbaru
 settings-recent-files-about = Tampilkan file yang terakhir ditutup saat tidak ada dokumen yang terbuka, dan di Buka terbaru. Jika nonaktif, tidak ada yang diingat dan daftarnya dikosongkan.
 settings-smooth-scroll = Pengguliran halus
-settings-smooth-scroll-about = Menggeser setiap langkah roda mouse dengan halus ke posisinya. Jika nonaktif, setiap langkah langsung berpindah.
+settings-smooth-scroll-about = Menggeser guliran roda mouse dan keyboard dengan halus ke posisinya. Jika nonaktif, setiap langkah langsung berpindah.
 settings-arrow-keys = Navigasi tombol panah
-settings-arrow-keys-about = Kiri dan Kanan berpindah ke halaman sebelumnya atau berikutnya; Atas dan Bawah meluncur saat Pengguliran halus aktif. Jika nonaktif, setiap tombol panah langsung menggulir satu baris.
+settings-arrow-keys-about = Kiri dan Kanan berpindah ke halaman sebelumnya atau berikutnya. Jika nonaktif, keduanya menggulir secara horizontal.
 
 mobile-scripts-setting = Jalankan skrip dokumen
 mobile-scripts-setting-about = Formulir dapat memeriksa isian, menghitung total, dan mengajukan pertanyaan. Skrip berjalan terisolasi: skrip tidak dapat menjangkau file Anda, dan Anda selalu ditanya dulu sebelum mencetak atau membuka tautan.
@@ -3761,3 +3765,20 @@ rename-file-trailing = Nama file tidak boleh diakhiri dengan spasi atau titik.
 rename-file-denied = Tidak dapat mengganti nama file ini. Periksa izin folder, atau simpan salinan sebagai gantinya.
 rename-file-failed = Tidak dapat mengganti nama file ini. Coba nama lain, atau simpan salinan sebagai gantinya.
 rename-file-done = Diganti nama menjadi { $name }
+
+## Find form fields: a form with no fields gets them, its blanks (empty cells, lines to write on, boxes to tick) looked over on the pages first.
+
+find-form-fields = Temukan bidang formulir
+kw-form-fields = dapat diisi, isi formulir, jadikan dapat diisi, deteksi bidang, bidang teks, kotak centang, bagian kosong
+fields-finding = Mencari bagian kosong…
+fields-found = { $count ->
+   *[other] { $count } bagian kosong ditemukan
+}
+fields-leave-out = Klik salah satu untuk mengecualikannya
+fields-add = { $count ->
+   *[other] Tambahkan { $count } bidang
+}
+fields-add-all = Tambahkan bidang formulir
+fields-none = Tidak ada bagian kosong yang ditemukan
+fields-failed = Tidak dapat mencari bagian kosong
+fields-add-failed = Tidak dapat menambahkan bidang

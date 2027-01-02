@@ -813,6 +813,10 @@ print-markups = Commenti e annotazioni
 print-as-image = Stampa come immagine
 print-on = Sì
 print-off = No
+print-scale = Scala
+print-scale-shrink = Riduci all’area stampabile
+print-scale-fit = Adatta all’area stampabile
+print-scale-actual = Dimensione effettiva
 print-all-tabs-title = Stampa tutte le schede
 print-all-tabs-about = Unisci le schede PDF aperte ({ $count }) in un’unica stampa. La modalità automatica ruota ogni pagina per adattarla al foglio.
 print-all-tabs-preparing = Preparazione della scheda { $done } di { $total }…
@@ -2380,9 +2384,9 @@ settings-close-on-last-tab-about = Chiude l’app quando chiudi l’ultima sched
 settings-recent-files = Ricorda i file recenti
 settings-recent-files-about = Mostra gli ultimi file chiusi quando non c’è nessun documento aperto e in Apri recenti. Se l’opzione è disattivata, non ne viene ricordato nessuno e l’elenco viene svuotato.
 settings-smooth-scroll = Scorrimento fluido
-settings-smooth-scroll-about = Fa scorrere con fluidità gli scatti della rotella del mouse fino alla posizione. Se l’opzione è disattivata, ogni scatto si sposta subito.
+settings-smooth-scroll-about = Rende fluido lo scorrimento con la rotella del mouse e la tastiera fino alla posizione. Se l’opzione è disattivata, ogni passo si sposta subito.
 settings-arrow-keys = Navigazione con i tasti freccia
-settings-arrow-keys-about = Sinistra e Destra vanno alla pagina precedente o successiva; Su e Giù scorrono con fluidità quando Scorrimento fluido è attivo. Se l’opzione è disattivata, ogni freccia scorre subito di una riga.
+settings-arrow-keys-about = Sinistra e Destra vanno alla pagina precedente o successiva. Se l’opzione è disattivata, scorrono in orizzontale.
 
 mobile-scripts-setting = Esegui gli script dei documenti
 mobile-scripts-setting-about = I moduli possono controllare ciò che scrivi, calcolare totali e fare domande. Gli script girano isolati: non possono raggiungere i tuoi file, e prima di una stampa o di un link ti viene sempre chiesto.
@@ -4048,3 +4052,24 @@ rename-file-trailing = Un nome di file non può terminare con uno spazio o un pu
 rename-file-denied = Non è stato possibile rinominare questo file. Controlla le autorizzazioni della cartella o salva una copia.
 rename-file-failed = Non è stato possibile rinominare questo file. Prova un altro nome o salva una copia.
 rename-file-done = Rinominato in { $name }
+
+## Find form fields: a form with no fields gets them, its blanks (empty cells, lines to write on, boxes to tick) looked over on the pages first.
+
+find-form-fields = Trova campi modulo
+kw-form-fields = compilabile, compilare modulo, rendere compilabile, rilevare campi, campo di testo, casella, spazi vuoti
+fields-finding = Ricerca degli spazi vuoti…
+fields-found = { $count ->
+    [one] { $count } spazio vuoto trovato
+    [many] { $count } spazi vuoti trovati
+   *[other] { $count } spazi vuoti trovati
+}
+fields-leave-out = Fai clic su uno per escluderlo
+fields-add = { $count ->
+    [one] Aggiungi { $count } campo
+    [many] Aggiungi { $count } campi
+   *[other] Aggiungi { $count } campi
+}
+fields-add-all = Aggiungi i campi modulo
+fields-none = Nessuno spazio vuoto trovato
+fields-failed = Impossibile cercare gli spazi vuoti
+fields-add-failed = Impossibile aggiungere i campi

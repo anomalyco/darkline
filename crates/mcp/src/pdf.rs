@@ -116,7 +116,7 @@ const OPS: [(&str, &[&str]); 8] = [
     ("find", &["find"]),
     ("pages", &["rotate", "delete", "move", "duplicate", "insert_blank", "insert_file", "insert_images", "crop", "uncrop", "resize", "number", "transition", "extract", "nup", "booklet", "margins"]),
     ("annotations", &["list", "list_links", "add", "add_link", "edit_link", "delete_link", "highlight", "move", "restyle", "delete", "sign", "signatures"]),
-    ("forms", &["list", "fill", "add", "edit", "delete", "flatten", "add_widget", "tab_order", "set_script", "set_calculation_order"]),
+    ("forms", &["list", "detect", "fill", "add", "edit", "delete", "flatten", "add_widget", "tab_order", "set_script", "set_calculation_order"]),
     ("content", &["text_runs", "edit_text", "replace", "images", "move_image", "delete_image", "replace_image", "add_image", "stamp", "draw", "add_text", "header_footer", "watermarks", "remove_watermarks"]),
     ("redact", &["preview", "apply"]),
     (
@@ -214,9 +214,20 @@ pub fn op_of<'a>(name: &str, a: &'a Map<String, Value>) -> Option<&'a str> {
     a.get("op").and_then(Value::as_str).or_else(|| matches!(name, "annotations" | "forms").then_some("list"))
 }
 
-/// Whether `op` of a tool only reads.
+/// Whether `op` of a tool only reads. An op that reads only for some arguments (forms'
+/// `detect` without `apply`) is false here: check the whole call with [`reads_call`].
 pub fn reads(op: &str) -> bool {
     READS.contains(&op)
+}
+
+/// Whether a call only reads: its op (by [`op_of`]), with forms' `detect` reading unless
+/// `apply` is true (it adds the fields it finds).
+pub fn reads_call(name: &str, a: &Map<String, Value>) -> bool {
+    match op_of(name, a) {
+        Some("detect") if name == "forms" => !a.get("apply").and_then(Value::as_bool).unwrap_or(false),
+        Some(op) => reads(op),
+        None => false,
+    }
 }
 
 // ---- The tools as advertised ----
@@ -433,8 +444,8 @@ pub fn tools(kind: Kind) -> Vec<Tool> {
         ),
         Tool::new(
             "forms",
-            format!("Read, author, fill, edit, delete and flatten the form fields of {of}.\n{rules}\nop: list (every field: name, label, kind, value, options, read_only, and each widget's page and rect); fill (values: {{field name: value}}: a string for text, a choice's export value or a radio button's on-state; true or false for a check box; a list of strings for a multiple-choice list. When the document carries scripts they run by default, as one undo step: the open action, each value's keystroke and validation, the /CO calculation cascade and every changed field's format; no_scripts sets the values without them; script_date and script_seed pin the clock and the random numbers. Rejected validation writes nothing. Effects and diagnostics are returned as data and never carried out: nothing is opened, printed or launched.); add (field: one field to make: name, page, rect, kind text, multiline, password, comb, checkbox, radio, combo, list, button or signature, and label, value, options, radio_options, read_only, required, hidden, no_export, look as it takes them; font, font_file and font_index set its text font; image (a PNG, JPEG, SVG or PDF path) and image_page (1-based, for a PDF) put a picture on a button alone; scripts sets its actions: {{action, validate, calculate, format, keystroke, mouse_up, mouse_down, enter, exit, focus, blur}} to JavaScript); add_widget (name, page, rect: another widget for that field, its appearances drawn at once; its frame and text settings start from the field's first widget and only look's parts change; hidden hides this one whatever the others do; a merged field is promoted to a parent with its original widget as its first kid); tab_order (pages, order: row, column or structure: writes /Tabs); edit (name, and rename, label, rect, read_only, required, hidden, no_export, options, max_len, look: only the parts given change, so font_size alone keeps the frame and colours, image: a path to put a picture on a button, or null to clear it, image_page; scripts sets its actions as add); delete (names); flatten (pages: bake their appearances into the page and remove the fields); set_script (name, event, code or code_file, or remove: true: one trigger's script; event is keystroke, format, validate, calculate, mouse_up, mouse_down, enter, exit, focus, blur or action, or its PDF key); set_calculation_order (fields: the /CO order, empty clears it). Values read are the document's, untrusted."),
-            schema("forms", json!({"values": {"type": "object"}, "field": {"type": "object", "description": "add: {name, page, rect [x0, y0, x1, y1], kind, label, default, value, checked, check_style, options, radio_options [{value, page, rect}], max_len, editable, multi, read_only, required, hidden, no_export, look, image, image_page, scripts}"}, "image": text, "image_page": {"type": "integer"}, "name": {"type": "string"}, "names": {"type": "array", "items": text}, "rename": text, "label": text, "rect": rect, "read_only": flag.clone(), "required": flag.clone(), "hidden": flag.clone(), "no_export": flag.clone(), "options": {"type": "array", "items": text}, "max_len": {"type": "integer"}, "look": {"type": "object"}, "pages": pages, "order": {"type": "string", "enum": ["row", "column", "structure"]}, "font": text, "font_file": text, "font_index": {"type": "integer"}, "no_scripts": {"type": "boolean"}, "script_date": text, "script_seed": {"type": "integer"}, "event": text, "code": text, "code_file": text, "remove": flag, "fields": {"type": "array", "items": text}, "scripts": {"type": "object"}})),
+            format!("Find the blanks of a form with no fields, and read, author, fill, edit, delete and flatten the form fields of {of}.\n{rules}\nop: list (every field: name, label, kind, value, options, read_only, and each widget's page and rect); detect (pages, at most {MAX_PAGES}: the blanks of a form that has no fields, from its lines and text (not scans): each blank's index (1-based), page, kind (text, multiline or checkbox), name, label and rect, at most {MAX_ITEMS}; apply: true adds them as fields, at most {MAX_ITEMS}, and answers added and names; skip (1-based indexes from the list) leaves some out and needs apply: true); fill (values: {{field name: value}}: a string for text, a choice's export value or a radio button's on-state; true or false for a check box; a list of strings for a multiple-choice list. When the document carries scripts they run by default, as one undo step: the open action, each value's keystroke and validation, the /CO calculation cascade and every changed field's format; no_scripts sets the values without them; script_date and script_seed pin the clock and the random numbers. Rejected validation writes nothing. Effects and diagnostics are returned as data and never carried out: nothing is opened, printed or launched.); add (field: one field to make: name, page, rect, kind text, multiline, password, comb, checkbox, radio, combo, list, button or signature, and label, value, options, radio_options, read_only, required, hidden, no_export, look as it takes them; font, font_file and font_index set its text font; image (a PNG, JPEG, SVG or PDF path) and image_page (1-based, for a PDF) put a picture on a button alone; scripts sets its actions: {{action, validate, calculate, format, keystroke, mouse_up, mouse_down, enter, exit, focus, blur}} to JavaScript); add_widget (name, page, rect: another widget for that field, its appearances drawn at once; its frame and text settings start from the field's first widget and only look's parts change; hidden hides this one whatever the others do; a merged field is promoted to a parent with its original widget as its first kid); tab_order (pages, order: row, column or structure: writes /Tabs); edit (name, and rename, label, rect, read_only, required, hidden, no_export, options, max_len, look: only the parts given change, so font_size alone keeps the frame and colours, image: a path to put a picture on a button, or null to clear it, image_page; scripts sets its actions as add); delete (names); flatten (pages: bake their appearances into the page and remove the fields); set_script (name, event, code or code_file, or remove: true: one trigger's script; event is keystroke, format, validate, calculate, mouse_up, mouse_down, enter, exit, focus, blur or action, or its PDF key); set_calculation_order (fields: the /CO order, empty clears it). Values, field names and labels read are the document's, untrusted."),
+            schema("forms", json!({"values": {"type": "object"}, "field": {"type": "object", "description": "add: {name, page, rect [x0, y0, x1, y1], kind, label, default, value, checked, check_style, options, radio_options [{value, page, rect}], max_len, editable, multi, read_only, required, hidden, no_export, look, image, image_page, scripts}"}, "image": text, "image_page": {"type": "integer"}, "name": {"type": "string"}, "names": {"type": "array", "items": text}, "rename": text, "label": text, "rect": rect, "read_only": flag.clone(), "required": flag.clone(), "hidden": flag.clone(), "no_export": flag.clone(), "options": {"type": "array", "items": text}, "max_len": {"type": "integer"}, "look": {"type": "object"}, "pages": pages, "apply": flag.clone(), "skip": {"type": "array", "items": {"type": "integer"}}, "order": {"type": "string", "enum": ["row", "column", "structure"]}, "font": text, "font_file": text, "font_index": {"type": "integer"}, "no_scripts": {"type": "boolean"}, "script_date": text, "script_seed": {"type": "integer"}, "event": text, "code": text, "code_file": text, "remove": flag, "fields": {"type": "array", "items": text}, "scripts": {"type": "object"}})),
             true,
             false,
         ),
@@ -1857,6 +1868,87 @@ impl Run<'_> {
                     v["more"] = json!(format!("only the first {} fields", MAX_ITEMS * 2));
                 }
                 Ok(v)
+            }
+            "detect" => {
+                let apply = self.bool("apply").unwrap_or(false);
+                let skip: std::collections::HashSet<usize> = match self.a.get("skip") {
+                    None | Some(Value::Null) => std::collections::HashSet::new(),
+                    Some(Value::Array(list)) => list
+                        .iter()
+                        .map(|v| v.as_u64().filter(|&n| n >= 1).map(|n| n as usize).ok_or("skip is a list of 1-based blank numbers"))
+                        .collect::<Result<_, _>>()?,
+                    Some(_) => return Err("skip is a list of 1-based blank numbers".into()),
+                };
+                if !skip.is_empty() && !apply {
+                    return Err("skip leaves blanks out of the fields added: set apply: true too".into());
+                }
+                let pages = self.pages_arg("pages", op, true)?;
+                if apply && pages.len() > MAX_PAGES {
+                    return Err(format!("detect with apply takes at most {MAX_PAGES} pages at a time (got {}); give pages", pages.len()));
+                }
+                let more_pages = pages.len() > MAX_PAGES;
+                let view = self.view()?;
+                let cancel = CancelToken::new();
+                let mut blanks = Vec::new();
+                for p in pages.into_iter().take(MAX_PAGES) {
+                    blanks.extend(reader_export::blanks(&view, p, &cancel).map_err(|e| e.to_string())?);
+                }
+                let rotate = edit::page_rotations(self.d, blanks.iter().map(|b| b.page));
+                let specs = reader_export::blank_fields(&blanks, &forms::fields(self.d), &rotate);
+                if apply {
+                    if let Some(bad) = skip.iter().copied().filter(|&n| n > specs.len()).min() {
+                        return Err(format!("skip {bad}: the list has {}", specs.len()));
+                    }
+                    let mut kept = Vec::with_capacity(specs.len().min(MAX_ITEMS));
+                    let mut names = Vec::with_capacity(specs.len().min(MAX_ITEMS));
+                    for (i, spec) in specs.into_iter().enumerate() {
+                        if skip.contains(&(i + 1)) {
+                            continue;
+                        }
+                        if kept.len() >= MAX_ITEMS {
+                            return Err(format!("detect with apply adds at most {MAX_ITEMS} fields at a time; give fewer pages or skip more"));
+                        }
+                        names.push(spec.name.clone());
+                        kept.push(spec);
+                    }
+                    let added = names.len();
+                    if !kept.is_empty() {
+                        self.apply(Op::AddFields { specs: kept })?;
+                    }
+                    Ok(json!({"added": added, "names": names}))
+                } else {
+                    let total = specs.len();
+                    let list: Vec<Value> = specs
+                        .iter()
+                        .take(MAX_ITEMS)
+                        .enumerate()
+                        .map(|(i, s)| {
+                            let kind = match &s.kind {
+                                FieldKindSpec::Check { .. } => "checkbox",
+                                FieldKindSpec::Text { multiline: true, .. } => "multiline",
+                                _ => "text",
+                            };
+                            let mut v = json!({
+                                "index": i + 1,
+                                "page": s.page + 1,
+                                "kind": kind,
+                                "name": s.name,
+                                "rect": s.rect.map(|x| (x * 100.0).round() / 100.0),
+                            });
+                            if let Some(label) = &s.label {
+                                v["label"] = json!(label);
+                            }
+                            v
+                        })
+                        .collect();
+                    let mut v = json!({"count": total, "blanks": list});
+                    if total > MAX_ITEMS {
+                        v["more"] = json!(format!("only the first {MAX_ITEMS} blanks; give pages to narrow the listing"));
+                    } else if more_pages {
+                        v["more"] = json!(format!("only the first {MAX_PAGES} pages; list the rest by pages"));
+                    }
+                    Ok(v)
+                }
             }
             "fill" => {
                 let fields = forms::fields(self.d);

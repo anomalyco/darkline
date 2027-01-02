@@ -66,6 +66,7 @@ pub mod table;
 pub mod text;
 pub mod tool_palette;
 pub mod transition;
+pub(crate) mod tree;
 mod chain;
 mod verify;
 pub(crate) mod stamp;
@@ -241,6 +242,15 @@ pub struct PageGeom {
     pub media: [f64; 4],
     pub crop: [f64; 4],
     pub rotate: i32,
+}
+
+/// Each requested page's `/Rotate`: 0, 90, 180 or 270.
+pub fn page_rotations(doc: &EditDoc, pages: impl IntoIterator<Item = usize>) -> std::collections::HashMap<usize, i32> {
+    let mut out = std::collections::HashMap::new();
+    for p in pages {
+        out.entry(p).or_insert_with(|| doc.page(p).map_or(0, |r| PageGeom::of(doc, r).rotate));
+    }
+    out
 }
 
 impl PageGeom {

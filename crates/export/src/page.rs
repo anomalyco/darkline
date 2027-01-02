@@ -1176,7 +1176,7 @@ impl Turn {
     /// half). Only lines of three words or more count: a chart's or an attention map's labels, a
     /// word to a line set vertically (attention.pdf's Figures 3-5), turn no page. A page with no
     /// such line counts all of its lines, so a turned page of short lines isn't left out whole.
-    fn of(tp: &TextPage) -> Turn {
+    pub(crate) fn of(tp: &TextPage) -> Turn {
         let long = tp.lines.iter().any(|l| l.words.len() >= 3);
         let mut by = [0usize; 4];
         for l in tp.lines.iter().filter(|l| !long || l.words.len() >= 3) {
@@ -1193,6 +1193,10 @@ impl Turn {
 
     pub(crate) fn on(&self) -> bool {
         self.quarters != 0
+    }
+
+    pub(crate) fn degrees(&self) -> i32 {
+        self.quarters as i32 * 90
     }
 
     fn point(&self, p: Point) -> Point {
@@ -1237,7 +1241,7 @@ impl Turn {
     }
 
     /// `tp` and `content` turned upright.
-    fn apply(&self, tp: &mut TextPage, content: &mut PageContent) {
+    pub(crate) fn apply(&self, tp: &mut TextPage, content: &mut PageContent) {
         if !self.on() {
             return;
         }

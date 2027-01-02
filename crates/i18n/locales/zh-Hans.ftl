@@ -725,6 +725,10 @@ print-markups = 注释和标记
 print-as-image = 以图像打印
 print-on = 开
 print-off = 关
+print-scale = 缩放
+print-scale-shrink = 缩小到可打印区域
+print-scale-fit = 适合可打印区域
+print-scale-actual = 实际大小
 print-all-tabs-title = 打印所有标签页
 print-all-tabs-about = 将打开的 PDF 标签页（{ $count } 个）合并为一个打印任务。自动模式会旋转各页以适应纸张。
 print-all-tabs-preparing = 正在准备第 { $done } 个标签页，共 { $total } 个…
@@ -2230,9 +2234,9 @@ settings-close-on-last-tab-about = 关闭最后一个打开的标签页时直接
 settings-recent-files = 记住最近使用的文件
 settings-recent-files-about = 在未打开文档时以及“打开最近使用”中显示最近关闭的文件。关闭后，不再记住任何文件，并清空列表。
 settings-smooth-scroll = 平滑滚动
-settings-smooth-scroll-about = 让鼠标滚轮的每一步平滑滑动到位。关闭后，每一步会立即移动。
+settings-smooth-scroll-about = 让鼠标滚轮和键盘的滚动平滑滑动到位。关闭后，每一步会立即移动。
 settings-arrow-keys = 方向键导航
-settings-arrow-keys-about = 左右键转到上一页或下一页；上下键在开启平滑滚动时平滑滚动。关闭后，每个方向键会立即滚动一行。
+settings-arrow-keys-about = 左右键转到上一页或下一页。关闭后，它们会水平滚动。
 
 mobile-scripts-setting = 运行文稿脚本
 mobile-scripts-setting-about = 表单可以检查输入内容、计算合计并提出问题。脚本在隔离环境中运行：无法访问您的文件，打印或打开链接前都会先询问您。
@@ -3738,3 +3742,20 @@ rename-file-trailing = 文件名不能以空格或句点结尾。
 rename-file-denied = 无法重新命名此文件。请检查文件夹权限，或改为保存副本。
 rename-file-failed = 无法重新命名此文件。请尝试其他名称，或改为保存副本。
 rename-file-done = 已重新命名为 { $name }
+
+## Find form fields: a form with no fields gets them, its blanks (empty cells, lines to write on, boxes to tick) looked over on the pages first.
+
+find-form-fields = 查找表单域
+kw-form-fields = 可填写, 填写表单, 设为可填写, 检测表单域, 文本域, 复选框, 空白处
+fields-finding = 正在查找空白处…
+fields-found = { $count ->
+   *[other] 找到 { $count } 处空白
+}
+fields-leave-out = 点按可将其排除
+fields-add = { $count ->
+   *[other] 添加 { $count } 个表单域
+}
+fields-add-all = 添加表单域
+fields-none = 未找到空白处
+fields-failed = 无法查找空白处
+fields-add-failed = 无法添加表单域

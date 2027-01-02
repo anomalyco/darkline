@@ -725,6 +725,10 @@ print-markups = 註解與標示
 print-as-image = 以影像列印
 print-on = 開啟
 print-off = 關閉
+print-scale = 縮放
+print-scale-shrink = 縮小至可列印區域
+print-scale-fit = 符合可列印區域
+print-scale-actual = 實際大小
 print-all-tabs-title = 列印所有標籤頁
 print-all-tabs-about = 將打開的 PDF 標籤頁（{ $count } 個）合併為一個列印工作。自動模式會旋轉各頁以符合紙張方向。
 print-all-tabs-preparing = 正在準備第 { $done } 個標籤頁，共 { $total } 個…
@@ -2230,9 +2234,9 @@ settings-close-on-last-tab-about = 關閉最後一個開啟的標籤頁時直接
 settings-recent-files = 記住最近使用的檔案
 settings-recent-files-about = 在未開啟文件時以及「打開最近使用」中顯示最近關閉的檔案。關閉時，不再記住任何檔案，並會清除列表。
 settings-smooth-scroll = 平滑捲動
-settings-smooth-scroll-about = 讓滑鼠滾輪的每一步平滑滑動到位。關閉時，每一步會立即移動。
+settings-smooth-scroll-about = 讓滑鼠滾輪和鍵盤的捲動平滑滑動到位。關閉時，每一步會立即移動。
 settings-arrow-keys = 方向鍵導覽
-settings-arrow-keys-about = 左右鍵前往上一頁或下一頁；上下鍵在開啟平滑捲動時平滑捲動。關閉時，每個方向鍵會立即捲動一行。
+settings-arrow-keys-about = 左右鍵前往上一頁或下一頁。關閉時，它們會水平捲動。
 
 mobile-scripts-setting = 執行文件腳本
 mobile-scripts-setting-about = 表單可以檢查輸入內容、計算總計並提出問題。腳本在隔離環境中執行：無法存取你的檔案，列印或打開連結前都會先詢問你。
@@ -3906,3 +3910,20 @@ rename-file-trailing = 檔案名稱不能以空格或句點結尾。
 rename-file-denied = 無法重新命名此檔案。請檢查資料夾權限，或改為儲存副本。
 rename-file-failed = 無法重新命名此檔案。請嘗試其他名稱，或改為儲存副本。
 rename-file-done = 已重新命名為 { $name }
+
+## Find form fields: a form with no fields gets them, its blanks (empty cells, lines to write on, boxes to tick) looked over on the pages first.
+
+find-form-fields = 尋找表單欄位
+kw-form-fields = 可填寫, 填寫表單, 設為可填寫, 偵測欄位, 文字欄位, 核取方塊, 空白處
+fields-finding = 正在尋找空白處…
+fields-found = { $count ->
+   *[other] 找到 { $count } 處空白
+}
+fields-leave-out = 按一下即可排除
+fields-add = { $count ->
+   *[other] 加入 { $count } 個欄位
+}
+fields-add-all = 加入表單欄位
+fields-none = 找不到空白處
+fields-failed = 無法尋找空白處
+fields-add-failed = 無法加入欄位

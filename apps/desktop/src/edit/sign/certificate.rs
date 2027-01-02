@@ -319,6 +319,7 @@ fn begin(s: &mut App, target: Option<String>) {
     if s.edit.sg.cert.active() || !super::super::commit_typing(s) {
         return;
     }
+    super::super::find_fields::close(s);
     super::super::markup::set_tool(s, super::Tool::Select);
     let Some(editor) = super::super::editor(s) else {
         return;
@@ -1084,6 +1085,7 @@ fn begin_placement(s: &mut App, tx: &mut Tx, signer: &str) -> bool {
     s.edit.sg.cert.details_error = None;
     crate::reading::leave(s);
     crate::arrange::leave_grid(s);
+    super::super::find_fields::close(s);
     super::super::crop::close(s);
     super::super::measure::close(s);
     super::super::stamping::reset(s);

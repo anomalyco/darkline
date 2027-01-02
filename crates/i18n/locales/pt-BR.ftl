@@ -813,6 +813,10 @@ print-markups = Comentários e marcações
 print-as-image = Imprimir como imagem
 print-on = Ativado
 print-off = Desativado
+print-scale = Escala
+print-scale-shrink = Reduzir à área de impressão
+print-scale-fit = Ajustar à área de impressão
+print-scale-actual = Tamanho real
 print-all-tabs-title = Imprimir todas as abas
 print-all-tabs-about = Combine as abas de PDF abertas ({ $count }) em um único trabalho de impressão. O modo automático gira cada página para ajustá-la ao papel.
 print-all-tabs-preparing = Preparando a aba { $done } de { $total }…
@@ -2381,9 +2385,9 @@ settings-close-on-last-tab-about = Fecha o aplicativo quando você fecha a últi
 settings-recent-files = Lembrar arquivos recentes
 settings-recent-files-about = Mostra os últimos arquivos fechados quando nenhum documento está aberto e em Abrir recentes. Se desativado, nenhum é guardado e a lista é apagada.
 settings-smooth-scroll = Rolagem suave
-settings-smooth-scroll-about = Desliza suavemente cada passo da roda do mouse até a posição. Se desativado, cada passo se move na hora.
+settings-smooth-scroll-about = Desliza suavemente a rolagem pela roda do mouse e pelo teclado até a posição. Se desativado, cada passo se move na hora.
 settings-arrow-keys = Navegação com as teclas de seta
-settings-arrow-keys-about = Esquerda e Direita vão para a página anterior ou seguinte; Para cima e Para baixo deslizam quando Rolagem suave está ativada. Se desativado, cada seta rola uma linha na hora.
+settings-arrow-keys-about = Esquerda e Direita vão para a página anterior ou seguinte. Se desativado, rolam horizontalmente.
 
 mobile-scripts-setting = Executar scripts de documentos
 mobile-scripts-setting-about = Formulários podem conferir o que você digita, calcular totais e fazer perguntas. Os scripts rodam isolados: não acessam seus arquivos, e uma impressão ou um link sempre pede sua confirmação antes.
@@ -4050,3 +4054,24 @@ rename-file-trailing = Um nome de arquivo não pode terminar com um espaço ou u
 rename-file-denied = Não foi possível renomear este arquivo. Verifique as permissões da pasta ou salve uma cópia.
 rename-file-failed = Não foi possível renomear este arquivo. Tente outro nome ou salve uma cópia.
 rename-file-done = Renomeado para { $name }
+
+## Find form fields: a form with no fields gets them, its blanks (empty cells, lines to write on, boxes to tick) looked over on the pages first.
+
+find-form-fields = Localizar campos de formulário
+kw-form-fields = preenchível, preencher formulário, tornar preenchível, detectar campos, campo de texto, caixa de seleção, espaços em branco
+fields-finding = Procurando espaços em branco…
+fields-found = { $count ->
+    [one] { $count } espaço em branco encontrado
+    [many] { $count } espaços em branco encontrados
+   *[other] { $count } espaços em branco encontrados
+}
+fields-leave-out = Clique em um para deixá-lo de fora
+fields-add = { $count ->
+    [one] Adicionar { $count } campo
+    [many] Adicionar { $count } campos
+   *[other] Adicionar { $count } campos
+}
+fields-add-all = Adicionar os campos de formulário
+fields-none = Nenhum espaço em branco encontrado
+fields-failed = Não foi possível procurar espaços em branco
+fields-add-failed = Não foi possível adicionar os campos

@@ -1,6 +1,6 @@
 [package]
 name = "reader-cli"
-version = "1.10.12"
+version = "1.11.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -30,7 +30,7 @@ zeroize = "1"
 sha2 = "0.11"
 # Scanning (`scan`): loaded only when the command runs (discovery, SANE and the network start then).
 reader-scan = { path = "../../crates/scan", features = ["serde", "pdf"] }
-reader-export = { path = "../../crates/export", features = ["files", "serde", "json", "docx", "xlsx", "images"] }
+reader-export = { path = "../../crates/export", features = ["files", "serde", "json", "docx", "xlsx", "images", "edit"] }
 # `mcp`: the protocol, its limits and the framing of document content.
 reader-mcp = { path = "../../crates/mcp", features = ["pdf"] }
 # `plugin`: sandboxed plugin packages on the host instance, with explicit grants.

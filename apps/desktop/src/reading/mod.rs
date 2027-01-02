@@ -335,6 +335,7 @@ pub fn resume_text(s: &mut App) {
 
 /// Reading mode at `spot`.
 fn at(s: &mut App, Spot { page, top }: Spot) {
+    crate::edit::find_fields::close(s);
     let Some(tab) = s.tab() else { return };
     let Some(doc) = tab.doc.clone() else { return };
     if doc.capabilities().is_reflowable() {
@@ -366,6 +367,7 @@ fn at(s: &mut App, Spot { page, top }: Spot) {
 
 /// The page view, at the paragraph at the top of the column, marked in its margin.
 pub fn to_page(s: &mut App) {
+    crate::edit::find_fields::close(s);
     let Some(tab) = s.tab_mut() else { return };
     let r = &mut tab.reading;
     if !r.on {

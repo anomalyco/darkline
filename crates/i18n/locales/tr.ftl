@@ -772,6 +772,10 @@ print-markups = Yorumlar ve İşaretlemeler
 print-as-image = Görüntü Olarak Yazdır
 print-on = Açık
 print-off = Kapalı
+print-scale = Ölçek
+print-scale-shrink = Yazdırılabilir Alana Küçült
+print-scale-fit = Yazdırılabilir Alana Sığdır
+print-scale-actual = Gerçek Boyut
 print-all-tabs-title = Tüm sekmeleri yazdır
 print-all-tabs-about = Açık PDF sekmelerini ({ $count }) tek bir yazdırma işinde birleştirin. Otomatik mod her sayfayı kâğıda sığacak şekilde döndürür.
 print-all-tabs-preparing = Sekme { $done } / { $total } hazırlanıyor…
@@ -2303,9 +2307,9 @@ settings-close-on-last-tab-about = Açık olan son sekmeyi kapattığınızda ba
 settings-recent-files = Son kullanılan dosyaları hatırla
 settings-recent-files-about = Açık belge yokken ve Son kullanılanı aç altında en son kapatılan dosyaları gösterir. Kapalıyken hiçbiri hatırlanmaz ve liste temizlenir.
 settings-smooth-scroll = Akıcı kaydırma
-settings-smooth-scroll-about = Fare tekerleği adımlarını yerine akıcı biçimde kaydırır. Kapalıyken her adım anında hareket eder.
+settings-smooth-scroll-about = Fare tekerleği ve klavye kaydırmasının adımlarını yerine akıcı biçimde kaydırır. Kapalıyken her adım anında hareket eder.
 settings-arrow-keys = Ok tuşlarıyla gezinme
-settings-arrow-keys-about = Sol ve Sağ önceki veya sonraki sayfaya gider; Yukarı ve Aşağı, Akıcı kaydırma açıkken akıcı biçimde kaydırır. Kapalıyken her ok tuşu anında bir satır kaydırır.
+settings-arrow-keys-about = Sol ve Sağ önceki veya sonraki sayfaya gider. Kapalıyken yatay olarak kaydırır.
 
 mobile-scripts-setting = Belge betiklerini çalıştır
 mobile-scripts-setting-about = Formlar yazılanları denetleyebilir, toplamları hesaplayabilir ve soru sorabilir. Betikler yalıtılmış çalışır: dosyalarınıza erişemez, yazdırmadan veya bağlantı açmadan önce her zaman size sorulur.
@@ -3965,3 +3969,22 @@ rename-file-trailing = Bir dosya adı boşluk veya nokta ile bitemez.
 rename-file-denied = Bu dosya yeniden adlandırılamadı. Klasör izinlerini kontrol edin veya bunun yerine bir kopyasını kaydedin.
 rename-file-failed = Bu dosya yeniden adlandırılamadı. Başka bir ad deneyin veya bunun yerine bir kopyasını kaydedin.
 rename-file-done = { $name } olarak yeniden adlandırıldı
+
+## Find form fields: a form with no fields gets them, its blanks (empty cells, lines to write on, boxes to tick) looked over on the pages first.
+
+find-form-fields = Form alanlarını bul
+kw-form-fields = doldurulabilir, form doldurma, doldurulabilir yap, alanları algıla, metin alanı, onay kutusu, boşluklar
+fields-finding = Boşluklar aranıyor…
+fields-found = { $count ->
+    [one] { $count } boşluk bulundu
+   *[other] { $count } boşluk bulundu
+}
+fields-leave-out = Hariç tutmak için birine tıklayın
+fields-add = { $count ->
+    [one] { $count } alan ekle
+   *[other] { $count } alan ekle
+}
+fields-add-all = Form alanlarını ekle
+fields-none = Boşluk bulunamadı
+fields-failed = Boşluklar aranamadı
+fields-add-failed = Alanlar eklenemedi

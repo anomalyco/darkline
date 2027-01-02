@@ -787,6 +787,10 @@ print-markups = Kommentare und Markierungen
 print-as-image = Als Bild drucken
 print-on = Ein
 print-off = Aus
+print-scale = Skalierung
+print-scale-shrink = Auf Druckbereich verkleinern
+print-scale-fit = An Druckbereich anpassen
+print-scale-actual = Originalgröße
 print-all-tabs-title = Alle Tabs drucken
 print-all-tabs-about = Offene PDF-Tabs ({ $count }) zu einem Druckauftrag zusammenfassen. „Automatisch“ dreht jede Seite passend zum Papier.
 print-all-tabs-preparing = Tab { $done } von { $total } wird vorbereitet …
@@ -2328,9 +2332,9 @@ settings-close-on-last-tab-about = Schließt die App, wenn der letzte geöffnete
 settings-recent-files = Zuletzt verwendete Dateien merken
 settings-recent-files-about = Zeigt die zuletzt geschlossenen Dateien, wenn kein Dokument geöffnet ist, und unter „Zuletzt geöffnet“. Ist die Option aus, wird nichts gemerkt und die Liste geleert.
 settings-smooth-scroll = Sanftes Scrollen
-settings-smooth-scroll-about = Lässt Schritte des Mausrads sanft an ihre Position gleiten. Ist die Option aus, springt jeder Schritt sofort.
+settings-smooth-scroll-about = Lässt Scrollen mit Mausrad und Tastatur sanft an seine Position gleiten. Ist die Option aus, springt jeder Schritt sofort.
 settings-arrow-keys = Navigation mit Pfeiltasten
-settings-arrow-keys-about = Links und Rechts wechseln zur vorherigen oder nächsten Seite; Auf und Ab gleiten, wenn Sanftes Scrollen an ist. Ist die Option aus, scrollt jede Pfeiltaste sofort um eine Zeile.
+settings-arrow-keys-about = Links und Rechts wechseln zur vorherigen oder nächsten Seite. Ist die Option aus, scrollen sie horizontal.
 
 mobile-scripts-setting = Dokumentskripte ausführen
 mobile-scripts-setting-about = Formulare können Eingaben prüfen, Summen berechnen und Fragen stellen. Skripte laufen abgeschottet: Sie erreichen deine Dateien nicht, und vor dem Drucken oder Öffnen eines Links wirst du gefragt.
@@ -3985,3 +3989,22 @@ rename-file-trailing = Ein Dateiname kann nicht mit einem Leerzeichen oder einem
 rename-file-denied = Diese Datei konnte nicht umbenannt werden. Prüfe die Ordnerberechtigungen oder speichere stattdessen eine Kopie.
 rename-file-failed = Diese Datei konnte nicht umbenannt werden. Versuche einen anderen Namen oder speichere stattdessen eine Kopie.
 rename-file-done = Umbenannt in { $name }
+
+## Find form fields: a form with no fields gets them, its blanks (empty cells, lines to write on, boxes to tick) looked over on the pages first.
+
+find-form-fields = Formularfelder finden
+kw-form-fields = ausfüllbar, Formular ausfüllen, ausfüllbar machen, Felder erkennen, Textfeld, Kontrollkästchen, Lücken
+fields-finding = Suche nach leeren Stellen …
+fields-found = { $count ->
+    [one] { $count } leere Stelle gefunden
+   *[other] { $count } leere Stellen gefunden
+}
+fields-leave-out = Zum Auslassen anklicken
+fields-add = { $count ->
+    [one] { $count } Feld hinzufügen
+   *[other] { $count } Felder hinzufügen
+}
+fields-add-all = Formularfelder hinzufügen
+fields-none = Keine leeren Stellen gefunden
+fields-failed = Die Suche nach leeren Stellen ist fehlgeschlagen
+fields-add-failed = Die Felder konnten nicht hinzugefügt werden

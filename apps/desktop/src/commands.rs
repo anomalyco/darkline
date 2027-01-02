@@ -752,6 +752,7 @@ pub fn open_search(s: &mut App, tx: &mut Tx) {
     if crate::overlay::active(s) || s.tab().is_none_or(|t| t.doc.is_none()) {
         return;
     }
+    s.stop_key_scroll();
     s.search_open = true;
     let q = s.tab().map(|t| t.search.next.as_ref().map_or(&t.search.query, |(n, _)| &n.query).clone());
     if let Some(q) = q
@@ -852,14 +853,25 @@ fn screen(s: &mut App, tx: &mut Tx, down: bool) {
         tx.scroll_page("reading", if down { 1 } else { -1 });
         return;
     }
-    let h = (s.viewport[1] - 40.0).max(0.0);
-    let dy = fitted_screen(s, down).unwrap_or(if down { h } else { -h });
-    s.scroll_by(0.0, dy);
+    if s.overlay.active {
+        return;
+    }
+    let allow_glide = crate::keymap::can_key_glide(s, tx);
+    let glide = allow_glide && crate::app::smooth_scroll() && !s.reduced_motion.get();
+    if let Some(target_y) = fitted_screen_target(s, down, glide) {
+        s.key_scroll_to_y(target_y, tx.clock(), allow_glide);
+    } else {
+        let h = (s.viewport[1] - 40.0).max(0.0);
+        s.key_scroll_step(0.0, if down { h } else { -h }, tx.clock(), allow_glide);
+    }
+    if s.tab().is_some_and(|t| t.view.key_scrolling()) {
+        tx.wake_after(std::time::Duration::ZERO);
+    }
 }
 
-/// The usual 40-point overlap drifts out of alignment in Fit Page. Use the next
-/// row's actual top, keeping the overlap if a taller page would skip content.
-fn fitted_screen(s: &App, down: bool) -> Option<f32> {
+/// The usual 40-point overlap drifts out of alignment in Fit Page. Returns the next
+/// row's actual target scroll coordinate, keeping the overlap if a taller page would skip content.
+fn fitted_screen_target(s: &App, down: bool, glide: bool) -> Option<f32> {
     let view = &s.tab()?.view;
     if view.fit != Fit::Page || view.layout.arrange.grid() || s.overlay.active {
         return None;
@@ -869,10 +881,21 @@ fn fitted_screen(s: &App, down: bool) -> Option<f32> {
     }
     let scale = if s.scale.is_finite() { s.scale.max(0.1) } else { 1.0 };
     let maxy = (view.layout.height - s.viewport[1]).max(0.0);
-    let mut row = view.layout.row_of(view.current_page(s.viewport));
+    // Rapid page steps during an in-flight glide step on from where the glide is heading,
+    // not from where the page still sits.
+    let base_y = if glide {
+        view.key_scroll_to()
+            .map(|to| to[1])
+            .filter(|&to| if down { to >= view.scroll[1] } else { to <= view.scroll[1] })
+            .unwrap_or(view.scroll[1])
+    } else {
+        view.scroll[1]
+    };
+    let mut row = view.layout.row_of(view.current_page_at(base_y, s.viewport));
     loop {
         let target = if down { row.end } else { row.start.checked_sub(1)? };
-        let dy = view.layout.row_tops.get(target)? - crate::layout::GAP - view.scroll[1];
+        let target_y = view.layout.row_tops.get(target)? - crate::layout::GAP;
+        let dy = target_y - base_y;
         let signed = if down { dy } else { -dy };
         if !signed.is_finite() || signed > s.viewport[1] {
             return None;
@@ -883,9 +906,10 @@ fn fitted_screen(s: &App, down: bool) -> Option<f32> {
             // started. Only take a step whose snapped result actually progresses
             // in the requested direction; otherwise keep walking to the next row
             // instead of scrolling backward or deadlocking.
-            let snapped = ((view.scroll[1] + dy).clamp(0.0, maxy) * scale).round() / scale;
-            if if down { snapped > view.scroll[1] } else { snapped < view.scroll[1] } {
-                return Some(dy);
+            let base_snapped = (base_y.clamp(0.0, maxy) * scale).round() / scale;
+            let snapped = (target_y.clamp(0.0, maxy) * scale).round() / scale;
+            if if down { snapped > base_snapped } else { snapped < base_snapped } {
+                return Some(target_y.clamp(0.0, maxy));
             }
         }
         row = view.layout.row_of(target);
@@ -948,31 +972,37 @@ fn two_selected(s: &App) -> bool {
     crate::edit::page_commands::count(s) >= 2
 }
 
-/// The page view's own keys: not in reading mode, whose column is a scroll view of its own.
+/// The page view's own keys: not in reading mode or the revision overlay, which have their own
+/// scroll views.
 fn on_pages(s: &App) -> bool {
-    !crate::reading::active(s)
+    !crate::reading::active(s) && !s.overlay.active
 }
 
 /// A line's scroll by the arrows.
 const LINE: f32 = 48.0;
 
-/// Up or Down: a line, gliding as a wheel's notch does with `arrow-key-navigation` on (the
-/// approved exception recorded in `DESIGN.md`; reuse `App::notch`, so Reduce Motion or
-/// `smooth-scroll = false` lands it at once).
-fn line(s: &mut App, tx: &mut Tx, down: bool) {
-    let dy = if down { LINE } else { -LINE };
-    if !crate::app::arrow_key_navigation() {
-        s.scroll_by(0.0, dy);
-        return;
+/// A line scroll by an arrow key or its command. A real key press holds its axis for the
+/// keyboard scroll physics; a palette, menu or direct call steps once and settles.
+fn scroll_arrow(s: &mut App, tx: &mut Tx, axis: usize, dir: i8) {
+    if s.key_trigger.is_some() {
+        s.key_scroll_press(axis, dir, LINE, tx.key_repeat(), tx.clock(), crate::keymap::can_key_scroll(s, tx));
+    } else {
+        let d = if axis == 0 { (f32::from(dir) * LINE, 0.0) } else { (0.0, f32::from(dir) * LINE) };
+        s.key_scroll_step(d.0, d.1, tx.clock(), crate::keymap::can_key_glide(s, tx));
     }
-    s.notch(0.0, dy, tx.clock());
-    if s.tab().is_some_and(|t| t.view.notching()) {
+    if s.tab().is_some_and(|t| t.view.key_scrolling()) {
         tx.wake_after(std::time::Duration::ZERO);
     }
 }
 
+/// Up or Down: a line, gliding smoothly when Smooth scrolling is on (the approved exception
+/// recorded in `DESIGN.md`; Reduce Motion or `smooth-scroll = false` lands it at once).
+fn line(s: &mut App, tx: &mut Tx, down: bool) {
+    scroll_arrow(s, tx, 1, if down { 1 } else { -1 });
+}
+
 /// Left or Right: a line across, or the page before or after with `arrow-key-navigation` on.
-fn across(s: &mut App, tx: &Tx, right: bool) {
+fn across(s: &mut App, tx: &mut Tx, right: bool) {
     // The thumbnails and the notes list have their own navigation; Left and Right pan there.
     let paging = crate::app::arrow_key_navigation() && !tx.focus_within("thumbs") && !tx.focus_within("notes-list");
     if paging {
@@ -980,7 +1010,7 @@ fn across(s: &mut App, tx: &Tx, right: bool) {
         let r2l = s.tab_mut().is_some_and(crate::tab::Tab::right_to_left);
         by_page(s, right != r2l);
     } else {
-        s.scroll_by(if right { LINE } else { -LINE }, 0.0);
+        scroll_arrow(s, tx, 0, if right { 1 } else { -1 });
     }
 }
 
@@ -1314,6 +1344,7 @@ fn table() -> Vec<Command> {
         #[cfg(not(feature = "fs"))]
         plain("Tools", msg::CERT_COMMAND, |s, _| crate::signatures::sign(s)).edit_doc(),
         item("Tools", msg::STAMPS, per("ctrl+cmd+j", "ctrl+shift+j", "ctrl+shift+j"), |s, _| crate::edit::stamping::start(s)).edit_tool("stamps", &crate::edit::stamping::ICON),
+        plain("Tools", msg::FIND_FORM_FIELDS, crate::edit::find_fields::open).edit_tool("find-form-fields", &crate::toolbox::FORM_FIELDS).keywords_(msg::KW_FORM_FIELDS),
         plain("Tools", msg::STAMP, |s, tx| crate::edit::document::pick(s, "stamp", tx)).edit_tool("stamp", &crate::tools::STAMP),
         plain("Tools", msg::REMOVE_WATERMARKS, crate::edit::watermarks::open).edit_pinned("remove-watermarks", &crate::toolbox::NO_WATERMARK).keywords_(msg::KW_WATERMARKS),
         separator("Tools"),
@@ -1455,6 +1486,7 @@ fn table() -> Vec<Command> {
         key(Picked, msg::MARKUP_MOVE_UP, same("shift+up"), |s, _| crate::edit::markup::nudge(s, [0.0, -10.0])).when(crate::edit::markup::nudgeable).id_("move-picked-up-far"),
         key(Picked, msg::MARKUP_MOVE_DOWN, same("shift+down"), |s, _| crate::edit::markup::nudge(s, [0.0, 10.0])).when(crate::edit::markup::nudgeable).id_("move-picked-down-far"),
         key(Markup, msg::ADD_TEXT_BOX, same("enter"), |s, _| crate::edit::markup::place_in_view(s)).when(crate::edit::markup::boxing).instead(&["grid-open", "choose", "scan-next-page"]).id_("place-text-box"),
+        key(Markup, msg::FIELDS_ADD_ALL, same("enter"), crate::edit::find_fields::add).when(crate::edit::find_fields::ready).instead(&["grid-open", "rename-bookmark"]).id_("add-form-fields"),
         key(Markup, msg::MEASURE_FINISH_SHAPE, same("enter"), |s, _| {
             crate::edit::measure::finish_draft(s);
         })
@@ -1808,17 +1840,17 @@ mod tests {
         // With arrow key navigation on, Right and Left follow the document's reading direction in
         // both spreads and single-page view.
         crate::config::with_test("version = 1\narrow-key-navigation = true\n", || {
-            let tx = rune::Tx::default();
+            let mut tx = rune::Tx::default();
             for (r2l, right, want) in [(false, true, 2), (false, false, 0), (true, true, 0), (true, false, 2)] {
                 let arrange = Arrange { per_row: 2, cover: false, r2l };
                 let mut app = screen_app(vec![reader_core::Size::new(612.0, 792.0); 8], vp, 1.0, arrange, Fit::Page);
-                across(&mut app, &tx, right);
+                across(&mut app, &mut tx, right);
                 assert_eq!(page(&app), want, "spread r2l {r2l} right {right}");
             }
             for (r2l, right, want) in [(false, true, 1), (false, false, 0), (true, true, 0), (true, false, 1)] {
                 let mut app = screen_app(vec![reader_core::Size::new(612.0, 792.0); 4], vp, 1.0, Arrange::default(), Fit::Page);
                 app.tab_mut().unwrap().hints = Some((false, r2l));
-                across(&mut app, &tx, right);
+                across(&mut app, &mut tx, right);
                 assert_eq!(page(&app), want, "single r2l {r2l} right {right}");
             }
         });
@@ -1831,132 +1863,167 @@ mod tests {
         assert_eq!(empty.tab().unwrap().view.scroll, [0.0, 0.0]);
     }
 
+    /// Steps a view's keyboard scroll glide to rest at 60 Hz.
+    fn land_key_scroll(app: &mut App) {
+        let (vp, scale) = (app.viewport, app.scale);
+        let mut t = 0.0;
+        while app.tab().is_some_and(|tab| tab.view.key_scrolling()) {
+            t += 1.0 / 60.0;
+            let Some(tab) = app.tab_mut() else { break };
+            tab.view.step_key_scroll(t, vp, scale, true);
+            if t > 30.0 {
+                break;
+            }
+        }
+    }
+
+    /// A screen step, then settle its keyboard glide.
+    fn screen_land(app: &mut App, tx: &mut rune::Tx, down: bool) {
+        screen(app, tx, down);
+        land_key_scroll(app);
+    }
+
     /// Screen steps in Fit Page land on row tops without drift, while mixed-height,
-    /// thin and fractional-DPI rows never skip back or deadlock.
+    /// thin and fractional-DPI rows never skip back or deadlock, with Smooth scrolling
+    /// off and on.
     #[test]
     fn fit_page_screen_steps_align_and_never_stall() {
         use crate::layout::{Arrange, GAP};
         use reader_core::Size;
 
-        let mut tx = rune::Tx::default();
+        for smooth in [false, true] {
+            crate::config::with_test(&format!("version = 1\nsmooth-scroll = {smooth}\n"), || {
+                let mut tx = rune::Tx::default();
 
-        // Uniform portrait pages: the usual overlap no longer accumulates drift.
-        let portrait = vec![Size::new(612.0, 792.0); 10];
-        let vp = [1694.0, 981.0];
-        let mut app = screen_app(portrait, vp, 1.0, Arrange::default(), Fit::Page);
-        for _ in 0..7 {
-            screen(&mut app, &mut tx, true);
-        }
-        let tab = app.tab().unwrap();
-        assert_eq!(tab.view.current_page(vp), 7);
-        assert_eq!(tab.view.scroll[1], tab.view.layout.row_tops[7] - GAP);
-        for _ in 0..7 {
-            screen(&mut app, &mut tx, false);
-        }
-        let tab = app.tab().unwrap();
-        assert_eq!(tab.view.current_page(vp), 0);
-        assert_eq!(tab.view.scroll[1], 0.0);
-        app.fit(Fit::Width);
-        let before = app.tab().unwrap().view.scroll[1];
-        screen(&mut app, &mut tx, true);
-        let after = app.tab().unwrap().view.scroll[1];
-        assert_eq!(after - before, vp[1] - 40.0);
-
-        // Two-up spreads, with and without a cover page.
-        for cover in [false, true] {
-            let arrange = Arrange { per_row: 2, cover, r2l: false };
-            let vp = [1600.0, 900.0];
-            let mut app = screen_app(vec![Size::new(612.0, 792.0); 8], vp, 1.0, arrange, Fit::Page);
-            let layout = app.tab().unwrap().view.layout.clone();
-            let mut rows = Vec::new();
-            let mut i = 0;
-            while i < layout.len() {
-                let row = layout.row_of(i);
-                rows.push(row.start);
-                i = row.end;
-            }
-            let maxy = (layout.height - vp[1]).max(0.0);
-            let mut tx = rune::Tx::default();
-            for &start in &rows[1..] {
-                screen(&mut app, &mut tx, true);
-                let want = layout.row_tops[start] - GAP;
-                let got = app.tab().unwrap().view.scroll[1];
-                if want <= maxy {
-                    assert_eq!(got, want, "cover {cover} down to {start}");
-                } else {
-                    assert_eq!(got, maxy.round(), "cover {cover} bottom at {start}");
+                // Uniform portrait pages: the usual overlap no longer accumulates drift.
+                let portrait = vec![Size::new(612.0, 792.0); 10];
+                let vp = [1694.0, 981.0];
+                let mut app = screen_app(portrait.clone(), vp, 1.0, Arrange::default(), Fit::Page);
+                for _ in 0..7 {
+                    screen_land(&mut app, &mut tx, true);
                 }
-            }
-            for &start in rows[..rows.len() - 1].iter().rev() {
-                screen(&mut app, &mut tx, false);
-                assert_eq!(app.tab().unwrap().view.scroll[1], layout.row_tops[start] - GAP, "cover {cover} up to {start}");
-            }
-            assert_eq!(app.tab().unwrap().view.scroll[1], 0.0);
-        }
-
-        // A tall page drops to the 40-point overlap step from its top, so it skips nothing.
-        let vp = [1000.0, 900.0];
-        let mut app = screen_app(vec![Size::new(612.0, 792.0), Size::new(612.0, 2000.0), Size::new(612.0, 792.0)], vp, 1.0, Arrange::default(), Fit::Page);
-        screen(&mut app, &mut tx, true);
-        let tall_top = app.tab().unwrap().view.scroll[1];
-        assert_eq!(tall_top, app.tab().unwrap().view.layout.row_tops[1] - GAP);
-        screen(&mut app, &mut tx, true);
-        assert_eq!(app.tab().unwrap().view.scroll[1] - tall_top, vp[1] - 40.0);
-
-        // Mixed-height rows: up moves strictly upward back to the top at 1.0 and 1.2.
-        for scale in [1.0, 1.2] {
-            let vp = [1000.0, 900.0];
-            let sizes = vec![Size::new(612.0, 792.0), Size::new(612.0, 180.0), Size::new(612.0, 792.0), Size::new(612.0, 792.0)];
-            let mut app = screen_app(sizes, vp, scale, Arrange::default(), Fit::Page);
-            screen(&mut app, &mut tx, true);
-            let mut last = app.tab().unwrap().view.scroll[1];
-            assert!(last > 0.0, "down did not advance at {scale}");
-            for _ in 0..8 {
-                if last == 0.0 {
-                    break;
+                let tab = app.tab().unwrap();
+                assert_eq!(tab.view.current_page(vp), 7);
+                assert_eq!(tab.view.scroll[1], tab.view.layout.row_tops[7] - GAP);
+                for _ in 0..7 {
+                    screen_land(&mut app, &mut tx, false);
                 }
-                screen(&mut app, &mut tx, false);
-                let now = app.tab().unwrap().view.scroll[1];
-                assert!(now < last, "up stalled or reversed at {scale}: {last} -> {now}");
-                last = now;
-            }
-            assert_eq!(last, 0.0, "up never returned to the top at {scale}");
+                let tab = app.tab().unwrap();
+                assert_eq!(tab.view.current_page(vp), 0);
+                assert_eq!(tab.view.scroll[1], 0.0);
+                app.fit(Fit::Width);
+                let before = app.tab().unwrap().view.scroll[1];
+                screen_land(&mut app, &mut tx, true);
+                let after = app.tab().unwrap().view.scroll[1];
+                assert_eq!(after - before, vp[1] - 40.0);
 
-            let vp = [1000.0, 816.0];
-            let sizes = vec![Size::new(612.0, 792.0), Size::new(612.0, 100.0), Size::new(612.0, 792.0)];
-            let mut app = screen_app(sizes, vp, 1.0, Arrange::default(), Fit::Page);
-            app.tab_mut().unwrap().view.scroll[1] = 700.0;
-            let mut last = 700.0;
-            for _ in 0..8 {
-                if last == 0.0 {
-                    break;
+                // Three rapid steps while the first glides still land on the third row top.
+                let mut app = screen_app(portrait.clone(), vp, 1.0, Arrange::default(), Fit::Page);
+                for _ in 0..3 {
+                    screen(&mut app, &mut tx, true);
                 }
-                screen(&mut app, &mut tx, false);
-                let now = app.tab().unwrap().view.scroll[1];
-                assert!(now < last, "up from 700 reversed or stalled: {last} -> {now}");
-                last = now;
-            }
-            assert_eq!(last, 0.0);
-        }
+                land_key_scroll(&mut app);
+                let tab = app.tab().unwrap();
+                assert_eq!(tab.view.current_page(vp), 3, "chained steps smooth {smooth}");
+                assert_eq!(tab.view.scroll[1], tab.view.layout.row_tops[3] - GAP, "chained steps land exact");
 
-        // A thin row after fitting a wide page cannot deadlock or reverse on snappy steps.
-        for scale in [1.0, 1.3] {
-            let vp = [800.0, 800.0];
-            let sizes = vec![Size::new(6120.0, 80.0), Size::new(612.0, 7920.0), Size::new(612.0, 7920.0)];
-            let mut app = screen_app(sizes, vp, scale, Arrange::default(), Fit::Page);
-            let mut last = 0.0;
-            for _ in 0..3 {
-                screen(&mut app, &mut tx, true);
-                let now = app.tab().unwrap().view.scroll[1];
-                assert!(now > last, "down stalled or reversed at {scale}: {last} -> {now}");
-                last = now;
-            }
+                // Two-up spreads, with and without a cover page.
+                for cover in [false, true] {
+                    let arrange = Arrange { per_row: 2, cover, r2l: false };
+                    let vp = [1600.0, 900.0];
+                    let mut app = screen_app(vec![Size::new(612.0, 792.0); 8], vp, 1.0, arrange, Fit::Page);
+                    let layout = app.tab().unwrap().view.layout.clone();
+                    let mut rows = Vec::new();
+                    let mut i = 0;
+                    while i < layout.len() {
+                        let row = layout.row_of(i);
+                        rows.push(row.start);
+                        i = row.end;
+                    }
+                    let maxy = (layout.height - vp[1]).max(0.0);
+                    let mut tx = rune::Tx::default();
+                    for &start in &rows[1..] {
+                        screen_land(&mut app, &mut tx, true);
+                        let want = layout.row_tops[start] - GAP;
+                        let got = app.tab().unwrap().view.scroll[1];
+                        if want <= maxy {
+                            assert_eq!(got, want, "cover {cover} down to {start}");
+                        } else {
+                            assert_eq!(got, maxy.round(), "cover {cover} bottom at {start}");
+                        }
+                    }
+                    for &start in rows[..rows.len() - 1].iter().rev() {
+                        screen_land(&mut app, &mut tx, false);
+                        assert_eq!(app.tab().unwrap().view.scroll[1], layout.row_tops[start] - GAP, "cover {cover} up to {start}");
+                    }
+                    assert_eq!(app.tab().unwrap().view.scroll[1], 0.0);
+                }
+
+                // A tall page drops to the 40-point overlap step from its top, so it skips nothing.
+                let vp = [1000.0, 900.0];
+                let mut app = screen_app(vec![Size::new(612.0, 792.0), Size::new(612.0, 2000.0), Size::new(612.0, 792.0)], vp, 1.0, Arrange::default(), Fit::Page);
+                screen_land(&mut app, &mut tx, true);
+                let tall_top = app.tab().unwrap().view.scroll[1];
+                assert_eq!(tall_top, app.tab().unwrap().view.layout.row_tops[1] - GAP);
+                screen_land(&mut app, &mut tx, true);
+                assert_eq!(app.tab().unwrap().view.scroll[1] - tall_top, vp[1] - 40.0);
+
+                // Mixed-height rows: up moves strictly upward back to the top at 1.0 and 1.2.
+                for scale in [1.0, 1.2] {
+                    let vp = [1000.0, 900.0];
+                    let sizes = vec![Size::new(612.0, 792.0), Size::new(612.0, 180.0), Size::new(612.0, 792.0), Size::new(612.0, 792.0)];
+                    let mut app = screen_app(sizes, vp, scale, Arrange::default(), Fit::Page);
+                    screen_land(&mut app, &mut tx, true);
+                    let mut last = app.tab().unwrap().view.scroll[1];
+                    assert!(last > 0.0, "down did not advance at {scale}");
+                    for _ in 0..8 {
+                        if last == 0.0 {
+                            break;
+                        }
+                        screen_land(&mut app, &mut tx, false);
+                        let now = app.tab().unwrap().view.scroll[1];
+                        assert!(now < last, "up stalled or reversed at {scale}: {last} -> {now}");
+                        last = now;
+                    }
+                    assert_eq!(last, 0.0, "up never returned to the top at {scale}");
+
+                    let vp = [1000.0, 816.0];
+                    let sizes = vec![Size::new(612.0, 792.0), Size::new(612.0, 100.0), Size::new(612.0, 792.0)];
+                    let mut app = screen_app(sizes, vp, 1.0, Arrange::default(), Fit::Page);
+                    app.tab_mut().unwrap().view.scroll[1] = 700.0;
+                    let mut last = 700.0;
+                    for _ in 0..8 {
+                        if last == 0.0 {
+                            break;
+                        }
+                        screen_land(&mut app, &mut tx, false);
+                        let now = app.tab().unwrap().view.scroll[1];
+                        assert!(now < last, "up from 700 reversed or stalled: {last} -> {now}");
+                        last = now;
+                    }
+                    assert_eq!(last, 0.0);
+                }
+
+                // A thin row after fitting a wide page cannot deadlock or reverse on snappy steps.
+                for scale in [1.0, 1.3] {
+                    let vp = [800.0, 800.0];
+                    let sizes = vec![Size::new(6120.0, 80.0), Size::new(612.0, 7920.0), Size::new(612.0, 7920.0)];
+                    let mut app = screen_app(sizes, vp, scale, Arrange::default(), Fit::Page);
+                    let mut last = 0.0;
+                    for _ in 0..3 {
+                        screen_land(&mut app, &mut tx, true);
+                        let now = app.tab().unwrap().view.scroll[1];
+                        assert!(now > last, "down stalled or reversed at {scale}: {last} -> {now}");
+                        last = now;
+                    }
+                }
+                let vp = [800.0, 800.0];
+                let sizes = vec![Size::new(6120.0, 80.0), Size::new(612.0, 7920.0), Size::new(612.0, 7920.0)];
+                let mut app = screen_app(sizes, vp, 1.0, Arrange::default(), Fit::Page);
+                app.tab_mut().unwrap().view.scroll[1] = 23.0;
+                screen_land(&mut app, &mut tx, true);
+                assert!(app.tab().unwrap().view.scroll[1] > 23.0, "down reversed from 23 to {}", app.tab().unwrap().view.scroll[1]);
+            });
         }
-        let vp = [800.0, 800.0];
-        let sizes = vec![Size::new(6120.0, 80.0), Size::new(612.0, 7920.0), Size::new(612.0, 7920.0)];
-        let mut app = screen_app(sizes, vp, 1.0, Arrange::default(), Fit::Page);
-        app.tab_mut().unwrap().view.scroll[1] = 23.0;
-        screen(&mut app, &mut tx, true);
-        assert!(app.tab().unwrap().view.scroll[1] > 23.0, "down reversed from 23 to {}", app.tab().unwrap().view.scroll[1]);
     }
 }

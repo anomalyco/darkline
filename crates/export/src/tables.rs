@@ -350,7 +350,7 @@ fn merge(mut segs: Vec<Seg>) -> Vec<Seg> {
 }
 
 /// Values within `tol` of each other as one, sorted.
-fn cluster(mut v: Vec<f32>, tol: f32) -> Vec<f32> {
+pub(crate) fn cluster(mut v: Vec<f32>, tol: f32) -> Vec<f32> {
     v.sort_by(f32::total_cmp);
     let mut out: Vec<(f32, usize)> = Vec::new();
     for x in v {
