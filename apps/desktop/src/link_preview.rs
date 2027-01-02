@@ -84,6 +84,7 @@ const CACHE_MAX_ENTRIES: usize = 16;
 const CACHE_MAX_BYTES: usize = 24 << 20;
 /// A note preview card: about 300 points wide and at most 440 high including its footer.
 const NOTE_W: f32 = 300.0;
+const NOTE_MIN_H: f32 = 80.0;
 const NOTE_MAX_H: f32 = 440.0;
 const NOTE_PAD: f32 = 12.0;
 
@@ -1358,31 +1359,11 @@ fn go(s: &mut App, side: Option<usize>) {
     crate::nav::jump(s, |s| s.go_to_page(page, top));
 }
 
-/// Wrapped line count for the note card's height estimate.
-fn wrapped_lines(t: &str, font: rune::TextStyle, max_w: f32) -> usize {
-    let space = rune::text::measure(" ", &[], font, None).0;
-    let mut lines = 0usize;
-    for para in t.split('\n') {
-        if para.trim().is_empty() {
-            lines += 1;
-            continue;
-        }
-        let mut cur = 0.0;
-        let mut count = 1usize;
-        for word in para.split_whitespace() {
-            let w = rune::text::measure(word, &[], font, None).0;
-            if cur > 0.0 && cur + space + w > max_w {
-                count += 1;
-                cur = w;
-            } else if cur > 0.0 {
-                cur += space + w;
-            } else {
-                cur = w;
-            }
-        }
-        lines += count;
-    }
-    lines.max(1)
+/// The height `t` takes in the note card, breaking where `wrap_anywhere` in `note_overlay` does:
+/// Chinese and Japanese have no spaces, and a long URL has to break inside itself.
+fn wrapped_height(t: &str, font: rune::TextStyle, max_w: f32) -> f32 {
+    let options = rune::text::RichLayoutOptions::default().wrap_anywhere();
+    rune::text::measure_with(t, &[], font, Some(max_w), options).1.ceil()
 }
 
 fn line_height(font: rune::TextStyle) -> f32 {
@@ -1396,31 +1377,37 @@ fn note_height(note: &NotePreview, k: &Kit) -> f32 {
     let title = note.title.as_deref().filter(|t| !t.trim().is_empty());
     let mut h = 2.0 * NOTE_PAD;
     if let Some(t) = title {
-        h += wrapped_lines(t, title_font, max_w) as f32 * line_height(title_font);
+        h += wrapped_height(t, title_font, max_w);
         if !note.text.trim().is_empty() {
             h += 4.0;
         }
     }
     if !note.text.trim().is_empty() {
-        h += wrapped_lines(&note.text, body_font, max_w) as f32 * line_height(body_font);
+        h += wrapped_height(&note.text, body_font, max_w);
     } else if title.is_none() {
         h += line_height(body_font);
     }
-    let max_content = (NOTE_MAX_H - FOOTER_H - 2.0).max(80.0);
-    h.clamp(80.0, max_content)
+    let max_content = (NOTE_MAX_H - FOOTER_H - 2.0).max(NOTE_MIN_H);
+    h.clamp(NOTE_MIN_H, max_content)
 }
 
 fn note_overlay(k: &Kit, active: &ActiveHover, note: &NotePreview, viewport: [f32; 2]) -> Option<El> {
     let c = &k.c;
     let w = NOTE_W;
-    let h = note_height(note, k);
-    let [x, y] = place_card(active.link_rect, [w, h], viewport)?;
+    let place = |h: f32| place_card(active.link_rect, [w, h], viewport).map(|at| (h, at));
+    let full = note_height(note, k);
+    // Where a long note doesn't fit whole, it scrolls in the room over or under its link.
+    let (h, [x, y]) = place(full).or_else(|| {
+        let sides = Sides::of(active.link_rect, viewport)?;
+        let h = (sides.below.max(sides.above) - FOOTER_H - 2.0).floor().min(full);
+        if h >= NOTE_MIN_H { place(h) } else { None }
+    })?;
     let title = note
         .title
         .as_deref()
         .filter(|t| !t.trim().is_empty())
-        .map(|t| text(t.to_string()).key("link-preview-note-title").font(k.ty.ui_medium).color(c.text_base).wrap().w_full());
-    let words = text(note.text.clone()).key("link-preview-note-text").font(k.ty.ui).color(c.text_base).wrap().w_full().selectable(true);
+        .map(|t| text(t.to_string()).key("link-preview-note-title").font(k.ty.ui_medium).color(c.text_base).wrap_anywhere().w_full());
+    let words = text(note.text.clone()).key("link-preview-note-text").font(k.ty.ui).color(c.text_base).wrap_anywhere().w_full().selectable(true);
     let body = col().w_full().px(NOTE_PAD).py(NOTE_PAD).gap(4.0).children(title).child(words);
     let content = col().key("link-preview-note-scroll").w(w).h(h).scroll(ScrollSpec::default()).scroll_bar(k).child(body);
     let side = active.side;
