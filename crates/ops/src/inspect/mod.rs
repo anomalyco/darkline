@@ -32,6 +32,7 @@ pub use standards::{CheckInstance, CheckSection, CheckStatus, FigureMissingAlt, 
 use crate::util::{Bytes, bad_pdf, decode_text, pdf_date};
 use hayro_interpret::hayro_syntax::object::{Array, Dict, MaybeRef, Name, ObjRef, Object, ObjectIdentifier, String as PdfString};
 use hayro_interpret::hayro_syntax::page::Page;
+use hayro_interpret::hayro_syntax::xref::XRef;
 use hayro_interpret::hayro_syntax::{DecryptionError, LoadPdfError, Pdf, PdfData};
 use hayro_interpret::util::TransformExt;
 use kurbo::Affine;
@@ -294,6 +295,33 @@ impl Inspector {
             MaybeRef::Ref(r) => self.pdf.xref().get::<Object<'_>>(r.into()),
             MaybeRef::NotRef(o) => Some(o),
         }
+    }
+
+    /// Resolve `dict[key]` through the xref with a fresh reader context (see
+    /// [`xref_dict_entry`]).
+    pub(crate) fn dict_entry<'a>(&'a self, dict: &Dict<'a>, key: &[u8]) -> Option<(Dict<'a>, Option<ObjectIdentifier>)> {
+        xref_dict_entry(self.pdf.xref(), dict, key)
+    }
+
+    /// Resolve `dict`'s `/Parent` through the xref with a fresh reader context.
+    pub(crate) fn parent_dict<'a>(&'a self, dict: &Dict<'a>) -> Option<(Dict<'a>, Option<ObjectIdentifier>)> {
+        self.dict_entry(dict, b"Parent")
+    }
+
+    /// Resolve every dictionary entry of `/Fields` or `/Kids` with a fresh reader context and
+    /// an `ObjectIdentifier` only for indirect entries (never the container's `obj_id()` for
+    /// inline dicts).
+    pub(crate) fn dict_entries<'a>(&'a self, a: Array<'a>) -> Vec<(Dict<'a>, Option<ObjectIdentifier>)> {
+        a.raw_iter()
+            .filter_map(|m| match m {
+                MaybeRef::Ref(r) => {
+                    let id = ObjectIdentifier::from(r);
+                    self.pdf.xref().get::<Dict<'a>>(id).map(|d| (d, Some(id)))
+                }
+                MaybeRef::NotRef(Object::Dict(d)) => Some((d, None)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Every 128 pages of a walk, hand mapped file pages back (see `EditDoc::relax`).
@@ -579,6 +607,27 @@ impl Inspector {
             }
         }
         false
+    }
+}
+
+/// Resolve `dict[key]` to a dictionary through the xref with a fresh reader context.
+///
+/// Calling `dict.get::<Dict>(key)` on a dictionary reached through `/Kids` hits hayro-syntax's
+/// `parent_chain` cycle guard on upward `/Parent` links, and one reached through an outline
+/// chains prior siblings on long `/Next` lists. Returns an `ObjectIdentifier` only for indirect
+/// references: inline dicts carry their enclosing object's `obj_id()`, which must not be
+/// inserted into a caller's cycle-detection `seen` set.
+pub(crate) fn xref_dict_entry<'a>(
+    xref: &'a XRef,
+    dict: &Dict<'a>,
+    key: &[u8],
+) -> Option<(Dict<'a>, Option<ObjectIdentifier>)> {
+    match dict.get_raw::<Dict<'a>>(key)? {
+        MaybeRef::Ref(r) => {
+            let id = ObjectIdentifier::from(r);
+            Some((xref.get::<Dict<'a>>(id)?, Some(id)))
+        }
+        MaybeRef::NotRef(d) => Some((d, None)),
     }
 }
 

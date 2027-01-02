@@ -813,6 +813,10 @@ print-markups = Commentaires et annotations
 print-as-image = Imprimer comme image
 print-on = Activé
 print-off = Désactivé
+print-scale = Échelle
+print-scale-shrink = Réduire à la zone imprimable
+print-scale-fit = Ajuster à la zone imprimable
+print-scale-actual = Taille réelle
 print-all-tabs-title = Imprimer tous les onglets
 print-all-tabs-about = Regrouper les onglets PDF ouverts ({ $count }) dans une seule impression. Le mode automatique fait pivoter chaque page pour l’adapter au papier.
 print-all-tabs-preparing = Préparation de l’onglet { $done } sur { $total }…
@@ -2379,9 +2383,9 @@ settings-close-on-last-tab-about = Ferme l’application lorsque vous fermez le 
 settings-recent-files = Mémoriser les fichiers récents
 settings-recent-files-about = Affiche les derniers fichiers fermés quand aucun document n’est ouvert, ainsi que dans Ouvrir un fichier récent. Si l’option est désactivée, aucun n’est conservé et la liste est effacée.
 settings-smooth-scroll = Défilement fluide
-settings-smooth-scroll-about = Fait glisser en douceur les crans de la molette de la souris jusqu’à leur position. Si l’option est désactivée, chaque cran se déplace immédiatement.
+settings-smooth-scroll-about = Fait glisser en douceur le défilement à la molette de la souris et au clavier jusqu’à sa position. Si l’option est désactivée, chaque pas se fait immédiatement.
 settings-arrow-keys = Navigation avec les touches fléchées
-settings-arrow-keys-about = Gauche et Droite vont à la page précédente ou suivante ; Haut et Bas glissent lorsque Défilement fluide est activé. Si l’option est désactivée, chaque flèche fait défiler d’une ligne immédiatement.
+settings-arrow-keys-about = Gauche et Droite vont à la page précédente ou suivante. Si l’option est désactivée, elles font défiler horizontalement.
 
 mobile-scripts-setting = Exécuter les scripts des documents
 mobile-scripts-setting-about = Les formulaires peuvent vérifier la saisie, calculer des totaux et poser des questions. Les scripts s’exécutent isolés : ils n’accèdent pas à vos fichiers, et une impression ou un lien vous est toujours demandé d’abord.
@@ -4086,3 +4090,24 @@ rename-file-trailing = Un nom de fichier ne peut pas se terminer par une espace 
 rename-file-denied = Impossible de renommer ce fichier. Vérifiez les autorisations du dossier ou enregistrez plutôt une copie.
 rename-file-failed = Impossible de renommer ce fichier. Essayez un autre nom ou enregistrez plutôt une copie.
 rename-file-done = Renommé en { $name }
+
+## Find form fields: a form with no fields gets them, its blanks (empty cells, lines to write on, boxes to tick) looked over on the pages first.
+
+find-form-fields = Rechercher les champs de formulaire
+kw-form-fields = remplissable, remplir un formulaire, rendre remplissable, détecter les champs, champ de texte, case à cocher, blancs
+fields-finding = Recherche des zones à remplir…
+fields-found = { $count ->
+    [one] { $count } zone à remplir trouvée
+    [many] { $count } zones à remplir trouvées
+   *[other] { $count } zones à remplir trouvées
+}
+fields-leave-out = Cliquez sur une zone pour l’exclure
+fields-add = { $count ->
+    [one] Ajouter { $count } champ
+    [many] Ajouter { $count } champs
+   *[other] Ajouter { $count } champs
+}
+fields-add-all = Ajouter les champs de formulaire
+fields-none = Aucune zone à remplir trouvée
+fields-failed = Impossible de rechercher les zones à remplir
+fields-add-failed = Impossible d’ajouter les champs

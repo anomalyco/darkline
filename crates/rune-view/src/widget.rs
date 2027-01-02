@@ -267,10 +267,11 @@ impl PdfView {
         let vp = self.effective_viewport();
         let mut moved = self.view.step_notch(tx.clock(), vp, self.scale);
         moved |= self.view.step_coast(tx.clock(), vp, self.scale, !self.reduced_motion.get());
+        moved |= self.view.step_key_scroll(tx.clock(), vp, self.scale, !self.reduced_motion.get());
         if moved {
             changed |= self.after_pan();
         }
-        if self.view.notching() || self.view.coasting() {
+        if self.view.notching() || self.view.coasting() || self.view.key_scrolling() {
             tx.wake_after(Duration::ZERO);
         }
         let scale = tx.scale();

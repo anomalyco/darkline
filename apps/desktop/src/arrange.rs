@@ -109,6 +109,7 @@ pub fn toggle_grid(s: &mut App) {
     if s.tab().is_none_or(|t| t.view.layout.is_empty()) {
         return;
     }
+    s.stop_key_scroll();
     // From Reading mode (shortcut, menu or palette), leave it and show the grid at the reading
     // position instead of toggling an underlying grid closed.
     if crate::reading::active(s) {
@@ -127,6 +128,9 @@ pub fn toggle_grid(s: &mut App) {
 /// saved, such as a restored grid). A synced split exits the other pane too without flipping a
 /// non-grid pane into the grid.
 fn return_from_grid(s: &mut App) {
+    if grid(s) {
+        crate::edit::find_fields::close(s);
+    }
     let (viewport, scale) = (s.viewport, s.scale);
     let Some(tab) = s.tab_mut() else { return };
     if !tab.view.layout.arrange.grid() || tab.view.layout.is_empty() {
@@ -181,6 +185,9 @@ pub fn leave_grid(s: &mut App) {
 /// `anchor` (view points; the current page's when unset) where it is, or showing `page` from
 /// its top.
 fn to(s: &mut App, n: u8, zoom: f32, fit: Fit, anchor: Option<[f32; 2]>, page: Option<usize>, lock: Option<bool>) {
+    if grid(s) || n >= 4 {
+        crate::edit::find_fields::close(s);
+    }
     let (viewport, scale) = (s.viewport, s.scale);
     let text_scale = crate::app::sanitize_text_scale(s.text_scale);
     let Some(tab) = s.tab_mut() else { return };
@@ -344,6 +351,9 @@ pub fn zoomed(s: &mut App, before: Place, out: bool) {
 /// Zooming in to `n` per row: back where the zoom out began when that's `n` and nothing moved
 /// the view since, else as `to` lays it out.
 fn back_or_to(s: &mut App, n: u8, anchor: Option<[f32; 2]>) {
+    if grid(s) || n >= 4 {
+        crate::edit::find_fields::close(s);
+    }
     let (viewport, scale) = (s.viewport, s.scale);
     let Some(tab) = s.tab_mut() else { return };
     let now = tab.view.place();

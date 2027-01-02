@@ -7,9 +7,9 @@
 //!    dropped; tables from ruling lines (lattice), horizontal rules (hybrid) or alignment
 //!    (stream, `tables.rs`); figures; lines into blocks; reading order (the page's own when it
 //!    reads top to bottom within columns, else a recursive XY-cut).
-//! 2. **Document** (in order, `doc.rs`): body size, vocabulary, running heads and feet,
+//! 2. **Document** (`doc.rs`): body size, vocabulary, running heads and feet,
 //!    headings (the tags, or the outline generator's heuristic), footnotes, then each block as
-//!    headings, paragraphs, lists, code, captions; paragraphs joined across blocks and pages;
+//!    headings, paragraphs, lists, code, captions in parallel; paragraphs joined in page order;
 //!    a word broken at a line's end joined, keeping its hyphen when the document spells it so.
 //! 3. **Writers**: Markdown (CommonMark plus GFM tables and footnotes, `markdown.rs`), plain
 //!    text (`text.rs`; paragraphs, lines as on the page, or the page's layout), Word (`docx.rs`,
@@ -17,6 +17,7 @@
 //!
 //! No models: everything is geometry and the fonts' own information.
 
+mod blanks;
 mod copy;
 mod doc;
 #[cfg(feature = "docx")]
@@ -37,6 +38,9 @@ mod tiles;
 #[cfg(feature = "xlsx")]
 mod xlsx;
 
+#[cfg(feature = "edit")]
+pub use blanks::blank_fields;
+pub use blanks::{Blank, BlankKind, blanks};
 pub use copy::{Copy, Piece, PieceKind, TableCell, TableCells, contents_entry, copy_pages, item_marker, pieces, table_cells};
 pub use tiles::{FigureRun, figure_runs, justify};
 pub use doc::HeadingSource;
@@ -208,9 +212,22 @@ pub struct Report {
     pub ms: f64,
 }
 
+/// Upper bound on explicit worker threads so a caller-supplied count cannot exhaust OS threads.
+const MAX_THREADS: usize = 64;
+
+fn worker_count(threads: usize) -> usize {
+    if !cfg!(feature = "threads") {
+        1
+    } else if threads == 0 {
+        std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16)
+    } else {
+        threads.min(MAX_THREADS)
+    }
+}
+
 /// Every page of `pages` read with styles, in parallel, in order.
 fn read_pages(doc: &Document, pages: &[usize], ranges: Option<&[Option<std::ops::Range<usize>>]>, how: &page::Read<'_>, threads: usize, cancel: &CancelToken) -> Result<(Vec<page::PageDraft>, Vec<usize>)> {
-    let threads = if threads == 0 { std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16) } else { threads }.min(pages.len().max(1));
+    let threads = worker_count(threads).min(pages.len().max(1));
     let next = std::sync::atomic::AtomicUsize::new(0);
     let results: Vec<(usize, Result<page::PageDraft>)> = reader_core::par::scope(|sc| {
         let workers: Vec<_> = (0..threads)
@@ -255,11 +272,21 @@ fn read_pages(doc: &Document, pages: &[usize], ranges: Option<&[Option<std::ops:
 /// The document model of `pages` (0-based, in order) and its report (images saved through
 /// `images` when given).
 pub fn convert(doc: &Document, pages: &[usize], opts: &Options, images: Option<&dyn ImageWriter>, cancel: &CancelToken) -> Result<(Vec<Block>, Report)> {
+    if cancel.is_cancelled() {
+        return Err(Error::cancelled());
+    }
     let t0 = Instant::now();
-    // The flow's blocks, as reading mode, Word and Excel have them: one reading of a document's
-    // headings, lists and tables for every format.
-    let pass = Pass::sample(doc, cancel)?;
-    let (drafts, failed) = flow_drafts(doc, pages, &pass, opts.tables, images, opts.threads, cancel)?;
+    // With all pages and automatic tables the drafts already contain the sample's
+    // layout. Image paths and tagged titles don't enter the document measures.
+    let full = opts.tables == Tables::Auto && pages.iter().copied().eq(0..doc.page_count());
+    let sample = sample_pages(doc.page_count());
+    let tagged = tagged_headings(doc, &sample, cancel)?;
+    let mut pass = if full { None } else { Some(Pass::from_sample(doc, &sample, tagged, opts.threads, cancel)?) };
+    let (drafts, failed) = flow_drafts(doc, pages, tagged, opts.tables, images, opts.threads, cancel)?;
+    if full && drafts.len() != pages.len() {
+        // A missing page can still contribute context when read without the image writer.
+        pass = Some(Pass::from_sample(doc, &sample, tagged, opts.threads, cancel)?);
+    }
     let mut report = Report { pages: pages.iter().map(|p| p + 1).collect(), failed_pages: failed, ..Default::default() };
     for d in &drafts {
         if matches!(d.source, reader_core::TextSource::Ocr | reader_core::TextSource::Mixed) {
@@ -280,13 +307,16 @@ pub fn convert(doc: &Document, pages: &[usize], opts: &Options, images: Option<&
             }
         }
     }
-    let built = doc::build(drafts, pass.tagged, opts, &[&pass.measures, &flow_edges(doc, pages)], true, cancel)?;
+    let built = match pass {
+        Some(pass) => doc::build(drafts, tagged, opts, &[&pass.measures, &flow_edges(doc, pages)], true, cancel)?,
+        None => doc::build(drafts, tagged, opts, &[], true, cancel)?,
+    };
     report.heading_source = built.heading_source.map(|s| match s {
         HeadingSource::Tagged => "tagged".into(),
         HeadingSource::Text => "text".into(),
         HeadingSource::None => "none".into(),
     });
-    report.furniture_lines = built.counts.furniture;
+    report.furniture_lines = built.furniture_lines;
     count(&built.blocks, &mut report.blocks);
     report.ms = t0.elapsed().as_secs_f64() * 1000.0;
     Ok((built.blocks, report))
@@ -316,11 +346,7 @@ fn count(blocks: &[Block], c: &mut BlockCounts) {
 fn plain_pages(doc: &Document, pages: &[usize], opts: &Options, vocab: &Vocabulary, cancel: &CancelToken) -> Result<String> {
     // The browser build has one thread and no shared memory: reading page text there in a pool
     // doubles the text buffers for no parallel speedup.
-    #[cfg(not(feature = "threads"))]
-    let threads = 1;
-    #[cfg(feature = "threads")]
-    let threads = if opts.threads == 0 { std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16) } else { opts.threads };
-    let threads = threads.min(pages.len().max(1));
+    let threads = worker_count(opts.threads).min(pages.len().max(1));
     let layout_mode = opts.text_mode == TextMode::Layout;
     let sep = if opts.page_breaks { "\n\x0c" } else { "\n\n" };
     // One worker (or one page): no threads, no pieces.
@@ -513,6 +539,26 @@ pub struct Pass {
     sampled_prose_mark: Option<char>,
 }
 
+// Probe the sample and the first pages (title, first chapter) one page at a time:
+// the PDF Reference's whole structure tree takes 150 ms to walk and holds none.
+fn tagged_headings(doc: &Document, pages: &[usize], cancel: &CancelToken) -> Result<bool> {
+    if cancel.is_cancelled() {
+        return Err(Error::cancelled());
+    }
+    let mut found = 0usize;
+    let first = (0..doc.page_count().min(16)).filter(|p| !pages.contains(p));
+    for p in pages.iter().copied().chain(first) {
+        if cancel.is_cancelled() {
+            return Err(Error::cancelled());
+        }
+        found = found.saturating_add(doc.page_headings(p).len());
+        if found >= 2 {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl Pass {
     /// The document's body text size in points, from the sample (none without text): a reader
     /// draws a page's figure or table at the scale its own text has to the page's.
@@ -539,17 +585,16 @@ impl Pass {
     }
 
     pub fn sample(doc: &Document, cancel: &CancelToken) -> Result<Pass> {
-        let n = doc.page_count();
-        let pages = sample_pages(n);
-        // Tagged headings, from the sample's pages and the first ones (a title, the first chapter):
-        // a page at a time, not the whole structure tree (the PDF Reference's takes 150 ms to walk,
-        // and holds none).
-        let first: Vec<usize> = (0..n.min(16)).filter(|p| !pages.contains(p)).collect();
-        let tagged = pages.iter().chain(&first).map(|&p| doc.page_headings(p).len()).sum::<usize>() >= 2;
+        let pages = sample_pages(doc.page_count());
+        let tagged = tagged_headings(doc, &pages, cancel)?;
+        Self::from_sample(doc, &pages, tagged, 0, cancel)
+    }
+
+    fn from_sample(doc: &Document, pages: &[usize], tagged: bool, threads: usize, cancel: &CancelToken) -> Result<Pass> {
         // Read as the flow reads its pages, tables found: a table's header words on several pages
         // ("This Month" over the Treasury statement's tables) are no running head. No slower.
         let how = page::Read { tables: Tables::Auto, headings: !tagged, images: None, tagged: None };
-        let (drafts, _) = read_pages(doc, &pages, None, &how, 0, cancel)?;
+        let (drafts, _) = read_pages(doc, pages, None, &how, threads, cancel)?;
         let scan_ops = drafts.iter().fold(0usize, |acc, d| acc.saturating_add(d.scan_ops));
         let mut measures = doc::Measures::default();
         for d in &drafts {
@@ -657,7 +702,7 @@ pub fn flow(doc: &Document, pages: &[usize], pass: &Pass, cancel: &CancelToken) 
 /// Like [`flow`], with the caller's table detection mode.
 pub fn flow_with_tables(doc: &Document, pages: &[usize], pass: &Pass, tables: Tables, cancel: &CancelToken) -> Result<Flow> {
     let opts = Options { tables, ..Default::default() };
-    let (drafts, failed_pages) = flow_drafts(doc, pages, pass, tables, None, opts.threads, cancel)?;
+    let (drafts, failed_pages) = flow_drafts(doc, pages, pass.tagged, tables, None, opts.threads, cancel)?;
     let page_ops = drafts.iter().fold(0usize, |acc, d| acc.saturating_add(d.scan_ops));
     let built = doc::build(drafts, pass.tagged, &opts, &[&pass.measures, &flow_edges(doc, pages)], false, cancel)?;
     let scan_ops = page_ops.saturating_add(built.scan_ops);
@@ -705,19 +750,22 @@ fn number_notes(blocks: &mut [FlowBlock]) {
 }
 
 /// `pages` read for the flow: a tagged document's headings from its structure tree, page by page,
-/// else found in the text (`pass` decides which, for the whole document); figures written out
+/// else found in the text (decided once for the whole document); figures written out
 /// through `images` when given.
-fn flow_drafts(doc: &Document, pages: &[usize], pass: &Pass, tables: Tables, images: Option<&dyn ImageWriter>, threads: usize, cancel: &CancelToken) -> Result<(Vec<page::PageDraft>, Vec<usize>)> {
+fn flow_drafts(doc: &Document, pages: &[usize], use_tags: bool, tables: Tables, images: Option<&dyn ImageWriter>, threads: usize, cancel: &CancelToken) -> Result<(Vec<page::PageDraft>, Vec<usize>)> {
     let mut tagged: page::Tagged = Default::default();
-    if pass.tagged {
+    if use_tags {
         for &p in pages {
+            if cancel.is_cancelled() {
+                return Err(Error::cancelled());
+            }
             let hs = doc.page_headings(p);
             if !hs.is_empty() {
                 tagged.insert(p, hs.into_iter().map(|h| (h.level, h.mcids, h.text)).collect());
             }
         }
     }
-    let how = page::Read { tables, headings: !pass.tagged, images, tagged: pass.tagged.then_some(&tagged) };
+    let how = page::Read { tables, headings: !use_tags, images, tagged: use_tags.then_some(&tagged) };
     read_pages(doc, pages, None, &how, threads, cancel)
 }
 

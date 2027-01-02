@@ -884,7 +884,7 @@ pub fn contents(s: &App, k: &Kit, dark: bool, width: f32) -> Option<El> {
             if let Some(p) = page {
                 r = r.detail((p + 1).to_string());
             }
-            r.build(crate::chrome::kit(dark)).key(format!("c{i}"))
+            crate::chrome::outline_title_help(r.build(crate::chrome::kit(dark)).key(format!("c{i}")), &item.title)
         },
     );
     let note = (n == 0).then(|| {

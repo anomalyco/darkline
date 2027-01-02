@@ -267,6 +267,8 @@ fn look(l: &WidgetLook) -> forms::Look {
     forms::Look {
         bg: l.background.map(|c| c.map(|v| v.clamp(0.0, 1.0))),
         bc: l.border_color.map(|c| c.map(|v| v.clamp(0.0, 1.0))),
+        transparent_bg: l.background.is_none(),
+        transparent_bc: l.border_color.is_none(),
         bw: l.border_width.clamp(0.0, 24.0),
         color: l.text_color.map(|v| v.clamp(0.0, 1.0)),
         paint: {
@@ -286,12 +288,10 @@ fn da_obj(l: &WidgetLook, font: &str) -> Obj {
 
 fn mk_obj(l: &WidgetLook, caption: Option<&str>) -> Dict {
     let mut mk = Dict::new();
-    if let Some(bg) = l.background {
-        mk.set("BG", color_obj(bg));
-    }
-    if let Some(bc) = l.border_color {
-        mk.set("BC", color_obj(bc));
-    }
+    // ISO 32000-1, Table 189: the empty array is explicit transparency (no fill, no border),
+    // distinct from an absent entry.
+    mk.set("BG", l.background.map_or(Obj::Array(Vec::new()), color_obj));
+    mk.set("BC", l.border_color.map_or(Obj::Array(Vec::new()), color_obj));
     if l.rotate.rem_euclid(360) != 0 {
         mk.set("R", Obj::Int((l.rotate.rem_euclid(360) / 90 * 90) as i64));
     }
@@ -762,7 +762,10 @@ pub fn add_fields(d: &mut EditDoc, specs: &[FieldSpec]) -> Result<Vec<Ref>> {
                 if let Some(lbl) = &spec.label {
                     w.set("TU", text_obj(lbl));
                 }
-                let (bw, bh) = (rect[2] - rect[0], rect[3] - rect[1]);
+                let (mut bw, mut bh) = (rect[2] - rect[0], rect[3] - rect[1]);
+                if l.rotate.rem_euclid(180) == 90 {
+                    std::mem::swap(&mut bw, &mut bh);
+                }
                 let ap = forms::check_states(d, on, false, *style, &l, bw, bh);
                 w.set("AP", ap);
                 let r = d.add(Obj::Dict(w));
@@ -794,7 +797,10 @@ pub fn add_fields(d: &mut EditDoc, specs: &[FieldSpec]) -> Result<Vec<Ref>> {
                     w.set("Parent", Obj::Ref(parent));
                     w.set("Ff", Obj::Int(flags(spec)));
                     w.set("AS", Obj::name(if sel == Some(o.value.as_str()) { o.value.as_bytes() } else { b"Off" }));
-                    let (bw, bh) = (orect[2] - orect[0], orect[3] - orect[1]);
+                    let (mut bw, mut bh) = (orect[2] - orect[0], orect[3] - orect[1]);
+                    if l.rotate.rem_euclid(180) == 90 {
+                        std::mem::swap(&mut bw, &mut bh);
+                    }
                     let ap = forms::check_states(d, &o.value, true, CheckStyle::Check, &l, bw, bh);
                     w.set("AP", ap);
                     let r = d.add(Obj::Dict(w));
@@ -894,8 +900,16 @@ pub fn add_fields(d: &mut EditDoc, specs: &[FieldSpec]) -> Result<Vec<Ref>> {
     }
     update_sig_flags(d, &mut af, &HashSet::new())?;
     store(d, cat_ref, cat, af_ref, af, fields_holder, fields);
-    let names: Vec<String> = specs.iter().map(|s| s.name.clone()).collect();
-    forms::redraw(d, Some(&names))?;
+    // Check boxes and radio buttons already have their appearances from `check_states` above;
+    // redrawing them would generate the same streams again and leave the first ones unreferenced.
+    let names: Vec<String> = specs
+        .iter()
+        .filter(|s| !matches!(s.kind, FieldKindSpec::Check { .. } | FieldKindSpec::Radio { .. }))
+        .map(|s| s.name.clone())
+        .collect();
+    if !names.is_empty() {
+        forms::redraw(d, Some(&names))?;
+    }
     forms::clear_need_appearances(d)?;
     Ok(added)
 }
@@ -1003,20 +1017,10 @@ pub fn edit_field(d: &mut EditDoc, name: &str, patch: &FieldPatch) -> Result<()>
             if lp.background.is_some() || lp.border_color.is_some() || lp.rotate.is_some() {
                 let mut mk = resolved_dict(d, w.annot, field_ref, b"MK").unwrap_or_default();
                 if let Some(bg) = lp.background {
-                    match bg {
-                        Some(c) => mk.set("BG", color_obj(c)),
-                        None => {
-                            mk.remove(b"BG");
-                        }
-                    }
+                    mk.set("BG", bg.map_or(Obj::Array(Vec::new()), color_obj));
                 }
                 if let Some(bc) = lp.border_color {
-                    match bc {
-                        Some(c) => mk.set("BC", color_obj(c)),
-                        None => {
-                            mk.remove(b"BC");
-                        }
-                    }
+                    mk.set("BC", bc.map_or(Obj::Array(Vec::new()), color_obj));
                 }
                 if let Some(r) = lp.rotate {
                     let r = r.rem_euclid(360) / 90 * 90;
@@ -1225,20 +1229,10 @@ pub fn add_widget(d: &mut EditDoc, name: &str, page: usize, rect: [f64; 4], look
         if lp.background.is_some() || lp.border_color.is_some() || lp.rotate.is_some() {
             let mut mk = w.get(b"MK").and_then(|o| o.as_dict().cloned()).unwrap_or_default();
             if let Some(bg) = lp.background {
-                match bg {
-                    Some(c) => mk.set("BG", color_obj(c)),
-                    None => {
-                        mk.remove(b"BG");
-                    }
-                }
+                mk.set("BG", bg.map_or(Obj::Array(Vec::new()), color_obj));
             }
             if let Some(bc) = lp.border_color {
-                match bc {
-                    Some(c) => mk.set("BC", color_obj(c)),
-                    None => {
-                        mk.remove(b"BC");
-                    }
-                }
+                mk.set("BC", bc.map_or(Obj::Array(Vec::new()), color_obj));
             }
             if let Some(r) = lp.rotate {
                 let r = r.rem_euclid(360) / 90 * 90;

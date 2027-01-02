@@ -1388,6 +1388,12 @@ print-markups = Comments and markups
 print-as-image = Print as image
 print-on = On
 print-off = Off
+# Windows print dialog: how pages are sized on the paper. Shrink only makes pages that are too large
+# smaller; Fit also enlarges small ones.
+print-scale = Scale
+print-scale-shrink = Shrink to printable area
+print-scale-fit = Fit to printable area
+print-scale-actual = Actual size
 # Dialog title and description for Print all tabs….
 print-all-tabs-title = Print all tabs
 print-all-tabs-about = Combine open PDF tabs ({ $count }) into one print job. Auto turns each page to fit the paper.
@@ -3632,14 +3638,14 @@ settings-close-on-last-tab-about = Close the app when you close the last open ta
 settings-recent-files = Keep recent files
 # Under that switch; turning it off clears the list.
 settings-recent-files-about = Show the files you closed last when no document is open, and under Open recent. Off, none are kept and the list is cleared.
-# Settings ▸ General, a switch: whether notched mouse-wheel steps glide into place.
+# Settings ▸ General, a switch: whether mouse-wheel and keyboard scrolling glide into place.
 settings-smooth-scroll = Smooth scrolling
 # Under that switch.
-settings-smooth-scroll-about = Glide mouse wheel steps smoothly into place. Off, each step moves at once.
-# Settings ▸ General, a switch: what the arrow keys do over the pages.
+settings-smooth-scroll-about = Glide mouse wheel and keyboard scrolling smoothly into place. Off, each step moves at once.
+# Settings ▸ General, a switch: whether Left and Right turn pages; off, they scroll horizontally.
 settings-arrow-keys = Arrow key navigation
 # Under that switch.
-settings-arrow-keys-about = Left and Right go to the previous or next page; Up and Down glide when Smooth scrolling is on. Off, each arrow key scrolls a line at once.
+settings-arrow-keys-about = Left and Right go to the previous or next page. Off, they scroll horizontally.
 # Settings ▸ Keyboard shortcuts: between a command's two shortcuts (Ctrl+Shift+P or Ctrl+K).
 shortcuts-or = or
 # Windows: a shortcut refused because Ctrl+Alt is AltGr there.
@@ -6006,3 +6012,31 @@ rename-file-trailing = A file name can’t end with a space or a period.
 rename-file-denied = Couldn’t rename this file. Check folder permissions, or save a copy instead.
 rename-file-failed = Couldn’t rename this file. Try another name, or save a copy instead.
 rename-file-done = Renamed to { $name }
+
+## Find form fields: a form with no fields gets them, its blanks (empty cells, lines to write on, boxes to tick) looked over on the pages first.
+
+# Tools menu, All tools and the toolbar: finds the blanks of a form that has no fields.
+find-form-fields = Find form fields
+# Command palette search keywords (not shown).
+kw-form-fields = fillable, fill in form, make fillable, detect fields, text field, check box, blanks
+# The pill at the foot of the pages, while it looks.
+fields-finding = Looking for blanks…
+# The same pill: how many places to fill in were found.
+fields-found = { $count ->
+    [one] { $count } blank found
+   *[other] { $count } blanks found
+}
+# After the count, a dot between them: a click on a highlighted blank leaves it out.
+fields-leave-out = Click one to leave it out
+# The pill's button: makes the highlighted blanks form fields.
+fields-add = { $count ->
+    [one] Add { $count } field
+   *[other] Add { $count } fields
+}
+# The Enter key's name in the shortcut list, while the blanks are looked over.
+fields-add-all = Add the form fields
+# A note that leaves on its own.
+fields-none = No blanks found
+# Error pills.
+fields-failed = Couldn’t look for blanks
+fields-add-failed = Couldn’t add the fields

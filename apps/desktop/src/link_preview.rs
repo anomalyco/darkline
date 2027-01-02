@@ -18,7 +18,7 @@ use crate::app::App;
 use crate::background::Lane;
 use reader_core::{CancelToken, DestFrame, DestPlace, Document, NotePreview, PageTheme, PixelRect, RenderRequest, Size};
 use reader_i18n::t;
-use rune::{Color, Cursor, Direction, Drag, El, Live, MagnifyEvent, Phase, Pixels, ScrollSpec, Tx, WheelEvent, col, el, row, text};
+use rune::{Color, Cursor, Direction, Drag, El, Live, MagnifyEvent, OverscrollBehavior, Phase, Pixels, ScrollSpec, Tx, WheelEvent, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, ScrollBar};
 use rune_theme_opencode::icons as ic;
 use std::collections::VecDeque;
@@ -84,6 +84,7 @@ const CACHE_MAX_ENTRIES: usize = 16;
 const CACHE_MAX_BYTES: usize = 24 << 20;
 /// A note preview card: about 300 points wide and at most 440 high including its footer.
 const NOTE_W: f32 = 300.0;
+const NOTE_MIN_H: f32 = 80.0;
 const NOTE_MAX_H: f32 = 440.0;
 const NOTE_PAD: f32 = 12.0;
 
@@ -914,6 +915,7 @@ pub fn hover(s: &mut App, side: Option<usize>, hovered: Option<InternalLink>, pr
             || tab.view.pinch != 1.0
             || tab.view.notching()
             || tab.view.coasting()
+            || tab.view.key_scrolling()
             || tab.view.bar_press.is_some()
             || tab.view.bar_hover.is_some()
             || tab.view.wheel_at.is_some_and(|t| t.elapsed() < WHEEL_GUARD)
@@ -1103,6 +1105,7 @@ fn active_valid(s: &App, active: &ActiveHover) -> Option<[f32; 2]> {
         && view.pinch == 1.0
         && !view.notching()
         && !view.coasting()
+        && !view.key_scrolling()
         && view.bar_press.is_none()
         && view.bar_hover.is_none()
         && view.page_theme == active.key.theme
@@ -1358,71 +1361,84 @@ fn go(s: &mut App, side: Option<usize>) {
     crate::nav::jump(s, |s| s.go_to_page(page, top));
 }
 
-/// Wrapped line count for the note card's height estimate.
-fn wrapped_lines(t: &str, font: rune::TextStyle, max_w: f32) -> usize {
-    let space = rune::text::measure(" ", &[], font, None).0;
-    let mut lines = 0usize;
-    for para in t.split('\n') {
-        if para.trim().is_empty() {
-            lines += 1;
-            continue;
-        }
-        let mut cur = 0.0;
-        let mut count = 1usize;
-        for word in para.split_whitespace() {
-            let w = rune::text::measure(word, &[], font, None).0;
-            if cur > 0.0 && cur + space + w > max_w {
-                count += 1;
-                cur = w;
-            } else if cur > 0.0 {
-                cur += space + w;
-            } else {
-                cur = w;
-            }
-        }
-        lines += count;
-    }
-    lines.max(1)
+/// The height `t` takes in the note card, breaking where `wrap_anywhere` in `note_overlay` does:
+/// Chinese and Japanese have no spaces, and a long URL has to break inside itself.
+fn wrapped_height(t: &str, font: rune::TextStyle, max_w: f32) -> f32 {
+    let options = rune::text::RichLayoutOptions::default().wrap_anywhere();
+    rune::text::measure_with(t, &[], font, Some(max_w), options).1.ceil()
 }
 
-fn line_height(font: rune::TextStyle) -> f32 {
-    if font.line_height > 0.0 { font.line_height } else { font.size * 1.25 }
-}
-
-fn note_height(note: &NotePreview, k: &Kit) -> f32 {
+fn note_height(note: &NotePreview, k: &Kit, w: f32) -> f32 {
     let body_font = k.ty.ui;
     let title_font = k.ty.ui_medium;
-    let max_w = NOTE_W - 2.0 * NOTE_PAD;
+    let max_w = (w - 2.0 * NOTE_PAD).max(1.0);
     let title = note.title.as_deref().filter(|t| !t.trim().is_empty());
+    let body_text = (!note.text.trim().is_empty()).then_some(note.text.as_str());
     let mut h = 2.0 * NOTE_PAD;
     if let Some(t) = title {
-        h += wrapped_lines(t, title_font, max_w) as f32 * line_height(title_font);
-        if !note.text.trim().is_empty() {
+        h += wrapped_height(t, title_font, max_w);
+        if body_text.is_some() {
             h += 4.0;
         }
     }
-    if !note.text.trim().is_empty() {
-        h += wrapped_lines(&note.text, body_font, max_w) as f32 * line_height(body_font);
+    if let Some(b) = body_text {
+        h += wrapped_height(b, body_font, max_w);
     } else if title.is_none() {
-        h += line_height(body_font);
+        h += body_font.line_px();
     }
-    let max_content = (NOTE_MAX_H - FOOTER_H - 2.0).max(80.0);
-    h.clamp(80.0, max_content)
+    let max_content = (NOTE_MAX_H - FOOTER_H - 2.0).max(NOTE_MIN_H);
+    h.clamp(NOTE_MIN_H, max_content)
+}
+
+/// Picks the note card's content size `[w, h]` and position `[x, y]` in `viewport`: full width and
+/// full wrapped height where it fits, else shrunk to the largest stacked or beside room clear of
+/// `link_rect` (matching `card_room`'s area preference) so long notes scroll in small panes.
+fn place_note(note: &NotePreview, k: &Kit, link_rect: [f32; 4], viewport: [f32; 2]) -> Option<([f32; 2], [f32; 2])> {
+    let full = note_height(note, k, NOTE_W);
+    if let Some(at) = place_card(link_rect, [NOTE_W, full], viewport) {
+        return Some(([NOTE_W, full], at));
+    }
+    let sides = Sides::of(link_rect, viewport)?;
+    let fit = |room_w: f32, room_h: f32| -> Option<[f32; 2]> {
+        let w = (room_w - 2.0).min(NOTE_W).floor();
+        let avail_h = (room_h - FOOTER_H - 2.0).floor();
+        if w < MIN_CARD_W || avail_h < NOTE_MIN_H {
+            return None;
+        }
+        let want_h = if w == NOTE_W { full } else { note_height(note, k, w) };
+        let h = want_h.min(avail_h);
+        (h >= NOTE_MIN_H).then_some([w, h])
+    };
+    let stacked = fit(sides.full[0], sides.below.max(sides.above));
+    let beside = fit(sides.right.max(sides.left), sides.full[1]);
+    let size = match (stacked, beside) {
+        (Some(a), Some(b)) if b[0] * b[1] > 1.5 * a[0] * a[1] => b,
+        (a, b) => a.or(b)?,
+    };
+    place_card(link_rect, size, viewport).map(|at| (size, at))
 }
 
 fn note_overlay(k: &Kit, active: &ActiveHover, note: &NotePreview, viewport: [f32; 2]) -> Option<El> {
     let c = &k.c;
-    let w = NOTE_W;
-    let h = note_height(note, k);
-    let [x, y] = place_card(active.link_rect, [w, h], viewport)?;
+    let ([w, h], [x, y]) = place_note(note, k, active.link_rect, viewport)?;
     let title = note
         .title
         .as_deref()
         .filter(|t| !t.trim().is_empty())
-        .map(|t| text(t.to_string()).key("link-preview-note-title").font(k.ty.ui_medium).color(c.text_base).wrap().w_full());
-    let words = text(note.text.clone()).key("link-preview-note-text").font(k.ty.ui).color(c.text_base).wrap().w_full().selectable(true);
-    let body = col().w_full().px(NOTE_PAD).py(NOTE_PAD).gap(4.0).children(title).child(words);
-    let content = col().key("link-preview-note-scroll").w(w).h(h).scroll(ScrollSpec::default()).scroll_bar(k).child(body);
+        .map(|t| text(t.to_string()).key("link-preview-note-title").font(k.ty.ui_medium).color(c.text_base).dir(Direction::Auto).wrap_anywhere().w_full());
+    let words = (!note.text.trim().is_empty()).then(|| {
+        text(note.text.clone()).key("link-preview-note-text").font(k.ty.ui).color(c.text_base).dir(Direction::Auto).wrap_anywhere().w_full().selectable(true)
+    });
+    let body = col().w_full().px(NOTE_PAD).py(NOTE_PAD).gap(4.0).children(title).children(words);
+    let content = col()
+        .key("link-preview-note-scroll")
+        .w(w)
+        .h(h)
+        .scroll(ScrollSpec::default())
+        .overscroll_behavior(OverscrollBehavior::Contain)
+        .scroll_edge_fade(12.0)
+        .child(body)
+        .scroll_bar(k);
     let side = active.side;
     let footer = row()
         .key("link-preview-footer")
@@ -1432,6 +1448,10 @@ fn note_overlay(k: &Kit, active: &ActiveHover, note: &NotePreview, viewport: [f3
         .center_y()
         .fill(c.bg_base)
         .border_sides([1.0, 0.0, 0.0, 0.0], c.border_muted)
+        .on_wheel(|_: &mut App, _: WheelEvent, tx: &mut Tx| {
+            tx.live_only();
+            true
+        })
         .child(
             row().grow(1.0).justify_end().child(
                 Button::new(t::link_preview_go_to_note())
@@ -1440,6 +1460,7 @@ fn note_overlay(k: &Kit, active: &ActiveHover, note: &NotePreview, viewport: [f3
                     .on_press(move |s: &mut App| go(s, side))
                     .build(k)
                     .key("link-preview-go-note")
+                    .min_h(24.0)
                     .preserve_focus_on_press(true),
             ),
         );
@@ -1455,10 +1476,6 @@ fn note_overlay(k: &Kit, active: &ActiveHover, note: &NotePreview, viewport: [f3
         .fill(c.bg_base)
         .border(1.0, c.border_base)
         .hit()
-        .on_wheel(|_: &mut App, _: WheelEvent, tx: &mut Tx| {
-            tx.live_only();
-            true
-        })
         .on_magnify(|_: &mut App, _: MagnifyEvent, tx: &mut Tx| {
             tx.live_only();
             true
@@ -1654,5 +1671,186 @@ mod tests {
                 Crop::of(&camera, 4.0, AROUND);
             }
         }
+    }
+
+    fn test_note_app(note: NotePreview, link_rect: [f32; 4], viewport: [f32; 2], text_scale: f32) -> App {
+        let mut pdf = b"%PDF-1.4\n".to_vec();
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>",
+        ];
+        let mut offs = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offs.push(pdf.len());
+            pdf.extend_from_slice(format!("{} 0 obj {o} endobj\n", i + 1).as_bytes());
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for off in offs {
+            pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        pdf.extend_from_slice(format!("trailer << /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        let doc = Document::from_bytes(pdf, None).expect("open minimal pdf");
+        let sizes = std::sync::Arc::new(doc.page_sizes_quick(&[]).0);
+        let mut app = crate::app::init_headless();
+        app.text_scale = text_scale;
+        (app.viewport, app.canvas, app.scale) = (viewport, viewport, 1.0);
+        let mut tab = crate::tab::Tab::new(1, std::path::PathBuf::from("note-test.pdf"));
+        tab.doc = Some(doc.clone());
+        tab.view.layout = crate::layout::Layout::new(sizes, 1.0, viewport, 1.0);
+        (tab.view.placed, tab.view.viewport) = (true, viewport);
+        tab.view.apply_scroll(viewport, 1.0);
+        let source = SourceCamera::of(&tab.view, viewport, 1.0);
+        let key = PreviewKey {
+            doc_id: doc.id(),
+            layers: doc.layer_generation(),
+            page: 0,
+            link_index: 0,
+            dest: [u32::MAX; 6],
+            theme: tab.view.page_theme,
+            room: [300, 300],
+            scale_q: 100,
+            zoom_q: 100,
+            ui_q: (text_scale * 100.0).round() as u16,
+        };
+        app.link_preview.active = Some(ActiveHover {
+            side: None,
+            tab_id: tab.id,
+            source,
+            link_rect,
+            link: InternalLink { src_page: 0, link_index: 0, link_rect, dest_page: 0, dest_top: None, dest_place: DestPlace::default() },
+            doc,
+            display_scale: 1.0,
+            key,
+            pending: None,
+            note: Some(note),
+            ready: None,
+            in_flight: None,
+            over_card: false,
+            leave_at: None,
+        });
+        app.tabs = vec![tab];
+        app.active = 0;
+        app
+    }
+
+    fn note_view(s: &App, cx: &mut rune::Cx<App>) -> El {
+        let scale = crate::app::sanitize_text_scale(s.text_scale);
+        cx.zoom(scale);
+        let k = crate::chrome::kit(false);
+        let vp = s.viewport;
+        let bg = el().key("bg-pages").size(vp[0], vp[1]).hit().on_wheel(|s: &mut App, _: WheelEvent, tx: &mut Tx| {
+            if let Some(tab) = s.tab_mut() {
+                tab.view.scroll[1] += 100.0;
+            }
+            tx.live_only();
+            true
+        });
+        el().size(vp[0], vp[1]).child(bg).children(overlay(s, k, None))
+    }
+
+    fn note_rt(note: NotePreview, link_rect: [f32; 4], viewport: [f32; 2], text_scale: f32) -> rune::Runtime<App> {
+        let app = test_note_app(note, link_rect, viewport, text_scale);
+        let mut rt = rune::Runtime::new(app, note_view, (viewport[0] * text_scale, viewport[1] * text_scale), rune::Env::new(false, 1.0));
+        rt.frame(0.0);
+        rt
+    }
+
+    #[test]
+    fn note_preview_sizes_cjk_urls_english_scrolls_and_places_in_small_panes() {
+        // 1. Medium unbroken CJK footnote fits whole without clipping (was clamped to 80 pt before #1263).
+        let cjk = "这是一段没有空格的中文注释文本用来验证电子书脚注预览卡片在遇到中日韩文字时能够正确计算折行后的真实高度而不会像按空格分词那样误判为只有一行从而把下面的文字直接裁切掉影响阅读体验".to_string();
+        let rt = note_rt(NotePreview { title: None, text: cjk, page: Some(0), top: None }, [100.0, 60.0, 140.0, 80.0], [900.0, 700.0], 1.0);
+        let (scroll, _) = rt.presented("link-preview-note-scroll").expect("cjk scroll viewport");
+        let (txt, _) = rt.presented("link-preview-note-text").expect("cjk text");
+        let max_scroll = rt.scroll_max_f64("link-preview-note-scroll").expect("scroll max").1;
+        assert!(scroll[3] > NOTE_MIN_H + 40.0, "CJK note should grow past 80 pt minimum: scroll={scroll:?}");
+        assert!(max_scroll <= 1.0, "medium CJK note should fit without overflow: max_scroll={max_scroll}, scroll={scroll:?}, txt={txt:?}");
+        assert!(txt[1] + txt[3] <= scroll[1] + scroll[3] + 1.0, "CJK text must not clip below viewport: txt={txt:?}, scroll={scroll:?}");
+        assert!((txt[1] - scroll[1] - NOTE_PAD).abs() <= 2.0, "CJK text starts at top pad: txt={txt:?}, scroll={scroll:?}");
+        assert!(rt.a11y_audit().is_empty(), "a11y issues: {:?}", rt.a11y_audit());
+
+        // 2. Long unspaced URL wraps inside NOTE_W - 2*NOTE_PAD without clipping or horizontal overflow.
+        let url = "https://example.org/epub/footnotes/section/2027/very-long-unspaced-reference-identifier-segment-that-must-wrap-cleanly-inside-the-note-card".to_string();
+        let rt = note_rt(NotePreview { title: None, text: url, page: Some(0), top: None }, [100.0, 60.0, 140.0, 80.0], [900.0, 700.0], 1.0);
+        let (_scroll, _) = rt.presented("link-preview-note-scroll").expect("url scroll viewport");
+        let (txt, _) = rt.presented("link-preview-note-text").expect("url text");
+        let max_scroll = rt.scroll_max_f64("link-preview-note-scroll").expect("url scroll max").1;
+        assert!(txt[2] <= NOTE_W - 2.0 * NOTE_PAD + 1.0, "URL must wrap within inner width: txt={txt:?}");
+        assert!(txt[3] > 60.0, "long URL should wrap onto multiple lines: txt={txt:?}");
+        assert!(max_scroll <= 1.0, "wrapped URL should fit without clipping: max_scroll={max_scroll}");
+
+        // 3. Normal English prose breaks at spaces without splitting short words mid-word.
+        let english = "A concise footnote explaining the historical context of this chapter and pointing readers to the bibliography for primary archival editions.".to_string();
+        let k = crate::chrome::kit(false);
+        let max_w = NOTE_W - 2.0 * NOTE_PAD;
+        let word_wrap_h = rune::text::measure(&english, &[], k.ty.ui, Some(max_w)).1.ceil();
+        let anywhere_h = wrapped_height(&english, k.ty.ui, max_w);
+        assert_eq!(anywhere_h, word_wrap_h, "normal English prose must wrap identically to word-wrap");
+        let rt = note_rt(NotePreview { title: None, text: english, page: Some(0), top: None }, [100.0, 60.0, 140.0, 80.0], [900.0, 700.0], 1.0);
+        assert!(rt.scroll_max_f64("link-preview-note-scroll").unwrap().1 <= 1.0);
+
+        // 4. Short 1-line note sits at top padding inside NOTE_MIN_H (not pushed to the bottom).
+        let rt = note_rt(NotePreview { title: None, text: "See note 1.".into(), page: Some(0), top: None }, [100.0, 60.0, 140.0, 80.0], [900.0, 700.0], 1.0);
+        let (scroll, _) = rt.presented("link-preview-note-scroll").expect("short scroll");
+        let (txt, _) = rt.presented("link-preview-note-text").expect("short text");
+        assert!((scroll[3] - NOTE_MIN_H).abs() <= 0.5, "short note uses NOTE_MIN_H: {scroll:?}");
+        assert!((txt[1] - scroll[1] - NOTE_PAD).abs() <= 2.0, "short note must sit at top padding, not bottom: txt={txt:?}, scroll={scroll:?}");
+
+        // 5. Very long CJK note clamps to NOTE_MAX_H, scrolls on real wheel events, and never scrolls pages behind.
+        let long_cjk = "这是一段很长的中文注释内容，用于测试超过最大高度时的滚动条与滚轮滚动行为。".repeat(24);
+        let mut rt = note_rt(NotePreview { title: Some("注释".into()), text: long_cjk, page: Some(0), top: None }, [100.0, 60.0, 140.0, 80.0], [900.0, 700.0], 1.0);
+        let (card, _) = rt.presented("link-preview").expect("long cjk card");
+        let (scroll, _) = rt.presented("link-preview-note-scroll").expect("long cjk scroll");
+        let (footer, _) = rt.presented("link-preview-footer").expect("long cjk footer");
+        assert!(card[3] <= NOTE_MAX_H + 0.5, "card height clamped to NOTE_MAX_H: {card:?}");
+        let max_scroll = rt.scroll_max_f64("link-preview-note-scroll").expect("long cjk scroll max").1;
+        assert!(max_scroll > 100.0, "long CJK note must be scrollable inside viewport: max_scroll={max_scroll}");
+        let mid_x = scroll[0] + scroll[2] * 0.5;
+        let mid_y = scroll[1] + scroll[3] * 0.5;
+        rt.wheel_event(WheelEvent::new(0.0, -120.0).precise(true).at(mid_x, mid_y));
+        rt.frame(0.05);
+        let off = rt.scroll_offset_f64("link-preview-note-scroll").expect("scroll offset").1;
+        assert!(off > 20.0, "wheel over note body must scroll the note viewport: off={off}");
+        assert_eq!(rt.state.tab().unwrap().view.scroll[1], 0.0, "wheel over note body must not reach pages behind");
+        // Wheel over footer must also not reach pages behind.
+        rt.wheel_event(WheelEvent::new(0.0, -80.0).precise(true).at(footer[0] + footer[2] * 0.5, footer[1] + footer[3] * 0.5));
+        rt.frame(0.05);
+        assert_eq!(rt.state.tab().unwrap().view.scroll[1], 0.0, "wheel over footer must not reach pages behind");
+
+        // 6. Title-only and whitespace-only body never produce spurious overflow or empty body gap.
+        let long_title = "A multi-line footnote heading that wraps cleanly across several lines without a body paragraph".to_string();
+        for blank in ["", "   \n\n\n\n   "] {
+            let rt = note_rt(NotePreview { title: Some(long_title.clone()), text: blank.into(), page: Some(0), top: None }, [100.0, 60.0, 140.0, 80.0], [900.0, 700.0], 1.0);
+            assert!(rt.presented("link-preview-note-title").is_some());
+            assert!(rt.presented("link-preview-note-text").is_none(), "blank body should not mount empty text element");
+            assert!(rt.scroll_max_f64("link-preview-note-scroll").unwrap().1 <= 1.0, "title-only note must not overflow for blank={blank:?}");
+        }
+
+        // 7. RTL Arabic note fits cleanly without overflow.
+        let rtl = "هذه ملاحظة هامشية طويلة باللغة العربية لاختبار حساب الارتفاع واتجاه النص التلقائي داخل بطاقة المعاينة".to_string();
+        let rt = note_rt(NotePreview { title: Some("ملاحظة".into()), text: rtl, page: Some(0), top: None }, [100.0, 60.0, 140.0, 80.0], [900.0, 700.0], 1.0);
+        assert!(rt.scroll_max_f64("link-preview-note-scroll").unwrap().1 <= 1.0);
+
+        // 8. Small / short landscape & narrow viewports + 2x text_scale place beside or narrow instead of dropping the card.
+        let big = "这是一段用于测试小窗口和侧边布局的中文注释内容。".repeat(16);
+        let rt = note_rt(NotePreview { title: None, text: big.clone(), page: Some(0), top: None }, [40.0, 110.0, 60.0, 130.0], [1000.0, 240.0], 1.0);
+        let (card, _) = rt.presented("link-preview").expect("short landscape pane places note beside link");
+        assert!(card[0] >= 60.0 + LINK_GAP - 1.0, "placed to the right of link: {card:?}");
+        assert!(card[1] >= 0.0 && card[1] + card[3] <= 240.0 + 0.5, "fits inside 240 pt height: {card:?}");
+        assert!(rt.scroll_max_f64("link-preview-note-scroll").unwrap().1 > 0.0);
+
+        let rt = note_rt(NotePreview { title: None, text: big.clone(), page: Some(0), top: None }, [40.0, 165.0, 60.0, 185.0], [1000.0, 350.0], 1.0);
+        let (scroll, _) = rt.presented("link-preview-note-scroll").expect("prefers taller beside placement");
+        assert!(scroll[3] > 200.0, "should choose taller beside room (~296) over cramped stacked (~113): {scroll:?}");
+
+        let rt = note_rt(NotePreview { title: None, text: big.clone(), page: Some(0), top: None }, [20.0, 20.0, 80.0, 40.0], [260.0, 500.0], 1.0);
+        let (card, _) = rt.presented("link-preview").expect("narrow 260 pt pane shrinks card width");
+        assert!(card[2] <= 260.0 && card[2] >= MIN_CARD_W, "narrow card fits pane: {card:?}");
+
+        let rt = note_rt(NotePreview { title: None, text: big, page: Some(0), top: None }, [40.0, 40.0, 80.0, 60.0], [500.0, 360.0], 2.0);
+        let (card, _) = rt.presented("link-preview").expect("2x text scale note card fits");
+        assert!(card[0] >= 0.0 && card[1] >= 0.0 && card[0] + card[2] <= 500.0 + 0.5 && card[1] + card[3] <= 360.0 + 0.5, "2x scale card fits viewport: {card:?}");
     }
 }

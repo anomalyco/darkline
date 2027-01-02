@@ -872,6 +872,10 @@ print-markups = التعليقات والعلامات
 print-as-image = طباعة كصورة
 print-on = مفعّل
 print-off = غير مفعّل
+print-scale = تغيير الحجم
+print-scale-shrink = تصغير إلى المساحة القابلة للطباعة
+print-scale-fit = ملاءمة المساحة القابلة للطباعة
+print-scale-actual = الحجم الفعلي
 print-all-tabs-title = طباعة كل علامات التبويب
 print-all-tabs-about = دمج علامات تبويب PDF المفتوحة ({ $count }) في مهمة طباعة واحدة. يدير الوضع التلقائي كل صفحة لتناسب الورق.
 print-all-tabs-preparing = جارٍ تحضير علامة التبويب { $done } من { $total }…
@@ -2521,9 +2525,9 @@ settings-close-on-last-tab-about = يُغلق التطبيق عند إغلاق �
 settings-recent-files = تذكّر الملفات الحديثة
 settings-recent-files-about = عرض آخر الملفات المغلقة عندما لا يكون أي مستند مفتوحًا وفي «فتح ملف حديث». عند إيقاف هذا الخيار، لا يُحتفظ بأي ملف وتُمسح القائمة.
 settings-smooth-scroll = التمرير السلس
-settings-smooth-scroll-about = تحريك خطوات عجلة الفأرة بسلاسة إلى موضعها. عند إيقاف هذا الخيار، تنتقل كل خطوة فورًا.
+settings-smooth-scroll-about = تحريك تمرير عجلة الفأرة ولوحة المفاتيح بسلاسة إلى موضعه. عند إيقاف هذا الخيار، تنتقل كل خطوة فورًا.
 settings-arrow-keys = التنقل بمفاتيح الأسهم
-settings-arrow-keys-about = ينتقل السهمان لليسار ولليمين إلى الصفحة السابقة أو التالية حسب اتجاه الصفحة؛ ويمرّر السهمان لأعلى ولأسفل بسلاسة عند تشغيل التمرير السلس. عند إيقاف هذا الخيار، يمرّر كل سهم سطرًا واحدًا فورًا.
+settings-arrow-keys-about = ينتقل السهمان لليسار ولليمين إلى الصفحة السابقة أو التالية حسب اتجاه الصفحة. عند إيقاف هذا الخيار، يمرّر السهمان أفقيًا.
 
 mobile-scripts-setting = تشغيل النصوص البرمجية في المستندات
 mobile-scripts-setting-about = يمكن للنماذج التحقق مما يُكتب وحساب المجاميع وطرح الأسئلة. تعمل النصوص البرمجية معزولة: لا يمكنها الوصول إلى ملفاتك، ويُطلب إذنك قبل أي طباعة أو فتح رابط.
@@ -4379,3 +4383,30 @@ rename-file-trailing = لا يمكن أن ينتهي اسم الملف بمسا�
 rename-file-denied = تعذّرت إعادة تسمية هذا الملف. تحقق من أذونات المجلد، أو احفظ نسخة بدلًا من ذلك.
 rename-file-failed = تعذّرت إعادة تسمية هذا الملف. جرّب اسمًا آخر، أو احفظ نسخة بدلًا من ذلك.
 rename-file-done = أُعيدت التسمية إلى { $name }
+
+## Find form fields: a form with no fields gets them, its blanks (empty cells, lines to write on, boxes to tick) looked over on the pages first.
+
+find-form-fields = البحث عن حقول النموذج
+kw-form-fields = قابل للتعبئة, تعبئة نموذج, اكتشاف الحقول, حقل نص, مربع اختيار, فراغات
+fields-finding = جارٍ البحث عن الفراغات…
+fields-found = { $count ->
+    [zero] لا فراغات
+    [one] عُثر على فراغ واحد
+    [two] عُثر على فراغين
+    [few] عُثر على { $count } فراغات
+    [many] عُثر على { $count } فراغًا
+   *[other] عُثر على { $count } فراغ
+}
+fields-leave-out = انقر على أحدها لاستبعاده
+fields-add = { $count ->
+    [zero] إضافة { $count } حقل
+    [one] إضافة حقل واحد
+    [two] إضافة حقلين
+    [few] إضافة { $count } حقول
+    [many] إضافة { $count } حقلًا
+   *[other] إضافة { $count } حقل
+}
+fields-add-all = إضافة حقول النموذج
+fields-none = لم يُعثر على فراغات
+fields-failed = تعذّر البحث عن الفراغات
+fields-add-failed = تعذّرت إضافة الحقول

@@ -651,6 +651,37 @@ impl EditDoc {
         Obj::Null
     }
 
+    /// Follow overlay reference chains to the final `Ref` without reading source objects.
+    pub(crate) fn resolve_ref(&self, o: &Obj) -> Option<Ref> {
+        let mut cur = o.as_ref()?;
+        for _ in 0..32 {
+            match self.edited_obj(cur) {
+                Some(Obj::Ref(next)) if *next != cur => cur = *next,
+                _ => return Some(cur),
+            }
+        }
+        Some(cur)
+    }
+
+    /// Follow an optional indirect reference chain to an array and the `Ref` holding it, if any.
+    pub(crate) fn resolve_array_holder(&self, o: &Obj) -> (Option<Ref>, Vec<Obj>) {
+        match o {
+            Obj::Ref(r) => {
+                let mut cur = *r;
+                for _ in 0..32 {
+                    match self.get(cur) {
+                        Some(Obj::Ref(next)) if next != cur => cur = next,
+                        Some(Obj::Array(a)) => return (Some(cur), a),
+                        _ => return (Some(cur), Vec::new()),
+                    }
+                }
+                (Some(cur), Vec::new())
+            }
+            Obj::Array(a) => (None, a.clone()),
+            _ => (None, Vec::new()),
+        }
+    }
+
     pub fn get_dict(&self, r: Ref) -> Option<Dict> {
         match self.get(r)? {
             Obj::Dict(d) => Some(d),
@@ -659,9 +690,45 @@ impl EditDoc {
         }
     }
 
+    /// Read an indirect object only when it is a plain dictionary (never a stream's dictionary).
+    pub(crate) fn get_only_dict(&self, r: Ref) -> Option<Dict> {
+        match self.get(r)? {
+            Obj::Dict(d) => Some(d),
+            _ => None,
+        }
+    }
+
+    /// Resolve an object only when it yields a plain dictionary (never a stream's dictionary).
+    pub(crate) fn resolve_only_dict(&self, o: &Obj) -> Option<Dict> {
+        match self.resolve(o) {
+            Obj::Dict(d) => Some(d),
+            _ => None,
+        }
+    }
+
     /// A dictionary entry with references followed.
     pub fn dget(&self, d: &Dict, k: &[u8]) -> Option<Obj> {
         d.get(k).map(|v| self.resolve(v)).filter(|v| !matches!(v, Obj::Null))
+    }
+
+    /// One reference-valued entry of an indirect dictionary, with overlay ref chains followed.
+    pub(crate) fn key_ref(&self, r: Ref, key: &[u8]) -> Option<Ref> {
+        self.key(r, key).and_then(|o| self.resolve_ref(&o))
+    }
+
+    /// One reference-valued entry of a dictionary, with overlay ref chains followed.
+    pub(crate) fn dict_ref(&self, d: &Dict, key: &[u8]) -> Option<Ref> {
+        d.get(key).and_then(|o| self.resolve_ref(o))
+    }
+
+    /// Whether an indirect dictionary's `key` resolves to the PDF name `want`.
+    pub(crate) fn key_is_name(&self, r: Ref, key: &[u8], want: &[u8]) -> bool {
+        self.key(r, key).is_some_and(|o| self.resolve(&o).as_name() == Some(want))
+    }
+
+    /// Whether a dictionary's `key` resolves to the PDF name `want`.
+    pub(crate) fn dict_is_name(&self, d: &Dict, key: &[u8], want: &[u8]) -> bool {
+        self.dget(d, key).is_some_and(|o| o.as_name() == Some(want))
     }
 
     pub fn set(&mut self, r: Ref, o: Obj) {
@@ -750,6 +817,52 @@ impl EditDoc {
 
     pub fn catalog(&self) -> Option<Dict> {
         self.get_dict(self.root()?)
+    }
+
+    /// Whether the document is still an unpicked single source (or a blank document).
+    pub(crate) fn is_whole_single_source(&self) -> bool {
+        self.st.pages.is_none() && self.sources.len() <= 1
+    }
+
+    /// Catalog refs that can survive into a saved file. When `st.root` is set, saving skips
+    /// `assemble::plan` and serializes only `st.root`. Otherwise `active_only` selects catalogs
+    /// referenced by `picks()` (with source-0 / blank-doc fallback), while `!active_only` returns
+    /// every source catalog that `assemble::plan` may read.
+    pub(crate) fn catalog_refs(&self, active_only: bool) -> Vec<Ref> {
+        if let Some(r) = self.st.root {
+            return vec![r];
+        }
+        let active: Option<HashSet<usize>> = active_only.then(|| self.picks().iter().map(|p| p.source).collect());
+        let mut out = Vec::new();
+        if let Some(r) = self.root()
+            && active.as_ref().is_none_or(|a| a.contains(&0) || a.is_empty())
+        {
+            out.push(r);
+        }
+        for (idx, s) in self.sources.iter().enumerate() {
+            if active.as_ref().is_none_or(|a| a.contains(&idx)) {
+                let r = s.root();
+                if !out.contains(&r) {
+                    out.push(r);
+                }
+            }
+        }
+        out
+    }
+
+    /// Active page object refs in first-seen order, deduplicating duplicate `/Kids` entries.
+    pub(crate) fn unique_pages(&self) -> Vec<Ref> {
+        let count = self.page_count();
+        let mut out = Vec::with_capacity(count);
+        let mut seen = HashSet::with_capacity(count);
+        for i in 0..count {
+            if let Ok(pid) = self.page(i)
+                && seen.insert(pid)
+            {
+                out.push(pid);
+            }
+        }
+        out
     }
 
     pub fn info_ref(&self) -> Option<Ref> {

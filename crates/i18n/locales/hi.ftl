@@ -770,6 +770,10 @@ print-markups = टिप्पणियाँ और मार्कअप
 print-as-image = छवि के रूप में प्रिंट करें
 print-on = चालू
 print-off = बंद
+print-scale = स्केल
+print-scale-shrink = प्रिंट करने योग्य क्षेत्र तक छोटा करें
+print-scale-fit = प्रिंट करने योग्य क्षेत्र में फ़िट करें
+print-scale-actual = वास्तविक आकार
 print-all-tabs-title = सभी टैब प्रिंट करें
 print-all-tabs-about = खुले PDF टैब ({ $count }) को एक ही प्रिंट जॉब में संयोजित करें। ऑटो मोड हर पेज को कागज़ के हिसाब से घुमाता है।
 print-all-tabs-preparing = टैब { $done } / { $total } तैयार हो रहा है…
@@ -2314,9 +2318,9 @@ settings-close-on-last-tab-about = आख़िरी खुला टैब ब
 settings-recent-files = हाल की फ़ाइलें याद रखें
 settings-recent-files-about = कोई दस्तावेज़ खुला न होने पर और हाल की फ़ाइल खोलें में, पिछली बार बंद की गई फ़ाइलें दिखाएँ। बंद होने पर, कोई फ़ाइल याद नहीं रखी जाती और सूची साफ़ हो जाती है।
 settings-smooth-scroll = स्मूद स्क्रॉलिंग
-settings-smooth-scroll-about = माउस व्हील के हर कदम को सहजता से उसकी जगह तक ले जाता है। बंद होने पर, हर कदम तुरंत चलता है।
+settings-smooth-scroll-about = माउस व्हील और कीबोर्ड स्क्रॉलिंग को सहजता से उसकी जगह तक ले जाता है। बंद होने पर, हर कदम तुरंत चलता है।
 settings-arrow-keys = तीर कुंजियों से नेविगेशन
-settings-arrow-keys-about = बाईं और दाईं कुंजियाँ पिछले या अगले पेज पर ले जाती हैं। ऊपर और नीचे की कुंजियाँ स्मूद स्क्रॉलिंग चालू होने पर सहजता से स्क्रॉल करती हैं। बंद होने पर, हर तीर कुंजी तुरंत एक लाइन स्क्रॉल करती है।
+settings-arrow-keys-about = बाईं और दाईं कुंजियाँ पिछले या अगले पेज पर ले जाती हैं। बंद होने पर, वे क्षैतिज रूप से स्क्रॉल करती हैं।
 
 mobile-scripts-setting = दस्तावेज़ की स्क्रिप्ट चलाएँ
 mobile-scripts-setting-about = फ़ॉर्म लिखी गई चीज़ों की जाँच कर सकते हैं, योग निकाल सकते हैं और सवाल पूछ सकते हैं। स्क्रिप्ट सीमित दायरे में चलती हैं: वे आपकी फ़ाइलों तक नहीं पहुँच सकतीं, और प्रिंट करने या लिंक खोलने से पहले आपसे पूछा जाता है।
@@ -3972,3 +3976,22 @@ rename-file-trailing = फ़ाइल का नाम स्पेस या �
 rename-file-denied = इस फ़ाइल का नाम नहीं बदला जा सका। फ़ोल्डर की अनुमतियाँ जाँचें, या इसके बजाय प्रति सहेजें।
 rename-file-failed = इस फ़ाइल का नाम नहीं बदला जा सका। कोई दूसरा नाम आज़माएँ, या इसके बजाय प्रति सहेजें।
 rename-file-done = { $name } में नाम बदला गया
+
+## Find form fields: a form with no fields gets them, its blanks (empty cells, lines to write on, boxes to tick) looked over on the pages first.
+
+find-form-fields = फ़ॉर्म फ़ील्ड ढूँढें
+kw-form-fields = भरने योग्य, फ़ॉर्म भरें, फ़ील्ड पहचानें, टेक्स्ट फ़ील्ड, चेकबॉक्स, खाली जगह
+fields-finding = खाली जगहें ढूँढी जा रही हैं…
+fields-found = { $count ->
+    [one] { $count } खाली जगह मिली
+   *[other] { $count } खाली जगहें मिलीं
+}
+fields-leave-out = छोड़ने के लिए किसी पर क्लिक करें
+fields-add = { $count ->
+    [one] { $count } फ़ील्ड जोड़ें
+   *[other] { $count } फ़ील्ड जोड़ें
+}
+fields-add-all = फ़ॉर्म फ़ील्ड जोड़ें
+fields-none = कोई खाली जगह नहीं मिली
+fields-failed = खाली जगहें ढूँढी नहीं जा सकीं
+fields-add-failed = फ़ील्ड जोड़े नहीं जा सके

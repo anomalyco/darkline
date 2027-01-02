@@ -725,6 +725,10 @@ print-markups = 코멘트 및 마크업
 print-as-image = 이미지로 프린트
 print-on = 켬
 print-off = 끔
+print-scale = 배율
+print-scale-shrink = 인쇄 가능 영역에 맞게 축소
+print-scale-fit = 인쇄 가능 영역에 맞추기
+print-scale-actual = 실제 크기
 print-all-tabs-title = 모든 탭 프린트
 print-all-tabs-about = 열린 PDF 탭({ $count }개)을 하나의 프린트 작업으로 묶습니다. 자동 모드에서는 용지에 맞게 각 페이지를 회전합니다.
 print-all-tabs-preparing = 탭 { $done }/{ $total } 준비 중…
@@ -2230,9 +2234,9 @@ settings-close-on-last-tab-about = 마지막으로 열린 탭을 닫으면 시�
 settings-recent-files = 최근 사용 파일 기억
 settings-recent-files-about = 마지막으로 닫은 파일을 문서가 열려 있지 않을 때와 최근 사용 열기에 표시합니다. 끄면 기록하지 않으며 목록도 지워집니다.
 settings-smooth-scroll = 부드러운 스크롤
-settings-smooth-scroll-about = 마우스 휠 스크롤 단계를 부드럽게 이동합니다. 끄면 각 단계가 즉시 이동합니다.
+settings-smooth-scroll-about = 마우스 휠과 키보드 스크롤을 부드럽게 이동합니다. 끄면 각 단계가 즉시 이동합니다.
 settings-arrow-keys = 화살표 키 탐색
-settings-arrow-keys-about = 왼쪽과 오른쪽 키는 이전 또는 다음 페이지로 이동하고, 위아래 키는 부드러운 스크롤이 켜져 있을 때 부드럽게 스크롤합니다. 끄면 각 화살표 키가 한 줄씩 즉시 스크롤합니다.
+settings-arrow-keys-about = 왼쪽과 오른쪽 키는 이전 또는 다음 페이지로 이동합니다. 끄면 가로로 스크롤합니다.
 
 mobile-scripts-setting = 문서 스크립트 실행
 mobile-scripts-setting-about = 양식에서 입력 내용을 확인하고 합계를 계산하고 질문할 수 있습니다. 스크립트는 격리된 환경에서 실행되어 파일에 접근할 수 없으며, 프린트하거나 링크를 열기 전에는 항상 먼저 묻습니다.
@@ -3762,3 +3766,20 @@ rename-file-trailing = 파일 이름은 공백이나 마침표로 끝날 수 없
 rename-file-denied = 이 파일의 이름을 변경할 수 없습니다. 폴더 권한을 확인하거나 대신 복사본을 저장하십시오.
 rename-file-failed = 이 파일의 이름을 변경할 수 없습니다. 다른 이름을 시도하거나 대신 복사본을 저장하십시오.
 rename-file-done = 이름이 { $name }(으)로 변경되었습니다
+
+## Find form fields: a form with no fields gets them, its blanks (empty cells, lines to write on, boxes to tick) looked over on the pages first.
+
+find-form-fields = 양식 필드 찾기
+kw-form-fields = 채울 수 있는, 양식 작성, 필드 감지, 텍스트 필드, 체크상자, 빈칸
+fields-finding = 빈칸을 찾는 중…
+fields-found = { $count ->
+   *[other] 빈칸 { $count }개를 찾음
+}
+fields-leave-out = 클릭하여 제외
+fields-add = { $count ->
+   *[other] 필드 { $count }개 추가
+}
+fields-add-all = 양식 필드 추가
+fields-none = 빈칸을 찾지 못했습니다
+fields-failed = 빈칸을 찾을 수 없었습니다
+fields-add-failed = 필드를 추가할 수 없습니다

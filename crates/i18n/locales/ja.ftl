@@ -725,6 +725,10 @@ print-markups = コメントとマークアップ
 print-as-image = 画像としてプリント
 print-on = オン
 print-off = オフ
+print-scale = 拡大/縮小
+print-scale-shrink = 印刷可能領域に収まるように縮小
+print-scale-fit = 印刷可能領域に合わせる
+print-scale-actual = 実際のサイズ
 print-all-tabs-title = すべてのタブをプリント
 print-all-tabs-about = 開いている PDF タブ（{ $count } 件）を 1 つのプリントジョブにまとめます。「自動」では用紙に合わせて各ページを回転します。
 print-all-tabs-preparing = タブ { $done } / { $total } を準備中…
@@ -2230,9 +2234,9 @@ settings-close-on-last-tab-about = 最後に開いているタブを閉じたと
 settings-recent-files = 最近使った項目を記録
 settings-recent-files-about = 最後に閉じたファイルを、書類を開いていないときと「最近使った項目を開く」に表示します。オフにすると記録されなくなり、一覧も消去されます。
 settings-smooth-scroll = スムーズスクロール
-settings-smooth-scroll-about = マウスホイールのスクロールを滑らかに移動させます。オフにすると、1段階ごとにすぐ移動します。
+settings-smooth-scroll-about = マウスホイールとキーボードのスクロールを滑らかに移動させます。オフにすると、1段階ごとにすぐ移動します。
 settings-arrow-keys = 矢印キーでの移動
-settings-arrow-keys-about = 左右キーで前後のページに移動し、上下キーはスムーズスクロールがオンのときに滑らかにスクロールします。オフのときは、どの矢印キーも1行ずつすぐにスクロールします。
+settings-arrow-keys-about = 左右キーで前後のページに移動します。オフのときは、左右キーで横方向にスクロールします。
 
 mobile-scripts-setting = 書類のスクリプトを実行
 mobile-scripts-setting-about = フォームで入力内容の確認、合計の計算、質問ができます。スクリプトは隔離された環境で動作し、ファイルにはアクセスできません。プリントやリンクを開く前には必ず確認します。
@@ -3796,3 +3800,20 @@ rename-file-trailing = ファイル名の末尾にスペースやピリオドは
 rename-file-denied = このファイルの名前を変更できませんでした。フォルダの権限を確認するか、代わりにコピーを保存してください。
 rename-file-failed = このファイルの名前を変更できませんでした。別の名前を試すか、代わりにコピーを保存してください。
 rename-file-done = { $name } に名前を変更しました
+
+## Find form fields: a form with no fields gets them, its blanks (empty cells, lines to write on, boxes to tick) looked over on the pages first.
+
+find-form-fields = フォームフィールドを検出
+kw-form-fields = 入力可能, フォーム入力, フィールド検出, テキストフィールド, チェックボックス, 空欄, 記入欄
+fields-finding = 記入欄を探しています…
+fields-found = { $count ->
+   *[other] { $count }か所の記入欄が見つかりました
+}
+fields-leave-out = クリックすると除外できます
+fields-add = { $count ->
+   *[other] { $count }個のフィールドを追加
+}
+fields-add-all = フォームフィールドを追加
+fields-none = 記入欄が見つかりませんでした
+fields-failed = 記入欄を検索できませんでした
+fields-add-failed = フィールドを追加できませんでした
