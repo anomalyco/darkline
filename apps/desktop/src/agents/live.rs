@@ -643,7 +643,10 @@ fn tab_index(s: &App, doc: u64) -> Result<usize, String> {
 
 /// A document as status lists it.
 pub(crate) fn info(s: &App, i: usize) -> Value {
-    let t = &s.tabs[i];
+    tab_info(&s.tabs[i], s.viewport, i == s.active)
+}
+
+fn tab_info(t: &crate::tab::Tab, viewport: [f32; 2], active: bool) -> Value {
     let rev = t.edit.rev();
     let pages = t.doc.as_ref().map_or(0, |d| d.page_count());
     json!({
@@ -651,11 +654,11 @@ pub(crate) fn info(s: &App, i: usize) -> Value {
         "name": t.title,
         "path": shown(&t.path),
         "pages": pages,
-        "page": if pages > 0 { t.view.current_page(s.viewport) + 1 } else { 0 },
+        "page": if pages > 0 { t.view.current_page(viewport) + 1 } else { 0 },
         "appearance": if t.view.page_theme.is_dark() { "dark" } else { "original" },
         "unsaved": t.edit.dirty(),
         "rev": rev,
-        "active": i == s.active,
+        "active": active,
         "opening": t.doc.is_none(),
     })
 }
@@ -682,6 +685,37 @@ pub(crate) fn run(s: &mut App, r: Request) {
         let _ = reply.send(Err(STOPPED.into()));
         return;
     }
+    // Route the call to the window that owns its document (or the focused window for
+    // whole-window actions), so parked windows work as well as the resident one.
+    let target = match &action {
+        Action::Status => None,
+        Action::Open { .. } => Some(s.windows.focused.clone()),
+        Action::Snapshot { doc }
+        | Action::Show { doc, .. }
+        | Action::Editable { doc, .. }
+        | Action::Apply { doc, .. }
+        | Action::Undo { doc }
+        | Action::Save { doc, .. }
+        | Action::ScanOpen { doc: Some(doc), .. } => Some(crate::windows::owner_of_tab(s, *doc).unwrap_or_else(|| s.windows.focused.clone())),
+        Action::ScanStart(_) | Action::ScanState | Action::ScanDone => Some(
+            s.agents
+                .scanning
+                .as_ref()
+                .and_then(|sc| sc.tab)
+                .and_then(|id| crate::windows::owner_of_tab(s, id))
+                .unwrap_or_else(|| s.windows.focused.clone()),
+        ),
+        _ => Some(s.windows.focused.clone()),
+    };
+    let Some(key) = target else {
+        run_in_window(s, session, action, reply);
+        return;
+    };
+    let key = if s.windows.contains(&key) { key } else { s.windows.current.clone() };
+    crate::windows::with_window(s, &key, |s| run_in_window(s, session, action, reply));
+}
+
+fn run_in_window(s: &mut App, session: Session, action: Action, reply: Reply) {
     // `figure`: what this call does, for the grid; none for a call's later step (its figure stays).
     let busy = |s: &mut App, tab: u64, message: Option<String>, figure: Option<Figure>| {
         let same = s.agents.working.as_ref().filter(|w| w.session == session && w.tab == tab);
@@ -698,40 +732,69 @@ pub(crate) fn run(s: &mut App, r: Request) {
     };
     let out = match action {
         Action::Status => {
-            // A Start tab holds no document.
-            let docs: Vec<Value> = (0..s.tabs.len()).filter(|&i| !s.tabs[i].start).map(|i| info(s, i)).collect();
+            // A Start tab holds no document. The focused window's active tab is the active one.
+            let focused_active = if s.windows.focused == s.windows.current {
+                s.tabs.get(s.active).map(|t| t.id)
+            } else {
+                s.windows.parked.get(&s.windows.focused).and_then(|w| w.tabs.get(w.active).map(|t| t.id))
+            };
+            let mut docs: Vec<Value> = Vec::new();
+            for key in &s.windows.order {
+                let (tabs, viewport) = if *key == s.windows.current {
+                    (&s.tabs, s.viewport)
+                } else if let Some(w) = s.windows.parked.get(key) {
+                    (&w.tabs, w.viewport)
+                } else {
+                    continue;
+                };
+                for t in tabs {
+                    if !t.start {
+                        docs.push(tab_info(t, viewport, focused_active == Some(t.id)));
+                    }
+                }
+            }
             Ok(Answer::Json(json!({"documents": docs, "stopped": false})))
         }
         Action::Open { path, inside, page } => {
             let open = s.tabs.iter().position(|t| t.path == path);
-            if !inside && open.is_none() {
+            let elsewhere = crate::windows::other_window_with_path(s, &path).is_some();
+            if !inside && open.is_none() && !elsewhere {
                 Err(format!("{} is outside the folders this session may open; ask the person to open it in the app", shown(&path)))
-            } else if open.is_none() && !path.is_file() {
+            } else if open.is_none() && !elsewhere && !path.is_file() {
                 Err(format!("no file at {}", shown(&path)))
             } else {
                 s.open_path(path.clone());
-                match s.tabs.iter().position(|t| t.path == path) {
-                    Some(i) => {
-                        let id = s.tabs[i].id;
-                        if let Err(e) = claim(s, id, &session) {
-                            Err(e)
-                        } else {
-                            busy(s, id, None, Some(Figure::Scan));
-                            if let Some(p) = page {
-                                s.activate(i);
-                                if s.tabs[i].doc.is_some() {
-                                    s.go_to_page(p, None);
-                                }
-                            }
-                            if s.tabs[i].doc.is_some() {
-                                Ok(Answer::Json(info(s, i)))
-                            } else {
-                                // Answered once it's open, at its page (`opened`).
-                                s.agents.opening.push((id, page, reply));
-                                return;
-                            }
+                let chosen = if s.tabs.iter().any(|t| t.path == path) {
+                    None
+                } else {
+                    s.windows.pending_focus.take().filter(|k| s.windows.contains(k))
+                };
+                let key = chosen.unwrap_or_else(|| s.windows.current.clone());
+                let landed = crate::windows::with_window(s, &key, |s| {
+                    let i = s.tabs.iter().position(|t| t.path == path).ok_or_else(|| "couldn't open it".to_string())?;
+                    let id = s.tabs[i].id;
+                    claim(s, id, &session)?;
+                    busy(s, id, None, Some(Figure::Scan));
+                    if let Some(p) = page {
+                        s.activate(i);
+                        if s.tabs[i].doc.is_some() {
+                            s.go_to_page(p, None);
                         }
                     }
+                    if s.tabs[i].doc.is_some() {
+                        Ok((Some(Answer::Json(info(s, i))), id))
+                    } else {
+                        Ok((None, id))
+                    }
+                });
+                match landed {
+                    Some(Ok((Some(answer), _))) => Ok(answer),
+                    Some(Ok((None, id))) => {
+                        // Answered once it's open, at its page (`opened`).
+                        s.agents.opening.push((id, page, reply));
+                        return;
+                    }
+                    Some(Err(e)) => Err(e),
                     None => Err("couldn't open it".into()),
                 }
             }
@@ -1022,9 +1085,18 @@ pub(crate) fn opened(s: &mut App) -> bool {
     if s.agents.opening.is_empty() {
         return false;
     }
+    enum Outcome {
+        Done(Result<Answer, String>),
+        Waiting,
+        Gone,
+    }
     let waiting = std::mem::take(&mut s.agents.opening);
     for (id, page, reply) in waiting {
-        match s.tabs.iter().position(|t| t.id == id) {
+        let Some(owner) = crate::windows::owner_of_tab(s, id) else {
+            let _ = reply.send(Err("the document was closed".into()));
+            continue;
+        };
+        let outcome = crate::windows::with_window(s, &owner, |s| match s.tabs.iter().position(|t| t.id == id) {
             Some(i) if s.tabs[i].doc.is_some() => {
                 // The page asked for, once there are pages to go to: it was dropped, so an agent's
                 // open of a file at page 3 showed page 1 (and said so).
@@ -1032,13 +1104,21 @@ pub(crate) fn opened(s: &mut App) -> bool {
                     s.activate(i);
                     s.go_to_page(p, None);
                 }
-                let _ = reply.send(Ok(Answer::Json(info(s, i))));
+                Outcome::Done(Ok(Answer::Json(info(s, i))))
             }
             Some(i) if s.tabs[i].error.is_some() => {
-                let _ = reply.send(Err(format!("couldn't open it: {}", s.tabs[i].error.clone().unwrap_or_default())));
+                Outcome::Done(Err(format!("couldn't open it: {}", s.tabs[i].error.clone().unwrap_or_default())))
             }
-            Some(_) => s.agents.opening.push((id, page, reply)),
-            None => {
+            Some(_) => Outcome::Waiting,
+            None => Outcome::Gone,
+        })
+        .unwrap_or(Outcome::Gone);
+        match outcome {
+            Outcome::Done(result) => {
+                let _ = reply.send(result);
+            }
+            Outcome::Waiting => s.agents.opening.push((id, page, reply)),
+            Outcome::Gone => {
                 let _ = reply.send(Err("the document was closed".into()));
             }
         }

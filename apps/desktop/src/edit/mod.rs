@@ -281,10 +281,11 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if sign_changed && !sign::saving(s) && let Some((closing, queue)) = s.edit.after_signing.take() {
         // Keep the document and the error on screen after a failed save.
         if signing == sign::Poll::SaveFailed {
-            s.edit.discarding.clear();
             if closing == Closing::Quit {
-                crate::updater::view::quit_cancelled(s);
+                cancel_quit_all(s);
                 tx.cancel_quit();
+            } else {
+                s.edit.discarding.clear();
             }
         } else {
             if matches!(closing, Closing::Tab(_)) {
@@ -1752,7 +1753,7 @@ pub fn closing_dialog(s: &App, k: &rune_kit::Kit, layer: &mut Vec<rune::El>) {
     }
     let Some(closing) = s.edit.closing else { return };
     // Its Save met a file another app changed: that question first (recovery::changed_dialog).
-    if s.recovery.changed.is_some() {
+    if crate::recovery::changed_here(s) {
         return;
     }
     let Some(tab) = asked(s, closing).and_then(|i| s.tabs.get(i)) else { return };
@@ -1781,7 +1782,7 @@ pub(crate) fn cancel_closing(s: &mut App) {
     s.rail.closing.clear();
     s.edit.discarding.clear();
     if matches!(s.edit.closing.take(), Some(Closing::Quit)) {
-        crate::updater::view::quit_cancelled(s);
+        cancel_quit_all(s);
     }
 }
 
@@ -1801,6 +1802,73 @@ fn finish_discards(s: &mut App) {
             }
             crate::recovery::discard(s, i);
         }
+    }
+}
+
+/// Finalise deferred "Don't Save" marks in every live window.
+fn finish_discards_all(s: &mut App) {
+    crate::windows::for_each_window(s, finish_discards);
+}
+
+/// Clear every window's quit-progress state and tell the updater the quit was cancelled.
+fn cancel_quit_all(s: &mut App) {
+    crate::windows::for_each_window(s, |s| {
+        s.rail.closing.clear();
+        s.edit.discarding.clear();
+        if matches!(s.edit.closing, Some(Closing::Quit)) {
+            s.edit.closing = None;
+        }
+    });
+    crate::updater::view::quit_cancelled(s);
+}
+
+/// What one window needs before the app can quit.
+enum QuitCheck {
+    Clean,
+    Blocked,
+    Signing,
+    Ask,
+}
+
+/// Check whether the resident window can quit: commit typing, show a held edit, defer to a
+/// signing save, or ask about its first unsaved tab (`Closing::Quit`).
+fn check_window_for_quit(s: &mut App) -> QuitCheck {
+    if !commit_typing(s) || show_held(s) {
+        return QuitCheck::Blocked;
+    }
+    if defer_for_signing(s, Closing::Quit) {
+        return QuitCheck::Signing;
+    }
+    let Some(i) = next_unsaved(s) else { return QuitCheck::Clean };
+    s.edit.closing = Some(Closing::Quit);
+    s.activate(i);
+    QuitCheck::Ask
+}
+
+/// Tab `tab_id` left this window for another: forget window-local transient state that pointed
+/// at it.
+/// Whether `tab_id` may move to another window without stranding an active certificate-signing
+/// flow/dialog or held uncommitted table-cell typing in this window.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn can_detach_tab(s: &App, tab_id: u64) -> bool {
+    #[cfg(feature = "fs")]
+    if sign::cert_busy(s, tab_id) {
+        return false;
+    }
+    elements::held_in(s, Some(tab_id)).is_none()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn on_tab_detached(s: &mut App, tab_id: u64) {
+    if s.edit.signed_save == Some(tab_id) {
+        s.edit.signed_save = None;
+    }
+    if matches!(s.edit.closing, Some(Closing::Tab(id)) if id == tab_id) {
+        s.edit.closing = None;
+    }
+    s.edit.discarding.retain(|id| *id != tab_id);
+    if s.edit.panel_override_tab == Some(tab_id) {
+        s.edit.panel_override_tab = None;
     }
 }
 
@@ -1877,29 +1945,49 @@ pub fn on_close_request(s: &mut App, _tx: &mut Tx) -> rune::CloseResponse {
 }
 
 /// Quitting (⌘Q, the Dock's Quit, logout; macOS) commits active typing, then asks about each
-/// edited tab first, as closing the window does.
-pub fn on_quit_request(s: &mut App, _tx: &mut Tx) -> rune::QuitResponse {
-    if s.edit.closing.is_none() {
-        s.edit.discarding.clear();
+/// edited tab in every live window first, as closing the window does.
+pub fn on_quit_request(s: &mut App, tx: &mut Tx) -> rune::QuitResponse {
+    let is_quitting = |e: &Edit| matches!(e.closing, Some(Closing::Quit)) || matches!(e.after_signing, Some((Closing::Quit, _)));
+    let quit_in_progress = is_quitting(&s.edit) || s.windows.parked.values().any(|w| is_quitting(&w.edit));
+    if !quit_in_progress {
+        crate::windows::for_each_window(s, |s| {
+            if s.edit.closing.is_none() {
+                s.edit.discarding.clear();
+            }
+        });
     }
-    if !commit_typing(s) || show_held(s) {
-        crate::updater::view::quit_cancelled(s);
-        return rune::QuitResponse::Defer;
+    // Check the window that asked first, then every other live window in creation order.
+    let mut keys = Vec::with_capacity(s.windows.order.len());
+    if s.windows.contains(&s.windows.current) {
+        keys.push(s.windows.current.clone());
     }
-    if defer_for_signing(s, Closing::Quit) {
-        return rune::QuitResponse::Defer;
-    }
-    match next_unsaved(s) {
-        Some(i) => {
-            s.edit.closing = Some(Closing::Quit);
-            s.activate(i);
-            rune::QuitResponse::Defer
-        }
-        None => {
-            finish_discards(s);
-            rune::QuitResponse::Quit
+    for key in &s.windows.order {
+        if *key != s.windows.current {
+            keys.push(key.clone());
         }
     }
+    for key in keys {
+        let Some(check) = crate::windows::with_window(s, &key, check_window_for_quit) else { continue };
+        match check {
+            QuitCheck::Clean => {}
+            QuitCheck::Blocked => {
+                cancel_quit_all(s);
+                if key != s.windows.current {
+                    tx.focus_window(&key);
+                }
+                return rune::QuitResponse::Defer;
+            }
+            QuitCheck::Signing | QuitCheck::Ask => {
+                if key != s.windows.current {
+                    tx.focus_window(&key);
+                }
+                return rune::QuitResponse::Defer;
+            }
+        }
+    }
+    finish_discards_all(s);
+    s.windows.quitting = true;
+    rune::QuitResponse::Quit
 }
 
 /// The answer to the unsaved-changes question: save (`Some(true)`), discard (`Some(false)`) or
@@ -1907,10 +1995,11 @@ pub fn on_quit_request(s: &mut App, _tx: &mut Tx) -> rune::QuitResponse {
 pub fn settle(s: &mut App, save_first: Option<bool>, tx: &mut Tx) {
     let Some(closing) = s.edit.closing.take() else { return };
     let Some(keep) = save_first else {
-        s.rail.closing.clear();
-        s.edit.discarding.clear();
         if matches!(closing, Closing::Quit) {
-            crate::updater::view::quit_cancelled(s);
+            cancel_quit_all(s);
+        } else {
+            s.rail.closing.clear();
+            s.edit.discarding.clear();
         }
         return;
     };
@@ -1933,9 +2022,10 @@ pub fn settle(s: &mut App, save_first: Option<bool>, tx: &mut Tx) {
                     }
                 }
                 _ => {
-                    s.edit.discarding.clear();
                     if matches!(closing, Closing::Quit) {
-                        crate::updater::view::quit_cancelled(s);
+                        cancel_quit_all(s);
+                    } else {
+                        s.edit.discarding.clear();
                     }
                 }
             }
@@ -1993,26 +2083,48 @@ pub fn go_on(s: &mut App, closing: Closing, tx: &mut Tx) {
             }
             None => {
                 finish_discards(s);
-                tx.close_window();
+                crate::windows::close_resident_window(s, tx);
             }
         },
-        Closing::Quit => match next_unsaved(s) {
-            Some(next) => {
+        Closing::Quit => {
+            if let Some(next) = next_unsaved(s) {
                 s.activate(next);
                 s.edit.closing = Some(Closing::Quit);
+                return;
+            }
+            // This window is settled: every other live window must be too before quitting.
+            let keys: Vec<String> = s.windows.order.iter().filter(|k| **k != s.windows.current).cloned().collect();
+            for key in keys {
+                let Some(check) = crate::windows::with_window(s, &key, check_window_for_quit) else { continue };
+                match check {
+                    QuitCheck::Clean => {}
+                    QuitCheck::Blocked => {
+                        cancel_quit_all(s);
+                        if key != s.windows.current {
+                            tx.focus_window(&key);
+                        }
+                        return;
+                    }
+                    QuitCheck::Signing | QuitCheck::Ask => {
+                        if key != s.windows.current {
+                            tx.focus_window(&key);
+                        }
+                        return;
+                    }
+                }
             }
             // In the browser, Update now's reload is the quit (updater/web.rs).
             #[cfg(target_arch = "wasm32")]
-            None if s.updates.restarting => {
-                finish_discards(s);
+            if s.updates.restarting {
+                finish_discards_all(s);
                 crate::updater::view::reload(s);
+                return;
             }
             // Quitting now doesn't ask again.
-            None => {
-                finish_discards(s);
-                tx.quit();
-            }
-        },
+            finish_discards_all(s);
+            s.windows.quitting = true;
+            tx.quit();
+        }
     }
 }
 

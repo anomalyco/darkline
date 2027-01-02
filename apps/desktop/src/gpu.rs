@@ -42,7 +42,14 @@ impl GpuHost for App {
     }
 
     fn gpu_on_settled(&self, doc: &Document, pages: Range<usize>) {
-        self.renderer.forget_tiles(doc.id(), pages.clone());
+        let doc_id = doc.id();
+        let cpu_peer_uses_doc = self.windows.parked.values().any(|w| {
+            !w.gpu.as_ref().is_some_and(|g| g.on_gpu())
+                && w.tabs.iter().any(|t| t.doc.as_ref().is_some_and(|d| d.id() == doc_id))
+        });
+        if !cpu_peer_uses_doc {
+            self.renderer.forget_tiles(doc_id, pages.clone());
+        }
         doc.forget_lists(pages, false);
     }
 

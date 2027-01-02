@@ -885,25 +885,45 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     with_other(s, |s| crate::app::settle(s, tx)).unwrap_or(false)
 }
 
+/// The non-Start partner tab index that `id` would split beside if dropped on a canvas edge.
+fn partner_for(s: &App, id: u64) -> Option<usize> {
+    if !s.tabs.iter().any(|t| t.id == id && t.doc.is_some() && !t.start) {
+        return None;
+    }
+    let beside = if s.tab().is_some_and(|t| t.id == id) { s.prev_tab } else { s.tab().map(|t| t.id) };
+    beside.filter(|b| *b != id).and_then(|b| s.tabs.iter().position(|t| t.id == b && !t.start))
+}
+
+/// Which outer third of the canvas `at` would split `id` into, using the exact same eligibility
+/// check as `tear_out` so the preview tint never offers an impossible split.
+pub fn drop_side(s: &App, id: u64, at: [f32; 2]) -> Option<usize> {
+    partner_for(s, id)?;
+    edge(s, at)
+}
+
 /// A tab dragged off the strip, over the canvas: its outer thirds offer to split.
 pub fn tear_move(s: &mut App, at: [f32; 2], torn: bool) {
-    let side = (torn && s.tab().is_some_and(|t| t.doc.is_some())).then(|| edge(s, at)).flatten();
+    let side = if torn {
+        s.tab().and_then(|t| drop_side(s, t.id, at))
+    } else {
+        None
+    };
     s.split_drop = side;
 }
 
 /// The tab dropped: on an edge, it opens in a split on that side, beside the tab shown before
-/// it (the press selected the dragged tab).
-pub fn tear_out(s: &mut App, id: &str, at: Option<[f32; 2]>) {
+/// it (the press selected the dragged tab). True when it consumed the drop (opened the split).
+pub fn tear_out(s: &mut App, id: &str, at: Option<[f32; 2]>) -> bool {
     let side = at.and_then(|at| edge(s, at)).filter(|_| s.split_drop.is_some());
     s.split_drop = None;
-    let (Some(side), Ok(id)) = (side, id.parse::<u64>()) else { return };
-    let beside = if s.tab().is_some_and(|t| t.id == id) { s.prev_tab } else { s.tab().map(|t| t.id) };
-    let Some(i) = beside.filter(|b| *b != id).and_then(|b| s.tabs.iter().position(|t| t.id == b && !t.start)) else { return };
+    let (Some(side), Ok(id)) = (side, id.parse::<u64>()) else { return false };
+    let Some(i) = partner_for(s, id) else { return false };
     s.activate(i);
     open_with(s, id);
     if side == 0 {
         swap_sides(s);
     }
+    true
 }
 
 /// Which outer third of the canvas window point `at` is over.
@@ -913,10 +933,11 @@ fn edge(s: &App, at: [f32; 2]) -> Option<usize> {
     if y < 0.0 || y > h || x < 0.0 || x > w {
         return None;
     }
+    let rtl = crate::i18n::direction() == rune::Direction::Rtl;
     if x < w / 3.0 {
-        Some(0)
+        Some(if rtl { 1 } else { 0 })
     } else if x > w * 2.0 / 3.0 {
-        Some(1)
+        Some(if rtl { 0 } else { 1 })
     } else {
         None
     }
@@ -1217,11 +1238,16 @@ fn chooser(s: &App, k: &Kit) -> El {
     el().key("chooser").w_full().grow(1.0).min_h(0.0).fill(c.bg_base).clip_soft(0.0).child(crate::start::view(s, k, Some(list)))
 }
 
-/// The panes as the session keeps them.
-pub fn saved(s: &App, index: impl Fn(u64) -> Option<usize>) -> Option<crate::session::SavedSplit> {
-    let sp = s.split.as_ref()?;
+/// The panes as the session keeps them, from a window's split.
+pub fn saved_of(sp: Option<&Split>, index: impl Fn(u64) -> Option<usize>) -> Option<crate::session::SavedSplit> {
+    let sp = sp?;
     let tabs = [index(sp.sides[0]?)?, index(sp.sides[1]?)?];
     Some(crate::session::SavedSplit { tabs, focus: sp.focus, stacked: sp.stacked, ratio: sp.ratio, sync: sp.sync.map(|l| [l.d, l.dx]), compare: sp.compare })
+}
+
+/// The panes as the session keeps them.
+pub fn saved(s: &App, index: impl Fn(u64) -> Option<usize>) -> Option<crate::session::SavedSplit> {
+    saved_of(s.split.as_ref(), index)
 }
 
 /// A saved split again, its tabs by id.

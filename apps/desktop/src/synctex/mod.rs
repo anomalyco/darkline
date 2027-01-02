@@ -282,7 +282,7 @@ pub fn on_doc_opened(s: &mut App, tab_id: u64) {
 /// again): the highlight's boxes are the old build's, and the index is read again if TeX has
 /// rewritten it (it is, at the latest, by the next search: every search checks its stamp).
 pub fn on_doc_reloaded(s: &mut App, tab_id: u64) {
-    let Some(tab) = s.tabs.iter_mut().find(|t| t.id == tab_id) else { return };
+    let Some(tab) = s.tab_mut_any(tab_id) else { return };
     tab.synctex.highlight = None;
     if tab.edit.untitled || !enabled() {
         return;
@@ -321,7 +321,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         changed = true;
         match cmd {
             UiCommand::IndexReady { tab_id, has_index } => {
-                if let Some(t) = s.tabs.iter_mut().find(|t| t.id == tab_id) {
+                if let Some(t) = s.tab_mut_any(tab_id) {
                     t.synctex.has_index = has_index;
                 }
             }
@@ -337,13 +337,19 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 }
             }
             UiCommand::Reload { pdf, reload, stamp, has_index, reply } => {
-                let ok = find_tab(s, &pdf).is_some_and(|i| {
-                    let applied = crate::files::watch::apply_external(s, tx, i, reload, stamp);
-                    if let Some(tab) = s.tabs.get_mut(i) {
-                        tab.synctex.has_index |= has_index;
-                    }
-                    applied
-                });
+                let ok = find_window_with_pdf(s, &pdf)
+                    .and_then(|key| {
+                        crate::windows::with_window(s, &key, |s| {
+                            find_tab(s, &pdf).is_some_and(|i| {
+                                let applied = crate::files::watch::apply_external(s, tx, i, reload, stamp);
+                                if let Some(tab) = s.tabs.get_mut(i) {
+                                    tab.synctex.has_index |= has_index;
+                                }
+                                applied
+                            })
+                        })
+                    })
+                    .unwrap_or(false);
                 if let Some(r) = reply {
                     let _ = r.send(Ok(ok));
                 }
@@ -378,6 +384,24 @@ fn find_tab(s: &App, pdf: &Path) -> Option<usize> {
     s.tabs.iter().position(|t| t.path == pdf || ipc::canonical_pdf(&t.path) == pdf)
 }
 
+/// The live window holding a tab for `pdf`, starting with the resident window.
+fn find_window_with_pdf(s: &App, pdf: &Path) -> Option<String> {
+    if find_tab(s, pdf).is_some() {
+        return Some(s.windows.current.clone());
+    }
+    for key in &s.windows.order {
+        if *key == s.windows.current {
+            continue;
+        }
+        if let Some(w) = s.windows.parked.get(key)
+            && w.tabs.iter().any(|t| t.path == pdf || ipc::canonical_pdf(&t.path) == pdf)
+        {
+            return Some(key.clone());
+        }
+    }
+    None
+}
+
 /// Forward search as an editor asks for it over `ipc`: `line` of `source` shown in `pdf`'s tab
 /// (opened if it isn't), its boxes highlighted. True when the tab took a new build on the way.
 pub fn forward_search(s: &mut App, tx: &mut Tx, pdf: &Path, source: &Path, line: u32, column: Option<u32>) -> Result<bool, String> {
@@ -388,36 +412,53 @@ pub fn forward_search(s: &mut App, tx: &mut Tx, pdf: &Path, source: &Path, line:
 }
 
 fn handle_ui_forward(s: &mut App, tx: &mut Tx, pdf: PathBuf, matched: ForwardMatch, prepared: Option<(Reload, Stamp)>, background: bool, highlight: bool) -> Result<bool, String> {
-    if crate::present::is_active(s) {
-        crate::present::exit(s, tx);
-    }
-    let mut reloaded = false;
-    let idx = if let Some(i) = find_tab(s, &pdf) {
-        s.activate(i);
-        // Land on the build TeX just wrote, through the watcher's own guards: a document with
-        // changes of the person's own isn't replaced (they're asked, as for any change on disk).
-        reloaded = match prepared {
-            Some((reload, stamp)) => crate::files::watch::apply_external(s, tx, i, reload, stamp),
-            None => crate::files::watch::drain_ready(s, tx, i),
-        };
-        find_tab(s, &pdf)
-    } else {
-        if !pdf.is_file() {
-            return Err(format!("no file at {}", pdf.display()));
+    let target = find_window_with_pdf(s, &pdf).unwrap_or_else(|| s.windows.focused.clone());
+    let (reloaded, owner_key, landed) = crate::windows::with_window(s, &target, |s| {
+        if crate::windows::is_own_tx(s, tx) && crate::present::is_active(s) {
+            crate::present::exit(s, tx);
         }
-        s.open_path(pdf.clone());
-        find_tab(s, &pdf)
-    };
-    if let Some(i) = idx {
-        s.tabs[i].synctex.has_index = true;
-        if s.tabs[i].doc.is_some() {
-            apply_forward_jump(s, i, &matched, highlight);
+        let mut reloaded = false;
+        let mut idx = if let Some(i) = find_tab(s, &pdf) {
+            s.activate(i);
+            // Land on the build TeX just wrote, through the watcher's own guards: a document with
+            // changes of the person's own isn't replaced (they're asked, as for any change on disk).
+            reloaded = match prepared {
+                Some((reload, stamp)) => crate::files::watch::apply_external(s, tx, i, reload, stamp),
+                None => crate::files::watch::drain_ready(s, tx, i),
+            };
+            find_tab(s, &pdf)
         } else {
-            s.tabs[i].synctex.pending_forward = Some((matched, highlight));
+            if !pdf.is_file() {
+                return Err(format!("no file at {}", pdf.display()));
+            }
+            s.open_path(pdf.clone());
+            find_tab(s, &pdf)
+        };
+        // `open_path` may have brought forward another window that already has the PDF.
+        let mut owner = target.clone();
+        if let Some(other) = s.windows.pending_focus.take()
+            && other != target
+            && s.windows.contains(&other)
+        {
+            owner = other;
+            idx = crate::windows::with_window(s, &owner, |s| find_tab(s, &pdf)).flatten();
         }
+        Ok::<_, String>((reloaded, owner, idx))
+    })
+    .transpose()?
+    .ok_or_else(|| format!("no window for {}", pdf.display()))?;
+    if let Some(i) = landed {
+        let _ = crate::windows::with_window(s, &owner_key, |s| {
+            s.tabs[i].synctex.has_index = true;
+            if s.tabs[i].doc.is_some() {
+                apply_forward_jump(s, i, &matched, highlight);
+            } else {
+                s.tabs[i].synctex.pending_forward = Some((matched.clone(), highlight));
+            }
+        });
     }
     if !background {
-        tx.focus_window("main");
+        crate::windows::focus(s, &owner_key, tx);
         #[cfg(target_os = "macos")]
         activate_for_forward_search();
     }

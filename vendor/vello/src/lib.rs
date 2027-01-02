@@ -539,11 +539,20 @@ impl Renderer {
             &self.shaders,
             &mut self.image_atlas,
             params,
-            true,
+            false,
         );
         let target = render.out_image();
         let bump_buf = render.bump_buf();
         render.record_fine(&self.shaders, &mut recording);
+        // Download the bump counters at the end of the command buffer, after the direct fine
+        // dispatch, rather than between `path_tiling`'s indirect dispatch and `fine`. On Apple
+        // Silicon Metal (M4 Max, macOS 27.2.1), a 32-byte `copyFromBuffer` blit immediately after
+        // a zero-threadgroup indirect `path_tiling` dispatch (when a coarse stage sets
+        // `bump.failed != 0`) and before `fine` can be silently skipped with no validation error,
+        // leaving the readback zeroed so `failed == 0` hides the overflow and `target` stays
+        // transparent. `Command::FreeBuffer` only drains after `queue.submit`, so `bump_buf` is
+        // still in `bind_map` here.
+        recording.download(bump_buf);
         let external_resources = [ExternalResource::Image(target, texture)];
         self.engine.run_recording(
             device,

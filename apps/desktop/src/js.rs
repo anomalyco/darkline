@@ -53,8 +53,8 @@ pub struct Js {
     /// Requests that need the window (a dialog, a page, a field's focus), the tab that asked, and
     /// whether the event began with a direct person click.
     queue: Vec<(u64, ActionEffect, bool)>,
-    /// What's typed in answer to a script's question (`app.response`).
-    answer: TextEdit,
+    /// Fallback sink when a script-response `TextInput` callback runs after its tab closed.
+    answer_sink: TextEdit,
     /// A form submit in flight: the tab that asked, and the outcome its worker (on the desktop) or
     /// the page's fetch (in the browser) sends back. The request was already serialized.
     submit: Option<(u64, std::sync::mpsc::Receiver<SubmitOutcome>)>,
@@ -82,6 +82,9 @@ pub struct Scripts {
     page: Option<usize>,
     /// The question a script is waiting on, and how to replay it.
     pending: Option<Pending>,
+    /// What's typed in answer to this tab's script question (`app.response`), kept per tab so
+    /// concurrent prompts across tabs or windows never share (or leak masked) text.
+    answer: TextEdit,
     /// When the dialogs of the last few seconds showed ([`BURST`]).
     shown: Vec<Instant>,
     /// A link to open or a reset to make, asked first.
@@ -380,6 +383,7 @@ fn run(s: &mut App, i: usize, event: Event, mut answers: PromptAnswers) -> Ran {
             tracing::warn!("document scripts stopped: {}", js.diagnostics().last().map_or("", String::as_str));
             let sc = &mut tab.js;
             (sc.failed, sc.dismissed, sc.session, sc.pending, sc.ask) = (true, false, None, None, None);
+            sc.answer = TextEdit::new("");
             return Ran::Off;
         }
         if outcome.complete || !checks || alerts.len() >= 16 {
@@ -403,7 +407,7 @@ fn run(s: &mut App, i: usize, event: Event, mut answers: PromptAnswers) -> Ran {
         // Unfinished with nothing to ask: a script failed, and nothing changed.
         let Some((id, prompt)) = outcome.pending.into_iter().next() else { return Ran::Off };
         return if may_ask(&mut s.tabs[i].js) {
-            s.js.answer = TextEdit::new(match &prompt {
+            s.tabs[i].js.answer = TextEdit::new(match &prompt {
                 HostPrompt::Response { default, .. } => truncate(default, MAX_WORDS),
                 HostPrompt::Alert { .. } => String::new(),
             });
@@ -483,6 +487,7 @@ fn may_ask(sc: &mut Scripts) -> bool {
     }
     tracing::warn!("a document's scripts opened {} dialogs in {} s: paused", sc.shown.len(), BURST_WINDOW.as_secs());
     (sc.paused, sc.stopped, sc.pending, sc.ask) = (true, true, None, None);
+    sc.answer = TextEdit::new("");
     sc.shown.clear();
     false
 }
@@ -500,6 +505,9 @@ fn truncate(s: &str, n: usize) -> String {
 /// its first page is up), its page changes and its timers. A document without scripts returns at
 /// its first check.
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+    if !s.js.answer_sink.text.is_empty() {
+        s.js.answer_sink = TextEdit::new("");
+    }
     let mut changed = false;
     // A form send that finished (a worker thread on the desktop, the page's fetch in the browser):
     // its outcome replaces the sending pill. The response body was never read.
@@ -508,13 +516,19 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     {
         let tab = *tab;
         s.js.submit = None;
-        if let Some(i) = s.tabs.iter().position(|t| t.id == tab) {
-            s.tabs[i].js.said = Some(outcome_said(outcome));
+        if let Some(owner) = crate::windows::owner_of_tab(s, tab) {
+            crate::windows::with_window(s, &owner, |s| {
+                if let Some(i) = s.tabs.iter().position(|t| t.id == tab) {
+                    s.tabs[i].js.said = Some(outcome_said(outcome));
+                }
+            });
         }
         changed = true;
     }
     for (tab, effect, user_initiated) in std::mem::take(&mut s.js.queue) {
-        act(s, tab, effect, user_initiated, tx);
+        if let Some(owner) = crate::windows::owner_of_tab(s, tab) {
+            crate::windows::with_window(s, &owner, |s| act(s, tab, effect, user_initiated, tx));
+        }
         changed = true;
     }
     let i = s.active;
@@ -822,13 +836,24 @@ pub fn will_print(s: &mut App) {
 /// The print dialog closed (`DP`).
 #[cfg(feature = "printing")]
 pub fn printed(s: &mut App) {
-    let Some(i) = s.js.printing.take().and_then(|id| s.tabs.iter().position(|t| t.id == id)) else { return };
-    run(s, i, Event::DidPrint, PromptAnswers::new());
+    let Some(id) = s.js.printing.take() else { return };
+    let Some(owner) = crate::windows::owner_of_tab(s, id) else { return };
+    crate::windows::with_window(s, &owner, |s| {
+        if let Some(i) = s.tabs.iter().position(|t| t.id == id) {
+            run(s, i, Event::DidPrint, PromptAnswers::new());
+        }
+    });
 }
 
 /// Tab `i` is closing (`WC`): its scripts run a last time, and what they'd change or ask goes
 /// with the tab.
 pub fn closing(s: &mut App, i: usize) {
+    if let Some(tab) = s.tabs.get_mut(i) {
+        tab.js.answer = TextEdit::new("");
+    }
+    if !s.js.answer_sink.text.is_empty() {
+        s.js.answer_sink = TextEdit::new("");
+    }
     if !runs(s, i) {
         return;
     }
@@ -863,6 +888,7 @@ pub fn reread(s: &mut App) {
         for t in s.tabs.iter_mut().filter(|t| !t.js.on) {
             let sc = &mut t.js;
             (sc.session, sc.opened, sc.pending, sc.ask, sc.error, sc.timer) = (None, false, None, None, None, None);
+            sc.answer = TextEdit::new("");
         }
     }
 }
@@ -886,11 +912,13 @@ fn turn_on(s: &mut App) {
 
 /// A dialog's Stop scripts: the tab's scripts stop until they're turned on again, and the question
 /// goes unanswered.
-fn stop(s: &mut App) {
-    let Some(t) = s.tab_mut() else { return };
+fn stop_tab(s: &mut App, tab_id: u64) {
+    let Some(t) = s.tabs.iter_mut().find(|t| t.id == tab_id) else { return };
     let sc = &mut t.js;
     (sc.stopped, sc.pending, sc.ask, sc.timer, sc.dismissed) = (true, None, None, None, false);
+    sc.answer = TextEdit::new("");
 }
+
 
 pub fn enabled(s: &App) -> bool {
     s.js.enabled.unwrap_or_else(read)
@@ -1046,9 +1074,10 @@ pub fn dialog_open(s: &App) -> bool {
     s.tab().is_some_and(|t| t.js.pending.is_some() || t.js.ask.is_some())
 }
 
-fn answer(s: &mut App, a: PromptAnswer) {
-    let i = s.active;
-    let Some(p) = s.tabs.get_mut(i).and_then(|t| t.js.pending.take()) else { return };
+fn answer_tab(s: &mut App, tab_id: u64, a: PromptAnswer) {
+    let Some(i) = s.tabs.iter().position(|t| t.id == tab_id) else { return };
+    s.tabs[i].js.answer = TextEdit::new("");
+    let Some(p) = s.tabs[i].js.pending.take() else { return };
     if p.since.elapsed() >= DWELL {
         s.tabs[i].js.shown.clear();
     }
@@ -1057,10 +1086,11 @@ fn answer(s: &mut App, a: PromptAnswer) {
     run(s, i, p.event, answers);
 }
 
-fn answer_text(s: &mut App) {
-    let typed = s.js.answer.text.clone();
-    s.js.answer = TextEdit::new("");
-    answer(s, PromptAnswer::Text(typed));
+fn answer_text_tab(s: &mut App, tab_id: u64) {
+    let Some(i) = s.tabs.iter().position(|t| t.id == tab_id) else { return };
+    let typed = std::mem::take(&mut s.tabs[i].js.answer.text);
+    s.tabs[i].js.answer = TextEdit::new("");
+    answer_tab(s, tab_id, PromptAnswer::Text(typed));
 }
 
 /// The dialogs: a script's alert or question, with the provenance line under its title and Stop
@@ -1075,9 +1105,10 @@ pub fn dialogs(s: &App, k: &Kit, layer: &mut Vec<El>) {
     }
 }
 
-fn prompt(s: &App, tab: &crate::tab::Tab, p: &Pending, k: &Kit, layer: &mut Vec<El>) {
-    let ok = |label: &str, key: &str, f: fn(&mut App)| Button::new(label.to_string()).variant(ButtonVariant::Submit).shortcut("↩").on_press(f).build(k).key(key.to_string()).default_button();
-    let ghost = |label: &str, key: &str, f: fn(&mut App)| Button::new(label.to_string()).variant(ButtonVariant::Ghost).on_press(f).build(k).key(key.to_string());
+fn prompt(_s: &App, tab: &crate::tab::Tab, p: &Pending, k: &Kit, layer: &mut Vec<El>) {
+    let tab_id = tab.id;
+    let ok_ans = |label: &str, key: &str, a: PromptAnswer| Button::new(label.to_string()).variant(ButtonVariant::Submit).shortcut("↩").on_press(move |s: &mut App| answer_tab(s, tab_id, a.clone())).build(k).key(key.to_string()).default_button();
+    let ghost_ans = |label: &str, key: &str, a: PromptAnswer| Button::new(label.to_string()).variant(ButtonVariant::Ghost).on_press(move |s: &mut App| answer_tab(s, tab_id, a.clone())).build(k).key(key.to_string());
     // Autofocus the primary safe control (input for prompts, primary button for alerts) so
     // `scripts-stop` (first in the footer row) never receives initial focus and Return under
     // `Cx::press_on_return` never disables the document's scripts.
@@ -1086,34 +1117,41 @@ fn prompt(s: &App, tab: &crate::tab::Tab, p: &Pending, k: &Kit, layer: &mut Vec<
     let (header, subtitle, message, buttons, field) = match &p.prompt {
         HostPrompt::Alert { title, message, buttons, .. } => {
             let b: Vec<El> = match buttons {
-                0 => vec![ok(t::close(), "script-ok", |s| answer(s, PromptAnswer::Ok)).autofocus()],
-                1 => vec![ghost(t::cancel(), "script-cancel", |s| answer(s, PromptAnswer::Cancel)), ok(t::script_continue(), "script-ok", |s| answer(s, PromptAnswer::Ok)).autofocus()],
-                _ => vec![ghost(t::script_dont_continue(), "script-no", |s| answer(s, PromptAnswer::Cancel)), ok(t::script_continue(), "script-ok", |s| answer(s, PromptAnswer::Ok)).autofocus()],
+                0 => vec![ok_ans(t::close(), "script-ok", PromptAnswer::Ok).autofocus()],
+                1 => vec![ghost_ans(t::cancel(), "script-cancel", PromptAnswer::Cancel), ok_ans(t::script_continue(), "script-ok", PromptAnswer::Ok).autofocus()],
+                _ => vec![ghost_ans(t::script_dont_continue(), "script-no", PromptAnswer::Cancel), ok_ans(t::script_continue(), "script-ok", PromptAnswer::Ok).autofocus()],
             };
             let subtitle = title.as_deref().filter(|t| !t.trim().is_empty()).map(|t| truncate(t, MAX_TITLE));
             (t::script_alert_title(&tab.title), subtitle, message.clone(), b, None)
         }
         HostPrompt::Response { title, question, password, .. } => {
-            let mut input = TextInput::new(&s.js.answer).label(t::script_answer()).width(None).autofocus().on_edit(|s: &mut App| &mut s.js.answer).on_submit(|s: &mut App, _tx: &mut Tx| answer_text(s));
+            let mut input = TextInput::new(&tab.js.answer).label(t::script_answer()).width(None).autofocus().on_edit(move |s: &mut App| {
+                if let Some(t) = s.tabs.iter_mut().find(|t| t.id == tab_id) {
+                    &mut t.js.answer
+                } else {
+                    s.js.answer_sink = TextEdit::new("");
+                    &mut s.js.answer_sink
+                }
+            }).on_submit(move |s: &mut App, _tx: &mut Tx| answer_text_tab(s, tab_id));
             // Masked when the script asks (the owner's call): the provenance line says whose question it is.
             if *password {
                 input = input.secure();
             }
-            let b = vec![ghost(t::cancel(), "script-cancel", |s| answer(s, PromptAnswer::Cancel)), ok(t::script_continue(), "script-ok", answer_text)];
+            let submit = Button::new(t::script_continue().to_string()).variant(ButtonVariant::Submit).shortcut("↩").on_press(move |s: &mut App| answer_text_tab(s, tab_id)).build(k).key("script-ok").default_button();
+            let b = vec![ghost_ans(t::cancel(), "script-cancel", PromptAnswer::Cancel), submit];
             let subtitle = title.as_deref().filter(|t| !t.trim().is_empty()).map(|t| truncate(t, MAX_TITLE));
             (t::script_response_title(&tab.title), subtitle, question.clone(), b, Some(input.build(k).key("script-answer")))
         }
     };
-    let on_close: fn(&mut App) = match &p.prompt {
-        // One button: closing is its answer.
-        HostPrompt::Alert { buttons: 0, .. } => |s| answer(s, PromptAnswer::Ok),
-        _ => |s| answer(s, PromptAnswer::Cancel),
+    let close_ok = matches!(&p.prompt, HostPrompt::Alert { buttons: 0, .. });
+    let on_close = move |s: &mut App| {
+        answer_tab(s, tab_id, if close_ok { PromptAnswer::Ok } else { PromptAnswer::Cancel });
     };
     let actions = row()
         .w_full()
         .padding(16.0)
         .gap(8.0)
-        .child(Button::new(t::scripts_stop()).variant(ButtonVariant::GhostMuted).on_press(stop).build(k).key("scripts-stop"))
+        .child(Button::new(t::scripts_stop()).variant(ButtonVariant::GhostMuted).on_press(move |s: &mut App| stop_tab(s, tab_id)).build(k).key("scripts-stop"))
         .child(rune::el().grow(1.0))
         .children(buttons);
     let mut d = crate::chrome::dialog("script-dialog", header, Some(t::script_from_document(crate::brand::NAME).to_string()), k)

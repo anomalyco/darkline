@@ -7,11 +7,11 @@ diff -ruN a/Cargo.toml b/Cargo.toml
      "wgpu",
 -    "wgpu/default",
  ]
-
+ 
  [lib]
 @@ -103,11 +102,10 @@
  optional = true
-
+ 
  [dependencies.wgpu]
 -version = "30.0.0"
 -features = [
@@ -24,7 +24,7 @@ diff -ruN a/Cargo.toml b/Cargo.toml
 +features = ["dx12-backend", "metal-backend"]
  optional = true
  default-features = false
-
+ 
 diff -ruN a/Cargo.toml.orig b/Cargo.toml.orig
 --- a/Cargo.toml.orig
 +++ b/Cargo.toml.orig
@@ -95,13 +95,13 @@ diff -ruN a/src/lib.rs b/src/lib.rs
 @@ -114,8 +114,7 @@
  mod scene;
  mod shaders;
-
+ 
 -#[cfg(feature = "wgpu")]
 -pub mod util;
 +// Rune owns the surface and device; its GPU facade has no standalone surface helpers.
  #[cfg(feature = "wgpu")]
  mod wgpu_engine;
-
+ 
 @@ -145,7 +144,7 @@
  pub use wgpu;
  
@@ -137,10 +137,10 @@ diff -ruN a/src/lib.rs b/src/lib.rs
              #[cfg(feature = "debug_layers")]
              debug,
              #[cfg(feature = "wgpu-profiler")]
-@@ -516,6 +518,97 @@
+@@ -516,6 +518,106 @@
          Ok(())
      }
-
+ 
 +    /// Like [`Self::render_to_texture`], with the dynamic GPU buffers sized by `sizes` (lines,
 +    /// binning, tile, seg_counts, segments, ptcl, blend; a zero keeps the hand-picked default), and the
 +    /// GPU's actual use of them read back for [`Self::bump_usage`]. A render that ran out of
@@ -162,11 +162,20 @@ diff -ruN a/src/lib.rs b/src/lib.rs
 +            &self.shaders,
 +            &mut self.image_atlas,
 +            params,
-+            true,
++            false,
 +        );
 +        let target = render.out_image();
 +        let bump_buf = render.bump_buf();
 +        render.record_fine(&self.shaders, &mut recording);
++        // Download the bump counters at the end of the command buffer, after the direct fine
++        // dispatch, rather than between `path_tiling`'s indirect dispatch and `fine`. On Apple
++        // Silicon Metal (M4 Max, macOS 27.2.1), a 32-byte `copyFromBuffer` blit immediately after
++        // a zero-threadgroup indirect `path_tiling` dispatch (when a coarse stage sets
++        // `bump.failed != 0`) and before `fine` can be silently skipped with no validation error,
++        // leaving the readback zeroed so `failed == 0` hides the overflow and `target` stays
++        // transparent. `Command::FreeBuffer` only drains after `queue.submit`, so `bump_buf` is
++        // still in `bind_map` here.
++        recording.download(bump_buf);
 +        let external_resources = [ExternalResource::Image(target, texture)];
 +        self.engine.run_recording(
 +            device,
@@ -235,7 +244,7 @@ diff -ruN a/src/lib.rs b/src/lib.rs
      /// Overwrite `image` with `texture`.
      ///
      /// Most users should prefer [`register_texture`](Self::register_texture), which
-@@ -538,8 +631,8 @@
+@@ -538,8 +640,8 @@
      pub fn override_image(
          &mut self,
          image: &ImageData,
@@ -246,9 +255,9 @@ diff -ruN a/src/lib.rs b/src/lib.rs
          self.resolver.mark_image_dirty(image);
          match texture {
              Some(texture) => self.engine.image_overrides.insert(image.data.id(), texture),
-@@ -586,7 +679,7 @@
+@@ -586,7 +688,7 @@
          };
-
+ 
          // For this utility API, we take the full texture and use the base layer and mip level
 -        let texture_base = wgpu::TexelCopyTextureInfoBase {
 +        let texture_base = wgpu::TexelCopyTextureInfo {
@@ -398,7 +407,7 @@ diff -ruN a/src/wgpu_engine.rs b/src/wgpu_engine.rs
 +    pub(crate) image_overrides: HashMap<u64, wgpu::TexelCopyTextureInfo<Texture>>,
      pipeline_cache: Option<PipelineCache>,
  }
-
+ 
 @@ -780,6 +780,27 @@
          self.downloads.get(&buf.id)
      }

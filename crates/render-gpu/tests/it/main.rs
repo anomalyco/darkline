@@ -697,6 +697,7 @@ fn gpu_self_test_passes_across_standard_surface_formats() {
     let gpu = Gpu { device, queue, adapter: adapter.get_info().name };
     let mut renderer = Renderer::new(&gpu.device).unwrap();
     let mut presenter = Presenter::new(&gpu.device);
+    let initial_work_bytes = renderer.work_bytes();
 
     for fmt in [
         wgpu::TextureFormat::Rgba8Unorm,
@@ -705,6 +706,7 @@ fn gpu_self_test_passes_across_standard_surface_formats() {
         wgpu::TextureFormat::Bgra8UnormSrgb,
     ] {
         renderer.self_test(&gpu, &mut presenter, fmt).unwrap_or_else(|e| panic!("self_test failed for {fmt:?}: {e}"));
+        assert_eq!(renderer.work_bytes(), initial_work_bytes, "64x64 self_test must not shrink initial work-buffer sizes for {fmt:?}");
     }
 
     // Verify isolated-layer presentation with non-zero layer origin matches direct target pixels.

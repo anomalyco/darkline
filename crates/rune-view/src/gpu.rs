@@ -501,17 +501,43 @@ mod imp {
 
     const FAILED_CUSTOM_CAP: usize = 8;
 
+    /// Keeps the shared scene cache alive; shuts down workers only when the last `Scenes` drops.
+    struct ScenesPool {
+        shared: Arc<(Mutex<State>, Condvar)>,
+    }
+
+    impl Drop for ScenesPool {
+        fn drop(&mut self) {
+            let (lock, cv) = &*self.shared;
+            let dropped = {
+                let mut st = lock.lock().unwrap();
+                st.closed = true;
+                let dropped: Vec<Entry> = st.map.drain().map(|(_, e)| e).collect();
+                st.queue.clear();
+                st.building.clear();
+                st.failed.clear();
+                st.waker = None;
+                dropped
+            };
+            cv.notify_all();
+            drop(dropped);
+        }
+    }
+
     /// Page scenes for the GPU, built on background threads.
     ///
     /// Starts in `CPU_FOR_NOW` in interactive windows (and in embedded widgets without a GPU
     /// compositor), so pages render seamlessly via CPU tiles until a [`PageCompositor`] attaches
     /// and compiles pipelines.
     pub struct Scenes {
+        pool: Arc<ScenesPool>,
         shared: Arc<(Mutex<State>, Condvar)>,
         landed: Arc<AtomicBool>,
         trace: bool,
-        ready: std::sync::atomic::AtomicU8,
-        started: AtomicBool,
+        /// Per-window compositor readiness (`UNDECIDED`, `CPU_FOR_NOW`, `RACING`, `READY`),
+        /// shared with that window's `PageCompositor` so `release_gpu` demotes only that window.
+        ready: Arc<std::sync::atomic::AtomicU8>,
+        started: Arc<AtomicBool>,
     }
 
     impl Scenes {
@@ -527,9 +553,32 @@ mod imp {
                 return None;
             }
             let shared: Arc<(Mutex<State>, Condvar)> = Default::default();
+            let pool = Arc::new(ScenesPool { shared: Arc::clone(&shared) });
             let landed = Arc::new(AtomicBool::new(false));
             let ready = if headless_gpu { UNDECIDED } else { CPU_FOR_NOW };
-            Some(Self { shared, landed, trace, ready: std::sync::atomic::AtomicU8::new(ready), started: AtomicBool::new(false) })
+            Some(Self {
+                pool,
+                shared,
+                landed,
+                trace,
+                ready: Arc::new(std::sync::atomic::AtomicU8::new(ready)),
+                started: Arc::new(AtomicBool::new(false)),
+            })
+        }
+
+        /// Create a per-window handle sharing the same scene cache and background workers, with
+        /// independent compositor readiness so one window's pipeline compile or CPU-renderer
+        /// fallback never drops another window's CPU tiles or demotes a settled GPU window.
+        pub fn for_window(&self, headless_gpu: bool) -> Self {
+            let ready = if headless_gpu { UNDECIDED } else { CPU_FOR_NOW };
+            Self {
+                pool: Arc::clone(&self.pool),
+                shared: Arc::clone(&self.shared),
+                landed: Arc::clone(&self.landed),
+                trace: self.trace,
+                ready: Arc::new(std::sync::atomic::AtomicU8::new(ready)),
+                started: Arc::clone(&self.started),
+            }
         }
 
         fn start(&self) {
@@ -1004,24 +1053,6 @@ mod imp {
         }
     }
 
-    impl Drop for Scenes {
-        fn drop(&mut self) {
-            let (lock, cv) = &*self.shared;
-            let dropped = {
-                let mut st = lock.lock().unwrap();
-                st.closed = true;
-                let dropped: Vec<Entry> = st.map.drain().map(|(_, e)| e).collect();
-                st.queue.clear();
-                st.building.clear();
-                st.failed.clear();
-                st.waker = None;
-                dropped
-            };
-            cv.notify_all();
-            drop(dropped);
-        }
-    }
-
     fn worker(shared: Arc<(Mutex<State>, Condvar)>, landed: Arc<AtomicBool>, trace: bool) {
         reader_core::memtag::set(reader_core::memtag::Tag::Scene);
         let (lock, cv) = &*shared;
@@ -1344,6 +1375,8 @@ mod imp {
         key: Option<rune::compose::DeviceKey>,
         eng: Option<Engine>,
         pending: Option<(wgpu::Device, Compiling)>,
+        /// This window's readiness + shared landed flag, updated on `release_gpu`.
+        window_ready: Option<(Arc<std::sync::atomic::AtomicU8>, Arc<AtomicBool>)>,
         settle: bool,
         gate: gate::Gate,
         clock: Option<(rune::time::Instant, gate::Clock)>,
@@ -1560,6 +1593,9 @@ mod imp {
 
         pub(crate) fn render_frame_access<S, H: GpuHostAccess<S>>(&mut self, f: &mut rune::Frame<'_, S>, overlays: &mut dyn Overlays<S>, host: &H) {
             self.drew = false;
+            if let Some(s) = host.scenes(&f.rt.state) {
+                self.window_ready = Some((Arc::clone(&s.ready), Arc::clone(&s.landed)));
+            }
             let trace = self.config.trace;
             let now = rune::time::now();
             if gate::ENABLED && let Some((v, gpu, tiles)) = self.frames.begin(now) {
@@ -1984,6 +2020,10 @@ mod imp {
             self.key = None;
             self.settle = false;
             self.drew = false;
+            if let Some((ready, landed)) = &self.window_ready {
+                ready.store(CPU_FOR_NOW, Ordering::Release);
+                landed.store(true, Ordering::Release);
+            }
             if lost {
                 tracing::warn!("GPU device lost: drawing pages with the CPU");
                 FAILED.store(true, Ordering::Relaxed);
@@ -2619,6 +2659,33 @@ mod imp {
                 );
             }
         }
+
+        #[test]
+        fn peer_window_scenes_isolate_compositor_readiness_and_share_pool() {
+            use super::{CPU_FOR_NOW, Ordering, PageTheme, READY, SceneKey, Scenes};
+            let doc = pdf_doc(1);
+            let id = doc.id();
+            let layers = doc.layer_generation();
+            let win1 = Scenes::new_with_headless(false, false).expect("GPU scenes enabled");
+            let win2 = win1.for_window(false);
+            win1.started.store(true, Ordering::Release);
+            assert!(!win1.on_gpu() && !win2.on_gpu());
+            {
+                let mut st = win1.shared.0.lock().unwrap();
+                st.map.insert(SceneKey { doc: id, page: 0, theme: PageTheme::Original }, scene_entry(0, 1024, 1, true, 0, layers));
+            }
+            // Window 1 settles on GPU: Window 2 (still on CPU or compiling) must stay on CPU tiles.
+            win1.set_ready(READY);
+            assert!(win1.on_gpu() && win1.draws_themed(id, 0, PageTheme::Original) && win1.has_themed(id, 0, PageTheme::Original));
+            assert!(!win2.on_gpu() && !win2.draws_themed(id, 0, PageTheme::Original) && !win2.has_themed(id, 0, PageTheme::Original));
+            // Demoting Window 2 back to CPU_FOR_NOW must not kick Window 1 off the GPU.
+            win2.set_ready(CPU_FOR_NOW);
+            assert!(win1.on_gpu() && win1.has_themed(id, 0, PageTheme::Original));
+            // Dropping Window 2 keeps the shared scene cache alive for Window 1.
+            drop(win2);
+            assert!(!win1.shared.0.lock().unwrap().closed);
+            assert!(win1.has_themed(id, 0, PageTheme::Original));
+        }
     }
 }
 
@@ -2648,6 +2715,9 @@ mod imp {
         }
         pub fn new_with_headless(_trace: bool, _headless_gpu: bool) -> Option<Self> {
             None
+        }
+        pub fn for_window(&self, _headless_gpu: bool) -> Self {
+            Self
         }
         pub fn set_waker(&self, _w: Waker) {}
         pub fn take_landed(&self) -> bool {

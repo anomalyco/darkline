@@ -203,11 +203,17 @@ fn sync_view(s: &mut App, uncapped_grid: bool, uncovered: Option<&mut Vec<TileKe
     }
     let other = other(s, scale);
     let blocks = s.snapshot_blocks();
-    let Some(tab) = s.tabs.get_mut(s.active) else { return false };
-    let Some(doc) = tab.doc.clone() else { return false };
-    if vw <= 0.0 || tab.view.layout.is_empty() {
+    if s.tabs.get(s.active).is_none_or(|t| t.doc.is_none() || vw <= 0.0 || t.view.layout.is_empty()) {
+        // No document shown here: drop this window's wanted jobs only if it had any, so a tab
+        // still opening keeps boot's pre-queued first-frame renders and other windows keep theirs.
+        if !s.windows.current_wanted.is_empty() {
+            let combined = crate::windows::combined_wanted(&mut s.windows, Vec::new());
+            s.renderer.want(combined);
+        }
         return false;
     }
+    let Some(tab) = s.tabs.get_mut(s.active) else { return false };
+    let Some(doc) = tab.doc.clone() else { return false };
     let id = doc.id();
     let generation = doc.layer_generation();
     let theme = tab.view.page_theme;
@@ -247,20 +253,38 @@ fn sync_view(s: &mut App, uncapped_grid: bool, uncovered: Option<&mut Vec<TileKe
             // them made both them and the window later (src/gpu.rs).
             let l = &tab.view.layout;
             let on = l.range(tab.view.scroll[1], tab.view.scroll[1] + vh);
-            if s.headless || s.sharp.is_some() || g.on_gpu() {
+            if s.headless || s.sharp.is_some() || g.active() {
                 // Queue both split panes' on-screen pages before either pane's off-screen
                 // prefetch under one lock/prune so KEEP cannot evict the stationary pane's scenes.
                 let on_pages: Vec<usize> = on.clone().collect();
                 let near_pages: Vec<usize> = near.clone().filter(|i| !on.contains(i)).chain(prefetch.iter().copied()).collect();
-                if let Some(o) = &other {
-                    g.want_batches_visible(2, &[
-                        (&doc, &on_pages, rs, theme),
-                        (&o.doc, &o.on_scenes, o.rs, o.theme),
-                        (&doc, &near_pages, rs, theme),
-                        (&o.doc, &o.near_scenes, o.rs, o.theme),
-                    ]);
+                let parked = crate::windows::parked_visible_scenes(&s.windows);
+                if parked.is_empty() {
+                    if let Some(o) = &other {
+                        g.want_batches_visible(2, &[
+                            (&doc, &on_pages, rs, theme),
+                            (&o.doc, &o.on_scenes, o.rs, o.theme),
+                            (&doc, &near_pages, rs, theme),
+                            (&o.doc, &o.near_scenes, o.rs, o.theme),
+                        ]);
+                    } else {
+                        g.want_batches_visible(1, &[(&doc, &on_pages, rs, theme), (&doc, &near_pages, rs, theme)]);
+                    }
                 } else {
-                    g.want_batches_visible(1, &[(&doc, &on_pages, rs, theme), (&doc, &near_pages, rs, theme)]);
+                    let mut batches = Vec::with_capacity(4 + parked.len());
+                    batches.push((&doc, on_pages.as_slice(), rs, theme));
+                    if let Some(o) = &other {
+                        batches.push((&o.doc, o.on_scenes.as_slice(), o.rs, o.theme));
+                    }
+                    for (pdoc, ppages, prs, ptheme) in &parked {
+                        batches.push((pdoc, ppages.as_slice(), *prs, *ptheme));
+                    }
+                    let visible_batches = batches.len();
+                    batches.push((&doc, near_pages.as_slice(), rs, theme));
+                    if let Some(o) = &other {
+                        batches.push((&o.doc, o.near_scenes.as_slice(), o.rs, o.theme));
+                    }
+                    g.want_batches_visible(visible_batches, &batches);
                 }
             }
             if blocks {
@@ -277,7 +301,9 @@ fn sync_view(s: &mut App, uncapped_grid: bool, uncovered: Option<&mut Vec<TileKe
     // screen and a screen either side) twice over, not 256 MB of pages flung past. With the GPU
     // drawing every visible page, the CPU renderer only keeps thumbnails and previews; a visible
     // page falling back to CPU tiles keeps the full budget.
-    let gpu_on = s.gpu.as_ref().is_some_and(|g| g.on_gpu()) && !grid;
+    let gpu_on = s.gpu.as_ref().is_some_and(|g| g.on_gpu())
+        && s.windows.parked.values().all(|w| w.tabs.is_empty() || w.gpu.as_ref().is_some_and(|g| g.on_gpu()))
+        && !grid;
     let cpu_fallback = gpu_on && {
         let g = s.gpu.as_ref().expect("checked above");
         vis.clone().any(|i| !g.draws_themed(id, i, theme))
@@ -317,7 +343,8 @@ fn sync_view(s: &mut App, uncapped_grid: bool, uncovered: Option<&mut Vec<TileKe
     jobs.retain(|j| {
         !s.tiles.get(&j.key).is_some_and(|sh| sh.lent.is_some()) && !s.staged.get(&j.key).is_some_and(|sh| sh.lent.is_some())
     });
-    s.renderer.want(jobs);
+    let combined = crate::windows::combined_wanted(&mut s.windows, jobs);
+    s.renderer.want(combined);
     if blocks {
         // A snapshot shows finished pages: wait for this view's work.
         s.renderer.wait_idle(std::time::Duration::from_secs(20));
@@ -457,7 +484,12 @@ fn sync_view(s: &mut App, uncapped_grid: bool, uncovered: Option<&mut Vec<TileKe
     if sharp_now && s.sharp_scale != Some((id, current_q)) {
         s.sharp_scale = Some((id, current_q));
         let other_q = other.as_ref().filter(|o| o.id == id).map(|o| TileKey::quantize(o.rs));
-        s.renderer.forget_other_scales(id, &[Some(current_q), other_q].into_iter().flatten().collect::<Vec<_>>());
+        let mut keep: Vec<u32> = [Some(current_q), other_q].into_iter().flatten().collect();
+        // Other windows showing the same document at their own zoom keep their tiles too.
+        keep.extend(crate::windows::other_scales_for_doc(&s.windows, id));
+        keep.sort_unstable();
+        keep.dedup();
+        s.renderer.forget_other_scales(id, &keep);
     }
     let incomplete: HashSet<u32> =
         tiles.iter().filter(|k| !s.tiles.contains_key(k)).map(|k| k.page).collect();

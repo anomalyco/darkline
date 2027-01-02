@@ -330,7 +330,7 @@ pub(crate) fn alive(_pid: u32) -> bool {
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     // Nothing to do while reading (this runs every frame of a scroll).
     let r = &s.recovery;
-    if r.scanned && r.found_rx.is_none() && r.pending.is_empty() && r.tabs.is_empty() && s.tabs.iter().all(|t| t.edit.editor.as_ref().is_none_or(|e| !journal::allowed(&e.doc))) {
+    if r.scanned && r.found_rx.is_none() && r.pending.is_empty() && r.tabs.is_empty() && s.all_tabs().all(|t| t.edit.editor.as_ref().is_none_or(|e| !journal::allowed(&e.doc))) {
         return false;
     }
     let Some(dir) = dir(s) else { return false };
@@ -377,7 +377,15 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
             }
         }
     }
-    r.tabs.retain(|id, _| s.tabs.iter().any(|t| t.id == *id && t.edit.editor.is_some()));
+    // Polling any window keeps every live window's journal watch, so resting in one window
+    // never drops another's unsaved edits from their journal.
+    let has_editor = |id: u64| {
+        s.tabs
+            .iter()
+            .chain(s.windows.parked.values().flat_map(|w| w.tabs.iter()))
+            .any(|t| t.id == id && t.edit.editor.is_some())
+    };
+    r.tabs.retain(|id, _| has_editor(*id));
     for tab in &s.tabs {
         let Some(ed) = &tab.edit.editor else { continue };
         // Only an editable document has edits to journal (a read-only format never does).
@@ -414,7 +422,13 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 });
                 (w.in_flight, w.since, w.first) = (Some(rev), None, None);
             } else {
-                if let Some(other_id) = s.tabs.iter().find(|t| t.id != tab.id && t.path == tab.path && t.edit.dirty() && t.edit.editor.as_ref().is_some_and(|e| journal::allowed(&e.doc))).map(|t| t.id) {
+                if let Some(other_id) = s
+                    .tabs
+                    .iter()
+                    .chain(s.windows.parked.values().flat_map(|w| w.tabs.iter()))
+                    .find(|t| t.id != tab.id && t.path == tab.path && t.edit.dirty() && t.edit.editor.as_ref().is_some_and(|e| journal::allowed(&e.doc)))
+                    .map(|t| t.id)
+                {
                     requeue.push(other_id);
                 } else {
                     jobs.push(Job::Remove { dir: dir.clone(), path: tab.path.clone() });
@@ -434,22 +448,43 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     changed | finish_restores(s, &dir)
 }
 
-/// Restores whose tab has its document now.
+/// Restores whose tab has its document now (in whichever live window owns the tab).
 fn finish_restores(s: &mut App, dir: &Path) -> bool {
+    enum Step {
+        Wait,
+        Restored,
+        Gone,
+    }
     let mut changed = false;
     let mut i = 0;
     while i < s.recovery.pending.len() {
         let id = s.recovery.pending[i].0;
-        match s.tabs.iter().position(|t| t.id == id) {
-            Some(t) if s.tabs[t].doc.is_none() && s.tabs[t].error.is_none() => i += 1,
-            Some(t) if s.tabs[t].doc.is_some() => {
-                let (_, found) = s.recovery.pending.remove(i);
-                restore_now(s, t, found, dir);
-                changed = true;
+        let Some(key) = crate::windows::owner_of_tab(s, id) else {
+            // Its tab was closed: the journal stays for next time.
+            s.recovery.pending.remove(i);
+            continue;
+        };
+        let step = crate::windows::with_window(s, &key, |s| {
+            let Some(t) = s.tabs.iter().position(|t| t.id == id) else { return Step::Gone };
+            if s.tabs[t].doc.is_none() && s.tabs[t].error.is_none() {
+                return Step::Wait;
             }
-            // The document didn't open, or its tab was closed: the journal stays for next time.
+            let (_, found) = s.recovery.pending.remove(i);
+            if s.tabs[t].doc.is_some() {
+                restore_now(s, t, found, dir);
+                Step::Restored
+            } else {
+                // The document didn't open: the journal stays for next time.
+                Step::Gone
+            }
+        });
+        match step {
+            Some(Step::Wait) => i += 1,
+            Some(Step::Restored) => changed = true,
             _ => {
-                s.recovery.pending.remove(i);
+                if s.recovery.pending.get(i).is_some_and(|(pid, _)| *pid == id) {
+                    s.recovery.pending.remove(i);
+                }
             }
         }
     }
@@ -613,29 +648,33 @@ pub fn result_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
 /// Remove the journal for `path` unless another open tab for the same file still has dirty
 /// journaled edits, in which case clear its watch entry so it re-writes the journal cleanly.
 fn remove_or_requeue(s: &mut App, id: u64, path: PathBuf) {
-    if let Some(other_id) = s.tabs.iter().find(|t| t.id != id && t.path == path && t.edit.dirty() && t.edit.editor.as_ref().is_some_and(|e| journal::allowed(&e.doc))).map(|t| t.id) {
+    let other_id = s.all_tabs().find(|t| t.id != id && t.path == path && t.edit.dirty() && t.edit.editor.as_ref().is_some_and(|e| journal::allowed(&e.doc))).map(|t| t.id);
+    if let Some(other_id) = other_id {
         s.recovery.tabs.remove(&other_id);
     } else if let Some(dir) = dir(s) {
         send(s, Job::Remove { dir, path });
     }
 }
 
-/// The tabs in `affected` had their shared file renamed in place from `old_path` to their current
-/// `tab.path` without saving dirty edits. Re-writes any dirty recovery journal under the new path
-/// and removes the old one only after the new write succeeds; removes `old_path`'s journal only
-/// when no affected (or remaining `old_path`) tab has dirty journaled edits.
+/// The tabs in `affected_ids` (across every window) had their shared file renamed in place from
+/// `old_path` to their current `tab.path` without saving dirty edits. Re-writes any dirty recovery
+/// journal under the new path and removes the old one only after the new write succeeds; removes
+/// `old_path`'s journal only when no affected (or remaining `old_path`) tab has dirty journaled
+/// edits.
 #[cfg(feature = "fs")]
-pub fn renamed(s: &mut App, affected: &[(usize, u64)], old_path: &Path) {
+pub fn renamed(s: &mut App, affected_ids: &[u64], old_path: &Path) {
     let Some(dir) = dir(s) else {
-        for &(_, id) in affected {
+        for &id in affected_ids {
             s.recovery.tabs.remove(&id);
         }
         return;
     };
     let mut any_dirty = false;
     let mut jobs = Vec::new();
-    for &(i, id) in affected {
-        let Some(tab) = s.tabs.get(i) else { continue };
+    let mut watch = Vec::new();
+    let mut remove = Vec::new();
+    for &id in affected_ids {
+        let Some(tab) = s.all_tabs().find(|t| t.id == id) else { continue };
         let new_path = tab.path.clone();
         if new_path == old_path {
             continue;
@@ -659,18 +698,24 @@ pub fn renamed(s: &mut App, affected: &[(usize, u64)], old_path: &Path) {
                 ack: None,
             });
             jobs.push(Job::DropOldBase { old_file, new_file });
-            // `u64::MAX` (matching `restore_now` and `write_now`) so a failed write at revision 0
-            // is still retried on a later poll.
-            s.recovery.tabs.insert(id, Watch { written: u64::MAX, in_flight: Some(rev), seen: rev, since: None, first: None });
+            watch.push((id, rev));
         } else {
-            s.recovery.tabs.remove(&id);
+            remove.push(id);
         }
+    }
+    for id in remove {
+        s.recovery.tabs.remove(&id);
+    }
+    for (id, rev) in watch {
+        // `u64::MAX` (matching `restore_now` and `write_now`) so a failed write at revision 0
+        // is still retried on a later poll.
+        s.recovery.tabs.insert(id, Watch { written: u64::MAX, in_flight: Some(rev), seen: rev, since: None, first: None });
     }
     if any_dirty {
         for job in jobs {
             send(s, job);
         }
-    } else if let Some(&(_, first_id)) = affected.first() {
+    } else if let Some(&first_id) = affected_ids.first() {
         remove_or_requeue(s, first_id, old_path.to_path_buf());
     }
 }
@@ -706,6 +751,16 @@ pub fn file_changed(s: &mut App, i: usize) {
 /// a copy (both versions kept), their version over it, or the file as it is now (their changes
 /// discarded). A close or quit waiting on the save goes on after any of those, and stops at
 /// Cancel.
+/// True when the file-changed prompt belongs to a tab in the currently resident window.
+pub fn changed_here(s: &App) -> bool {
+    s.recovery.changed.is_some_and(|id| s.tabs.iter().any(|t| t.id == id))
+}
+
+/// True when the save-failed prompt belongs to a tab in the currently resident window.
+pub fn failed_here(s: &App) -> bool {
+    s.recovery.failed.as_ref().is_some_and(|(id, _)| s.tabs.iter().any(|t| t.id == *id))
+}
+
 pub fn changed_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let Some(id) = s.recovery.changed else { return };
     let Some(tab) = s.tabs.iter().find(|t| t.id == id) else { return };

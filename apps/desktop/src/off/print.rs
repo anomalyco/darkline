@@ -8,6 +8,12 @@ use rune::Tx;
 pub fn attach(app: rune::App<App>) -> rune::App<App> {
     app
 }
+
+/// No dialogs to parent (peer windows).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn attach_shared(spec: rune::SharedWindowSpec<App>) -> rune::SharedWindowSpec<App> {
+    spec
+}
 pub fn dialog_open(_: &App) -> bool {
     false
 }

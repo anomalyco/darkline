@@ -569,6 +569,11 @@ impl State {
 
 pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let mut changed = import::poll(s);
+    // Plugins follow the focused window's active document and selection; a parked window's
+    // poll must not revoke or resample the shared plugin context for its own tab.
+    if !s.windows.is_focused() {
+        return changed;
+    }
     let doc = current(s);
     let rev = revision(s);
     let selected = selection_key(s);

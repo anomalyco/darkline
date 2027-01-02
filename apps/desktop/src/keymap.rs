@@ -274,8 +274,8 @@ impl Layer {
             Dialog => {
                 s.edit.closing.is_some()
                     || s.recovery.offer
-                    || s.recovery.changed.is_some()
-                    || s.recovery.failed.is_some()
+                    || crate::recovery::changed_here(s)
+                    || crate::recovery::failed_here(s)
                     || s.recovery.result.is_some()
                     || s.about.open
                     || s.whats_new.open
@@ -564,6 +564,10 @@ fn run(s: &mut App, ev: &KeyEvent, tx: &mut Tx, phase: Phase) -> bool {
         s.stop_key_scroll();
         // Esc closes one thing a press; held, it doesn't go on closing what's under it.
         if tx.key_repeat() {
+            return true;
+        }
+        // Cancel an active cross-window tab transfer drag before closing anything underneath.
+        if crate::windows::cancel_transfer(s) {
             return true;
         }
         // A link's preview is over everything on the pages.

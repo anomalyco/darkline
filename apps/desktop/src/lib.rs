@@ -136,6 +136,7 @@ pub mod toolbox;
 pub mod tools;
 pub mod viewer;
 pub mod whats_new;
+pub mod windows;
 #[cfg(test)]
 mod a11y_tests;
 #[cfg(all(test, feature = "fs"))]
@@ -177,7 +178,7 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
     let dark = appearance::dark(system_dark);
     let insets = cx.chrome_insets();
     // The strip's width matters only while the tabs can't all have their full width.
-    let fits = chrome::full_strip_w(s.tabs.len());
+    let fits = chrome::full_strip_w(s.tabs.len() + usize::from(s.windows.current_incoming_active));
     let strip_w = cx.layout_with(chrome::STRIP, move |r| (r[2] < fits).then_some(r[2])).flatten();
     chrome::set_increased_contrast(cx.system_increased_contrast() || cx.system_contrast().is_some());
     let k = chrome::kit(dark);
@@ -365,32 +366,34 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         s.edit.placement.window_layer.set(!layer.is_empty());
         with_viewer(cx)
     };
+    windows::transfer_layer(s, k, cx, &mut layer);
     let layer: Vec<El> = layer.into_iter().map(|e| chrome::overlay(e, s.keyed)).collect();
     launch::mark("app.view.built");
     // The window lays out in the interface's language's direction (the pages keep the PDF's).
     // A paste with no field focused (the browser's ⌘V, macOS's Edit ▸ Paste): a text box copied
     // here while the clipboard holds its words (edit/text_box.rs), else what the clipboard holds,
     // for an image on the page (edit/picture.rs).
-    rune_kit::root(root, layer)
+    let root_el = rune_kit::root(root, layer)
         .dir(i18n::direction())
         .on_paste_content(edit::text_box::on_paste)
         .on_window_focus(|s: &mut App, focused: bool, tx: &mut Tx| {
             let was = s.window_focused;
             keymap::alt_focus(s, focused, tx);
             if focused {
-                // Grid page selection reads window_focused in view() to switch between active
-                // accent and inactive grey; commit when regaining focus with selected grid pages.
-                let grid_selected = !was && arrange::grid(s) && s.tab().is_some_and(|t| !t.edit.selected.is_empty());
-                if !grid_selected {
+                // Active tab/group styling and grid page selection read window_focused in view();
+                // rebuild when focus actually transitions from unfocused to focused.
+                if was {
                     tx.live_only();
                 }
             } else {
                 s.clear_bars();
                 s.stop_key_scroll();
                 s.clear_finger();
+                windows::cancel_transfer_from(s, &s.windows.current.clone());
                 link_preview::dismiss(s);
             }
-        })
+        });
+    windows::attach_transfer_arena(s, root_el)
         .on_wheel(|s: &mut App, _, tx: &mut Tx| {
             s.alt_tap = None;
             tx.live_only();
@@ -425,6 +428,55 @@ pub(crate) fn quit_session_and_update(s: &mut App, run_updater: impl FnOnce(bool
     }
 }
 
+/// Shared modifier-change hook for the primary window and every peer window.
+pub(crate) fn on_modifiers(s: &mut App, m: rune::Mods, tx: &mut Tx) {
+    keymap::alt_mods(s, m, tx);
+    if !split::alt(s, m.alt) {
+        tx.live_only();
+    }
+}
+
+/// Shared pop-up menu hook for the primary window and every peer window.
+pub(crate) fn on_popup_menu(s: &mut App, req: PopupMenuRequest, _tx: &mut Tx) {
+    s.stop_key_scroll();
+    s.popup = Some(req);
+}
+
+/// Shared focus-change hook for the primary window and every peer window.
+pub(crate) fn on_focus(s: &mut App, focused: bool, _tx: &mut Tx) {
+    windows::note_focus(s, focused);
+    if focused {
+        // The settings file again, if it was edited while the window was away.
+        app::reload_config(s);
+        default_app::focused(s);
+        menu::sync(s);
+    } else {
+        s.stop_key_scroll();
+        s.clear_finger();
+        s.held = None;
+        s.space = None;
+        windows::cancel_transfer_from(s, &s.windows.current.clone());
+        link_preview::dismiss(s);
+    }
+}
+
+/// Shared visibility hook: stop any held keyboard scroll when hidden without a blur; on Windows,
+/// also trim the working set once every visible window is minimised (`rest.rs`).
+pub(crate) fn on_visibility(s: &mut App, visible: bool, tx: &mut Tx) {
+    if !visible {
+        s.stop_key_scroll();
+        s.held = None;
+        s.space = None;
+        link_preview::dismiss(s);
+    }
+    #[cfg(windows)]
+    if !s.headless {
+        rest::on_visibility(s, visible, tx);
+    }
+    #[cfg(not(windows))]
+    let _ = tx;
+}
+
 /// A Rune app over this window's state with no window: Rune's headless runtime drives `view` and
 /// every hook exactly as the window does, without a compositor, a titlebar or a GPU warm-up. The
 /// runtime owns the app on its own thread (a `Runtime` is not `Send`).
@@ -439,6 +491,8 @@ pub fn build_headless_app(size: (f32, f32)) -> rune::App<app::App> {
         ..AppSpec::new(brand::NAME, size, app::init_headless, view)
     };
     rune::App::new(spec)
+        .window_key(windows::PRIMARY_KEY)
+        .turn_scope_with_key(windows::enter, windows::leave)
         // Tab and Shift+Tab visit every control, as the window has them.
         .tab_visits_controls(true)
         .wheel_glide(app::smooth_scroll())
@@ -451,19 +505,12 @@ pub fn build_headless_app(size: (f32, f32)) -> rune::App<app::App> {
         .on_key_up_capture(keymap::key_up_capture)
         // Option (Alt) held moves one pane of a synced split alone; other modifiers disarm a
         // pending Alt tap.
-        .on_modifiers(|s: &mut App, m: rune::Mods, tx: &mut Tx| {
-            keymap::alt_mods(s, m, tx);
-            if !split::alt(s, m.alt) {
-                tx.live_only();
-            }
-        })
-        .on_open_files(|s: &mut App, files: &[std::path::PathBuf], _tx: &mut Tx| {
-            for f in files {
-                files::remember_scope(f);
-                s.open_path(f.clone());
-            }
+        .on_modifiers(on_modifiers)
+        .on_open_files(|s: &mut App, files: &[std::path::PathBuf], tx: &mut Tx| {
+            let _ = windows::open_paths_in_focused(s, files, tx);
         })
         .on_quit(|s: &mut App, _tx: &mut Tx| {
+            s.windows.quitting = true;
             s.plugins.entries.clear();
             recents::flush(s);
             recovery::flush(s);
@@ -472,31 +519,12 @@ pub fn build_headless_app(size: (f32, f32)) -> rune::App<app::App> {
             gpu::settle();
             reader_log::flush();
         })
-        .on_popup_menu(|s: &mut App, req: PopupMenuRequest, _tx: &mut Tx| {
-            s.stop_key_scroll();
-            s.popup = Some(req);
-        })
-        .on_focus(|s: &mut App, focused: bool, _tx: &mut Tx| {
-            if focused {
-                app::reload_config(s);
-                default_app::focused(s);
-            } else {
-                s.stop_key_scroll();
-                s.held = None;
-                s.space = None;
-                link_preview::dismiss(s);
-            }
-        })
-        .on_visibility(|s: &mut App, visible: bool, _tx: &mut Tx| {
-            if !visible {
-                s.stop_key_scroll();
-                s.held = None;
-                s.space = None;
-                link_preview::dismiss(s);
-            }
-        })
+        .on_popup_menu(on_popup_menu)
+        .on_focus(on_focus)
+        .on_visibility(on_visibility)
         .on_rest(rest::on_rest)
         .on_close_request(edit::on_close_request)
+        .on_close(windows::on_close)
         .on_quit_request(edit::on_quit_request)
 }
 
@@ -595,6 +623,8 @@ pub fn run() {
     };
     // The tabs sit in the titlebar band, the traffic lights centred on them.
     let app = rune::App::new(spec)
+        .window_key(windows::PRIMARY_KEY)
+        .turn_scope_with_key(windows::enter, windows::leave)
         // `--settle`: the capture waits for the pages' renders, OCR and scenes (`App::settled`).
         .settle_ready(std::time::Duration::from_secs(30), App::settled)
         .titlebar(rune::Titlebar::new(chrome::TITLEBAR_H).traffic_lights(chrome::TRAFFIC_LIGHTS.0, chrome::TRAFFIC_LIGHTS.1))
@@ -614,12 +644,7 @@ pub fn run() {
         .on_key_up_capture(keymap::key_up_capture)
         // ⌥ (Alt) held moves one pane of a synced split alone; other modifiers disarm a pending
         // Alt tap.
-        .on_modifiers(|s: &mut App, m: rune::Mods, tx: &mut Tx| {
-            keymap::alt_mods(s, m, tx);
-            if !split::alt(s, m.alt) {
-                tx.live_only();
-            }
-        })
+        .on_modifiers(on_modifiers)
         // Where the window is, for the session (`App::placed`).
         .on_placement(App::placed);
     // The window reopens where the session left it, maximized if it was: Rune places it before
@@ -638,21 +663,23 @@ pub fn run() {
     // The print dialogs' parent window (none in the browser, which takes no native window hooks).
     let app = print::attach(app);
     let app = app
-        .on_open_files(|s: &mut App, files: &[std::path::PathBuf], _tx: &mut rune::Tx| {
-            for f in files {
-                files::remember_scope(f);
-                s.open_path(f.clone());
-            }
+        .on_open_files(|s: &mut App, files: &[std::path::PathBuf], tx: &mut rune::Tx| {
+            let key = windows::open_paths_in_focused(s, files, tx);
             // D-Bus Open delivers files without a secondary process's arguments.
             #[cfg(target_os = "linux")]
-            reopen();
+            if key == windows::PRIMARY_KEY && !s.windows.primary_retired {
+                reopen();
+            }
+            #[cfg(not(target_os = "linux"))]
+            let _ = key;
         })
         .on_quit(|s: &mut App, _tx: &mut rune::Tx| {
+            s.windows.quitting = true;
             synctex::stop();
             s.plugins.entries.clear();
             recents::flush(s);
             recovery::flush(s);
-            for t in s.tabs.iter().filter(|t| t.edit.untitled) {
+            for t in s.all_tabs().filter(|t| t.edit.untitled) {
                 edit::image_pages::forget(&t.path);
             }
             // A staged update goes in now, and Restart to update opens it once this process is gone.
@@ -662,24 +689,11 @@ pub fn run() {
             gpu::settle();
             reader_log::flush();
         })
-        .on_popup_menu(|s: &mut App, req: PopupMenuRequest, _tx: &mut Tx| {
-            s.stop_key_scroll();
-            s.popup = Some(req);
-        })
-        .on_focus(|s: &mut App, focused: bool, _tx: &mut Tx| {
-            if focused {
-                // The settings file again, if it was edited while the window was away.
-                app::reload_config(s);
-                default_app::focused(s);
-            } else {
-                s.stop_key_scroll();
-                s.held = None;
-                s.space = None;
-                link_preview::dismiss(s);
-            }
-        })
+        .on_popup_menu(on_popup_menu)
+        .on_focus(on_focus)
         .on_rest(rest::on_rest)
         .on_close_request(edit::on_close_request)
+        .on_close(windows::on_close)
         .on_quit_request(edit::on_quit_request)
         .on_frame_encoded(|f| {
             launch::on_encoded(f);
@@ -698,22 +712,23 @@ pub fn run() {
     let app = if cfg!(target_os = "macos") { menu::items(None).into_iter().fold(app, rune::App::menu_item) } else { app };
     // Hidden without a blur (e.g. tab hidden on web or minimized): stop any held keyboard scroll;
     // on Windows, also trim the minimised working set (rest.rs).
-    let app = app.on_visibility(|s: &mut App, visible: bool, tx: &mut Tx| {
-        if !visible {
-            s.stop_key_scroll();
-            s.held = None;
-            s.space = None;
-            link_preview::dismiss(s);
-        }
-        #[cfg(windows)]
-        rest::on_visibility(s, visible, tx);
-        #[cfg(not(windows))]
-        let _ = tx;
+    let app = app.on_visibility(on_visibility);
+    #[cfg(target_os = "macos")]
+    let app = app.on_reopen(|s, _has_visible, tx| {
+        let key = s.windows.focused.clone();
+        windows::focus(s, &key, tx);
+        true
     });
     #[cfg(any(windows, target_os = "linux"))]
-    let app = app.on_open_args(|app, launch, _| {
-        if boot::open_args(app, launch) {
-            reopen();
+    let app = app.on_open_args(|app, launch, tx| {
+        let target = app.windows.focused.clone();
+        let raise = windows::with_window(app, &target, |s| boot::open_args(s, launch)).unwrap_or(false);
+        if raise {
+            let key = app.windows.pending_focus.take().filter(|k| app.windows.contains(k)).unwrap_or(target);
+            windows::focus(app, &key, tx);
+            if key == windows::PRIMARY_KEY && !app.windows.primary_retired {
+                reopen();
+            }
         }
     });
     let _ = WINDOW_HANDLE.set(app.handle());

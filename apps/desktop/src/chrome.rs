@@ -433,7 +433,7 @@ fn horizontal_tab_kit(dark: bool) -> &'static Kit {
 }
 
 /// Titlebar height, top row padding, leading padding, and visual 28 pt pill top inset.
-fn tab_bar_metrics(insets: rune::ChromeInsets, text_scale: f32) -> (f32, f32, f32, f32) {
+pub(crate) fn tab_bar_metrics(insets: rune::ChromeInsets, text_scale: f32) -> (f32, f32, f32, f32) {
     // Rune draws the window's caption buttons in this row (Windows, frameless Linux).
     let caption_row = cfg!(target_os = "windows") || (cfg!(target_os = "linux") && insets.height > 0.0);
     let (row_pad, leading_pad) = match () {
@@ -473,13 +473,21 @@ pub fn tab_bar(s: &App, k: &Kit, insets: rune::ChromeInsets, strip_w: Option<f32
     };
     let bar = bar.leading(leading);
     let bar = if s.tab_layout.vertical {
-        bar.center(text(s.tab().map_or_else(String::new, |tab| tab.title.clone())).font(k.ty.ui_medium).color(c.text_base).truncate_middle())
+        let title_ink = if s.window_focused { c.text_base } else { c.text_muted };
+        bar.center(text(s.tab().map_or_else(String::new, |tab| tab.title.clone())).font(k.ty.ui_medium).color(title_ink).truncate_middle())
     } else {
         bar.tabs(horizontal_strip(s, k, strip_w, bar_h, row_pad, top_inset))
     };
     // A landmark, so F6 reaches it: the tab bar, the toolbar, the sidebar and the pages, top to
     // bottom as the window shows them (as a toolbar only Tab did).
-    bar.build(k).role("navigation").label(t::tabs()).on_secondary_press(crate::rail::context)
+    bar.build(k)
+        .role("navigation")
+        .label(t::tabs())
+        .chain_on_layout_tx(|s: &mut App, rect, tx: &mut Tx| {
+            s.windows.record_titlebar_rect(rect);
+            tx.live_only();
+        })
+        .on_secondary_press(crate::rail::context)
 }
 
 // Long course handouts often share both ends. Keep the distinguishing last segment
@@ -564,6 +572,10 @@ fn horizontal_new_tab_button(k: &Kit, bar_h: f32, top_inset: f32) -> El {
         .on_press(|s: &mut App| s.new_start_tab(None))
         .build(k)
         .key("new-tab")
+        .chain_on_layout_tx(|s: &mut App, rect, tx: &mut Tx| {
+            s.windows.record_new_tab_rect(rect);
+            tx.live_only();
+        })
         .hover_group_pointer()
         .press_group()
         .hover_motion(rune::Anim::INSTANT, rune::Anim::INSTANT)
@@ -594,21 +606,28 @@ fn rename_title_trigger(el: El, tab_id: u64, vertical: bool) -> El {
             match d.phase {
             rune::Phase::Down => tx.live_only(),
             rune::Phase::Move => {
+                let pt = d.window_point();
                 let across = if vertical { d.dx.abs() } else { d.dy.abs() };
-                let torn = across > 20.0;
-                if torn || s.split_drop.is_some() {
-                    crate::split::tear_move(s, d.window_point(), torn);
+                let torn = across > 20.0 || crate::windows::outside_source_strip(s, pt);
+                if torn || s.split_drop.is_some() || s.windows.has_transfer() {
+                    crate::windows::tear_move_tab(s, tab_id, pt, torn);
                 } else {
                     tx.live_only();
                 }
             }
             rune::Phase::Up => {
                 if d.cancelled() {
-                    s.split_drop = None;
-                } else if s.split_drop.is_some() {
-                    crate::split::tear_out(s, &tab_id.to_string(), Some(d.window_point()));
+                    if !crate::windows::transfer_owned_by_arena(s) && crate::windows::cancel_transfer(s) {
+                        tx.cancel_pointer();
+                    }
                 } else {
-                    tx.live_only();
+                    let pt = d.window_point();
+                    let across = if vertical { d.dx.abs() } else { d.dy.abs() };
+                    if s.split_drop.is_some() || across > 20.0 || crate::windows::outside_source_strip(s, pt) {
+                        crate::windows::tear_out_tab(s, &tab_id.to_string(), Some(pt), tx);
+                    } else if !crate::windows::cancel_transfer(s) {
+                        tx.live_only();
+                    }
                 }
             }
             }
@@ -628,6 +647,7 @@ fn horizontal_tab_pill(
     status: Option<TabItemStatus>,
     density: TabDensity,
     active: bool,
+    window_focused: bool,
     can_rename_click: bool,
     grouped: bool,
     in_pair: bool,
@@ -648,9 +668,9 @@ fn horizontal_tab_pill(
     let touch = touch && !icon_only;
     let dotted = matches!(status, Some(TabItemStatus::Attention | TabItemStatus::Unread | TabItemStatus::Failed));
     let busy = status == Some(TabItemStatus::Busy);
-    let overlay = if active || lifted {
+    let overlay = if lifted || (active && window_focused) {
         c.pressed
-    } else if grouped {
+    } else if active || grouped {
         c.hover
     } else {
         Color::TRANSPARENT
@@ -716,7 +736,7 @@ fn horizontal_tab_pill(
     // Title (matches rune-kit's horizontal TabStrip fade and hover behaviour).
     if !icon_only {
         let font = TextStyle { weight: k.ty.ui_medium.weight, tracking: 0.0, ..k.ty.ui_compact };
-        let ink = if active { c.text_base } else { c.text_faint };
+        let ink = if active && window_focused { c.text_base } else if active { c.text_muted } else { c.text_faint };
         let make_label = || {
             text(label.to_owned())
                 .key("label")
@@ -836,7 +856,11 @@ fn horizontal_tab_pill(
                 .key(format!("tab-close-{tab_id}"))
                 .focusable(false)
                 .no_focus_ring()
-                .hit_slop(2.0);
+                .hit_slop(2.0)
+                .chain_on_layout_tx(move |s: &mut App, rect, tx: &mut Tx| {
+                    s.windows.record_close_rect(tab_id, rect);
+                    tx.live_only();
+                });
             let close = row().key("close").absolute(0.0, 0.0).instant_changes().child(button);
             slot = slot.child(if touch { close } else { close.transition(rune::Transition::none()).group_opacity(0.0, 1.0) });
         }
@@ -963,12 +987,17 @@ fn horizontal_strip(s: &App, k: &Kit, strip_w: Option<f32>, bar_h: f32, row_pad:
                         .child(line);
                     e = e.child(around);
                 }
-                e.child(horizontal_tab_pill(
+                if density == TabDensity::IconOnly {
+                    s.windows.clear_close_rect(tab_id);
+                }
+                let transferring = s.windows.is_transfer_source_tab(tab_id);
+                let pill = horizontal_tab_pill(
                     tab_id,
                     &label,
                     status,
                     density,
                     is_active,
+                    s.window_focused,
                     can_rename_click,
                     grouped,
                     in_pair,
@@ -982,7 +1011,8 @@ fn horizontal_strip(s: &App, k: &Kit, strip_w: Option<f32>, bar_h: f32, row_pad:
                     top_inset,
                     lock_w,
                     k,
-                ))
+                );
+                e.child(if transferring { pill.opacity(0.38) } else { pill })
             })
     }).collect();
 
@@ -1013,10 +1043,21 @@ fn horizontal_strip(s: &App, k: &Kit, strip_w: Option<f32>, bar_h: f32, row_pad:
         .words(words)
         .trailing_action(new_tab)
         .drag_state(&s.tab_drag, |s: &mut App| &mut s.tab_drag)
-        // A tab pulled down over the pages' left or right third opens in a split there.
-        .tear_out(Some(rune_kit::shell::TearOutSpec::default()))
-        .on_tear_move(|s: &mut App, m: rune_kit::shell::TabTearMove, _tx: &mut Tx| crate::split::tear_move(s, m.window_point, m.torn))
-        .on_tear_out(|s: &mut App, t: rune_kit::shell::TabTearOut, _tx: &mut Tx| crate::split::tear_out(s, &t.id, t.window_point))
+        // A tab pulled down over the pages' outer thirds opens in a split there; off the strip
+        // elsewhere it tears off to another or a new window. Allow a lone tab to tear out when
+        // another window exists to receive it.
+        .tear_out(Some(rune_kit::shell::TearOutSpec {
+            lone: !cfg!(target_arch = "wasm32") && s.windows.count() > 1,
+            ..Default::default()
+        }))
+        .on_tear_move(|s: &mut App, m: rune_kit::shell::TabTearMove, _tx: &mut Tx| {
+            if let Ok(id) = m.id.parse::<u64>() {
+                crate::windows::tear_move_from_strip(s, id, m.window_point, m.torn);
+            } else {
+                crate::split::tear_move(s, m.window_point, m.torn);
+            }
+        })
+        .on_tear_out(|s: &mut App, t: rune_kit::shell::TabTearOut, tx: &mut Tx| crate::windows::tear_out_tab(s, &t.id, t.window_point, tx))
         .on_select(|s: &mut App, id, _| {
             if let Some(i) = s.tabs.iter().position(|t| t.id.to_string() == id) {
                 // A tab picked from Settings: back to the documents, that one.
@@ -1032,6 +1073,10 @@ fn horizontal_strip(s: &App, k: &Kit, strip_w: Option<f32>, bar_h: f32, row_pad:
         })
         .on_reorder(|s: &mut App, r, _| s.move_tab(r.from, r.to))
         .build(tab_kit)
+        .chain_on_layout_tx(|s: &mut App, rect, tx: &mut Tx| {
+            s.windows.record_strip_rect(rect, false);
+            tx.live_only();
+        })
 }
 
 pub(crate) fn strip(s: &App, k: &Kit, strip_w: Option<f32>, vertical: bool, compact: bool) -> El {
@@ -1068,7 +1113,8 @@ pub(crate) fn strip(s: &App, k: &Kit, strip_w: Option<f32>, vertical: bool, comp
                     if !compact {
                         let (left, right) = (32.0, 26.0);
                         let is_active = s.tab().is_some_and(|t| t.id == tab_id);
-                        let label = text(label.to_owned()).font(k.ty.ui_compact).color(if is_active { c.text_strong } else { c.text_base }).truncate_middle().w_full().a11y_hidden();
+                        let ink = if is_active && s.window_focused { c.text_strong } else if is_active || s.window_focused { c.text_base } else { c.text_muted };
+                        let label = text(label.to_owned()).font(k.ty.ui_compact).color(ink).truncate_middle().w_full().a11y_hidden();
                         let title_row = row().pin(Some(left), Some(0.0), Some(right), Some(0.0)).center_y().child(label);
                         let title_row = if is_active && !s.settings.open && crate::rename::can_rename_tab(s, tab) {
                             rename_title_trigger(title_row, tab_id, true)
@@ -1095,7 +1141,12 @@ pub(crate) fn strip(s: &App, k: &Kit, strip_w: Option<f32>, vertical: bool, comp
         .shortcut(crate::keymap::label("new-tab"))
         .on_press(|s: &mut App| s.new_start_tab(None))
         .build(k)
-        .key("new-tab").preserve_focus_on_press(true);
+        .key("new-tab")
+        .chain_on_layout_tx(|s: &mut App, rect, tx: &mut Tx| {
+            s.windows.record_new_tab_rect(rect);
+            tx.live_only();
+        })
+        .preserve_focus_on_press(true);
     let words = TabWords { close: t::close_tab(), busy: t::tab_opening(), attention: t::tab_attention(), unread: t::tab_edited(), saved: t::image_saved(), failed: t::tab_failed() };
     let orientation = if vertical { TabOrientation::Vertical } else { TabOrientation::Horizontal };
     let strip = TabStrip::new(STRIP, orientation)
@@ -1114,10 +1165,21 @@ pub(crate) fn strip(s: &App, k: &Kit, strip_w: Option<f32>, vertical: bool, comp
         .words(words)
         .trailing_action(new_tab)
         .drag_state(&s.tab_drag, |s: &mut App| &mut s.tab_drag)
-        // A tab pulled down over the pages' left or right third opens in a split there.
-        .tear_out(Some(rune_kit::shell::TearOutSpec::default()))
-        .on_tear_move(|s: &mut App, m: rune_kit::shell::TabTearMove, _tx: &mut Tx| crate::split::tear_move(s, m.window_point, m.torn))
-        .on_tear_out(|s: &mut App, t: rune_kit::shell::TabTearOut, _tx: &mut Tx| crate::split::tear_out(s, &t.id, t.window_point))
+        // A tab pulled down over the pages' outer thirds opens in a split there; off the strip
+        // elsewhere it tears off to another or a new window. Allow a lone tab to tear out when
+        // another window exists to receive it.
+        .tear_out(Some(rune_kit::shell::TearOutSpec {
+            lone: !cfg!(target_arch = "wasm32") && s.windows.count() > 1,
+            ..Default::default()
+        }))
+        .on_tear_move(|s: &mut App, m: rune_kit::shell::TabTearMove, _tx: &mut Tx| {
+            if let Ok(id) = m.id.parse::<u64>() {
+                crate::windows::tear_move_from_strip(s, id, m.window_point, m.torn);
+            } else {
+                crate::split::tear_move(s, m.window_point, m.torn);
+            }
+        })
+        .on_tear_out(|s: &mut App, t: rune_kit::shell::TabTearOut, tx: &mut Tx| crate::windows::tear_out_tab(s, &t.id, t.window_point, tx))
         .on_select(|s: &mut App, id, _| {
             if let Some(i) = s.tabs.iter().position(|t| t.id.to_string() == id) {
                 // A tab picked from Settings: back to the documents, that one.
@@ -1133,7 +1195,15 @@ pub(crate) fn strip(s: &App, k: &Kit, strip_w: Option<f32>, vertical: bool, comp
         })
         .on_reorder(|s: &mut App, r, _| s.move_tab(r.from, r.to));
     let strip = if vertical { strip.row_height(crate::rail::row_height()) } else { strip };
-    strip.build(k)
+    let built = strip.build(k);
+    if vertical {
+        built
+    } else {
+        built.chain_on_layout_tx(|s: &mut App, rect, tx: &mut Tx| {
+            s.windows.record_strip_rect(rect, false);
+            tx.live_only();
+        })
+    }
 }
 
 /// The tab's speaker button over the 16 pt spacer `lead()` reserves in its leading slot: the
@@ -1201,12 +1271,21 @@ fn tab_menu(s: &mut App, id: u64, p: PointerPress, _tx: &mut Tx) {
     // An untitled document lives only in the cache: nothing on disk to open again.
     let can_duplicate = s.tabs[i].doc.is_some() && !s.tabs[i].edit.untitled;
     let can_rename = crate::rename::can_rename_tab(s, &s.tabs[i]);
+    let can_move_new = !cfg!(target_arch = "wasm32") && n > 1;
+    let other_windows = if cfg!(target_arch = "wasm32") { Vec::new() } else { crate::windows::others(s) };
     let rows = Rows::new()
         .item(Item::new("close", t::close_tab()).icon(&ic::CLOSE).shortcut_of("close-tab"))
         .item_if(n > 1, Item::new("others", t::close_other_tabs()))
         .item_if(i + 1 < n, Item::new("right", t::close_tabs_right()))
         .group()
         .item_if(can_duplicate, Item::new("duplicate", t::duplicate_tab()))
+        .item_if(can_move_new, Item::new("move-new-window", t::move_tab_to_new_window()))
+        .item_if(
+            !other_windows.is_empty(),
+            Item::new("move-to-window", t::move_tab_to_window()).submenu(
+                other_windows.into_iter().fold(Rows::new(), |r, (key, label)| r.item(Item::new(format!("move-win-{key}"), label))).done(),
+            ),
+        )
         .item_if(
             can_mute,
             Item::new("mute-tab", if muted { t::unmute_tab() } else { t::mute_tab() })
@@ -1229,6 +1308,14 @@ fn tab_menu(s: &mut App, id: u64, p: PointerPress, _tx: &mut Tx) {
     crate::own_menu::open(s, t::close_tab(), rows, p, move |s, picked, tx| {
         if picked == "orientation" {
             crate::groups::toggle_vertical(s, tx);
+            return;
+        }
+        if picked == "move-new-window" {
+            crate::windows::move_tab_to_new_window(s, id, tx);
+            return;
+        }
+        if let Some(key) = picked.strip_prefix("move-win-") {
+            crate::windows::move_tab_to_window(s, id, key, tx);
             return;
         }
         if crate::groups::pick(s, id, picked, tx) { return; }

@@ -80,6 +80,9 @@ fn shown(s: &App) -> u64 {
     s.page_theme_override().hash(&mut h);
     crate::arrange::grid_shown(s).hash(&mut h);
     s.recent.hash(&mut h);
+    // Windows opening, closing, retitling or changing focus.
+    s.windows.current.hash(&mut h);
+    crate::windows::list(s).hash(&mut h);
     // The tab commands' titles and whether they show follow these.
     s.tab_layout.vertical.hash(&mut h);
     s.tab_layout.pinned.hash(&mut h);
@@ -96,6 +99,10 @@ fn shown(s: &App) -> u64 {
 /// so with no document File ▸ Save waits for one rather than doing nothing.
 pub fn sync(s: &App) {
     if !cfg!(target_os = "macos") {
+        return;
+    }
+    // An unfocused background window must never overwrite the shared menu bar with its own state.
+    if s.windows.count() > 1 && !s.windows.is_focused() {
         return;
     }
     let now = shown(s);
@@ -178,6 +185,17 @@ pub fn items(s: Option<&App>) -> Vec<MenuItem<App>> {
         });
         MenuItem::submenu(c.title(), files.collect::<Vec<_>>()).id(c.id())
     };
+    let move_to_window = |c: &'static Command| {
+        let targets = s.map_or_else(Vec::new, crate::windows::others).into_iter().map(|(key, label)| {
+            let id = format!("move-win-{key}");
+            MenuItem::with_action(label, move |s: &mut App, tx: &mut Tx| {
+                if let Some(id) = s.tab().map(|t| t.id) {
+                    crate::windows::move_tab_to_window(s, id, &key, tx);
+                }
+            }).id(id)
+        }).collect::<Vec<_>>();
+        MenuItem::submenu(c.title(), targets).id(c.id())
+    };
     let one = |c: &'static Command| {
         let m = match (c.action(), c.is_app_menu()) {
             // Its id is the command's (`Command::id`), the same in every language, so scripts
@@ -185,6 +203,7 @@ pub fn items(s: Option<&App>) -> Vec<MenuItem<App>> {
             (Some(action), true) if c.is_about() => MenuItem::about(c.title(), action).id(c.id()),
             (Some(_), true) => run(c),
             (Some(_), false) if c.id() == "open-recent" => recent(c).menu(c.menu()),
+            (Some(_), false) if c.id() == "move-tab-to-window" => move_to_window(c).menu(c.menu()),
             (Some(_), false) => run(c).menu(c.menu()),
             (None, true) => MenuItem::separator(),
             (None, false) => MenuItem::separator().menu(c.menu()),
@@ -237,6 +256,7 @@ pub fn items(s: Option<&App>) -> Vec<MenuItem<App>> {
         }
     }
     close(&mut open, &mut out);
+    // macOS lists the open windows itself (Rune's set_windows_menu), so none is appended here.
     out
 }
 
@@ -329,6 +349,16 @@ fn menus(s: &App, rows: Rows, item_of: &dyn Fn(usize, &Command) -> Item) -> Rows
             let (i, c) = mine[k];
             match (c.is_command(), c.sub()) {
                 (false, _) => sub = sub.group(),
+                // A submenu of the other open windows.
+                (true, None) if c.id() == "move-tab-to-window" => {
+                    if c.is_enabled(s) {
+                        let targets = crate::windows::others(s)
+                            .into_iter()
+                            .fold(Rows::new(), |r, (key, label)| r.item(Item::new(format!("move-win-{key}"), label)))
+                            .done();
+                        sub = sub.item_if(!targets.is_empty(), Item::new(c.id(), c.title()).submenu(targets));
+                    }
+                }
                 (true, None) => sub = sub.item_if(c.is_enabled(s), item_of(i, c)),
                 // A submenu of the neighbouring entries that share it.
                 (true, Some(title)) => {
@@ -349,6 +379,12 @@ fn menus(s: &App, rows: Rows, item_of: &dyn Fn(usize, &Command) -> Item) -> Rows
             }
             k += 1;
         }
+        if *name == "Window" && !cfg!(target_arch = "wasm32") && s.windows.count() > 1 {
+            sub = sub.group();
+            for (key, label, is_current) in crate::windows::list(s) {
+                sub = sub.item(Item::new(format!("focus-win-{key}"), label).checked(is_current));
+            }
+        }
         let sub = sub.done();
         menu.item_if(!sub.is_empty(), Item::new(*name, menu_name(name)).submenu(sub))
     })
@@ -361,6 +397,15 @@ pub fn pick(s: &mut App, id: &str, tx: &mut Tx) {
     }
     if let Some(path) = id.strip_prefix("recent-").and_then(|i| i.parse::<usize>().ok()).and_then(|i| s.recent.get(i).cloned()) {
         return s.open_path(path);
+    }
+    if let Some(key) = id.strip_prefix("move-win-") {
+        if let Some(tab_id) = s.tab().map(|t| t.id) {
+            crate::windows::move_tab_to_window(s, tab_id, key, tx);
+        }
+        return;
+    }
+    if let Some(key) = id.strip_prefix("focus-win-") {
+        return crate::windows::focus(s, key, tx);
     }
     if let Some(c) = id.parse::<usize>().ok().and_then(|i| commands::all().get(i)) {
         c.run(s, tx);

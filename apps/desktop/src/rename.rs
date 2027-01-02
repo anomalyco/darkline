@@ -309,8 +309,8 @@ pub fn commit(s: &mut App, tx: &mut Tx) {
     let target = parent.join(&resolved);
     let case_only = resolved.to_lowercase() == orig_name.to_lowercase();
 
-    // Refuse colliding with another open tab's path (even if its file was removed externally).
-    if s.tabs.iter().any(|t| !t.start && !t.edit.untitled && !paths_collide(&t.path, &old_path) && paths_collide(&t.path, &target)) {
+    // Refuse colliding with another open tab's path in any window (even if its file was removed externally).
+    if s.all_tabs().any(|t| !t.start && !t.edit.untitled && !paths_collide(&t.path, &old_path) && paths_collide(&t.path, &target)) {
         if let Some(st) = s.rename.as_mut() {
             st.error = Some(t::mobile_name_taken(&resolved));
         }
@@ -350,32 +350,40 @@ fn apply_renamed(s: &mut App, old_path: &Path, new_path: &Path, new_name: &str, 
     let scope_saved = crate::files::remember_renamed_scope(old_path, new_path);
     let stamp = crate::files::watch::Stamp::read(new_path);
 
-    // Update the renamed tab and any duplicate tab pointing at the exact same file on disk; every
-    // other tab stays untouched.
-    let mut affected: Vec<(usize, u64)> = Vec::new();
-    for (i, tab) in s.tabs.iter_mut().enumerate() {
-        if tab.start || tab.edit.untitled || tab.path != old_path {
-            continue;
+    // Update the renamed tab and any duplicate tab in any window pointing at the exact same file
+    // on disk; every other tab stays untouched.
+    let mut affected_ids: Vec<u64> = Vec::new();
+    crate::windows::for_each_window(s, |s| {
+        let mut renamed_here: Vec<u64> = Vec::new();
+        for tab in s.tabs.iter_mut() {
+            if tab.start || tab.edit.untitled || tab.path != old_path {
+                continue;
+            }
+            tab.title = new_name.to_owned();
+            tab.path = new_path.to_path_buf();
+            tab._scope = crate::files::acquire_scope(new_path);
+            if let Some(ed) = tab.edit.editor.as_mut() {
+                ed.doc.moved(new_path);
+            }
+            // Replacing the inbox drops the old watcher entry and seeds the new one with the
+            // current stamp so our own rename never triggers an external-change reload prompt.
+            s.watcher.follow(tab, stamp);
+            renamed_here.push(tab.id);
         }
-        tab.title = new_name.to_owned();
-        tab.path = new_path.to_path_buf();
-        tab._scope = crate::files::acquire_scope(new_path);
-        if let Some(ed) = tab.edit.editor.as_mut() {
-            ed.doc.moved(new_path);
+        for &id in &renamed_here {
+            s.note_renamed(id, old_path, new_path);
         }
-        // Replacing the inbox drops the old watcher entry and seeds the new one with the current
-        // stamp so our own rename never triggers an external-change reload prompt.
-        s.watcher.follow(tab, stamp);
-        affected.push((i, tab.id));
+        affected_ids.extend(renamed_here);
+    });
+    if !affected_ids.is_empty() {
+        crate::recovery::renamed(s, &affected_ids, old_path);
     }
 
     for (id, p) in &mut s.deferred {
-        if *p == old_path && affected.iter().any(|&(_, aid)| aid == *id) {
+        if *p == old_path && affected_ids.contains(id) {
             *p = new_path.to_path_buf();
         }
     }
-
-    crate::recovery::renamed(s, &affected, old_path);
 
     crate::recents::rename(s, old_path, new_path);
 
@@ -398,15 +406,12 @@ fn apply_renamed(s: &mut App, old_path: &Path, new_path: &Path, new_name: &str, 
     }
 
     crate::synctex::on_tab_closed(old_path, false);
-    for &(_, id) in &affected {
+    for &id in &affected_ids {
         crate::synctex::on_doc_reloaded(s, id);
     }
 
     if scope_saved {
         crate::files::forget_scope(old_path);
-    }
-    for &(_, id) in &affected {
-        s.note_renamed(id, old_path, new_path);
     }
     s.mark_dirty();
     crate::menu::refresh();
