@@ -1367,6 +1367,7 @@ name = "hayro-font"
 version = "0.5.0"
 dependencies = [
  "bitflags",
+ "encoding_rs",
  "hayro-cmap",
  "hayro-syntax",
  "kurbo",

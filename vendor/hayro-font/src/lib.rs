@@ -115,11 +115,7 @@ impl<'a> Font<'a> {
 
                 f.map_code(code as u8)
             }
-            FontType::TrueType(t) => {
-                debug_assert!(code <= u8::MAX as u32);
-
-                t.map_code(code as u8)
-            }
+            FontType::TrueType(t) => t.map_code(code),
             FontType::Type0(t) => t.map_code(code),
             FontType::Type3(t) => {
                 debug_assert!(code <= u8::MAX as u32);
@@ -148,7 +144,7 @@ impl<'a> Font<'a> {
     pub fn glyph_fit(&self, glyph: GlyphId, code: u32) -> Affine {
         match &self.0 {
             FontType::Type1(t) => t.glyph_fit(glyph, code as u8),
-            FontType::TrueType(t) => t.glyph_fit(glyph, code as u8),
+            FontType::TrueType(t) => t.glyph_fit(glyph, code),
             FontType::Type0(t) => t.glyph_fit(glyph, code),
             FontType::Type3(_) => Affine::IDENTITY,
         }
@@ -162,11 +158,7 @@ impl<'a> Font<'a> {
 
                 Vec2::new(t.glyph_width(code as u8).unwrap_or(0.0) as f64, 0.0)
             }
-            FontType::TrueType(t) => {
-                debug_assert!(code <= u8::MAX as u32);
-
-                Vec2::new(t.glyph_width(code as u8) as f64, 0.0)
-            }
+            FontType::TrueType(t) => Vec2::new(t.glyph_width(code) as f64, 0.0),
             FontType::Type0(t) => t.code_advance(code),
             FontType::Type3(t) => {
                 debug_assert!(code <= u8::MAX as u32);
@@ -190,7 +182,7 @@ impl<'a> Font<'a> {
     pub fn read_code(&self, bytes: &[u8], offset: usize) -> (u32, usize) {
         match &self.0 {
             FontType::Type1(_) => (bytes[offset] as u32, 1),
-            FontType::TrueType(_) => (bytes[offset] as u32, 1),
+            FontType::TrueType(t) => t.read_code(bytes, offset),
             FontType::Type0(t) => t.read_code(bytes, offset),
             FontType::Type3(_) => (bytes[offset] as u32, 1),
         }
@@ -544,6 +536,8 @@ pub struct FallbackFontQuery {
     pub is_small_cap: bool,
     /// The character collection (registry/ordering) if this is a CID font.
     pub character_collection: Option<CharacterCollection>,
+    /// Patched: the font's name is GBK-encoded Chinese (a simple font, so no CID collection).
+    pub gbk_name: bool,
 }
 
 impl FallbackFontQuery {
@@ -554,6 +548,7 @@ impl FallbackFontQuery {
 
         let mut data = Self {
             post_script_name,
+            gbk_name: gbk_name(dict),
             ..Default::default()
         };
 
@@ -648,8 +643,30 @@ impl Default for FallbackFontQuery {
             is_bold: false,
             is_small_cap: false,
             character_collection: None,
+            gbk_name: false,
         }
     }
+}
+
+/// Patched: old Chinese PDFs write raw GBK bytes in a simple font's `/BaseFont` (e.g.
+/// `/#CB#CE#CC#E5`, 宋体) or descriptor `/FontName`, where `Name::as_str` gives a placeholder.
+pub(crate) fn gbk_name(dict: &Dict<'_>) -> bool {
+    let decode = |bytes: &[u8]| {
+        let (name, _, had_errors) = encoding_rs::GBK.decode(bytes);
+        !had_errors && name.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+    };
+    dict.get::<Name<'_>>(BASE_FONT)
+        .is_some_and(|n| decode(n.as_ref()))
+        || dict
+            .get::<Dict<'_>>(FONT_DESC)
+            .and_then(|d| d.get::<Name<'_>>(FONT_NAME))
+            .is_some_and(|n| decode(n.as_ref()))
+}
+
+/// Patched: decode a two-byte GBK character code, rejecting invalid pairs (`U+FFFD`).
+pub(crate) fn gbk_char(bytes: &[u8]) -> Option<char> {
+    let (s, _, had_errors) = encoding_rs::GBK.decode(bytes);
+    (!had_errors).then(|| s.chars().next()).flatten()
 }
 
 /// The font stretch.

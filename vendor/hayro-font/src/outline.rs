@@ -35,7 +35,7 @@ impl OutlineFont {
     pub(crate) fn program(&self, code: u32) -> FontProgram {
         match self {
             Self::Type1(t) => t.program(code as u8),
-            Self::TrueType(t) => t.program(code as u8),
+            Self::TrueType(t) => t.program(code),
             Self::Type0(t) => t.program(),
         }
     }
@@ -54,7 +54,7 @@ impl OutlineFont {
     pub(crate) fn glyph_fit(&self, glyph: crate::GlyphId, char_code: u32) -> kurbo::Affine {
         match self {
             Self::Type1(t) => t.glyph_fit(glyph, char_code as u8),
-            Self::TrueType(t) => t.glyph_fit(glyph, char_code as u8),
+            Self::TrueType(t) => t.glyph_fit(glyph, char_code),
             Self::Type0(t) => t.glyph_fit(glyph, char_code),
         }
     }
@@ -79,7 +79,7 @@ impl OutlineFont {
     pub(crate) fn glyph_advance_width(&self, char_code: u32) -> Option<f32> {
         match self {
             Self::Type1(t) => t.glyph_width(char_code as u8),
-            Self::TrueType(t) => Some(t.glyph_width(char_code as u8)),
+            Self::TrueType(t) => Some(t.glyph_width(char_code)),
             Self::Type0(t) => Some(t.code_advance(char_code).x as f32),
         }
     }

@@ -41,6 +41,9 @@ path = "src/lib.rs"
 [dependencies.bitflags]
 version = "2.10"
 
+[dependencies.encoding_rs]
+version = "0.8"
+
 [dependencies.hayro-cmap]
 version = "0.1.1"
 # Patched: the vendored hayro-cmap, whose codespace ranges cid.rs reads (upstream's workspace has

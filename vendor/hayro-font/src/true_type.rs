@@ -4,8 +4,9 @@ use crate::generated::{glyph_names, mac_os_roman, mac_roman, standard};
 use crate::program::{CmapPlatform, CmapSubtable, FontProgram, ProgramKind};
 use crate::standard_font::{StandardFont, StandardKind, select_standard_font};
 use crate::{
-    Encoding, FallbackFontQuery, FontFlags, FontQuery, glyph_fit, glyph_name_to_unicode,
-    LazyToUnicode, read_to_unicode_lazy, strip_subset_prefix, to_unicode_lookup, unicode_from_name,
+    Encoding, FallbackFontQuery, FontFlags, FontQuery, gbk_char, gbk_name, glyph_fit,
+    glyph_name_to_unicode, LazyToUnicode, read_to_unicode_lazy, strip_subset_prefix,
+    to_unicode_lookup, unicode_from_name,
 };
 use hayro_cmap::BfString;
 use hayro_syntax::object::Array;
@@ -22,16 +23,24 @@ use std::ops::Deref;
 pub(crate) struct TrueTypeFont {
     kind: Kind,
     to_unicode: Option<LazyToUnicode>,
+    /// Patched: a non-embedded GBK-named simple font whose text uses GBK double-byte codes
+    /// under `/WinAnsiEncoding` and has no `/ToUnicode`.
+    gbk: bool,
 }
 
 impl TrueTypeFont {
     pub(crate) fn new(dict: &Dict<'_>, loader: &FontLoader<'_>) -> Option<Self> {
         let to_unicode = read_to_unicode_lazy(dict, loader.cmap_resolver);
+        let (encoding, _) = read_encoding(dict);
+        let gbk = !dict.contains_key(TO_UNICODE)
+            && matches!(encoding, Encoding::WinAnsi)
+            && gbk_name(dict);
 
         if let Some(embedded) = EmbeddedKind::new(dict, loader) {
             return Some(Self {
                 kind: Kind::Embedded(embedded),
                 to_unicode,
+                gbk,
             });
         }
 
@@ -47,6 +56,7 @@ impl TrueTypeFont {
                     &loader.programs,
                 )?),
                 to_unicode: to_unicode.clone(),
+                gbk,
             })
         };
 
@@ -58,6 +68,7 @@ impl TrueTypeFont {
             return Some(Self {
                 kind: Kind::Standard(standard),
                 to_unicode,
+                gbk,
             });
         }
 
@@ -65,6 +76,7 @@ impl TrueTypeFont {
             return Some(Self {
                 kind: Kind::Embedded(substitute),
                 to_unicode,
+                gbk,
             });
         }
 
@@ -72,16 +84,40 @@ impl TrueTypeFont {
             Some(Self {
                 kind: Kind::Standard(standard),
                 to_unicode,
+                gbk,
             })
         } else {
             fallback()
         }
     }
 
-    pub(crate) fn program(&self, code: u8) -> FontProgram {
+    /// Patched: read a GBK pair as one code, and skip the producer's trailing separator space.
+    pub(crate) fn read_code(&self, bytes: &[u8], offset: usize) -> (u32, usize) {
+        if self.gbk {
+            if let Some([b0, b1]) = bytes.get(offset..offset + 2)
+                && (0x81..=0xFE).contains(b0)
+                && (0x40..=0xFE).contains(b1)
+                && *b1 != 0x7F
+                && gbk_char(&[*b0, *b1]).is_some()
+            {
+                return (u32::from(*b0) << 8 | u32::from(*b1), 2);
+            }
+            if bytes.get(offset) == Some(&b' ')
+                && offset >= 2
+                && (0x81..=0xFE).contains(&bytes[offset - 2])
+                && gbk_char(&bytes[offset - 2..offset]).is_some()
+                && bytes.get(offset + 1).is_none_or(|b| (0x81..=0xFE).contains(b))
+            {
+                return (0, 1);
+            }
+        }
+        (bytes[offset] as u32, 1)
+    }
+
+    pub(crate) fn program(&self, code: u32) -> FontProgram {
         match &self.kind {
             Kind::Embedded(e) => e.base_font.clone(),
-            Kind::Standard(s) => s.program(code).clone(),
+            Kind::Standard(s) => s.program(code as u8).clone(),
         }
     }
 
@@ -93,10 +129,10 @@ impl TrueTypeFont {
         }
     }
 
-    pub(crate) fn glyph_fit(&self, glyph: GlyphId, code: u8) -> kurbo::Affine {
+    pub(crate) fn glyph_fit(&self, glyph: GlyphId, code: u32) -> kurbo::Affine {
         match &self.kind {
             Kind::Embedded(e) => e.glyph_fit(glyph, code),
-            Kind::Standard(s) => s.glyph_fit(glyph, code),
+            Kind::Standard(s) => s.glyph_fit(glyph, code as u8),
         }
     }
 
@@ -161,17 +197,17 @@ impl TrueTypeFont {
         }
     }
 
-    pub(crate) fn map_code(&self, code: u8) -> GlyphId {
+    pub(crate) fn map_code(&self, code: u32) -> GlyphId {
         match &self.kind {
             Kind::Embedded(e) => e.map_code(code),
-            Kind::Standard(s) => s.map_code(code),
+            Kind::Standard(s) => s.map_code(code as u8),
         }
     }
 
-    pub(crate) fn glyph_width(&self, code: u8) -> f32 {
+    pub(crate) fn glyph_width(&self, code: u32) -> f32 {
         match &self.kind {
             Kind::Embedded(e) => e.glyph_width(code),
-            Kind::Standard(s) => s.glyph_width(code).unwrap_or(0.0),
+            Kind::Standard(s) => s.glyph_width(code as u8).unwrap_or(0.0),
         }
     }
 
@@ -180,6 +216,10 @@ impl TrueTypeFont {
             && let Some(c) = to_unicode_lookup(to_unicode, code)
         {
             return Some(c);
+        }
+
+        if self.gbk && code > u8::MAX as u32 {
+            return gbk_char(&(code as u16).to_be_bytes()).map(BfString::Char);
         }
 
         match &self.kind {
@@ -296,7 +336,16 @@ impl EmbeddedKind {
             .or_else(|| standard::get(code))
     }
 
-    fn map_code(&self, code: u8) -> GlyphId {
+    fn map_code(&self, code: u32) -> GlyphId {
+        if code == 0 {
+            return GlyphId::NOTDEF;
+        }
+        if code > u8::MAX as u32 {
+            return gbk_char(&(code as u16).to_be_bytes())
+                .and_then(|c| self.base_font.cmap_glyph(c))
+                .filter(|g| *g != GlyphId::NOTDEF)
+                .unwrap_or(GlyphId::NOTDEF);
+        }
         self.code_to_glyph[code as usize]
     }
 
@@ -311,13 +360,14 @@ impl EmbeddedKind {
     }
 
     fn char_code_to_unicode(&self, code: u8) -> Option<BfString> {
+        let code32 = u32::from(code);
         if !self.substitute && !self.is_non_symbolic() && !self.base_font.has_cff_outlines() {
             // Patched: symbolic embedded TrueType fonts select glyphs directly via the font's
             // own `cmap` (ISO 32000-1 §9.6.6.4), never StandardEncoding. Recover Unicode from
             // the embedded font's genuine Unicode `cmap` or `post` v2.0 glyph names (or an
             // explicit PDF `/Differences` entry), and never leak raw ASCII/StandardEncoding
             // bytes (e.g. `0x4B` -> `'K'`) when a subset glyph is omitted from `/ToUnicode`.
-            return self.glyph_unicode(self.map_code(code)).or_else(|| {
+            return self.glyph_unicode(self.map_code(code32)).or_else(|| {
                 self.differences
                     .get(&code)
                     .map(String::as_str)
@@ -332,16 +382,16 @@ impl EmbeddedKind {
                 .and_then(|name| glyph_name_to_unicode(name, self.is_zapf_dingbats))
                 .or_else(|| {
                     (!self.substitute)
-                        .then(|| self.glyph_unicode(self.map_code(code)))
+                        .then(|| self.glyph_unicode(self.map_code(code32)))
                         .flatten()
                 });
         }
 
         if !self.substitute {
-            if let Some(u) = self.glyph_unicode(self.map_code(code)) {
+            if let Some(u) = self.glyph_unicode(self.map_code(code32)) {
                 return Some(u);
             }
-            if self.map_code(code) == GlyphId::NOTDEF {
+            if self.map_code(code32) == GlyphId::NOTDEF {
                 return None;
             }
         }
@@ -455,9 +505,9 @@ impl EmbeddedKind {
 
     /// Patched: a substitute's glyph is fitted to the width the PDF gives it (`glyph_fit`): the
     /// family's own metrics, in another version than the PDF was made with, may differ a little.
-    fn glyph_fit(&self, glyph: GlyphId, code: u8) -> kurbo::Affine {
+    fn glyph_fit(&self, glyph: GlyphId, code: u32) -> kurbo::Affine {
         if self.substitute
-            && let Some(Width::Value(expected)) = self.widths.get(code as usize).copied()
+            && let Some(expected) = self.expected_width(code)
             && let Some(actual) = self.base_font.advance_width(glyph)
         {
             return glyph_fit(expected, actual);
@@ -465,7 +515,28 @@ impl EmbeddedKind {
         kurbo::Affine::IDENTITY
     }
 
-    fn glyph_width(&self, code: u8) -> f32 {
+    /// Patched: a GBK pair occupies its two bytes' widths in the PDF.
+    fn expected_width(&self, code: u32) -> Option<f32> {
+        let value = |b: u8| match self.widths.get(b as usize).copied() {
+            Some(Width::Value(w)) => Some(w),
+            _ => None,
+        };
+        if code > u8::MAX as u32 {
+            let [b0, b1] = (code as u16).to_be_bytes();
+            return Some(value(b0)? + value(b1)?);
+        }
+        value(code as u8)
+    }
+
+    fn glyph_width(&self, code: u32) -> f32 {
+        if code > u8::MAX as u32 {
+            let [b0, b1] = (code as u16).to_be_bytes();
+            let width = |b: u8| match self.widths.get(b as usize).copied() {
+                Some(Width::Value(w)) => w,
+                _ => self.missing_width,
+            };
+            return width(b0) + width(b1);
+        }
         match self.widths.get(code as usize).copied() {
             Some(Width::Value(w)) => w,
             Some(Width::Missing) => self.missing_width,
