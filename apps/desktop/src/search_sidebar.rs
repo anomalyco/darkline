@@ -340,6 +340,7 @@ pub fn open(s: &mut App, tx: &mut Tx) {
     if crate::overlay::active(s) || s.tab().is_none_or(|t| t.doc.is_none() || t.reading.on) {
         return;
     }
+    s.stop_key_scroll();
     crate::edit::show_panel(s, Panel::Search);
     sync_input(s);
     s.search_sidebar.reveal = s.tab().and_then(|t| t.search.current);

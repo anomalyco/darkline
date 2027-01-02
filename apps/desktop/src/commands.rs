@@ -853,17 +853,25 @@ fn screen(s: &mut App, tx: &mut Tx, down: bool) {
         tx.scroll_page("reading", if down { 1 } else { -1 });
         return;
     }
-    let h = (s.viewport[1] - 40.0).max(0.0);
-    let dy = fitted_screen(s, down).unwrap_or(if down { h } else { -h });
-    s.key_scroll_step(0.0, dy, tx.clock());
+    if s.overlay.active {
+        return;
+    }
+    let allow_glide = crate::keymap::can_key_glide(s, tx);
+    let glide = allow_glide && crate::app::smooth_scroll() && !s.reduced_motion.get();
+    if let Some(target_y) = fitted_screen_target(s, down, glide) {
+        s.key_scroll_to_y(target_y, tx.clock(), allow_glide);
+    } else {
+        let h = (s.viewport[1] - 40.0).max(0.0);
+        s.key_scroll_step(0.0, if down { h } else { -h }, tx.clock(), allow_glide);
+    }
     if s.tab().is_some_and(|t| t.view.key_scrolling()) {
         tx.wake_after(std::time::Duration::ZERO);
     }
 }
 
-/// The usual 40-point overlap drifts out of alignment in Fit Page. Use the next
-/// row's actual top, keeping the overlap if a taller page would skip content.
-fn fitted_screen(s: &App, down: bool) -> Option<f32> {
+/// The usual 40-point overlap drifts out of alignment in Fit Page. Returns the next
+/// row's actual target scroll coordinate, keeping the overlap if a taller page would skip content.
+fn fitted_screen_target(s: &App, down: bool, glide: bool) -> Option<f32> {
     let view = &s.tab()?.view;
     if view.fit != Fit::Page || view.layout.arrange.grid() || s.overlay.active {
         return None;
@@ -875,15 +883,19 @@ fn fitted_screen(s: &App, down: bool) -> Option<f32> {
     let maxy = (view.layout.height - s.viewport[1]).max(0.0);
     // Rapid page steps during an in-flight glide step on from where the glide is heading,
     // not from where the page still sits.
-    let base_y = view
-        .key_scroll_to()
-        .map(|to| to[1])
-        .filter(|&to| if down { to >= view.scroll[1] } else { to <= view.scroll[1] })
-        .unwrap_or(view.scroll[1]);
+    let base_y = if glide {
+        view.key_scroll_to()
+            .map(|to| to[1])
+            .filter(|&to| if down { to >= view.scroll[1] } else { to <= view.scroll[1] })
+            .unwrap_or(view.scroll[1])
+    } else {
+        view.scroll[1]
+    };
     let mut row = view.layout.row_of(view.current_page_at(base_y, s.viewport));
     loop {
         let target = if down { row.end } else { row.start.checked_sub(1)? };
-        let dy = view.layout.row_tops.get(target)? - crate::layout::GAP - base_y;
+        let target_y = view.layout.row_tops.get(target)? - crate::layout::GAP;
+        let dy = target_y - base_y;
         let signed = if down { dy } else { -dy };
         if !signed.is_finite() || signed > s.viewport[1] {
             return None;
@@ -895,9 +907,9 @@ fn fitted_screen(s: &App, down: bool) -> Option<f32> {
             // in the requested direction; otherwise keep walking to the next row
             // instead of scrolling backward or deadlocking.
             let base_snapped = (base_y.clamp(0.0, maxy) * scale).round() / scale;
-            let snapped = ((base_y + dy).clamp(0.0, maxy) * scale).round() / scale;
+            let snapped = (target_y.clamp(0.0, maxy) * scale).round() / scale;
             if if down { snapped > base_snapped } else { snapped < base_snapped } {
-                return Some(dy);
+                return Some(target_y.clamp(0.0, maxy));
             }
         }
         row = view.layout.row_of(target);
@@ -960,9 +972,10 @@ fn two_selected(s: &App) -> bool {
     crate::edit::page_commands::count(s) >= 2
 }
 
-/// The page view's own keys: not in reading mode, whose column is a scroll view of its own.
+/// The page view's own keys: not in reading mode or the revision overlay, which have their own
+/// scroll views.
 fn on_pages(s: &App) -> bool {
-    !crate::reading::active(s)
+    !crate::reading::active(s) && !s.overlay.active
 }
 
 /// A line's scroll by the arrows.
@@ -972,10 +985,10 @@ const LINE: f32 = 48.0;
 /// keyboard scroll physics; a palette, menu or direct call steps once and settles.
 fn scroll_arrow(s: &mut App, tx: &mut Tx, axis: usize, dir: i8) {
     if s.key_trigger.is_some() {
-        s.key_scroll_press(axis, dir, LINE, tx.key_repeat(), tx.clock());
+        s.key_scroll_press(axis, dir, LINE, tx.key_repeat(), tx.clock(), crate::keymap::can_key_scroll(s, tx));
     } else {
         let d = if axis == 0 { (f32::from(dir) * LINE, 0.0) } else { (0.0, f32::from(dir) * LINE) };
-        s.key_scroll_step(d.0, d.1, tx.clock());
+        s.key_scroll_step(d.0, d.1, tx.clock(), crate::keymap::can_key_glide(s, tx));
     }
     if s.tab().is_some_and(|t| t.view.key_scrolling()) {
         tx.wake_after(std::time::Duration::ZERO);

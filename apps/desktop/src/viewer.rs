@@ -1942,6 +1942,16 @@ mod tests {
         rt.on_key = Some(crate::keymap::after);
         rt.hooks.on_key_capture = Some(crate::keymap::dispatch);
         rt.hooks.on_key_up_capture = Some(crate::keymap::key_up_capture);
+        rt.hooks.on_mods = Some(|s: &mut App, m: rune::Mods, tx: &mut rune::Tx| {
+            crate::keymap::alt_mods(s, m, tx);
+        });
+        rt.hooks.on_visibility = Some(|s: &mut App, visible: bool, _tx: &mut rune::Tx| {
+            if !visible {
+                s.stop_key_scroll();
+                s.held = None;
+                s.space = None;
+            }
+        });
         rt.frame(0.0);
         rt
     }
@@ -2450,16 +2460,118 @@ mod tests {
             frame(&mut rt);
             assert_eq!(rt.state.search_edit.text, "a", "the Find field does not have the keys");
             assert_eq!(view(&rt.state).scroll[1], at);
-            for what in ["Down", "Up"] {
-                let key = || if what == "Down" { rune::Key::Down } else { rune::Key::Up };
-                rt.key(key_ev(key(), no_mods()));
+            for (what, key) in [
+                ("Down", rune::Key::Down),
+                ("Up", rune::Key::Up),
+                ("PageDown", rune::Key::PageDown),
+                ("PageUp", rune::Key::PageUp),
+            ] {
+                rt.key(key_ev(key.clone(), no_mods()));
                 frame(&mut rt);
                 assert_eq!(view(&rt.state).scroll[1], at, "{what} while Find is focused moved the page");
                 assert!(!view(&rt.state).key_scrolling(), "{what} while Find is focused started key scrolling");
-                let _ = rt.key_up(key_ev(key(), no_mods()));
+                let _ = rt.key_up(key_ev(key, no_mods()));
                 frame(&mut rt);
                 assert!(!view(&rt.state).key_scrolling());
             }
+        });
+    }
+
+    /// Grid view glides full screens on Page Down, Shift/non-ASCII rebound chords release cleanly,
+    /// hide-without-blur stops held scroll immediately, and `go_to_hit` stops in-flight scroll
+    /// even when the hit is already inside the viewport.
+    #[test]
+    fn keyboard_scroll_grid_rebound_visibility_and_search_hit_safety() {
+        // 1. Page Grid: Page Down glides the full screen (not truncated to a single lead frame).
+        crate::config::with_test("version = 1\n", || {
+            let mut s = app([800.0, 600.0]);
+            // Give the fixture enough pages that a 4-up grid overflows vertically.
+            let pages = std::sync::Arc::new(vec![reader_core::Size::new(612.0, 792.0); 40]);
+            let vp = s.viewport;
+            s.tab_mut().unwrap().view.layout = crate::layout::Layout::new(pages, 1.0, vp, 1.0);
+            crate::arrange::toggle_grid(&mut s);
+            assert!(crate::arrange::grid(&s), "fixture did not enter grid view");
+            let mut rt = key_rt(s);
+            let max_y = (view(&rt.state).layout.height - rt.state.viewport[1]).max(0.0);
+            assert!(max_y > 600.0, "grid fixture too short: max_y={max_y}");
+            let expected = (rt.state.viewport[1] - 40.0).min(max_y);
+            rt.key(key_ev(rune::Key::PageDown, no_mods()));
+            frame(&mut rt);
+            let mut steps = 0;
+            while view(&rt.state).key_scrolling() && steps < 240 {
+                frame(&mut rt);
+                steps += 1;
+            }
+            assert!(!view(&rt.state).key_scrolling(), "grid Page Down never settled");
+            assert!((view(&rt.state).scroll[1] - expected).abs() <= 1.0, "grid Page Down landed at {}, expected {expected}", view(&rt.state).scroll[1]);
+        });
+
+        // 2. Rebound Shift+Down releases when Shift comes up, and rebound non-ASCII key releases
+        //    even when Shift changes its case before key-up.
+        crate::keymap::with_test_keymap("version = 1\n[shortcuts]\nscroll-down = \"shift+down\"\nscroll-up = \"ö\"\n", || {
+            let mut rt = key_rt(app([800.0, 600.0]));
+            let shift = rune::Mods { shift: true, ..Default::default() };
+            rt.key(key_ev(rune::Key::Down, shift));
+            frame(&mut rt);
+            assert!(view(&rt.state).key_scroll_held(), "Shift+Down did not start hold");
+            // Releasing Shift while Down is still physically down must release the hold.
+            rt.update(|s, tx| crate::keymap::alt_mods(s, no_mods(), tx));
+            frame(&mut rt);
+            assert!(!view(&rt.state).key_scroll_held(), "releasing Shift left Shift+Down stuck held");
+            let mut steps = 0;
+            while view(&rt.state).key_scrolling() && steps < 180 {
+                frame(&mut rt);
+                steps += 1;
+            }
+            assert!(!view(&rt.state).key_scrolling(), "Shift+Down did not settle after Shift up");
+
+            // Non-ASCII rebound key: hold 'ö', release uppercase 'Ö' (no modifiers event).
+            rt.update(|s, _| {
+                let _ = s.scroll_by(0.0, 300.0);
+            });
+            frame(&mut rt);
+            rt.key(key_ev(rune::Key::Text("ö".into()), no_mods()));
+            frame(&mut rt);
+            assert!(view(&rt.state).key_scroll_held(), "rebound non-ASCII key did not start hold");
+            let _ = rt.key_up(key_ev(rune::Key::Text("Ö".into()), rune::Mods { shift: true, ..Default::default() }));
+            frame(&mut rt);
+            assert!(!view(&rt.state).key_scroll_held(), "non-ASCII key-up with shifted case left hold stuck");
+        });
+
+        // 3. Hide without blur (`set_live_visible(false)`) stops held keyboard scrolling immediately.
+        crate::config::with_test("version = 1\n", || {
+            let mut rt = key_rt(app([800.0, 600.0]));
+            rt.key(key_ev(rune::Key::Down, no_mods()));
+            for _ in 0..5 {
+                frame(&mut rt);
+            }
+            assert!(view(&rt.state).key_scroll_held());
+            rt.set_live_visible(false);
+            frame(&mut rt);
+            assert!(!view(&rt.state).key_scrolling() && !view(&rt.state).key_scroll_held(), "hide-without-blur left key scroll active");
+        });
+
+        // 4. `go_to_hit` stops an in-flight keyboard scroll even when the match is already visible.
+        crate::config::with_test("version = 1\n", || {
+            let mut rt = key_rt(app([800.0, 600.0]));
+            rt.key(key_ev(rune::Key::PageDown, no_mods()));
+            frame(&mut rt);
+            assert!(view(&rt.state).key_scrolling());
+            rt.update(|s, _| {
+                let tab = s.tab_mut().unwrap();
+                tab.search.pages.insert(0, 1);
+                tab.search.resolved.insert(
+                    0,
+                    vec![reader_core::SearchHit {
+                        page: 0,
+                        rects: vec![reader_core::Rect { x0: 10.0, y0: 10.0, x1: 60.0, y1: 30.0 }],
+                        start: 0,
+                        end: 1,
+                    }],
+                );
+                s.go_to_hit(0, 0);
+            });
+            assert!(!view(&rt.state).key_scrolling(), "go_to_hit on an in-viewport match left key scroll running");
         });
     }
 

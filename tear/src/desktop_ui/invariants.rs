@@ -71,6 +71,15 @@ pub fn build_app(bug: Option<&str>) -> reader_desktop::rune::App<App> {
         .on_focus(|s: &mut App, focused: bool, _tx: &mut Tx| {
             if !focused {
                 s.stop_key_scroll();
+                s.held = None;
+                s.space = None;
+            }
+        })
+        .on_visibility(|s: &mut App, visible: bool, _tx: &mut Tx| {
+            if !visible {
+                s.stop_key_scroll();
+                s.held = None;
+                s.space = None;
             }
         })
         .on_popup_menu(|s: &mut App, req: PopupMenuRequest, _tx: &mut Tx| {

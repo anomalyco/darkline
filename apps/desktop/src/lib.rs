@@ -486,6 +486,14 @@ pub fn build_headless_app(size: (f32, f32)) -> rune::App<app::App> {
                 link_preview::dismiss(s);
             }
         })
+        .on_visibility(|s: &mut App, visible: bool, _tx: &mut Tx| {
+            if !visible {
+                s.stop_key_scroll();
+                s.held = None;
+                s.space = None;
+                link_preview::dismiss(s);
+            }
+        })
         .on_rest(rest::on_rest)
         .on_close_request(edit::on_close_request)
         .on_quit_request(edit::on_quit_request)
@@ -687,9 +695,20 @@ pub fn run() {
     i18n::init();
     launch::mark("i18n.started");
     let app = if cfg!(target_os = "macos") { menu::items(None).into_iter().fold(app, rune::App::menu_item) } else { app };
-    // Minimised, the working set goes back to Windows (rest.rs).
-    #[cfg(windows)]
-    let app = app.on_visibility(rest::on_visibility);
+    // Hidden without a blur (e.g. tab hidden on web or minimized): stop any held keyboard scroll;
+    // on Windows, also trim the minimised working set (rest.rs).
+    let app = app.on_visibility(|s: &mut App, visible: bool, tx: &mut Tx| {
+        if !visible {
+            s.stop_key_scroll();
+            s.held = None;
+            s.space = None;
+            link_preview::dismiss(s);
+        }
+        #[cfg(windows)]
+        rest::on_visibility(s, visible, tx);
+        #[cfg(not(windows))]
+        let _ = tx;
+    });
     #[cfg(any(windows, target_os = "linux"))]
     let app = app.on_open_args(|app, launch, _| {
         if boot::open_args(app, launch) {

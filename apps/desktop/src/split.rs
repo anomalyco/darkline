@@ -446,6 +446,7 @@ pub fn open_with(s: &mut App, id: u64) {
         toggle(s);
         return;
     }
+    s.stop_key_scroll();
     if shown(s) {
         separate(s);
     }
@@ -460,6 +461,7 @@ pub fn open_with(s: &mut App, id: u64) {
 /// the right pane, next to the left one in the strip; `focused` moves the focus there.
 pub fn adopt(s: &mut App, i: usize, focused: bool) {
     let Some(left) = s.split.as_ref().and_then(|sp| sp.sides[0]) else { return };
+    s.stop_key_scroll();
     let id = s.tabs[i].id;
     if id == left {
         pick_this(s);
@@ -500,11 +502,12 @@ pub fn adopt(s: &mut App, i: usize, focused: bool) {
 
 /// The chooser's This Document: a second view of the left pane's document, at its page.
 pub fn pick_this(s: &mut App) {
-    let scale = s.scale;
-    let Some(tab) = s.tab_mut() else { return };
-    if tab.doc.is_none() {
+    if s.tab().is_none_or(|t| t.doc.is_none()) {
         return;
     }
+    s.stop_key_scroll();
+    let scale = s.scale;
+    let Some(tab) = s.tab_mut() else { return };
     let w = &tab.view;
     let mut v = crate::tab::new_view(w.page_theme);
     (v.layout, v.fit, v.scroll, v.cover, v.r2l, v.current, v.placed, v.viewport) = (w.layout.clone(), w.fit, w.scroll, w.cover, w.r2l, w.current, w.placed, w.viewport);
@@ -528,6 +531,7 @@ pub fn pick_this(s: &mut App) {
 /// of this document (splitting first).
 pub fn open_link(s: &mut App, page: usize, top: Option<f32>) {
     let Some(id) = s.tab().map(|t| t.id) else { return };
+    s.stop_key_scroll();
     let same = s.split.as_ref().is_some_and(|sp| shown(s) && sp.same() && !sp.choosing());
     if !same {
         if shown(s) {
@@ -723,10 +727,11 @@ fn relock(s: &mut App) {
 
 /// The sync button, View ▸ Split view ▸ Sync scrolling: lock the panes as they are, or let them go.
 pub fn toggle_sync(s: &mut App) {
-    let Some(sp) = &mut s.split else { return };
-    if sp.choosing() {
+    if s.split.as_ref().is_none_or(|sp| sp.choosing()) {
         return;
     }
+    s.stop_key_scroll();
+    let Some(sp) = &mut s.split else { return };
     let same = sp.same();
     if sp.sync.take().is_none() {
         relock(s);
@@ -740,10 +745,11 @@ pub fn toggle_sync(s: &mut App) {
 
 /// Match Pages: the other pane to the focused one's page and place, locked there.
 pub fn match_pages(s: &mut App) {
-    let Some(sp) = &mut s.split else { return };
-    if sp.choosing() {
+    if s.split.as_ref().is_none_or(|sp| sp.choosing()) {
         return;
     }
+    s.stop_key_scroll();
+    let Some(sp) = &mut s.split else { return };
     let same = sp.same();
     sp.sync = Some(Lock::default());
     sp.adjusting = false;

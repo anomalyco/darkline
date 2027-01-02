@@ -367,7 +367,7 @@ fn advance(rt: &mut Rt, t: &mut Track, dt: f64, ctx: &str) -> Result<(), String>
                 let tol = landing_tol(rt);
                 let at_edge = if dir > 0 { after[1] >= lim[1] - tol } else { after[1] <= tol };
                 let expired = if let Some(lr) = t.last_repeat {
-                    let timeout = t.repeat_gap.map_or(0.6, |g| (g * 3.5).max(0.6));
+                    let timeout = t.repeat_gap.map_or(0.6, |g| (g * 3.5).clamp(0.6, 1.5));
                     rt.clock() - lr > timeout
                 } else {
                     t.held_for + dt > 10.0
@@ -486,6 +486,17 @@ fn press_arrow(rt: &mut Rt, t: &mut Track, down_dir: bool, ctx: &str) -> Result<
         return Ok(());
     }
     if glide {
+        if !key_scrolling(rt) && !key_held(rt) && (target - before[1]).abs() <= 2.0 && (after[1] - snapped).abs() <= tol {
+            // Within one input lead frame of a document bound: landed cleanly on the edge at once.
+            if motion(rt) {
+                return Err(format!("{ctx}: an arrow press near the end started a wheel notch"));
+            }
+            t.mode = Mode::Idle;
+            t.prev = None;
+            t.releasing = false;
+            t.glide_frames = 0.0;
+            return Ok(());
+        }
         if !key_scrolling(rt) || !key_held(rt) {
             return Err(format!("{ctx}: a fresh arrow press did not start a held keyboard scroll"));
         }
@@ -617,44 +628,18 @@ fn repeat_arrow(rt: &mut Rt, t: &mut Track, planted: bool, ctx: &str) -> Result<
     let Some(down_dir) = t.held else { return Ok(()) };
     let key = if down_dir { Key::Down } else { Key::Up };
     let dir: i8 = if down_dir { 1 } else { -1 };
-    if planted && matches!(t.mode, Mode::Held { .. } | Mode::Glide { .. }) {
-        let before = scroll(rt);
-        let synced = off_sync(rt);
-        rt.state.notch(0.0, f32::from(dir) * LINE, rt.clock());
-        rt.frame(FRAME);
-        followed(rt, synced)?;
-        check_bounds(rt, ctx)?;
-        if motion(rt) {
-            return Err(format!("{ctx}: a held key's repeat started a wheel notch glide"));
-        }
-        if key_scrolling(rt) || key_held(rt) {
-            return Err(format!("{ctx}: a held key's repeat reset its keyboard scroll"));
-        }
-        if let Mode::Held { .. } = t.mode {
-            let after = scroll(rt);
-            let delta = (after[1] - before[1]) * f32::from(dir);
-            let max_step = CRUISE_VEL * FRAME as f32 + 2.0;
-            if delta > max_step {
-                return Err(format!("{ctx}: a held key's repeat jumped {delta:.3} pt in one frame (max {max_step:.3})"));
-            }
-            if let Some((pd, pdt)) = t.prev
-                && (FRAME - pdt).abs() < 1e-9
-            {
-                let max_accel = 6400.0 * (FRAME * FRAME) as f32 + 2.5;
-                if delta - pd > max_accel {
-                    return Err(format!("{ctx}: a held key's repeat sawtooth: delta {delta:.3} after {pd:.3} (max {max_accel:.3})"));
-                }
-            }
-            return Err(format!("{ctx}: a held key's repeat stopped its hold"));
-        }
-        return Ok(());
-    }
     let ev = KeyEvent { key: key.clone(), mods: Mods::default() };
     let physical = if down_dir { PhysicalKeyCode::ArrowDown } else { PhysicalKeyCode::ArrowUp };
     let input = PhysicalInput::Key { key: physical, mods: Mods::default(), pressed: true, repeat: true, text: None, consumed_mods: Mods::default() };
     match t.mode {
         Mode::Held { .. } => {
-            rt.physical_key_input(input, ev, None);
+            if planted {
+                // Pre-#895 regression: OS repeat injects a wheel notch instead of refreshing the
+                // held-key heartbeat; the shared `advance` oracle below must catch it.
+                rt.state.notch(0.0, f32::from(dir) * LINE, rt.clock());
+            } else {
+                rt.physical_key_input(input, ev, None);
+            }
             advance(rt, t, FRAME, ctx)?;
             if matches!(t.mode, Mode::Held { .. }) {
                 let now = rt.clock();
@@ -1113,7 +1098,6 @@ fn toggle_split(rt: &mut Rt, t: &mut Track, ctx: &str) -> Result<(), String> {
         Ok(())
     };
     if !split::two(&rt.state) {
-        rt.state.stop_key_scroll();
         t.mode = Mode::Idle;
         t.prev = None;
         t.releasing = false;
@@ -1143,7 +1127,6 @@ fn toggle_split(rt: &mut Rt, t: &mut Track, ctx: &str) -> Result<(), String> {
         }
     } else {
         let was = split::synced(&rt.state);
-        rt.state.stop_key_scroll();
         t.mode = Mode::Idle;
         t.prev = None;
         t.releasing = false;
