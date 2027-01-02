@@ -3632,14 +3632,14 @@ settings-close-on-last-tab-about = Close the app when you close the last open ta
 settings-recent-files = Keep recent files
 # Under that switch; turning it off clears the list.
 settings-recent-files-about = Show the files you closed last when no document is open, and under Open recent. Off, none are kept and the list is cleared.
-# Settings ▸ General, a switch: whether notched mouse-wheel steps glide into place.
+# Settings ▸ General, a switch: whether mouse-wheel and keyboard scrolling glide into place.
 settings-smooth-scroll = Smooth scrolling
 # Under that switch.
-settings-smooth-scroll-about = Glide mouse wheel steps smoothly into place. Off, each step moves at once.
-# Settings ▸ General, a switch: what the arrow keys do over the pages.
+settings-smooth-scroll-about = Glide mouse wheel and keyboard scrolling smoothly into place. Off, each step moves at once.
+# Settings ▸ General, a switch: whether Left and Right turn pages; off, they scroll horizontally.
 settings-arrow-keys = Arrow key navigation
 # Under that switch.
-settings-arrow-keys-about = Left and Right go to the previous or next page; Up and Down glide when Smooth scrolling is on. Off, each arrow key scrolls a line at once.
+settings-arrow-keys-about = Left and Right go to the previous or next page. Off, they scroll horizontally.
 # Settings ▸ Keyboard shortcuts: between a command's two shortcuts (Ctrl+Shift+P or Ctrl+K).
 shortcuts-or = or
 # Windows: a shortcut refused because Ctrl+Alt is AltGr there.

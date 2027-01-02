@@ -1916,6 +1916,665 @@ mod tests {
         assert!(frames > 2 && view(&rt.state).scroll[1] == from + 100.0, "{frames} frames from {from} to {}", view(&rt.state).scroll[1]);
     }
 
+    /// The pane with the app's key hooks wired: presses, OS repeats and releases take the real
+    /// keymap path, and the view sees the system's Reduce Motion preference.
+    fn key_rt(app: App) -> rune::Runtime<App> {
+        let mut rt = rune::Runtime::new(
+            app,
+            |s: &App, cx: &mut rune::Cx<App>| {
+                s.reduced_motion.set(cx.is_reduced_motion());
+                rune::col()
+                    .w_full()
+                    .h_full()
+                    .on_key_up(crate::keymap::key_up)
+                    .on_window_focus(|s: &mut App, focused: bool, tx: &mut rune::Tx| {
+                        crate::keymap::alt_focus(s, focused, tx);
+                        if !focused {
+                            s.stop_key_scroll();
+                        }
+                    })
+                    .child(pane(s, crate::chrome::kit(false), false, None))
+            },
+            (800.0, 600.0),
+            rune::Env::new(false, 1.0),
+        );
+        rt.set_trackpad_momentum(View::synth_trackpad_momentum());
+        rt.on_key = Some(crate::keymap::after);
+        rt.hooks.on_key_capture = Some(crate::keymap::dispatch);
+        rt.hooks.on_key_up_capture = Some(crate::keymap::key_up_capture);
+        rt.hooks.on_mods = Some(|s: &mut App, m: rune::Mods, tx: &mut rune::Tx| {
+            crate::keymap::alt_mods(s, m, tx);
+        });
+        rt.hooks.on_visibility = Some(|s: &mut App, visible: bool, _tx: &mut rune::Tx| {
+            if !visible {
+                s.stop_key_scroll();
+                s.held = None;
+                s.space = None;
+            }
+        });
+        rt.frame(0.0);
+        rt
+    }
+
+    fn key_ev(key: rune::Key, mods: rune::Mods) -> rune::KeyEvent {
+        rune::KeyEvent { key, mods }
+    }
+
+    fn no_mods() -> rune::Mods {
+        rune::Mods::default()
+    }
+
+    fn primary_mod() -> rune::Mods {
+        if rune::KeyPlatform::current() == rune::KeyPlatform::Mac {
+            rune::Mods { cmd: true, ..Default::default() }
+        } else {
+            rune::Mods { ctrl: true, ..Default::default() }
+        }
+    }
+
+    fn key_repeat_down(rt: &mut rune::Runtime<App>) {
+        let mods = no_mods();
+        rt.physical_key_input(
+            rune::PhysicalInput::Key {
+                key: rune::PhysicalKeyCode::ArrowDown,
+                mods,
+                pressed: true,
+                repeat: true,
+                text: None,
+                consumed_mods: rune::Mods::default(),
+            },
+            key_ev(rune::Key::Down, mods),
+            None,
+        );
+    }
+
+    fn synced_split_app() -> App {
+        let mut s = app([800.0, 600.0]);
+        let mut second = Tab::new(2, std::path::PathBuf::from("other.pdf"));
+        second.doc = s.tabs[0].doc.clone();
+        second.view.layout = s.tabs[0].view.layout.clone();
+        (second.view.placed, second.view.viewport) = (true, s.viewport);
+        s.tabs.push(second);
+        crate::split::open_with(&mut s, 2);
+        crate::split::arrange(&mut s);
+        crate::split::toggle_sync(&mut s);
+        assert!(crate::split::synced(&s) && crate::split::two(&s));
+        s
+    }
+
+    /// Arrow taps and holds glide with the keyboard physics: the input frame moves at once, OS
+    /// repeats keep a smooth ramp with no jump, a release glides to rest and lands exactly, and
+    /// Left/Right and Page Down/Space/Shift+Space glide to their exact targets too.
+    #[test]
+    fn keyboard_arrow_tap_and_hold_glide_smoothly_and_stop_on_release() {
+        crate::config::with_test("version = 1\n", || {
+            // A tap moves on the input frame, then glides without backtracking to the line
+            // target and lands on it exactly.
+            let mut rt = key_rt(app([800.0, 600.0]));
+            rt.key(key_ev(rune::Key::Down, no_mods()));
+            frame(&mut rt);
+            let first = view(&rt.state).scroll[1];
+            assert!(first > 0.0 && first < 48.0, "Down moved {first} pt on its input frame");
+            assert!(view(&rt.state).key_scrolling() && view(&rt.state).key_scroll_held());
+            let _ = rt.key_up(key_ev(rune::Key::Down, no_mods()));
+            let mut ys = vec![first];
+            while view(&rt.state).key_scrolling() {
+                frame(&mut rt);
+                let y = view(&rt.state).scroll[1];
+                assert!(y >= *ys.last().unwrap(), "Down tap stepped back: {ys:?} -> {y}");
+                assert!(y <= 48.0, "Down tap overshot its target: {y}");
+                ys.push(y);
+                assert!(ys.len() < 120, "Down tap never landed: {ys:?}");
+            }
+            assert!(ys.len() > 2, "Down tap did not glide across frames: {ys:?}");
+            assert_eq!(view(&rt.state).scroll[1], 48.0);
+            assert!(!view(&rt.state).key_scrolling() && !view(&rt.state).key_scroll_held());
+            for _ in 0..3 {
+                frame(&mut rt);
+            }
+            assert_eq!(view(&rt.state).scroll[1], 48.0);
+
+            // Holding Down with OS repeats advances every frame, past the tap target, with
+            // bounded smooth deltas (no jump on each repeat); letting go glides to rest.
+            let mut rt = key_rt(app([800.0, 600.0]));
+            rt.key(key_ev(rune::Key::Down, no_mods()));
+            frame(&mut rt);
+            let mut prev = view(&rt.state).scroll[1];
+            let mut deltas = Vec::new();
+            for i in 0..20 {
+                if i % 2 == 0 {
+                    key_repeat_down(&mut rt);
+                }
+                frame(&mut rt);
+                let y = view(&rt.state).scroll[1];
+                let d = y - prev;
+                assert!(d > 0.0, "held Down stalled on frame {i}: {prev} -> {y}");
+                assert!(d <= 20.0, "held Down jumped {d} pt on frame {i}");
+                assert!(view(&rt.state).key_scroll_held(), "held Down stopped being held on frame {i}");
+                deltas.push(d);
+                prev = y;
+            }
+            assert!(prev > 48.0, "held Down moved only {prev} pt in 20 frames");
+            for w in deltas.windows(2).skip(2) {
+                assert!(w[1] >= w[0] * 0.6 && w[1] <= w[0] * 1.6 + 1.0, "sawtooth in held deltas: {deltas:?}");
+            }
+            let before_release = prev;
+            let _ = rt.key_up(key_ev(rune::Key::Down, no_mods()));
+            let mut moving = Vec::new();
+            let mut target = None;
+            let mut frames = 0;
+            while view(&rt.state).key_scrolling() {
+                frame(&mut rt);
+                let y = view(&rt.state).scroll[1];
+                assert!(y >= prev - 1e-4, "release stepped back: {prev} -> {y}");
+                let to = *target.get_or_insert_with(|| view(&rt.state).key_scroll_to().map_or(y, |t| t[1]));
+                assert!(y <= to + 1e-4, "release overshot {to}: {y}");
+                assert!(to > before_release, "release target {to} is behind {before_release}");
+                if y > prev {
+                    moving.push(y - prev);
+                }
+                prev = y;
+                frames += 1;
+                assert!(frames < 120, "release never settled");
+            }
+            assert!(frames > 2, "release did not glide across frames: {moving:?}");
+            assert_eq!(view(&rt.state).scroll[1], target.unwrap());
+            assert!(!view(&rt.state).key_scrolling() && !view(&rt.state).key_scroll_held());
+            let lead = &moving[..moving.len().saturating_sub(1)];
+            for w in lead.windows(2) {
+                assert!(w[1] <= w[0] + 0.5, "release accelerated: {moving:?}");
+            }
+            for _ in 0..3 {
+                frame(&mut rt);
+            }
+            assert_eq!(view(&rt.state).scroll[1], target.unwrap());
+
+            // Left and Right glide a line across when the layout is wider than the viewport.
+            assert!(!crate::app::arrow_key_navigation());
+            let mut rt = key_rt(app([800.0, 600.0]));
+            rt.update(|s, _| s.set_zoom(3.0, None));
+            frame(&mut rt);
+            let vw = rt.state.viewport[0];
+            let width = view(&rt.state).layout.width;
+            assert!(width > vw + 200.0, "zoomed layout is not wider than the viewport: {width}");
+            let max_x = width - vw;
+            rt.update(|s, _| {
+                let (vp, scale) = (s.viewport, s.scale);
+                let v = &mut s.tab_mut().expect("a tab").view;
+                v.stop_scroll_motion();
+                v.scroll[0] = max_x * 0.5;
+                v.apply_scroll(vp, scale);
+            });
+            frame(&mut rt);
+            let x0 = view(&rt.state).scroll[0];
+            assert!(x0 > 0.0 && x0 + 96.0 < max_x, "horizontal fixture at {x0} of {max_x}");
+            rt.key(key_ev(rune::Key::Right, no_mods()));
+            frame(&mut rt);
+            let first_x = view(&rt.state).scroll[0];
+            assert!(first_x > x0 && first_x < x0 + 48.0, "Right moved {first_x} from {x0}");
+            let _ = rt.key_up(key_ev(rune::Key::Right, no_mods()));
+            let mut xs = vec![first_x];
+            while view(&rt.state).key_scrolling() {
+                frame(&mut rt);
+                let x = view(&rt.state).scroll[0];
+                assert!(x >= *xs.last().unwrap() && x <= x0 + 48.0, "Right glide: {xs:?} -> {x}");
+                xs.push(x);
+                assert!(xs.len() < 120, "Right glide never landed: {xs:?}");
+            }
+            assert!(xs.len() > 2, "Right did not glide across frames: {xs:?}");
+            assert_eq!(view(&rt.state).scroll[0], x0 + 48.0);
+            rt.key(key_ev(rune::Key::Left, no_mods()));
+            frame(&mut rt);
+            let first_left = view(&rt.state).scroll[0];
+            assert!(first_left < x0 + 48.0 && first_left > x0, "Left moved {first_left} from {}", x0 + 48.0);
+            let _ = rt.key_up(key_ev(rune::Key::Left, no_mods()));
+            let mut xs = vec![first_left];
+            while view(&rt.state).key_scrolling() {
+                frame(&mut rt);
+                let x = view(&rt.state).scroll[0];
+                assert!(x <= *xs.last().unwrap() && x >= x0, "Left glide: {xs:?} -> {x}");
+                xs.push(x);
+                assert!(xs.len() < 120, "Left glide never landed: {xs:?}");
+            }
+            assert!(xs.len() > 2, "Left did not glide across frames: {xs:?}");
+            assert_eq!(view(&rt.state).scroll[0], x0);
+
+            // Page Down, Space and Shift+Space glide a screen and land on the exact target.
+            let mut rt = key_rt(app([800.0, 600.0]));
+            rt.key(key_ev(rune::Key::PageDown, no_mods()));
+            frame(&mut rt);
+            let first_y = view(&rt.state).scroll[1];
+            assert!(first_y > 0.0 && first_y < 560.0, "Page Down moved {first_y} pt on its input frame");
+            let mut ys = vec![0.0, first_y];
+            while view(&rt.state).key_scrolling() {
+                frame(&mut rt);
+                let y = view(&rt.state).scroll[1];
+                assert!(y >= *ys.last().unwrap() && y <= 560.0, "Page Down glide: {ys:?} -> {y}");
+                ys.push(y);
+                assert!(ys.len() < 240, "Page Down never landed: {ys:?}");
+            }
+            assert!(ys.len() > 4, "Page Down did not glide across frames: {ys:?}");
+            assert_eq!(view(&rt.state).scroll[1], 560.0);
+
+            let mut rt = key_rt(app([800.0, 600.0]));
+            let space = || key_ev(rune::Key::Text(" ".into()), no_mods());
+            rt.key(space());
+            frame(&mut rt);
+            assert_eq!(view(&rt.state).scroll[1], 0.0, "Space moved before it was released");
+            let _ = rt.key_up(space());
+            frame(&mut rt);
+            let first_y = view(&rt.state).scroll[1];
+            assert!(first_y > 0.0 && first_y < 560.0, "Space moved {first_y} pt on its input frame");
+            let mut ys = vec![0.0, first_y];
+            while view(&rt.state).key_scrolling() {
+                frame(&mut rt);
+                let y = view(&rt.state).scroll[1];
+                assert!(y >= *ys.last().unwrap() && y <= 560.0, "Space glide: {ys:?} -> {y}");
+                ys.push(y);
+                assert!(ys.len() < 240, "Space never landed: {ys:?}");
+            }
+            assert!(ys.len() > 4, "Space did not glide across frames: {ys:?}");
+            assert_eq!(view(&rt.state).scroll[1], 560.0);
+
+            rt.key(key_ev(rune::Key::Text(" ".into()), rune::Mods { shift: true, ..Default::default() }));
+            frame(&mut rt);
+            let first_y = view(&rt.state).scroll[1];
+            assert!(first_y < 560.0 && first_y > 0.0, "Shift+Space moved {first_y} pt on its input frame");
+            let mut ys = vec![560.0, first_y];
+            while view(&rt.state).key_scrolling() {
+                frame(&mut rt);
+                let y = view(&rt.state).scroll[1];
+                assert!(y <= *ys.last().unwrap() && y >= 0.0, "Shift+Space glide: {ys:?} -> {y}");
+                ys.push(y);
+                assert!(ys.len() < 240, "Shift+Space never landed: {ys:?}");
+            }
+            assert!(ys.len() > 4, "Shift+Space did not glide across frames: {ys:?}");
+            assert_eq!(view(&rt.state).scroll[1], 0.0);
+
+            // Fit Page: Page Down lands on the next row's top, the same offset the scroll step uses.
+            let mut rt = key_rt(app([800.0, 600.0]));
+            rt.state.fit(crate::tab::Fit::Page);
+            frame(&mut rt);
+            let expected = view(&rt.state).layout.row_tops[1] - crate::layout::GAP;
+            assert!(expected > 40.0, "fit-page row step is {expected}");
+            rt.key(key_ev(rune::Key::PageDown, no_mods()));
+            frame(&mut rt);
+            let first_y = view(&rt.state).scroll[1];
+            assert!(first_y > 0.0 && first_y < expected, "fit-page Page Down moved {first_y} pt on its input frame");
+            let mut ys = vec![0.0, first_y];
+            while view(&rt.state).key_scrolling() {
+                frame(&mut rt);
+                let y = view(&rt.state).scroll[1];
+                assert!(y >= *ys.last().unwrap() && y <= expected, "fit-page glide: {ys:?} -> {y}");
+                ys.push(y);
+                assert!(ys.len() < 240, "fit-page Page Down never landed: {ys:?}");
+            }
+            assert!(ys.len() > 4, "fit-page Page Down did not glide across frames: {ys:?}");
+            assert_eq!(view(&rt.state).scroll[1], expected);
+        });
+    }
+
+    /// A held keyboard scroll stops with no further motion on blur, overlays, a page press, a
+    /// zoom, a tab switch, the opposite arrow, Smooth scrolling off or Reduce Motion; with
+    /// Smooth scrolling off or Reduce Motion, Down and Page Down land on the first frame.
+    #[test]
+    fn keyboard_scroll_stops_on_blur_overlays_and_interrupts() {
+        let hold = |rt: &mut rune::Runtime<App>| {
+            rt.key(key_ev(rune::Key::Down, no_mods()));
+            frame(rt);
+            for _ in 0..10 {
+                frame(rt);
+            }
+            assert!(view(&rt.state).key_scrolling() && view(&rt.state).key_scroll_held(), "fixture key scroll is not held");
+        };
+        let stays = |rt: &mut rune::Runtime<App>| {
+            let at = view(&rt.state).scroll;
+            for _ in 0..4 {
+                frame(rt);
+            }
+            assert_eq!(view(&rt.state).scroll, at, "keyboard scroll kept moving after the interrupt");
+        };
+
+        crate::config::with_test("version = 1\n", || {
+            // Window blur.
+            let mut rt = key_rt(app([800.0, 600.0]));
+            hold(&mut rt);
+            rt.window_focus(false);
+            frame(&mut rt);
+            assert!(!rt.state.window_focused, "blur did not reach the app");
+            assert!(!view(&rt.state).key_scrolling() && !view(&rt.state).key_scroll_held(), "blur left key scrolling active");
+            stays(&mut rt);
+
+            // Opening Find from the keyboard.
+            let mut rt = key_rt(app([800.0, 600.0]));
+            hold(&mut rt);
+            rt.key(key_ev(rune::Key::Text("f".into()), primary_mod()));
+            frame(&mut rt);
+            assert!(rt.state.search_open, "the Find shortcut did not open Find");
+            assert!(!view(&rt.state).key_scrolling() && !view(&rt.state).key_scroll_held(), "Find left key scrolling active");
+            stays(&mut rt);
+
+            // Opening the command palette.
+            let mut rt = key_rt(app([800.0, 600.0]));
+            hold(&mut rt);
+            rt.update(crate::palette::open);
+            frame(&mut rt);
+            assert!(rt.state.palette.open, "the command palette did not open");
+            assert!(!view(&rt.state).key_scrolling() && !view(&rt.state).key_scroll_held(), "the command palette left key scrolling active");
+            stays(&mut rt);
+
+            // Opening Settings.
+            let mut rt = key_rt(app([800.0, 600.0]));
+            hold(&mut rt);
+            rt.update(crate::settings::open);
+            frame(&mut rt);
+            assert!(rt.state.settings.open, "Settings did not open");
+            assert!(!view(&rt.state).key_scrolling() && !view(&rt.state).key_scroll_held(), "Settings left key scrolling active");
+            stays(&mut rt);
+
+            // A pointer press on the page.
+            let mut rt = key_rt(app([800.0, 600.0]));
+            hold(&mut rt);
+            rt.pointer_move(400.0, 300.0);
+            rt.pointer_down(400.0, 300.0);
+            frame(&mut rt);
+            assert!(!view(&rt.state).key_scrolling() && !view(&rt.state).key_scroll_held(), "a page press left key scrolling active");
+            rt.pointer_up(400.0, 300.0);
+            stays(&mut rt);
+
+            // Zooming.
+            let mut rt = key_rt(app([800.0, 600.0]));
+            hold(&mut rt);
+            rt.update(|s, _| s.set_zoom(2.0, None));
+            frame(&mut rt);
+            assert!(!view(&rt.state).key_scrolling() && !view(&rt.state).key_scroll_held(), "zoom left key scrolling active");
+            stays(&mut rt);
+
+            // Switching tabs.
+            let mut s = app([800.0, 600.0]);
+            let mut second = Tab::new(2, std::path::PathBuf::from("other.pdf"));
+            second.doc = s.tabs[0].doc.clone();
+            second.view.layout = s.tabs[0].view.layout.clone();
+            (second.view.placed, second.view.viewport) = (true, s.viewport);
+            s.tabs.push(second);
+            let mut rt = key_rt(s);
+            hold(&mut rt);
+            let first = view(&rt.state).scroll;
+            rt.update(|s, _| s.activate(1));
+            frame(&mut rt);
+            assert_eq!(rt.state.active, 1);
+            assert!(!view(&rt.state).key_scrolling() && !view(&rt.state).key_scroll_held(), "switching tabs left key scrolling active");
+            assert!(!rt.state.tabs[0].view.key_scrolling() && !rt.state.tabs[0].view.key_scroll_held(), "the hidden tab kept key scrolling");
+            stays(&mut rt);
+            assert_eq!(rt.state.tabs[0].view.scroll, first);
+
+            // The opposite arrow reverses from the current position at once.
+            let mut rt = key_rt(app([800.0, 600.0]));
+            hold(&mut rt);
+            let at = view(&rt.state).scroll[1];
+            rt.key(key_ev(rune::Key::Up, no_mods()));
+            rt.frame(0.0);
+            rt.update(|s, tx| {
+                crate::app::settle(s, tx);
+            });
+            let reversed = view(&rt.state).scroll[1];
+            assert!(reversed < at, "Up did not reverse immediately: {reversed} >= {at}");
+            assert!(view(&rt.state).key_scroll_held(), "Up did not take over the hold");
+            assert!(view(&rt.state).key_scroll_to().unwrap()[1] <= at - 47.0, "Up target did not move back a line from {at}");
+            let _ = rt.key_up(key_ev(rune::Key::Up, no_mods()));
+            let mut prev = reversed;
+            let mut frames = 0;
+            while view(&rt.state).key_scrolling() {
+                frame(&mut rt);
+                let y = view(&rt.state).scroll[1];
+                assert!(y <= prev + 1e-4, "Up reversed back downward: {prev} -> {y}");
+                prev = y;
+                frames += 1;
+                assert!(frames < 120, "reversed hold never settled");
+            }
+            assert!(!view(&rt.state).key_scrolling());
+            assert!(view(&rt.state).scroll[1] < at, "reversed hold did not land behind {at}");
+
+            // Turning Smooth scrolling off mid-hold stops it cleanly.
+            let mut rt = key_rt(app([800.0, 600.0]));
+            hold(&mut rt);
+            rt.update(|s, tx| crate::app::set_smooth_scroll(s, false, tx));
+            frame(&mut rt);
+            assert!(!view(&rt.state).key_scrolling() && !view(&rt.state).key_scroll_held(), "smooth-scroll off left key scrolling active");
+            stays(&mut rt);
+            rt.update(|s, tx| crate::app::set_smooth_scroll(s, true, tx));
+
+            // Reduce Motion arriving mid-hold stops it cleanly.
+            let mut rt = key_rt(app([800.0, 600.0]));
+            hold(&mut rt);
+            rt.set_system_reduced_motion(true);
+            frame(&mut rt);
+            assert!(rt.state.reduced_motion.get(), "the view did not see Reduce Motion");
+            assert!(!view(&rt.state).key_scrolling() && !view(&rt.state).key_scroll_held(), "Reduce Motion left key scrolling active");
+            stays(&mut rt);
+        });
+
+        // With Smooth scrolling off, Down and Page Down land at once, with no glide.
+        crate::config::with_test("version = 1\nsmooth-scroll = false\n", || {
+            let mut rt = key_rt(app([800.0, 600.0]));
+            rt.key(key_ev(rune::Key::Down, no_mods()));
+            frame(&mut rt);
+            assert_eq!(view(&rt.state).scroll[1], 48.0);
+            assert!(!view(&rt.state).key_scrolling() && !view(&rt.state).key_scroll_held(), "Down glided with smooth scroll off");
+            let _ = rt.key_up(key_ev(rune::Key::Down, no_mods()));
+            frame(&mut rt);
+            assert_eq!(view(&rt.state).scroll[1], 48.0);
+            rt.key(key_ev(rune::Key::PageDown, no_mods()));
+            frame(&mut rt);
+            assert_eq!(view(&rt.state).scroll[1], 48.0 + 560.0);
+            assert!(!view(&rt.state).key_scrolling(), "Page Down glided with smooth scroll off");
+        });
+
+        // Under Reduce Motion, Down and Page Down land at once as well.
+        crate::config::with_test("version = 1\n", || {
+            let mut rt = key_rt(app([800.0, 600.0]));
+            rt.set_system_reduced_motion(true);
+            frame(&mut rt);
+            assert!(rt.state.reduced_motion.get(), "the view did not see Reduce Motion");
+            rt.key(key_ev(rune::Key::Down, no_mods()));
+            frame(&mut rt);
+            assert_eq!(view(&rt.state).scroll[1], 48.0);
+            assert!(!view(&rt.state).key_scrolling() && !view(&rt.state).key_scroll_held(), "Down glided under Reduce Motion");
+            let _ = rt.key_up(key_ev(rune::Key::Down, no_mods()));
+            frame(&mut rt);
+            assert_eq!(view(&rt.state).scroll[1], 48.0);
+            rt.key(key_ev(rune::Key::PageDown, no_mods()));
+            frame(&mut rt);
+            assert_eq!(view(&rt.state).scroll[1], 48.0 + 560.0);
+            assert!(!view(&rt.state).key_scrolling(), "Page Down glided under Reduce Motion");
+        });
+    }
+
+    /// Synced panes follow every frame of a held-then-released arrow scroll and a Page Down glide.
+    #[test]
+    fn keyboard_scroll_syncs_split_pane_every_frame() {
+        crate::config::with_test("version = 1\n", || {
+            let other = |s: &App| crate::split::other_view(s).map(|(_, v)| v.scroll[1]);
+            let split_rt = || {
+                let mut rt = rune::Runtime::new(synced_split_app(), crate::view, (800.0, 600.0), rune::Env::new(false, 1.0));
+                rt.on_key = Some(crate::keymap::after);
+                rt.hooks.on_key_capture = Some(crate::keymap::dispatch);
+                rt.hooks.on_key_up_capture = Some(crate::keymap::key_up_capture);
+                rt.frame(0.0);
+                rt
+            };
+            let mut rt = split_rt();
+            rt.key(key_ev(rune::Key::Down, no_mods()));
+            frame(&mut rt);
+            let start = view(&rt.state).scroll[1];
+            let mut held_frames = 0;
+            for _ in 0..8 {
+                frame(&mut rt);
+                held_frames += 1;
+                assert!(view(&rt.state).key_scroll_held(), "held frame {held_frames} lost the hold");
+                assert_eq!(other(&rt.state), Some(view(&rt.state).scroll[1]), "held frame {held_frames}");
+                assert!(other(&rt.state).unwrap() > start, "held frame {held_frames} did not move");
+            }
+            let _ = rt.key_up(key_ev(rune::Key::Down, no_mods()));
+            let mut glide_frames = 0;
+            while view(&rt.state).key_scrolling() {
+                frame(&mut rt);
+                glide_frames += 1;
+                assert_eq!(other(&rt.state), Some(view(&rt.state).scroll[1]), "release frame {glide_frames}");
+                assert!(glide_frames < 120, "released hold never settled");
+            }
+            assert!(glide_frames > 2, "released hold did not glide across frames: {glide_frames}");
+            assert!(view(&rt.state).scroll[1] > start + 48.0, "held Down moved too little: {} from {start}", view(&rt.state).scroll[1]);
+
+            let mut rt = split_rt();
+            let from = view(&rt.state).scroll[1];
+            rt.key(key_ev(rune::Key::PageDown, no_mods()));
+            frame(&mut rt);
+            let mut frames = 0;
+            while view(&rt.state).key_scrolling() {
+                frame(&mut rt);
+                frames += 1;
+                assert_eq!(other(&rt.state), Some(view(&rt.state).scroll[1]), "page frame {frames}");
+                assert!(frames < 120, "Page Down never settled");
+            }
+            assert!(frames > 2, "Page Down did not glide across frames: {frames}");
+            assert!(view(&rt.state).scroll[1] > from, "Page Down did not move");
+        });
+    }
+
+    /// A focused text field keeps the arrows: Down and Up never move the page or start key scrolling.
+    #[test]
+    fn keyboard_scroll_does_not_hijack_focused_inputs() {
+        crate::config::with_test("version = 1\n", || {
+            let mut rt = key_rt(app([800.0, 600.0]));
+            rt.update(|s, _| {
+                let _ = s.scroll_by(0.0, 200.0);
+            });
+            frame(&mut rt);
+            let at = view(&rt.state).scroll[1];
+            assert!(at > 48.0, "fixture is not scrolled off the top: {at}");
+            rt.key(key_ev(rune::Key::Text("f".into()), primary_mod()));
+            frame(&mut rt);
+            assert!(rt.state.search_open, "the Find shortcut did not open Find");
+            rt.key(key_ev(rune::Key::Text("a".into()), no_mods()));
+            frame(&mut rt);
+            assert_eq!(rt.state.search_edit.text, "a", "the Find field does not have the keys");
+            assert_eq!(view(&rt.state).scroll[1], at);
+            for (what, key) in [
+                ("Down", rune::Key::Down),
+                ("Up", rune::Key::Up),
+                ("PageDown", rune::Key::PageDown),
+                ("PageUp", rune::Key::PageUp),
+            ] {
+                rt.key(key_ev(key.clone(), no_mods()));
+                frame(&mut rt);
+                assert_eq!(view(&rt.state).scroll[1], at, "{what} while Find is focused moved the page");
+                assert!(!view(&rt.state).key_scrolling(), "{what} while Find is focused started key scrolling");
+                let _ = rt.key_up(key_ev(key, no_mods()));
+                frame(&mut rt);
+                assert!(!view(&rt.state).key_scrolling());
+            }
+        });
+    }
+
+    /// Grid view glides full screens on Page Down, Shift/non-ASCII rebound chords release cleanly,
+    /// hide-without-blur stops held scroll immediately, and `go_to_hit` stops in-flight scroll
+    /// even when the hit is already inside the viewport.
+    #[test]
+    fn keyboard_scroll_grid_rebound_visibility_and_search_hit_safety() {
+        // 1. Page Grid: Page Down glides the full screen (not truncated to a single lead frame).
+        crate::config::with_test("version = 1\n", || {
+            let mut s = app([800.0, 600.0]);
+            // Give the fixture enough pages that a 4-up grid overflows vertically.
+            let pages = std::sync::Arc::new(vec![reader_core::Size::new(612.0, 792.0); 40]);
+            let vp = s.viewport;
+            s.tab_mut().unwrap().view.layout = crate::layout::Layout::new(pages, 1.0, vp, 1.0);
+            crate::arrange::toggle_grid(&mut s);
+            assert!(crate::arrange::grid(&s), "fixture did not enter grid view");
+            let mut rt = key_rt(s);
+            let max_y = (view(&rt.state).layout.height - rt.state.viewport[1]).max(0.0);
+            assert!(max_y > 600.0, "grid fixture too short: max_y={max_y}");
+            let expected = (rt.state.viewport[1] - 40.0).min(max_y);
+            rt.key(key_ev(rune::Key::PageDown, no_mods()));
+            frame(&mut rt);
+            let mut steps = 0;
+            while view(&rt.state).key_scrolling() && steps < 240 {
+                frame(&mut rt);
+                steps += 1;
+            }
+            assert!(!view(&rt.state).key_scrolling(), "grid Page Down never settled");
+            assert!((view(&rt.state).scroll[1] - expected).abs() <= 1.0, "grid Page Down landed at {}, expected {expected}", view(&rt.state).scroll[1]);
+        });
+
+        // 2. Rebound Shift+Down releases when Shift comes up, and rebound non-ASCII key releases
+        //    even when Shift changes its case before key-up.
+        crate::keymap::with_test_keymap("version = 1\n[shortcuts]\nscroll-down = \"shift+down\"\nscroll-up = \"ö\"\n", || {
+            let mut rt = key_rt(app([800.0, 600.0]));
+            let shift = rune::Mods { shift: true, ..Default::default() };
+            rt.key(key_ev(rune::Key::Down, shift));
+            frame(&mut rt);
+            assert!(view(&rt.state).key_scroll_held(), "Shift+Down did not start hold");
+            // Releasing Shift while Down is still physically down must release the hold.
+            rt.update(|s, tx| crate::keymap::alt_mods(s, no_mods(), tx));
+            frame(&mut rt);
+            assert!(!view(&rt.state).key_scroll_held(), "releasing Shift left Shift+Down stuck held");
+            let mut steps = 0;
+            while view(&rt.state).key_scrolling() && steps < 180 {
+                frame(&mut rt);
+                steps += 1;
+            }
+            assert!(!view(&rt.state).key_scrolling(), "Shift+Down did not settle after Shift up");
+
+            // Non-ASCII rebound key: hold 'ö', release uppercase 'Ö' (no modifiers event).
+            rt.update(|s, _| {
+                let _ = s.scroll_by(0.0, 300.0);
+            });
+            frame(&mut rt);
+            rt.key(key_ev(rune::Key::Text("ö".into()), no_mods()));
+            frame(&mut rt);
+            assert!(view(&rt.state).key_scroll_held(), "rebound non-ASCII key did not start hold");
+            let _ = rt.key_up(key_ev(rune::Key::Text("Ö".into()), rune::Mods { shift: true, ..Default::default() }));
+            frame(&mut rt);
+            assert!(!view(&rt.state).key_scroll_held(), "non-ASCII key-up with shifted case left hold stuck");
+        });
+
+        // 3. Hide without blur (`set_live_visible(false)`) stops held keyboard scrolling immediately.
+        crate::config::with_test("version = 1\n", || {
+            let mut rt = key_rt(app([800.0, 600.0]));
+            rt.key(key_ev(rune::Key::Down, no_mods()));
+            for _ in 0..5 {
+                frame(&mut rt);
+            }
+            assert!(view(&rt.state).key_scroll_held());
+            rt.set_live_visible(false);
+            frame(&mut rt);
+            assert!(!view(&rt.state).key_scrolling() && !view(&rt.state).key_scroll_held(), "hide-without-blur left key scroll active");
+        });
+
+        // 4. `go_to_hit` stops an in-flight keyboard scroll even when the match is already visible.
+        crate::config::with_test("version = 1\n", || {
+            let mut rt = key_rt(app([800.0, 600.0]));
+            rt.key(key_ev(rune::Key::PageDown, no_mods()));
+            frame(&mut rt);
+            assert!(view(&rt.state).key_scrolling());
+            rt.update(|s, _| {
+                let tab = s.tab_mut().unwrap();
+                tab.search.pages.insert(0, 1);
+                tab.search.resolved.insert(
+                    0,
+                    vec![reader_core::SearchHit {
+                        page: 0,
+                        rects: vec![reader_core::Rect { x0: 10.0, y0: 10.0, x1: 60.0, y1: 30.0 }],
+                        start: 0,
+                        end: 1,
+                    }],
+                );
+                s.go_to_hit(0, 0);
+            });
+            assert!(!view(&rt.state).key_scrolling(), "go_to_hit on an in-viewport match left key scroll running");
+        });
+    }
+
     /// #707 repro: slow touchpad deltas smaller than half a device pixel must accumulate rather
     /// than stalling at zero and jumping only when a larger delta arrives.
     #[test]

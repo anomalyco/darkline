@@ -2222,9 +2222,9 @@ settings-close-on-last-tab-about = Menutup aplikasi saat Anda menutup tab terbuk
 settings-recent-files = Ingat file terbaru
 settings-recent-files-about = Tampilkan file yang terakhir ditutup saat tidak ada dokumen yang terbuka, dan di Buka terbaru. Jika nonaktif, tidak ada yang diingat dan daftarnya dikosongkan.
 settings-smooth-scroll = Pengguliran halus
-settings-smooth-scroll-about = Menggeser setiap langkah roda mouse dengan halus ke posisinya. Jika nonaktif, setiap langkah langsung berpindah.
+settings-smooth-scroll-about = Menggeser guliran roda mouse dan keyboard dengan halus ke posisinya. Jika nonaktif, setiap langkah langsung berpindah.
 settings-arrow-keys = Navigasi tombol panah
-settings-arrow-keys-about = Kiri dan Kanan berpindah ke halaman sebelumnya atau berikutnya; Atas dan Bawah meluncur saat Pengguliran halus aktif. Jika nonaktif, setiap tombol panah langsung menggulir satu baris.
+settings-arrow-keys-about = Kiri dan Kanan berpindah ke halaman sebelumnya atau berikutnya. Jika nonaktif, keduanya menggulir secara horizontal.
 
 mobile-scripts-setting = Jalankan skrip dokumen
 mobile-scripts-setting-about = Formulir dapat memeriksa isian, menghitung total, dan mengajukan pertanyaan. Skrip berjalan terisolasi: skrip tidak dapat menjangkau file Anda, dan Anda selalu ditanya dulu sebelum mencetak atau membuka tautan.

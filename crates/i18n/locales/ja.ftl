@@ -2230,9 +2230,9 @@ settings-close-on-last-tab-about = 最後に開いているタブを閉じたと
 settings-recent-files = 最近使った項目を記録
 settings-recent-files-about = 最後に閉じたファイルを、書類を開いていないときと「最近使った項目を開く」に表示します。オフにすると記録されなくなり、一覧も消去されます。
 settings-smooth-scroll = スムーズスクロール
-settings-smooth-scroll-about = マウスホイールのスクロールを滑らかに移動させます。オフにすると、1段階ごとにすぐ移動します。
+settings-smooth-scroll-about = マウスホイールとキーボードのスクロールを滑らかに移動させます。オフにすると、1段階ごとにすぐ移動します。
 settings-arrow-keys = 矢印キーでの移動
-settings-arrow-keys-about = 左右キーで前後のページに移動し、上下キーはスムーズスクロールがオンのときに滑らかにスクロールします。オフのときは、どの矢印キーも1行ずつすぐにスクロールします。
+settings-arrow-keys-about = 左右キーで前後のページに移動します。オフのときは、左右キーで横方向にスクロールします。
 
 mobile-scripts-setting = 書類のスクリプトを実行
 mobile-scripts-setting-about = フォームで入力内容の確認、合計の計算、質問ができます。スクリプトは隔離された環境で動作し、ファイルにはアクセスできません。プリントやリンクを開く前には必ず確認します。

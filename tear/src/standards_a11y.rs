@@ -1092,6 +1092,7 @@ fn ui_owner(dir: PathBuf, unvirtualized: bool, rx: Receiver<UiCmd>, ready: Sende
             reader_desktop::rune::App::new(spec)
                 .tab_visits_controls(true)
                 .on_key_capture(reader_desktop::keymap::dispatch)
+                .on_key_up_capture(reader_desktop::keymap::key_up_capture)
         } else {
             reader_desktop::build_headless_app(WINDOW)
         };

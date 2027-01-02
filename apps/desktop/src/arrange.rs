@@ -109,6 +109,7 @@ pub fn toggle_grid(s: &mut App) {
     if s.tab().is_none_or(|t| t.view.layout.is_empty()) {
         return;
     }
+    s.stop_key_scroll();
     // From Reading mode (shortcut, menu or palette), leave it and show the grid at the reading
     // position instead of toggling an underlying grid closed.
     if crate::reading::active(s) {

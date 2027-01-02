@@ -61,13 +61,31 @@ pub fn build_app(bug: Option<&str>) -> reader_desktop::rune::App<App> {
         .wheel_glide(reader_desktop::app::smooth_scroll())
         .modifier_keys()
         .on_key_capture(reader_desktop::keymap::dispatch)
+        .on_key_up_capture(reader_desktop::keymap::key_up_capture)
         .on_modifiers(|s: &mut App, m: Mods, tx: &mut Tx| {
             reader_desktop::keymap::alt_mods(s, m, tx);
             if !reader_desktop::split::alt(s, m.alt) {
                 tx.live_only();
             }
         })
-        .on_popup_menu(|s: &mut App, req: PopupMenuRequest, _tx: &mut Tx| s.popup = Some(req))
+        .on_focus(|s: &mut App, focused: bool, _tx: &mut Tx| {
+            if !focused {
+                s.stop_key_scroll();
+                s.held = None;
+                s.space = None;
+            }
+        })
+        .on_visibility(|s: &mut App, visible: bool, _tx: &mut Tx| {
+            if !visible {
+                s.stop_key_scroll();
+                s.held = None;
+                s.space = None;
+            }
+        })
+        .on_popup_menu(|s: &mut App, req: PopupMenuRequest, _tx: &mut Tx| {
+            s.stop_key_scroll();
+            s.popup = Some(req);
+        })
         .on_rest(reader_desktop::rest::on_rest)
         .on_close_request(reader_desktop::edit::on_close_request)
         .on_quit_request(reader_desktop::edit::on_quit_request)
@@ -773,13 +791,13 @@ pub fn empty_tab_pointer(rt: &mut Rt, dir: &Path, kind: u8, plant_menu: bool) ->
     res
 }
 
-fn press_space(rt: &mut Rt, down: bool, plant_drift: bool) {
+fn press_space(rt: &mut Rt, down: bool, plant_drift: bool) -> Result<(), String> {
     if plant_drift {
         // Pre-#914: fixed 40 pt overlap step accumulates drift in Fit::Page.
         let h = (rt.state.viewport[1] - 40.0).max(0.0);
         rt.state.scroll_by(0.0, if down { h } else { -h });
         rt.frame(FRAME);
-        return;
+        return Ok(());
     }
     let mods = if down { Mods::default() } else { Mods { shift: true, ..Mods::default() } };
     let ev = KeyEvent { key: Key::Text(" ".into()), mods };
@@ -787,6 +805,20 @@ fn press_space(rt: &mut Rt, down: bool, plant_drift: bool) {
     rt.frame(FRAME);
     rt.key_up(ev);
     rt.frame(FRAME);
+    for _ in 0..30 {
+        if !rt.state.tab().is_some_and(|t| t.view.key_scrolling()) {
+            return Ok(());
+        }
+        rt.frame(FRAME);
+    }
+    if rt.state.tab().is_some_and(|t| t.view.key_scrolling()) {
+        return Err(if down {
+            "Space keyboard scroll did not settle within 30 frames".to_string()
+        } else {
+            "Shift+Space keyboard scroll did not settle within 30 frames".to_string()
+        });
+    }
+    Ok(())
 }
 
 /// Repeated `Space` / `Shift+Space` in `Fit::Page` (Single Page and TwoUp, uniform and
@@ -861,7 +893,7 @@ pub fn fit_page_step(rt: &mut Rt, dir: &Path, two_up: bool, cover: bool, mixed: 
                 i = r.end;
             }
             for &start in &rows[1..] {
-                press_space(rt, true, plant_drift);
+                press_space(rt, true, plant_drift)?;
                 let got = rt.state.tab().ok_or("no tab")?.view.scroll[1];
                 let want = (layout.row_tops[start] - GAP).clamp(0.0, maxy);
                 let want_snapped = (want * sc).round() / sc;
@@ -870,7 +902,7 @@ pub fn fit_page_step(rt: &mut Rt, dir: &Path, two_up: bool, cover: bool, mixed: 
                 }
             }
             for &start in rows[..rows.len() - 1].iter().rev() {
-                press_space(rt, false, plant_drift);
+                press_space(rt, false, plant_drift)?;
                 let got = rt.state.tab().ok_or("no tab")?.view.scroll[1];
                 let want = (layout.row_tops[start] - GAP).clamp(0.0, maxy);
                 let want_snapped = (want * sc).round() / sc;
@@ -917,7 +949,7 @@ pub fn fit_page_step(rt: &mut Rt, dir: &Path, two_up: bool, cover: bool, mixed: 
             let mut steps = 0usize;
             while last + eps < maxy_snapped && steps < 32 {
                 let want = expected_step(rt, last, true);
-                press_space(rt, true, plant_drift);
+                press_space(rt, true, plant_drift)?;
                 let now = rt.state.tab().ok_or("no tab")?.view.scroll[1];
                 if now <= last {
                     return Err(format!("{ctx}: Space stalled or reversed at step {steps}: {last:.3} -> {now:.3} (maxy={maxy_snapped:.3})"));
@@ -934,7 +966,7 @@ pub fn fit_page_step(rt: &mut Rt, dir: &Path, two_up: bool, cover: bool, mixed: 
             let mut up_steps = 0usize;
             while last > eps && up_steps < 32 {
                 let want = expected_step(rt, last, false);
-                press_space(rt, false, plant_drift);
+                press_space(rt, false, plant_drift)?;
                 let now = rt.state.tab().ok_or("no tab")?.view.scroll[1];
                 if now >= last {
                     return Err(format!("{ctx}: Shift+Space stalled or reversed at step {up_steps}: {last:.3} -> {now:.3}"));

@@ -175,13 +175,31 @@ fn build_app(bug: Option<&str>) -> reader_desktop::rune::App<App> {
         .wheel_glide(reader_desktop::app::smooth_scroll())
         .modifier_keys()
         .on_key_capture(reader_desktop::keymap::dispatch)
+        .on_key_up_capture(reader_desktop::keymap::key_up_capture)
         .on_modifiers(|s: &mut App, m: Mods, tx: &mut Tx| {
             reader_desktop::keymap::alt_mods(s, m, tx);
             if !reader_desktop::split::alt(s, m.alt) {
                 tx.live_only();
             }
         })
-        .on_popup_menu(|s: &mut App, req: reader_desktop::rune::PopupMenuRequest, _tx: &mut Tx| s.popup = Some(req))
+        .on_focus(|s: &mut App, focused: bool, _tx: &mut Tx| {
+            if !focused {
+                s.stop_key_scroll();
+                s.held = None;
+                s.space = None;
+            }
+        })
+        .on_visibility(|s: &mut App, visible: bool, _tx: &mut Tx| {
+            if !visible {
+                s.stop_key_scroll();
+                s.held = None;
+                s.space = None;
+            }
+        })
+        .on_popup_menu(|s: &mut App, req: reader_desktop::rune::PopupMenuRequest, _tx: &mut Tx| {
+            s.stop_key_scroll();
+            s.popup = Some(req);
+        })
         .on_rest(reader_desktop::rest::on_rest)
         .on_close_request(reader_desktop::edit::on_close_request)
         .on_quit_request(reader_desktop::edit::on_quit_request)
