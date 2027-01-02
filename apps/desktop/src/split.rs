@@ -308,6 +308,9 @@ pub fn focus(s: &mut App, side: usize) {
     }
     let same = sp.same();
     s.stop_key_scroll();
+    s.finger = None;
+    s.finger_hold = None;
+    s.finger_click_offset = 0;
     if !same && other(s).is_some() {
         crate::edit::markup::leave_tab(s);
     }
@@ -342,6 +345,9 @@ pub fn activated(s: &mut App, i: usize) -> bool {
         && !shown(s)
     {
         s.stop_key_scroll();
+        s.finger = None;
+        s.finger_hold = None;
+        s.finger_click_offset = 0;
         crate::edit::markup::leave_tab(s);
         s.active = i;
         if let Some(sp) = &mut s.split
@@ -624,6 +630,9 @@ pub fn separate(s: &mut App) {
         return;
     }
     s.stop_key_scroll();
+    s.finger = None;
+    s.finger_hold = None;
+    s.finger_click_offset = 0;
     crate::link_preview::dismiss(s);
     drop_second(s);
     s.split = None;
@@ -675,6 +684,9 @@ pub fn swap_sides(s: &mut App) {
         return;
     }
     s.stop_key_scroll();
+    s.finger = None;
+    s.finger_hold = None;
+    s.finger_click_offset = 0;
     let Some(sp) = &mut s.split else { return };
     sp.sides.swap(0, 1);
     sp.focus = 1 - sp.focus;
