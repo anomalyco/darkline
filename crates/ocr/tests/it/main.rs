@@ -8,6 +8,53 @@ use reader_ocr::{
     RawLine, RawWord, Rect, finish_text_layer,
 };
 
+#[test]
+fn incomplete_images_never_reach_pixel_kernels() {
+    let gray = reader_ocr::GrayImage { width: 64, height: 64, data: vec![0; 128] };
+    assert!(gray.marks(1.0).is_none());
+    assert!(ImageRef::new(&[0; 4], 1, 2, usize::MAX).is_err());
+}
+
+#[test]
+fn ocr_cache_key_matches_standalone_cache_key_with_engine_version() {
+    use reader_ocr::{CancelToken, Engine, Ocr, OcrError, OcrRequest, cache_key, image_hash};
+
+    struct VersionedEngine(&'static str);
+    impl Engine for VersionedEngine {
+        fn id(&self) -> &str { "vision" }
+        fn name(&self) -> String { "vision:r3".into() }
+        fn version(&self) -> String { self.0.into() }
+        fn recognize(&self, _: ImageRef<'_>, _: &OcrOptions, _: &CancelToken) -> Result<Vec<RawLine>, OcrError> { Ok(Vec::new()) }
+    }
+
+    let rgba = vec![240u8; 8 * 8 * 4];
+    let img = ImageRef::new(&rgba, 8, 8, 32).unwrap();
+    let opts = OcrOptions { languages: vec!["de".into(), "en".into()], ..Default::default() };
+    let req = OcrRequest::new(img).with_options(opts.clone());
+
+    let ocr15 = Ocr::new().with_engine(VersionedEngine("15.0"));
+    let ocr16 = Ocr::new().with_engine(VersionedEngine("16.0"));
+    let key15 = ocr15.cache_key(&req).unwrap();
+    let key16 = ocr16.cache_key(&req).unwrap();
+    assert_eq!(key15, cache_key(&image_hash(&img), &opts, "vision:r3", "15.0"));
+    assert_ne!(key15, key16);
+}
+
+#[cfg(feature = "paddle")]
+#[test]
+fn detector_requires_one_score_per_pixel() {
+    use reader_ocr::paddle::{Detector, detect};
+
+    // Single ONNX GlobalAveragePool: three scores instead of a 32x32 plane. The
+    // inverse mismatch would write past the end of the threshold mask.
+    let model = b"\x08\x07:X\n\x19\n\x01X\x12\x01Y\x22\x11GlobalAveragePool\x12\x01g\
+                  Z\x1b\n\x01X\x12\x16\n\x14\x08\x01\x12\x10\n\x02\x08\x01\n\x02\x08\x03\n\x02\x08 \n\x02\x08 \
+                  b\x1b\n\x01Y\x12\x16\n\x14\x08\x01\x12\x10\n\x02\x08\x01\n\x02\x08\x03\n\x02\x08\x01\n\x02\x08\x01B\x04\n\x00\x10\x0b";
+    let det = Detector::from_bytes(model.to_vec(), "").unwrap();
+    let image = ImageRef::new(&[255; 16 * 16 * 4], 16, 16, 64).unwrap();
+    assert!(matches!(detect(&det, image, 32), Err(reader_ocr::OcrError::Model(_))));
+}
+
 /// The copied text of a page whose lines are at `(x, y)`, 10 px a character and 20 high.
 fn read(lines: &[(f32, f32, &str)]) -> String {
     let pixels = vec![255; 4 * 1000 * 1000];
