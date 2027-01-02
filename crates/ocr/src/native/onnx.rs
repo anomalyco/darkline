@@ -1,4 +1,4 @@
-//! Zero-dependency ONNX protobuf parser (subset needed for PP-OCRv6 graphs).
+//! Zero-dependency ONNX protobuf parser (subset needed for PP-OCR rec/det graphs).
 //! Zero-copy `&'a str` names/attrs, FP32/FP16/INT64/INT32 initializers, strict bounds checking, zero `unsafe`.
 
 use std::collections::HashMap;
@@ -53,11 +53,12 @@ impl Tensor {
     pub fn as_f32_1d(&self, len: usize) -> Option<&[f32]> { let s = self.as_f32()?; (self.dims == [len] && s.len() == len).then_some(s) }
     pub fn as_f32_broadcast(&self, bcast: Broadcast) -> Option<&[f32]> { let s = self.as_f32()?; bcast.matches_dims(&self.dims).then_some(s) }
     pub fn as_i64_1d(&self) -> Option<&[i64]> { let s = match &self.data { TensorData::I64(v) => v.as_slice(), _ => return None }; (self.dims == [s.len()]).then_some(s) }
+    pub fn as_i64_scalar(&self) -> Option<i64> { let s = match &self.data { TensorData::I64(v) => v.as_slice(), _ => return None }; (self.dims.is_empty() && s.len() == 1).then(|| s[0]) }
 }
 
-pub(super) struct Graph<'a> { pub input: &'a str, pub output: &'a str, pub nodes: Vec<Node<'a>>, pub initializers: HashMap<&'a str, Tensor> }
+pub(super) struct Graph<'a> { pub input: &'a str, pub output: &'a str, pub opset: i64, pub nodes: Vec<Node<'a>>, pub initializers: HashMap<&'a str, Tensor> }
 
-/// Parse an ONNX `ModelProto` (opset 11..=19, single FLOAT input/output) into a zero-copy `Graph`,
+/// Parse an ONNX `ModelProto` (opset 7..=19, single FLOAT input/output) into a zero-copy `Graph`,
 /// collapsing `Identity` chains and folding `Constant` tensors into `initializers`.
 #[inline(never)]
 pub(super) fn parse_onnx(bytes: &[u8]) -> Option<Graph<'_>> {
@@ -74,7 +75,7 @@ pub(super) fn parse_onnx(bytes: &[u8]) -> Option<Graph<'_>> {
         }
         Some(())
     })?;
-    if !(11..=19).contains(&opset) { return None; }
+    if !(7..=19).contains(&opset) { return None; }
 
     let (mut raw_nodes, mut initializers, mut inputs, mut outputs) = (Vec::new(), HashMap::new(), Vec::new(), Vec::new());
     Proto::scan(graph_bytes?, &mut |p, f, w| {
@@ -101,7 +102,7 @@ pub(super) fn parse_onnx(bytes: &[u8]) -> Option<Graph<'_>> {
     for (name, float_ok) in inputs {
         if !initializers.contains_key(name) && (!float_ok || input.replace(name).is_some()) { return None; }
     }
-    Some(Graph { input: input?, output, nodes, initializers })
+    Some(Graph { input: input?, output, opset, nodes, initializers })
 }
 
 #[inline(never)]
@@ -146,7 +147,7 @@ fn parse_node(bytes: &[u8]) -> Option<Node<'_>> {
         Some(())
     })?;
     let arity = match op_type {
-        "Constant" => 0..=0, "Conv" => 2..=3, "Concat" => 2..=4, "Resize" => 3..=3, "Slice" => 4..=5, "BatchNormalization" => 5..=5,
+        "Constant" => 0..=0, "Conv" => 2..=3, "Concat" => 2..=4, "Resize" => 3..=3, "Slice" => 1..=5, "BatchNormalization" => 5..=5,
         "Add" | "ConvTranspose" | "Div" | "MatMul" | "Mul" | "Pow" | "Reshape" | "Sub" => 2..=2,
         _ => 1..=1,
     };
@@ -274,6 +275,7 @@ pub(super) mod test_pb {
         v
     }
     pub fn attr_i(name: &str, v: i64) -> Vec<u8> { let mut a = Vec::new(); str_f(&mut a, 1, name); int_f(&mut a, 3, v); int_f(&mut a, 20, 2); a }
+    pub fn attr_f(name: &str, v: f32) -> Vec<u8> { let mut a = Vec::new(); str_f(&mut a, 1, name); varint(&mut a, (2 << 3) | 5); a.extend_from_slice(&v.to_le_bytes()); int_f(&mut a, 20, 1); a }
     pub fn attr_s(name: &str, v: &str) -> Vec<u8> { let mut a = Vec::new(); str_f(&mut a, 1, name); str_f(&mut a, 4, v); int_f(&mut a, 20, 3); a }
     pub fn attr_ints(name: &str, vs: &[i64]) -> Vec<u8> { let mut a = Vec::new(); str_f(&mut a, 1, name); for &v in vs { int_f(&mut a, 8, v); } int_f(&mut a, 20, 7); a }
     pub fn node(op: &str, ins: &[&str], out_name: &str, attrs: &[Vec<u8>]) -> Vec<u8> {
@@ -287,6 +289,13 @@ pub(super) mod test_pb {
         let mut t = Vec::new();
         for &d in dims { int_f(&mut t, 1, d); }
         int_f(&mut t, 2, 1); str_f(&mut t, 8, name);
+        bytes(&mut t, 9, &vals.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
+        t
+    }
+    pub fn i64_tensor(name: &str, dims: &[i64], vals: &[i64]) -> Vec<u8> {
+        let mut t = Vec::new();
+        for &d in dims { int_f(&mut t, 1, d); }
+        int_f(&mut t, 2, 7); str_f(&mut t, 8, name);
         bytes(&mut t, 9, &vals.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>());
         t
     }
@@ -308,8 +317,8 @@ pub(super) mod test_pb {
     #[test]
     fn onnx_parser_guards() {
         let relu = [node("Relu", &["x"], "y", &[])];
-        // 1. Opset range 11..=19
-        for (op, ok) in [(10, false), (11, true), (19, true), (20, false)] {
+        // 1. Opset range 7..=19
+        for (op, ok) in [(6, false), (7, true), (10, true), (11, true), (19, true), (20, false)] {
             assert_eq!(parse_onnx(&model(op, Some(1), Some(1), &relu, &[], "y")).is_some(), ok);
         }
         // 2. Non-FLOAT / non-tensor ValueInfoProto rejected; omitted type allowed

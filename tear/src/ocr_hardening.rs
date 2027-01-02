@@ -13,12 +13,17 @@
 //!   intermediates or coordinate precision collapse.
 //! - On-disk `OcrCache` isolation (`Document::recognize_cached`): adding `+ori` to the engine
 //!   cache identity prevents stale unrotated cached OCR from shadowing fresh upright recognition.
+//! - Multi-column, RTL and tabular reading order (`finish_text_layer`): spanning headers and
+//!   footers, narrow column gutters, right-to-left column order, vertical CJK columns and sparse
+//!   receipt rows keep every input line once and in the expected reading order.
 //!
 //! Planted bugs (all mutate the host's call/engine/request, never the invariant checks):
 //! - `ocr-cancel-hook-missed` (default): drops cancellation propagation on a subscriber.
 //! - `ocr-rtl-snap-skips-words`: leaves RTL words `1..N` unsnapped while snapping only word `0`.
 //! - `ocr-strip-region-corrupt`: shifts the region sample offset by 1 pixel.
 //! - `ocr-ori-cache-collision`: omits `+ori` from the orientation-enabled engine's cache key.
+//! - `ocr-layout-column-order`: swaps outer column positions (or shifts a price column below
+//!   its item column) before layout so reading order is scrambled.
 
 use crate::common;
 use reader_core::reader_ocr::{
@@ -41,6 +46,7 @@ const BUG_CANCEL: &str = "ocr-cancel-hook-missed";
 const BUG_RTL: &str = "ocr-rtl-snap-skips-words";
 const BUG_STRIP: &str = "ocr-strip-region-corrupt";
 const BUG_ORI_CACHE: &str = "ocr-ori-cache-collision";
+const BUG_LAYOUT_COL_ORDER: &str = "ocr-layout-column-order";
 const MAX_STEPS: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -50,6 +56,7 @@ enum Bug {
     RtlSnapSkipsWords,
     StripRegionCorrupt,
     OriCacheCollision,
+    LayoutColumnOrder,
 }
 
 impl Bug {
@@ -59,6 +66,7 @@ impl Bug {
             Some(BUG_RTL) => Self::RtlSnapSkipsWords,
             Some(BUG_STRIP) => Self::StripRegionCorrupt,
             Some(BUG_ORI_CACHE) => Self::OriCacheCollision,
+            Some(BUG_LAYOUT_COL_ORDER) => Self::LayoutColumnOrder,
             _ => Self::None,
         }
     }
@@ -90,6 +98,9 @@ enum Action {
     OriCacheIsolation {
         with_ori: bool,
         doc_idx: usize,
+    },
+    LayoutReadingOrder {
+        variant: u8,
     },
 }
 
@@ -473,6 +484,270 @@ fn check_rtl_refine(trial: &Trial, shift_px: u32, refine_boxes: bool, gray_mode:
     Ok(())
 }
 
+struct LayoutSpec {
+    text: &'static str,
+    x: f32,
+    y: f32,
+    w: f32,
+    col: u8,
+}
+
+fn push_layout_line(
+    specs: &mut Vec<LayoutSpec>,
+    expected: &mut Vec<&'static str>,
+    text: &'static str,
+    x: f32,
+    y: f32,
+    w: f32,
+    col: u8,
+    marker: &'static str,
+) {
+    specs.push(LayoutSpec { text, x, y, w, col });
+    expected.push(marker);
+}
+
+fn layout_raw_line(spec: &LayoutSpec) -> RawLine {
+    let quad = OcrQuad::from_rect(OcrRect::new(spec.x, spec.y, spec.w, 20.0));
+    RawLine {
+        quad,
+        confidence: 0.96,
+        words: vec![RawWord { text: spec.text.into(), quad, confidence: 0.96 }],
+    }
+}
+
+fn shift_raw_line(line: &mut RawLine, dx: f32, dy: f32) {
+    for p in &mut line.quad.0 {
+        p.x += dx;
+        p.y += dy;
+    }
+    for wd in &mut line.words {
+        for p in &mut wd.quad.0 {
+            p.x += dx;
+            p.y += dy;
+        }
+    }
+}
+
+fn check_layout_reading_order(variant: u8, bug: Bug) -> Result<(), Failure> {
+    let v = variant % 4;
+    let mut specs: Vec<LayoutSpec> = Vec::new();
+    let mut expected: Vec<&'static str> = Vec::new();
+    match v {
+        0 => {
+            push_layout_line(
+                &mut specs,
+                &mut expected,
+                "Header spanning across all three columns of the page MKH0",
+                60.0,
+                40.0,
+                760.0,
+                0,
+                "MKH0",
+            );
+            let left = [
+                ("Left column first line of prose MKA1", "MKA1"),
+                ("and the second line continues the same column MKA2", "MKA2"),
+                ("while the third line keeps the story going MKA3", "MKA3"),
+                ("until the fourth line closes it. MKA4", "MKA4"),
+            ];
+            let middle = [
+                ("Middle column begins with its own text MKB1", "MKB1"),
+                ("and carries the discussion forward clearly MKB2", "MKB2"),
+                ("with another sentence that flows smoothly MKB3", "MKB3"),
+                ("before it finishes in this middle column. MKB4", "MKB4"),
+            ];
+            let right = [
+                ("Right column starts a little higher MKC1", "MKC1"),
+                ("and keeps its own paragraph intact here MKC2", "MKC2"),
+                ("running down to the bottom of the page MKC3", "MKC3"),
+                ("with a final line that ends the column. MKC4", "MKC4"),
+            ];
+            for (r, (text, marker)) in left.iter().enumerate() {
+                push_layout_line(&mut specs, &mut expected, text, 60.0, 90.0 + r as f32 * 25.0, 220.0, 1, marker);
+            }
+            for (r, (text, marker)) in middle.iter().enumerate() {
+                push_layout_line(&mut specs, &mut expected, text, 330.0, 90.0 + r as f32 * 25.0, 220.0, 2, marker);
+            }
+            for (r, (text, marker)) in right.iter().enumerate() {
+                push_layout_line(&mut specs, &mut expected, text, 600.0, 70.0 + r as f32 * 25.0, 220.0, 3, marker);
+            }
+            push_layout_line(
+                &mut specs,
+                &mut expected,
+                "Footer note at the bottom of the page MKF0",
+                60.0,
+                230.0,
+                760.0,
+                0,
+                "MKF0",
+            );
+        }
+        1 => {
+            push_layout_line(
+                &mut specs,
+                &mut expected,
+                "Header spanning across narrow columns MKH1",
+                60.0,
+                40.0,
+                676.0,
+                0,
+                "MKH1",
+            );
+            let left = [
+                ("First narrow column starts the text MKA1", "MKA1"),
+                ("and continues along its own narrow line MKA2", "MKA2"),
+                ("while staying inside this first column MKA3", "MKA3"),
+                ("until the first column finishes cleanly. MKA4", "MKA4"),
+            ];
+            let middle = [
+                ("Second narrow column opens its text MKB1", "MKB1"),
+                ("and moves down through separate prose MKB2", "MKB2"),
+                ("with enough words to remain a column MKB3", "MKB3"),
+                ("until the second column reaches its end. MKB4", "MKB4"),
+            ];
+            let right = [
+                ("Third narrow column starts above them MKC1", "MKC1"),
+                ("and keeps its own lines within the gutter MKC2", "MKC2"),
+                ("with each sentence staying on its side MKC3", "MKC3"),
+                ("until the third column closes every thought. MKC4", "MKC4"),
+            ];
+            let xs = [60.0f32, 288.0, 516.0];
+            for (r, (text, marker)) in left.iter().enumerate() {
+                push_layout_line(&mut specs, &mut expected, text, xs[0], 90.0 + r as f32 * 25.0, 220.0, 1, marker);
+            }
+            for (r, (text, marker)) in middle.iter().enumerate() {
+                push_layout_line(&mut specs, &mut expected, text, xs[1], 90.0 + r as f32 * 25.0, 220.0, 2, marker);
+            }
+            for (r, (text, marker)) in right.iter().enumerate() {
+                push_layout_line(&mut specs, &mut expected, text, xs[2], 58.0 + r as f32 * 25.0, 220.0, 3, marker);
+            }
+            push_layout_line(
+                &mut specs,
+                &mut expected,
+                "Footer note at the bottom of the narrow page MKF1",
+                60.0,
+                151.0,
+                676.0,
+                0,
+                "MKF1",
+            );
+        }
+        2 => {
+            push_layout_line(
+                &mut specs,
+                &mut expected,
+                "عنوان الصفحة يمتد عبر الأعمدة الثلاثة MKHR",
+                80.0,
+                40.0,
+                720.0,
+                0,
+                "MKHR",
+            );
+            let right = [
+                ("العمود الأيمن يبدأ النص بوضوح هنا MKRA1", "MKRA1"),
+                ("ويستمر في السطر الثاني من هذه الفقرة MKRA2", "MKRA2"),
+                ("حتى ينتهي العمود الأيمن عند نهايته MKRA3", "MKRA3"),
+            ];
+            let middle = [
+                ("العمود الأوسط يقع في قلب الصفحة MKRB1", "MKRB1"),
+                ("ويحمل فقرة مستقلة واضحة المعاني MKRB2", "MKRB2"),
+                ("حتى ينتهي العمود الأوسط بسلام MKRB3", "MKRB3"),
+            ];
+            let left = [
+                ("العمود الأيسر يأتي في النهاية MKRC1", "MKRC1"),
+                ("ويقدم نصا مختصرا ومفيدا للقارئ MKRC2", "MKRC2"),
+                ("حتى ينتهي العمود الأيسر أخيرا MKRC3", "MKRC3"),
+            ];
+            for (r, (text, marker)) in right.iter().enumerate() {
+                push_layout_line(&mut specs, &mut expected, text, 600.0, 90.0 + r as f32 * 25.0, 200.0, 3, marker);
+            }
+            for (r, (text, marker)) in middle.iter().enumerate() {
+                push_layout_line(&mut specs, &mut expected, text, 340.0, 90.0 + r as f32 * 25.0, 200.0, 2, marker);
+            }
+            for (r, (text, marker)) in left.iter().enumerate() {
+                push_layout_line(&mut specs, &mut expected, text, 80.0, 90.0 + r as f32 * 25.0, 200.0, 1, marker);
+            }
+        }
+        _ => {
+            push_layout_line(&mut specs, &mut expected, "Stapler MKT1", 60.0, 100.0, 300.0, 1, "MKT1");
+            push_layout_line(&mut specs, &mut expected, "102", 400.0, 101.0, 80.0, 2, "102");
+            push_layout_line(&mut specs, &mut expected, "USD 12.51", 528.0, 99.0, 152.0, 3, "12.51");
+            push_layout_line(&mut specs, &mut expected, "Notebook MKT2", 60.0, 125.0, 300.0, 1, "MKT2");
+            push_layout_line(&mut specs, &mut expected, "101", 401.0, 124.0, 80.0, 2, "101");
+            push_layout_line(&mut specs, &mut expected, "6.02 SR", 532.0, 126.0, 148.0, 3, "6.02");
+            push_layout_line(&mut specs, &mut expected, "Blue pens MKT3", 60.0, 150.0, 300.0, 1, "MKT3");
+            push_layout_line(&mut specs, &mut expected, "103", 400.0, 149.0, 80.0, 2, "103");
+            push_layout_line(&mut specs, &mut expected, "15.73 USD", 529.0, 151.0, 151.0, 3, "15.73");
+            push_layout_line(&mut specs, &mut expected, "with refill MKT4", 78.0, 175.0, 282.0, 1, "MKT4");
+            push_layout_line(&mut specs, &mut expected, "Shipping MKT5", 60.0, 200.0, 300.0, 1, "MKT5");
+            push_layout_line(&mut specs, &mut expected, "104", 402.0, 200.0, 80.0, 2, "104");
+            push_layout_line(&mut specs, &mut expected, "8.04 SR", 531.0, 199.0, 147.0, 3, "8.04");
+        }
+    }
+    let mut raw: Vec<RawLine> = specs.iter().map(layout_raw_line).collect();
+    if bug == Bug::LayoutColumnOrder {
+        if v == 3 {
+            for (spec, line) in specs.iter().zip(raw.iter_mut()) {
+                if spec.col == 3 {
+                    shift_raw_line(line, 0.0, 300.0);
+                }
+            }
+        } else {
+            let mut x1 = None;
+            let mut x3 = None;
+            for s in &specs {
+                if s.col == 1 && x1.is_none() {
+                    x1 = Some(s.x);
+                }
+                if s.col == 3 && x3.is_none() {
+                    x3 = Some(s.x);
+                }
+            }
+            if let (Some(x1), Some(x3)) = (x1, x3) {
+                for (spec, line) in specs.iter().zip(raw.iter_mut()) {
+                    if spec.col == 1 {
+                        shift_raw_line(line, x3 - x1, 0.0);
+                    } else if spec.col == 3 {
+                        shift_raw_line(line, x1 - x3, 0.0);
+                    }
+                }
+            }
+        }
+    }
+    let (w, h) = (1100u32, 900u32);
+    let pixels = vec![255u8; 4 * w as usize * h as usize];
+    let image = ImageRef::new(&pixels, w, h, w as usize * 4).map_err(|e| Failure::assert("layout-img", e.to_string()))?;
+    let layer = finish_text_layer(
+        image,
+        None,
+        OcrPixelRect { x: 0, y: 0, width: w, height: h },
+        raw,
+        &OcrOptions::default(),
+        None,
+        "tear".into(),
+    );
+    let text = layer.text();
+    for marker in &expected {
+        let count = text.matches(marker).count();
+        if count != 1 {
+            return Err(Failure::assert(
+                "layout-marker-count",
+                format!("variant {v}: marker {marker} appeared {count} times, expected once; text={text:?}"),
+            ));
+        }
+    }
+    for pair in expected.windows(2) {
+        let a = text.find(pair[0]).unwrap_or(usize::MAX);
+        let b = text.find(pair[1]).unwrap_or(usize::MAX);
+        if a >= b {
+            return Err(Failure::assert(
+                "layout-reading-order",
+                format!("variant {v}: expected {pair:?} in order, got text={text:?}"),
+            ));
+        }
+    }
+    Ok(())
+}
 fn check_strip_resize(variant: u8, bug: Bug) -> Result<(), Failure> {
     let offset_shift = u32::from(bug == Bug::StripRegionCorrupt);
     match variant % 4 {
@@ -714,6 +989,7 @@ impl Host for Suite {
             }
             Action::StripResize { variant } => check_strip_resize(variant, bug),
             Action::OriCacheIsolation { with_ori, doc_idx } => check_ori_cache(trial, with_ori, doc_idx, bug),
+            Action::LayoutReadingOrder { variant } => check_layout_reading_order(variant, bug),
         }
     }
 
@@ -730,7 +1006,7 @@ impl Test for Suite {
         TestInfo {
             id: HOST.into(),
             description: Some(
-                "OCR and core cancellation hardening: scoped CancelToken races/panics/drops, RTL ink snapping and finish_text_layer guards, bounded strip resize_rgb_region, and +ori OcrCache isolation".into(),
+                "OCR and core cancellation hardening: scoped CancelToken races/panics/drops, RTL ink snapping and finish_text_layer guards, multi-column/RTL/tabular reading order, bounded strip resize_rgb_region, and +ori OcrCache isolation".into(),
             ),
             max_steps: Some(MAX_STEPS as u32),
             bug: Some(BUG_CANCEL.into()),
@@ -766,6 +1042,10 @@ impl Test for Suite {
             Choice::exact(Action::OriCacheIsolation { with_ori: true, doc_idx: 0 }).weight(3),
             Choice::exact(Action::OriCacheIsolation { with_ori: false, doc_idx: 1 }).weight(2),
             Choice::exact(Action::OriCacheIsolation { with_ori: true, doc_idx: 1 }).weight(2),
+            Choice::exact(Action::LayoutReadingOrder { variant: 0 }).weight(3),
+            Choice::exact(Action::LayoutReadingOrder { variant: 1 }).weight(3),
+            Choice::exact(Action::LayoutReadingOrder { variant: 2 }).weight(2),
+            Choice::exact(Action::LayoutReadingOrder { variant: 3 }).weight(3),
         ]
     }
 

@@ -36,15 +36,19 @@ pub(super) fn gelu_scalar(x: f32) -> f32 {
 #[inline] pub(super) fn hardsigmoid_scalar(x: f32, alpha: f32, beta: f32) -> f32 { (x * alpha + beta).clamp(0.0, 1.0) }
 #[inline] pub(super) fn hardswish_scalar(x: f32, alpha: f32, beta: f32) -> f32 { x * hardsigmoid_scalar(x, alpha, beta) }
 
-/// In-place softmax over a contiguous slice (AVX2+FMA fast path + scalar fallback).
+/// In-place softmax over a contiguous slice (AVX2+FMA / NEON fast path + scalar fallback).
 #[inline(never)]
 pub(super) fn softmax_inplace(x: &mut [f32]) {
     if x.is_empty() { return; }
     #[cfg(target_arch = "x86_64")]
     if super::gemm::has_avx2_fma() { unsafe { avx2::softmax_inplace_avx2(x) }; return; }
+    #[cfg(target_arch = "aarch64")]
+    { unsafe { neon::softmax_inplace_neon(x) } }
+    #[cfg(not(target_arch = "aarch64"))]
     softmax_inplace_scalar(x);
 }
 
+#[cfg(any(test, not(target_arch = "aarch64")))]
 #[inline(never)]
 pub(super) fn softmax_inplace_scalar(x: &mut [f32]) {
     let (m, mut sum) = (x.iter().copied().fold(f32::NEG_INFINITY, f32::max), 0.0f32);
@@ -192,3 +196,115 @@ mod avx2 {
 }
 
 #[cfg(target_arch = "x86_64")] pub(super) use avx2::*;
+
+#[cfg(target_arch = "aarch64")]
+mod neon {
+    use super::GELU_CONSTS;
+    use crate::native::gemm::Activation;
+    use std::arch::aarch64::*;
+
+    // Cody-Waite exp constants + degree-5 minimax polynomial on [-ln(2)/2, ln(2)/2].
+    const LN2_HI: f32 = 0.693_145_75;
+    const LN2_LO: f32 = 1.428_606_8e-6;
+    const EXP_C: [f32; 6] = [0.00837147, 0.04189822, 0.16666491, 0.49999145, 1.0, 1.0];
+
+    #[inline]
+    pub(crate) unsafe fn neon_gelu_f32(x: float32x4_t) -> float32x4_t {
+        let ax = unsafe { vminq_f32(vabsq_f32(x), vdupq_n_f32(GELU_CONSTS.sat_x)) };
+        let t = unsafe { vmulq_f32(ax, ax) };
+        let (mut num, mut den) = unsafe { (vdupq_n_f32(GELU_CONSTS.p[0]), vdupq_n_f32(GELU_CONSTS.q[0])) };
+        for i in 1..6 {
+            unsafe {
+                num = vfmaq_f32(vdupq_n_f32(GELU_CONSTS.p[i]), num, t);
+                den = vfmaq_f32(vdupq_n_f32(GELU_CONSTS.q[i]), den, t);
+            }
+        }
+        let half_x = unsafe { vmulq_f32(x, vdupq_n_f32(GELU_CONSTS.half)) };
+        let erf_abs = unsafe { vminq_f32(vdivq_f32(vmulq_f32(ax, num), den), vdupq_n_f32(1.0)) };
+        unsafe { vfmaq_f32(half_x, vabsq_f32(half_x), erf_abs) }
+    }
+
+    #[inline]
+    pub(crate) unsafe fn neon_exp_f32(x: float32x4_t) -> float32x4_t { unsafe { exp_neon::<false>(x) } }
+
+    #[inline]
+    pub(crate) unsafe fn exp_neon<const NONPOSITIVE: bool>(x: float32x4_t) -> float32x4_t {
+        let lo = unsafe { vdupq_n_f32(-87.33654) };
+        // Ordered `>=` compares false for NaN, matching `_CMP_GE_OQ`.
+        let zero_mask = unsafe { vcgeq_f32(x, lo) };
+        // `vmaxnmq_f32` maps NaN to `lo` so the integer conversion below never sees NaN.
+        let mut xc = unsafe { vmaxnmq_f32(x, lo) };
+        if !NONPOSITIVE { xc = unsafe { vminnmq_f32(xc, vdupq_n_f32(88.72284)) }; }
+        let kf = unsafe { vrndnq_f32(vmulq_f32(xc, vdupq_n_f32(std::f32::consts::LOG2_E))) };
+        let r = unsafe { vfmsq_f32(vfmsq_f32(xc, kf, vdupq_n_f32(LN2_HI)), kf, vdupq_n_f32(LN2_LO)) };
+        let mut p = unsafe { vdupq_n_f32(EXP_C[0]) };
+        for &c in &EXP_C[1..] { p = unsafe { vfmaq_f32(vdupq_n_f32(c), p, r) }; }
+        let mut ki = unsafe { vcvtq_s32_f32(kf) };
+        if !NONPOSITIVE {
+            // At k = 128, 2^k overflows alone even when p < 1; scale by 2^127 and double p exactly.
+            let top = unsafe { vceqq_f32(kf, vdupq_n_f32(128.0)) };
+            ki = unsafe { vaddq_s32(ki, vreinterpretq_s32_u32(top)) };
+            p = unsafe { vaddq_f32(p, vreinterpretq_f32_u32(vandq_u32(vreinterpretq_u32_f32(p), top))) };
+        }
+        let pow2k = unsafe { vreinterpretq_f32_s32(vshlq_n_s32::<23>(vaddq_s32(ki, vdupq_n_s32(127)))) };
+        // Preserve NaN lanes as quiet NaN (all-ones) instead of masking them to +0.0.
+        let is_nan = unsafe { vmvnq_u32(vceqq_f32(x, x)) };
+        unsafe { vreinterpretq_f32_u32(vorrq_u32(vandq_u32(vreinterpretq_u32_f32(vmulq_f32(p, pow2k)), zero_mask), is_nan)) }
+    }
+
+    #[inline]
+    pub(crate) unsafe fn neon_sigmoid_f32(x: float32x4_t) -> float32x4_t {
+        let one = unsafe { vdupq_n_f32(1.0) };
+        unsafe { vdivq_f32(one, vaddq_f32(one, neon_exp_f32(vnegq_f32(x)))) }
+    }
+
+    #[inline]
+    pub(crate) unsafe fn neon_silu_f32(x: float32x4_t) -> float32x4_t {
+        unsafe { vmulq_f32(x, neon_sigmoid_f32(x)) }
+    }
+
+    #[inline]
+    pub(crate) unsafe fn neon_hardswish_f32(x: float32x4_t, alpha: f32, beta: f32) -> float32x4_t {
+        let y = unsafe {
+            let y = vfmaq_f32(vdupq_n_f32(beta), x, vdupq_n_f32(alpha));
+            vminnmq_f32(vmaxnmq_f32(y, vdupq_n_f32(0.0)), vdupq_n_f32(1.0))
+        };
+        unsafe { vmulq_f32(x, y) }
+    }
+
+    #[inline]
+    pub(crate) unsafe fn apply_act_neon(x: float32x4_t, act: Activation) -> float32x4_t {
+        match act {
+            Activation::None => x,
+            // `vmaxnmq_f32` returns 0.0 for NaN, matching scalar `x.max(0.0)` and the AVX2 path.
+            Activation::Relu => unsafe { vmaxnmq_f32(x, vdupq_n_f32(0.0)) },
+            Activation::Gelu => unsafe { neon_gelu_f32(x) },
+            Activation::Silu => unsafe { neon_silu_f32(x) },
+            Activation::Sigmoid => unsafe { neon_sigmoid_f32(x) },
+            Activation::HardSwish { alpha, beta } => unsafe { neon_hardswish_f32(x, alpha, beta) },
+        }
+    }
+
+    #[inline(never)]
+    pub(crate) unsafe fn softmax_inplace_neon(x: &mut [f32]) {
+        let (chunks, rem) = x.as_chunks_mut::<4>();
+        // Keep `vmax` as the first operand of `vmaxnmq_f32`: if a lane is NaN, `vmaxnm` returns
+        // the non-NaN operand `vmax`, matching `f32::max` and the AVX2 path.
+        let mut vmax = unsafe { vdupq_n_f32(f32::NEG_INFINITY) };
+        for c in chunks.iter() { vmax = unsafe { vmaxnmq_f32(vmax, vld1q_f32(c.as_ptr())) }; }
+        let m = rem.iter().copied().fold(unsafe { vmaxnmvq_f32(vmax) }, f32::max);
+        let (vm, mut vsum) = (unsafe { vdupq_n_f32(m) }, unsafe { vdupq_n_f32(0.0) });
+        for c in chunks.iter_mut() {
+            let e = unsafe { exp_neon::<true>(vsubq_f32(vld1q_f32(c.as_ptr()), vm)) };
+            unsafe { vst1q_f32(c.as_mut_ptr(), e) };
+            vsum = unsafe { vaddq_f32(vsum, e) };
+        }
+        let mut sum = unsafe { vaddvq_f32(vsum) };
+        for v in rem.iter_mut() { *v = (*v - m).exp(); sum += *v; }
+        let (inv, vinv) = (1.0 / sum, unsafe { vdupq_n_f32(1.0 / sum) });
+        for c in chunks.iter_mut() { unsafe { vst1q_f32(c.as_mut_ptr(), vmulq_f32(vld1q_f32(c.as_ptr()), vinv)) }; }
+        for v in rem.iter_mut() { *v *= inv; }
+    }
+}
+
+#[cfg(target_arch = "aarch64")] pub(super) use neon::*;

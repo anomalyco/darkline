@@ -1,4 +1,4 @@
-//! Shared PP-OCRv6 graph-matching primitives and execution blocks (StemV6, SE, ResBlock/DownBlock, BN folding).
+//! Shared PP-OCR graph-matching primitives and execution blocks (StemV6, SE, ResBlock/DownBlock/LCNetV3, affine folding).
 
 use std::cell::Cell;
 use std::ops::Range;
@@ -8,7 +8,7 @@ use super::conv::{
     maxpool2x2_same_upper_row_ext, Conv2d, ConvAxis, DwWeights, FfnSpec, FfnTileBudget, Hw,
     OutRow, RowWindow,
 };
-use super::gemm::{gemm_packed_tile, Activation, Epilogue, PackedB, PanelWidth};
+use super::gemm::{gemm_packed, gemm_packed_tile, Activation, Epilogue, Output, PackedB, PanelWidth};
 use super::math::hardsigmoid_scalar;
 use super::onnx::{Broadcast, Graph, Node};
 use super::pool::{AlignedBuf, EnginePool, ThreadScratch};
@@ -254,6 +254,7 @@ impl<'a> Cursor<'a> {
     #[inline(never)] pub fn init_f32(&self, name: &str) -> Option<(&'a [usize], &'a [f32])> { let t = self.graph.initializers.get(name)?; Some((&t.dims, t.as_f32()?)) }
     #[inline(never)] pub fn init_f32_1d(&self, name: &str, len: usize) -> Option<&'a [f32]> { self.graph.initializers.get(name)?.as_f32_1d(len) }
     #[inline(never)] pub fn init_i64_1d(&self, name: &str) -> Option<&'a [i64]> { self.graph.initializers.get(name)?.as_i64_1d() }
+    #[inline(never)] pub fn init_i64_scalar(&self, name: &str) -> Option<i64> { self.graph.initializers.get(name)?.as_i64_scalar() }
     #[inline(never)] pub fn unary_node(&self, op: &str, in0: &str) -> Option<&'a Node<'a>> { self.next_op(op).filter(|n| n.inputs.len() == 1 && n.inputs[0] == in0) }
     pub fn unary(&self, op: &str, in0: &str) -> Option<&'a str> { Some(self.unary_node(op, in0)?.output) }
     #[inline(never)] pub fn unary_attr_i(&self, op: &str, in0: &str, attr: &str, val: i64) -> Option<&'a str> { self.unary_node(op, in0).filter(|n| n.attr_i(attr) == Some(val)).map(|n| n.output) }
@@ -302,6 +303,30 @@ fn fold_bn(w: &[f32], b: Option<&[f32]>, oc: usize, gamma: &[f32], beta: &[f32],
     Some((w_out, b_out))
 }
 
+/// Fold a scalar affine `y = x * scale + bias` into Conv weights `[OC, inner]` and optional bias `[OC]` in `f64` precision.
+#[inline(never)]
+fn fold_scalar_affine(w: &[f32], b: Option<&[f32]>, oc: usize, scale: f32, bias: f32) -> Option<(Vec<f32>, Vec<f32>)> {
+    if oc == 0 || !scale.is_finite() || !bias.is_finite() || !w.len().is_multiple_of(oc) { return None; }
+    let (inner, mut w_out, mut b_out) = (w.len() / oc, vec![0.0f32; w.len()], vec![0.0f32; oc]);
+    for o in 0..oc {
+        let bo = (b.map_or(0.0, |bs| bs[o] as f64) * scale as f64 + bias as f64) as f32;
+        if !bo.is_finite() { return None; }
+        b_out[o] = bo;
+        for (dst, &src) in w_out[o * inner..(o + 1) * inner].iter_mut().zip(&w[o * inner..(o + 1) * inner]) {
+            let wo = (src as f64 * scale as f64) as f32;
+            if !wo.is_finite() { return None; }
+            *dst = wo;
+        }
+    }
+    Some((w_out, b_out))
+}
+
+#[inline]
+pub(super) fn affine_inplace(s: &mut [f32], scale: f32, bias: f32) {
+    if scale == 1.0 && bias == 0.0 { return; }
+    for v in s { *v = *v * scale + bias; }
+}
+
 pub(super) struct RawDwConv<'a> { pub out_name: &'a str, pub w: Vec<f32>, pub bias: Option<Vec<f32>>, pub c: usize, pub kh: usize, pub kw: usize, pub sh: usize, pub sw: usize }
 pub(super) struct RawDenseConv<'a> { pub out_name: &'a str, pub w: Vec<f32>, pub bias: Option<Vec<f32>>, pub oc: usize, pub ic: usize, pub kh: usize, pub kw: usize, pub sh: usize, pub sw: usize }
 
@@ -323,6 +348,24 @@ impl RawDenseConv<'_> {
 
 pub(super) enum MatchedConv<'a> { Depthwise(RawDwConv<'a>), Dense(RawDenseConv<'a>) }
 
+/// Match a trailing Conv bias `Add`: either a direct NCHW-broadcast initializer (`[1, OC, 1, 1]` / `[OC, 1, 1]`)
+/// or `Reshape(init_1d[OC], [1, -1, 1, 1])` (also `[1, OC, 1, 1]` / `[OC, 1, 1]`) followed by `Add`.
+#[inline(never)]
+fn match_bias_add<'a>(c: &Cursor<'a>, out_name: &str, oc: usize) -> Option<(&'a str, Vec<f32>)> {
+    if let Some((next_out, bs)) = c.try_match(|c| c.binary_init_f32("Add", out_name, Broadcast::NchwChannel(oc))) {
+        return Some((next_out, bs.to_vec()));
+    }
+    c.try_match(|c| {
+        let r = c.next_op("Reshape").filter(|n| n.inputs.len() == 2 && n.attr_i("allowzero").unwrap_or(0) == 0)?;
+        let bs = c.init_f32_1d(r.inputs[0], oc)?;
+        let shape = c.init_i64_1d(r.inputs[1])?;
+        let shape_ok = shape == [1, -1, 1, 1] || shape == [1, oc as i64, 1, 1] || shape == [oc as i64, 1, 1];
+        if !shape_ok { return None; }
+        let add_out = c.comm("Add", out_name, r.output)?;
+        Some((add_out, bs.to_vec()))
+    })
+}
+
 /// Match `Conv` plus optional trailing bias `Add([1, OC, 1, 1])` and/or `BatchNormalization` (or `Squeeze(2)->BN`).
 #[inline(never)]
 fn match_conv_inner<'a>(c: &Cursor<'a>, expected_in: &str, allow_squeeze_bn: bool) -> Option<MatchedConv<'a>> {
@@ -330,25 +373,37 @@ fn match_conv_inner<'a>(c: &Cursor<'a>, expected_in: &str, allow_squeeze_bn: boo
     if n.inputs.len() < 2 || n.inputs[0] != expected_in || n.attr_ints("dilations").is_some_and(|d| d != [1, 1]) { return None; }
     let (&[oc, ic_g, kh, kw], w_slice) = c.init_f32(n.inputs[1])? else { return None };
     // Keep channel products and packed tiles representable on 32-bit targets (widest v6 is 768).
-    if oc > 2 * GAP_CHANNELS || ic_g > 2 * GAP_CHANNELS || kh > 7 || kw > 7 || n.attr_ints("kernel_shape").is_some_and(|k| k != [kh as i64, kw as i64]) { return None; }
+    if oc == 0 || ic_g == 0 || kh == 0 || kw == 0 || oc > 2 * GAP_CHANNELS || ic_g > 2 * GAP_CHANNELS || kh > 7 || kw > 7 || n.attr_ints("kernel_shape").is_some_and(|k| k != [kh as i64, kw as i64]) { return None; }
     let is_dw = match usize::try_from(n.attr_i("group").unwrap_or(1)).ok()? { 1 => false, g if g == oc && ic_g == 1 => true, _ => return None };
-    let (sh, sw) = match n.attr_ints("strides").unwrap_or(&[1, 1]) { [1, 1] => (1, 1), [2, 1] if (kh, kw) == (3, 3) => (2, 1), [2, 2] if (kh, kw) == (3, 3) => (2, 2), _ => return None };
+    let (sh, sw) = match n.attr_ints("strides").unwrap_or(&[1, 1]) {
+        [1, 1] => (1, 1),
+        [2, 1] if matches!((kh, kw), (3, 3) | (5, 5)) => (2, 1),
+        [1, 2] if (kh, kw) == (3, 3) => (1, 2),
+        [2, 2] if (kh, kw) == (3, 3) => (2, 2),
+        _ => return None,
+    };
     let (pads, auto_pad) = (n.attr_ints("pads").unwrap_or(&[0; 4]), n.attr_s("auto_pad").unwrap_or("NOTSET"));
-    if !if (kh, kw) == (2, 2) { auto_pad == "SAME_UPPER" && pads == [0; 4] } else { let (y, x) = ((kh / 2) as i64, (kw / 2) as i64); auto_pad == "NOTSET" && pads == [y, x, y, x] } { return None; }
+    let pad_ok = if (kh, kw) == (2, 2) {
+        auto_pad == "SAME_UPPER" && pads == [0; 4]
+    } else {
+        let (y, x) = ((kh / 2) as i64, (kw / 2) as i64);
+        auto_pad == "NOTSET" && pads == [y, x, y, x]
+    };
+    if !pad_ok { return None; }
 
     let (mut w, mut out_name) = (w_slice.to_vec(), n.output);
     let mut bias = if n.inputs.len() >= 3 && !n.inputs[2].is_empty() {
         Some(c.init_f32_1d(n.inputs[2], oc)?.to_vec())
     } else { None };
-    if bias.is_none() && let Some((next_out, bs)) = c.try_match(|c| c.binary_init_f32("Add", out_name, Broadcast::NchwChannel(oc))) {
-        (bias, out_name) = (Some(bs.to_vec()), next_out);
+    if bias.is_none() && let Some((next_out, bs)) = match_bias_add(c, out_name, oc) {
+        (bias, out_name) = (Some(bs), next_out);
     }
 
     let saved = c.pos.get();
     let bn_in = if allow_squeeze_bn { c.try_match(|c| c.unary_attr_ints("Squeeze", out_name, "axes", &[2])).unwrap_or(out_name) } else { out_name };
     if let Some(bn) = c.try_match(|c| {
         c.next_op("BatchNormalization")
-            .filter(|n| n.inputs.len() == 5 && n.inputs[0] == bn_in && n.attr_i("training_mode").unwrap_or(0) == 0)
+            .filter(|n| n.inputs.len() == 5 && n.inputs[0] == bn_in && n.attr_i("training_mode").unwrap_or(0) == 0 && n.attr_i("spatial").unwrap_or(1) == 1)
     }) {
         let (g, b, m, v) = (c.init_f32_1d(bn.inputs[1], oc)?, c.init_f32_1d(bn.inputs[2], oc)?, c.init_f32_1d(bn.inputs[3], oc)?, c.init_f32_1d(bn.inputs[4], oc)?);
         let (wf, bf) = fold_bn(&w, bias.as_deref(), oc, g, b, m, v, bn.attr_f("epsilon").unwrap_or(1e-5))?;
@@ -397,7 +452,9 @@ pub(super) fn match_se<'a>(c: &Cursor<'a>, x_name: &str, c_ch: usize, mode: SeMo
     let fc2 = match_dense_conv(c, c.unary("Relu", fc1.out_name)?)?;
     if !fc2.is_pw(fc1.oc) || fc2.oc != c_ch { return None; }
     let hs = c.unary_node("HardSigmoid", fc2.out_name)?;
-    let (alpha, beta, mul) = (hs.attr_f("alpha").unwrap_or(0.2), hs.attr_f("beta").unwrap_or(0.5), c.comm("Mul", x_name, hs.output)?);
+    let (alpha, beta) = (hs.attr_f("alpha").unwrap_or(0.2), hs.attr_f("beta").unwrap_or(0.5));
+    if !alpha.is_finite() || !beta.is_finite() { return None; }
+    let mul = c.comm("Mul", x_name, hs.output)?;
     let out = match mode { SeMode::ResidualScale => c.comm("Add", x_name, mul)?, SeMode::Scale => mul };
     Some((SeBlock::try_new(&fc1.w, fc1.bias.as_deref(), &fc2.w, fc2.bias.as_deref(), c_ch, fc1.oc, alpha, beta, mode)?, out))
 }
@@ -441,4 +498,78 @@ pub(super) fn match_backbone_block<'a>(c: &Cursor<'a>, x_name: &str, expected_c_
     // PW1 (+GELU) uses `PanelWidth::auto` so 16-divisible widths hit fused 6x16 Bias+GELU ASM; PW2 uses `auto_kn`.
     let (pw1_w, pw1_b, pw2_w, pw2_b) = (pw1.pack_w(PanelWidth::auto(pw1.oc)), pw1.bias_or_zero(), pw2.pack_w(PanelWidth::auto_kn(pw2.ic, pw2.oc)), pw2.bias_or_zero());
     Some((BackboneBlock { dw, sh, sw, se, pw1_w, pw1_b, pw2_w, pw2_b, has_res }, out_name, c_out))
+}
+
+/// PP-LCNetV3 block: `DW(3x3|5x5, sh, sw) -> LAB -> HardSwish -> LAB -> optional SE -> PW(1x1) -> LAB -> HardSwish -> LAB`.
+/// The pre-activation affine folds into the preceding conv; the post-activation affine runs in place.
+pub(super) struct LcNetV3Block {
+    dw: DwWeights, geom: Conv2d, dw_hs: Activation, lab2: (f32, f32), se: Option<SeBlock>,
+    pw: PackedB, pw_bias: AlignedBuf, pw_hs: Activation, lab4: (f32, f32),
+}
+
+impl LcNetV3Block {
+    #[inline] pub fn out_channels(&self) -> usize { self.pw.n }
+    #[inline] pub fn strides(&self) -> (usize, usize) { (self.geom.y.stride, self.geom.x.stride) }
+
+    /// Two-buffer ping-pong (`cur` holds input on entry and output on exit; `alt` holds the depthwise intermediate).
+    #[inline(never)]
+    pub fn run_pingpong(&self, pool: Option<&EnginePool>, cur: &mut AlignedBuf, alt: &mut AlignedBuf, in_hw: Hw, scratch: &mut [ThreadScratch]) -> Hw {
+        let (out_hw, c, oc) = (self.geom.out_hw(in_hw), self.dw.c, self.pw.n);
+        let m = out_hw.area();
+        let mid = alt.acquire(m * c);
+        if let Some(se) = &self.se {
+            let (mut gap, mut scale) = ([0.0f32; GAP_CHANNELS], [0.0f32; GAP_CHANNELS]);
+            dw_conv_nhwc(pool, cur.as_slice(), in_hw, &self.dw, &self.geom, mid, self.dw_hs, Some(&mut gap[..c]), scratch);
+            for g in gap.iter_mut().take(c) { *g = *g * self.lab2.0 + self.lab2.1; }
+            affine_inplace(mid, self.lab2.0, self.lab2.1);
+            se.eval(&gap[..c], &mut scale[..c]);
+            for px in 0..m {
+                for ch in 0..c { mid[px * c + ch] *= scale[ch]; }
+            }
+        } else {
+            dw_conv_nhwc(pool, cur.as_slice(), in_hw, &self.dw, &self.geom, mid, self.dw_hs, None, scratch);
+            affine_inplace(mid, self.lab2.0, self.lab2.1);
+        }
+        let out = cur.acquire(m * oc);
+        gemm_packed(pool, mid, &self.pw, out, m, Output::Write(Some(self.pw_bias.as_slice()), self.pw_hs));
+        affine_inplace(out, self.lab4.0, self.lab4.1);
+        out_hw
+    }
+}
+
+#[inline(never)]
+fn match_scalar_affine<'a>(c: &Cursor<'a>, inp: &str) -> Option<(&'a str, f32, f32)> {
+    let (mul, scale) = c.binary_scalar("Mul", inp, 4)?;
+    let (out, bias) = c.binary_scalar("Add", mul, 4)?;
+    (scale.is_finite() && bias.is_finite()).then_some((out, scale, bias))
+}
+
+#[inline(never)]
+fn match_hardswish_checked<'a>(c: &Cursor<'a>, inp: &str) -> Option<(&'a str, Activation)> {
+    let (out, alpha, beta) = match_hardswish(c, inp)?;
+    (alpha.is_finite() && beta.is_finite()).then_some((out, Activation::HardSwish { alpha, beta }))
+}
+
+#[inline(never)]
+pub(super) fn match_lcnet_v3_block<'a>(c: &Cursor<'a>, x_name: &str, expected_c_in: usize) -> Option<(LcNetV3Block, &'a str, usize)> {
+    let dw_raw = match_dw_conv(c, x_name)?;
+    if dw_raw.c != expected_c_in || expected_c_in == 0 || expected_c_in > GAP_CHANNELS || dw_raw.kh != dw_raw.kw { return None; }
+    let (kh, kw, sh, sw) = (dw_raw.kh, dw_raw.kw, dw_raw.sh, dw_raw.sw);
+    if !matches!((kh, sh, sw), (3, 1, 1) | (3, 2, 1) | (3, 1, 2) | (5, 1, 1) | (5, 2, 1)) { return None; }
+    let geom = Conv2d::new(ConvAxis::new(kh, sh, kh / 2), ConvAxis::new(kw, sw, kw / 2));
+    let (lab1_out, s1, b1) = match_scalar_affine(c, dw_raw.out_name)?;
+    let (dw_w, dw_b) = fold_scalar_affine(&dw_raw.w, dw_raw.bias.as_deref(), dw_raw.c, s1, b1)?;
+    let dw = DwWeights::from_oihw(&dw_w, Some(&dw_b), dw_raw.c, kh, kw);
+    let (hs_out, dw_hs) = match_hardswish_checked(c, lab1_out)?;
+    let (lab2_out, s2, b2) = match_scalar_affine(c, hs_out)?;
+    let (se, x_mid) = match c.try_match(|c| match_se(c, lab2_out, expected_c_in, SeMode::Scale)) { Some((s, o)) => (Some(s), o), None => (None, lab2_out) };
+    let pw_raw = match_dense_conv(c, x_mid)?;
+    if !pw_raw.is_pw(expected_c_in) || pw_raw.oc == 0 || pw_raw.oc > GAP_CHANNELS { return None; }
+    let oc = pw_raw.oc;
+    let (lab3_out, s3, b3) = match_scalar_affine(c, pw_raw.out_name)?;
+    let (hs3_out, pw_hs) = match_hardswish_checked(c, lab3_out)?;
+    let (out_name, s4, b4) = match_scalar_affine(c, hs3_out)?;
+    let (pw_w, pw_b) = fold_scalar_affine(&pw_raw.w, pw_raw.bias.as_deref(), oc, s3, b3)?;
+    let pw = PackedB::from_conv_oihw(&pw_w, oc, expected_c_in, 1, 1, PanelWidth::auto_kn(expected_c_in, oc));
+    Some((LcNetV3Block { dw, geom, dw_hs, lab2: (s2, b2), se, pw, pw_bias: AlignedBuf::from_slice(&pw_b), pw_hs, lab4: (s4, b4) }, out_name, oc))
 }

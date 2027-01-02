@@ -23,7 +23,7 @@ pub use crate::geom::Strip;
 use crate::image::{flood_component_8, IMAGENET_BGR_LUT};
 use crate::native::{DetArena, DetSize, EnginePool, NativeDetModel, NativeRecModel, RecArena, RecBatchPlan};
 use crate::simd_img::{rec_supersample_k, REC_H};
-use crate::types::{is_cjk, Point, Quad};
+use crate::types::{is_cjk, is_cjk_script_char, Point, Quad};
 use crate::{CancelToken, ImageRef, OcrError, OcrOptions, OwnedImage, PixelRect, Quality};
 
 fn model_err(e: impl std::fmt::Display) -> OcrError {
@@ -137,6 +137,31 @@ pub struct Recognizer {
     pub languages: Vec<String>,
     /// Model reads right-to-left scripts in visual order (Arabic).
     rtl: bool,
+    /// Bit-packed class mask of non-CJK entries (blank and trailing space always allowed)
+    /// for the default multilingual recogniser; `None` when no entry is masked.
+    non_cjk_mask: Option<Vec<u16>>,
+}
+
+/// Build the allowed-class bitmask for explicit non-CJK language requests: bit
+/// `i % 16` of `mask[i / 16]` is set when class `i` is allowed (blank, trailing
+/// space, and any dictionary entry with no CJK script character). Returns `None`
+/// when every class is allowed (a recogniser with no CJK entries).
+fn build_non_cjk_mask(chars: &[String]) -> Option<Vec<u16>> {
+    let n = chars.len();
+    if n == 0 {
+        return None;
+    }
+    let mut mask = vec![0u16; n.div_ceil(16)];
+    let mut masked_any = false;
+    for (i, s) in chars.iter().enumerate() {
+        let allowed = i == 0 || i == n - 1 || !s.chars().any(is_cjk_script_char);
+        if allowed {
+            mask[i / 16] |= 1 << (i % 16);
+        } else {
+            masked_any = true;
+        }
+    }
+    masked_any.then_some(mask)
 }
 
 /// PP-LCNet page orientation classifier (0/90/180/270).
@@ -171,14 +196,22 @@ impl Recognizer {
         chars.extend(dict);
         chars.push(" ".into());
         let rtl = name.starts_with("arabic");
+        let non_cjk_mask = if languages.is_empty() { build_non_cjk_mask(&chars) } else { None };
         let native = crate::native::try_load_rec(&onnx).filter(|m| m.num_classes() == chars.len());
         let backend = Backend::load(&name, onnx, native)?;
-        Ok(Recognizer { backend, name, chars, languages: languages.iter().map(|s| s.to_string()).collect(), rtl })
+        Ok(Recognizer { backend, name, chars, languages: languages.iter().map(|s| s.to_string()).collect(), rtl, non_cjk_mask })
     }
 
     pub fn load(dir: &Path, languages: &[&str]) -> Result<Self, OcrError> {
         let (onnx, yml) = read_dir(dir)?;
         Self::from_bytes(onnx, &yml, languages)
+    }
+
+    /// Class mask to apply to CTC argmax for this recogniser and language request.
+    /// Auto-detect (`languages` empty), CJK/unknown requests, and script-specific
+    /// recognisers (which only contain their own script) get `None`.
+    fn class_mask_for(&self, langs: &[String]) -> Option<&[u16]> {
+        if self.languages.is_empty() && crate::should_mask_cjk(langs) { self.non_cjk_mask.as_deref() } else { None }
     }
 }
 
@@ -490,10 +523,10 @@ impl PaddleEngine {
         (det, self.pick_rec(rec, &options.languages), options.detect_max_side.unwrap_or(max_side))
     }
 
-    /// How the page content is rotated: (clockwise quarter turns, probability).
-    /// Rotate the image by the opposite amount to make it upright.
-    pub fn page_rotation(&self, image: ImageRef<'_>) -> Result<(u32, f32), OcrError> {
-        let Some(ori) = &self.ori else { return Ok((0, 1.0)) };
+    /// Four orientation class probabilities `[0°, 90°, 180°, 270°]` (clockwise content
+    /// rotation). The model ends in Softmax, so outputs are already probabilities.
+    fn page_rotation_probs(&self, image: ImageRef<'_>) -> Result<[f32; 4], OcrError> {
+        let Some(ori) = &self.ori else { return Ok([1.0, 0.0, 0.0, 0.0]) };
         // resize_short 256, centre crop 224 (as PaddleX does).
         let (w, h) = (image.width() as f64, image.height() as f64);
         let s = 256.0 / w.min(h);
@@ -509,9 +542,57 @@ impl PaddleEngine {
         let out = ori.model.run_one(input.view().into(), self.run_options()).map_err(model_err)?;
         let out: NdTensor<f32, 2> = out.try_into().map_err(|_| OcrError::Model("orientation output".into()))?;
         let probs: Vec<f32> = out.iter().copied().collect();
+        if probs.len() < 4 {
+            return Err(OcrError::Model(format!("orientation output has {} classes, expected 4", probs.len())));
+        }
+        Ok([probs[0], probs[1], probs[2], probs[3]])
+    }
+
+    /// How the page content is rotated: (clockwise quarter turns, probability).
+    /// Rotate the image by the opposite amount to make it upright.
+    pub fn page_rotation(&self, image: ImageRef<'_>) -> Result<(u32, f32), OcrError> {
+        let probs = self.page_rotation_probs(image)?;
         let (best, p) = probs.iter().enumerate().fold((0, f32::MIN), |a, (i, &p)| if p > a.1 { (i, p) } else { a });
         // Label k means the content is rotated k*90 degrees clockwise.
-        Ok(((best as u32) % 4, p))
+        Ok((best as u32, p))
+    }
+}
+
+/// Minimum probability and margin over upright (0°) for accepting a sideways (90°/270°)
+/// page-orientation prediction.
+const ORIENTATION_SIDEWAYS_MIN_PROB: f32 = 0.6;
+const ORIENTATION_SIDEWAYS_MIN_MARGIN: f32 = 0.25;
+/// Minimum probability and margin over upright (0°) for accepting an upside-down (180°)
+/// prediction; the classifier produces false positives on upright scripts it was not
+/// trained on, so 180° needs a much stronger margin before reading lines to verify.
+const ORIENTATION_UPSIDE_DOWN_MIN_PROB: f32 = 0.80;
+const ORIENTATION_UPSIDE_DOWN_MIN_MARGIN: f32 = 0.60;
+
+/// Decide from the orientation classifier's four probabilities how to orient the page.
+/// Returns `(turns, verify)`: `turns` clockwise quarter-turns to rotate the image upright
+/// before detection, and whether to settle upright vs upside-down by reading sample lines.
+fn should_check_orientation(probs: [f32; 4]) -> (u32, bool) {
+    let (mut k, mut p) = (0usize, f32::MIN);
+    for (i, &q) in probs.iter().enumerate() {
+        if q > p {
+            (k, p) = (i, q);
+        }
+    }
+    let p0 = probs[0];
+    if k == 1 || k == 3 {
+        if p > ORIENTATION_SIDEWAYS_MIN_PROB && p - p0 > ORIENTATION_SIDEWAYS_MIN_MARGIN {
+            ((4 - k as u32) % 4, true)
+        } else {
+            (0, false)
+        }
+    } else if k == 2 {
+        if p > ORIENTATION_UPSIDE_DOWN_MIN_PROB && p - p0 > ORIENTATION_UPSIDE_DOWN_MIN_MARGIN {
+            (0, true)
+        } else {
+            (0, false)
+        }
+    } else {
+        (0, false)
     }
 }
 
@@ -578,15 +659,12 @@ impl PaddleEngine {
         let mut turns = 0;
         let mut verify = false;
         if options.detect_orientation && self.ori.is_some() {
-            let (k, p) = self.page_rotation(image)?;
+            let probs = self.page_rotation_probs(image)?;
+            let (t, v) = should_check_orientation(probs);
+            (turns, verify) = (t, v);
             if std::env::var_os("READER_OCR_TRACE").is_some() {
-                eprintln!("paddle: orientation {} deg (p={p:.2})", k * 90);
-            }
-            if k != 0 && p > 0.6 {
-                verify = true;
-                if k % 2 == 1 {
-                    turns = (4 - k) % 4;
-                }
+                let (k, p) = probs.iter().enumerate().fold((0, f32::MIN), |a, (i, &p)| if p > a.1 { (i, p) } else { a });
+                eprintln!("paddle: orientation {} deg (p={p:.2}, p0={:.2})", k * 90, probs[0]);
             }
         }
         cancel.check()?;
@@ -595,17 +673,27 @@ impl PaddleEngine {
 
         cancel.check()?;
         let mut boxes = run_detector(det, img, max_side, Some(self), cancel)?;
+        let mask = rec.class_mask_for(&options.languages);
         if verify && !boxes.is_empty() {
             let mut idx: Vec<usize> = (0..boxes.len()).collect();
-            idx.sort_by(|&a, &b| boxes[b].0.length().partial_cmp(&boxes[a].0.length()).unwrap());
+            idx.sort_by(|&a, &b| boxes[b].0.length().total_cmp(&boxes[a].0.length()));
             idx.truncate(8);
             let sample: Vec<(Strip, f32)> = idx.iter().map(|&i| boxes[i].clone()).collect();
             let flipped: Vec<(Strip, f32)> = sample.iter().map(|(s, sc)| (s.flipped(), *sc)).collect();
             let conf = |ls: Vec<RawLine>| ls.iter().map(|l| l.confidence).sum::<f32>() / sample.len() as f32;
-            let a = conf(self.read_lines_internal(rec, img, &sample, cancel)?);
-            let b = conf(self.read_lines_internal(rec, img, &flipped, cancel)?);
+            let a = conf(self.read_lines_internal(rec, img, &sample, mask, cancel)?);
+            // Line confidence is in [0, 1], so flipped can only beat upright + 0.05 when a < 0.95.
+            let (b, ran_flipped) = if a < 0.95 {
+                (conf(self.read_lines_internal(rec, img, &flipped, mask, cancel)?), true)
+            } else {
+                (0.0, false)
+            };
             if std::env::var_os("READER_OCR_TRACE").is_some() {
-                eprintln!("paddle: upright confidence {a:.2}, flipped {b:.2}");
+                if ran_flipped {
+                    eprintln!("paddle: upright confidence {a:.2}, flipped {b:.2}");
+                } else {
+                    eprintln!("paddle: upright confidence {a:.2}, flipped skipped");
+                }
             }
             if b > a + 0.05 {
                 boxes = boxes.into_iter().map(|(s, sc)| (s.flipped(), sc)).collect();
@@ -620,18 +708,18 @@ impl PaddleEngine {
         })
     }
 
-    fn read_lines_internal(&self, rec: &Recognizer, img: ImageRef<'_>, boxes: &[(Strip, f32)], cancel: &CancelToken) -> Result<Vec<RawLine>, OcrError> {
+    fn read_lines_internal(&self, rec: &Recognizer, img: ImageRef<'_>, boxes: &[(Strip, f32)], mask: Option<&[u16]>, cancel: &CancelToken) -> Result<Vec<RawLine>, OcrError> {
         if boxes.is_empty() { return Ok(Vec::new()); }
         match &rec.backend {
             Backend::Native(native) => {
                 let mut arena = self.rec_arenas.lock().unwrap_or_else(|e| e.into_inner()).pop().unwrap_or_default();
-                let res = read_lines_native(rec, native, img, boxes, self.config.rec_batch, self.native_pool(), &mut arena, cancel);
+                let res = read_lines_native(rec, native, img, boxes, self.config.rec_batch, self.native_pool(), &mut arena, mask, cancel);
                 arena.trim_outliers();
                 let mut guard = self.rec_arenas.lock().unwrap_or_else(|e| e.into_inner());
                 if guard.len() < 2 { guard.push(arena); }
                 res
             }
-            Backend::Rten(model) => read_lines_rten(rec, model, img, boxes, self.config.rec_batch, self.run_options(), cancel),
+            Backend::Rten(model) => read_lines_rten(rec, model, img, boxes, self.config.rec_batch, self.run_options(), mask, cancel),
         }
     }
 
@@ -649,7 +737,8 @@ impl PaddleEngine {
         let (_, rec, _) = self.resolve_models(options);
         let img = detected.rotated.as_ref().map(|o| o.as_ref()).unwrap_or(image);
         cancel.check()?;
-        let mut lines = self.read_lines_internal(rec, img, &detected.boxes, cancel)?;
+        let mask = rec.class_mask_for(&options.languages);
+        let mut lines = self.read_lines_internal(rec, img, &detected.boxes, mask, cancel)?;
         if detected.turns != 0 {
             let (w, h) = (detected.orig_size.0 as f32, detected.orig_size.1 as f32);
             let back = |p: Point| match detected.turns {
@@ -1121,11 +1210,11 @@ fn db_postprocess_with_buf(prob: &[f32], size: DetSize, det: &Detector, pool: Op
 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn read_lines_native(rec: &Recognizer, native: &NativeRecModel, img: ImageRef<'_>, boxes: &[(Strip, f32)], batch: usize, pool: &EnginePool, arena: &mut RecArena, cancel: &CancelToken) -> Result<Vec<RawLine>, OcrError> {
+fn read_lines_native(rec: &Recognizer, native: &NativeRecModel, img: ImageRef<'_>, boxes: &[(Strip, f32)], batch: usize, pool: &EnginePool, arena: &mut RecArena, mask: Option<&[u16]>, cancel: &CancelToken) -> Result<Vec<RawLine>, OcrError> {
     if boxes.is_empty() { return Ok(Vec::new()); }
     cancel.check()?;
     let plan = RecBatchPlan::new(boxes, batch);
-    let page = native.recognize_page(pool, img, &plan, arena, cancel)?;
+    let page = native.recognize_page(pool, img, &plan, arena, cancel, mask)?;
     let mut out = Vec::with_capacity(plan.len());
     for (i, line) in plan.lines().iter().enumerate() {
         let (tlen, tokens) = page.line_tokens(i);
@@ -1135,7 +1224,8 @@ fn read_lines_native(rec: &Recognizer, native: &NativeRecModel, img: ImageRef<'_
     Ok(out)
 }
 
-fn read_lines_rten(rec: &Recognizer, model: &Model, img: ImageRef<'_>, boxes: &[(Strip, f32)], batch: usize, run: Option<RunOptions>, cancel: &CancelToken) -> Result<Vec<RawLine>, OcrError> {
+#[allow(clippy::too_many_arguments)]
+fn read_lines_rten(rec: &Recognizer, model: &Model, img: ImageRef<'_>, boxes: &[(Strip, f32)], batch: usize, run: Option<RunOptions>, mask: Option<&[u16]>, cancel: &CancelToken) -> Result<Vec<RawLine>, OcrError> {
     let plan = RecBatchPlan::new(boxes, batch);
     let chunks = plan.chunk_slices();
     let decoded: Vec<Vec<(usize, Option<RawLine>)>> = {
@@ -1148,18 +1238,18 @@ fn read_lines_rten(rec: &Recognizer, model: &Model, img: ImageRef<'_>, boxes: &[
             // nor leak permanent rayon worker threads after the engine is dropped.
             chunks
                 .par_iter()
-                .map(|chunk| read_chunk(rec, model, img, &plan, chunk, run.clone(), cancel))
+                .map(|chunk| read_chunk(rec, model, img, &plan, chunk, run.clone(), mask, cancel))
                 .collect::<Result<_, _>>()?
         } else {
             chunks
                 .iter()
-                .map(|chunk| read_chunk(rec, model, img, &plan, chunk, run.clone(), cancel))
+                .map(|chunk| read_chunk(rec, model, img, &plan, chunk, run.clone(), mask, cancel))
                 .collect::<Result<_, _>>()?
         }
         #[cfg(target_arch = "wasm32")]
         chunks
             .iter()
-            .map(|chunk| read_chunk(rec, model, img, &plan, chunk, run.clone(), cancel))
+            .map(|chunk| read_chunk(rec, model, img, &plan, chunk, run.clone(), mask, cancel))
             .collect::<Result<_, _>>()?
     };
     let mut results: Vec<Option<RawLine>> = (0..boxes.len()).map(|_| None).collect();
@@ -1179,9 +1269,9 @@ pub fn read_lines(rec: &Recognizer, img: ImageRef<'_>, boxes: &[(Strip, f32)], b
         Backend::Native(native) => {
             let pool = EnginePool::new(crate::native::physical_cores());
             let mut arena = RecArena::default();
-            read_lines_native(rec, native, img, boxes, batch, &pool, &mut arena, cancel)
+            read_lines_native(rec, native, img, boxes, batch, &pool, &mut arena, None, cancel)
         }
-        Backend::Rten(model) => read_lines_rten(rec, model, img, boxes, batch, None, cancel),
+        Backend::Rten(model) => read_lines_rten(rec, model, img, boxes, batch, None, None, cancel),
     }
 }
 
@@ -1211,7 +1301,8 @@ fn fill_crop(buf: &mut [f32], q: &Strip, wi: usize, bw: usize, img: ImageRef<'_>
     }
 }
 
-fn read_chunk(rec: &Recognizer, model: &Model, img: ImageRef<'_>, plan: &RecBatchPlan<'_>, chunk: &[usize], run: Option<RunOptions>, cancel: &CancelToken) -> Result<Vec<(usize, Option<RawLine>)>, OcrError> {
+#[allow(clippy::too_many_arguments)]
+fn read_chunk(rec: &Recognizer, model: &Model, img: ImageRef<'_>, plan: &RecBatchPlan<'_>, chunk: &[usize], run: Option<RunOptions>, mask: Option<&[u16]>, cancel: &CancelToken) -> Result<Vec<(usize, Option<RawLine>)>, OcrError> {
     let mut results = Vec::with_capacity(chunk.len());
     {
         cancel.check()?;
@@ -1253,7 +1344,10 @@ fn read_chunk(rec: &Recognizer, model: &Model, img: ImageRef<'_>, plan: &RecBatc
             let probs = &flat[bi * tlen * clen..(bi + 1) * tlen * clen];
             let step = bw as f32 / tlen as f32 / line.width() as f32;
             let tokens = probs.chunks_exact(clen).map(|row| {
-                row.iter().enumerate().fold((0, f32::MIN), |a, (k, &p)| if p > a.1 { (k, p) } else { a })
+                row.iter().enumerate().fold((0, f32::NEG_INFINITY), |a, (k, &p)| {
+                    let allowed = mask.is_none_or(|m| (m[k / 16] >> (k % 16)) & 1 != 0);
+                    if allowed && p > a.1 { (k, p) } else { a }
+                })
             });
             results.push((i, decode_line_from(rec, tokens, step, line.strip)));
         }
@@ -1347,4 +1441,39 @@ fn rtl_logical(s: &str) -> String {
     }
     parts.reverse();
     parts.concat()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn non_cjk_mask_packs_allowed_classes_and_keeps_blank_and_space() {
+        let chars: Vec<String> = [
+            "", "A", "中", "é", "Ж", "あ", "カ", "한", "ㄅ", "。", "（", "€", "∑", "ب", "1", "*", "ｱ", " ",
+        ].iter().map(|s| s.to_string()).collect();
+        let mask = build_non_cjk_mask(&chars).expect("CJK entries present");
+        assert_eq!(mask.len(), chars.len().div_ceil(16));
+        assert_eq!(mask[0] & 1, 1, "CTC blank is always allowed");
+        assert_eq!(mask[0], 0xFC1B);
+        assert_eq!(mask[1], 0x0002, "trailing space allowed, halfwidth Katakana masked");
+        // A dictionary with no CJK entries needs no mask.
+        let latin: Vec<String> = ["", "A", "b", "1", " "].iter().map(|s| s.to_string()).collect();
+        assert!(build_non_cjk_mask(&latin).is_none());
+    }
+
+    #[test]
+    fn orientation_accepts_strong_sideways_and_only_confident_upside_down() {
+        assert_eq!(should_check_orientation([0.95, 0.02, 0.02, 0.01]), (0, false));
+        assert_eq!(should_check_orientation([0.30, 0.01, 0.68, 0.01]), (0, false), "borderline 180° rejected");
+        assert_eq!(should_check_orientation([0.25, 0.0, 0.81, 0.0]), (0, false), "insufficient 180° margin rejected");
+        assert_eq!(should_check_orientation([0.05, 0.02, 0.90, 0.03]), (0, true), "confident 180° verified");
+        assert_eq!(should_check_orientation([0.10, 0.85, 0.03, 0.02]), (3, true), "90° rotated upright");
+        assert_eq!(should_check_orientation([0.10, 0.02, 0.03, 0.85]), (1, true), "270° rotated upright");
+        assert_eq!(should_check_orientation([0.50, 0.48, 0.01, 0.01]), (0, false), "borderline 90° rejected");
+        assert_eq!(should_check_orientation([0.45, 0.65, 0.0, 0.0]), (0, false), "insufficient 90° margin rejected");
+        assert_eq!(should_check_orientation([f32::NAN; 4]), (0, false), "NaN probabilities rejected");
+        assert_eq!(should_check_orientation([f32::NAN, 0.9, 0.0, 0.0]), (0, false), "NaN upright rejected");
+        assert_eq!(should_check_orientation([0.9, 0.1, f32::NAN, 0.0]), (0, false), "NaN elsewhere ignored");
+    }
 }

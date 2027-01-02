@@ -195,18 +195,92 @@ pub(super) fn conv_dense_nhwc_scalar(
     }
 }
 
-// ---------- Single-Pass AVX2+FMA NHWC Depthwise Conv ----------
+// ---------- Single-Pass AVX2+FMA / NEON NHWC Depthwise Conv ----------
 
-#[inline(never)]
-fn reset_scratch_gaps(scratch: &mut [ThreadScratch], nt: usize, c: usize) {
-    for s in scratch.iter_mut().take(nt) { s.gap.clear(); s.gap.resize(c, 0.0); }
+/// Fixed-order per-task GAP accumulator: each task writes only its disjoint `[t * c .. (t + 1) * c]`
+/// slice, so the final sum is independent of which worker claimed a task. Falls back to
+/// `scratch[0].gap` (zero allocation) for one task or no pool, where tasks always run sequentially on thread 0.
+struct TaskGaps {
+    buf: Vec<f32>,
+    c: usize,
+    n_tasks: usize,
+    has_gap: bool,
+    direct: bool,
 }
 
-#[inline(never)]
-fn reduce_scratch_gaps(dst: &mut [f32], scratch: &[ThreadScratch], nt: usize, div: Option<usize>) {
-    dst.fill(0.0);
-    for s in scratch.iter().take(nt) { for (d, &v) in dst.iter_mut().zip(&s.gap) { *d += v; } }
-    if let Some(pixels) = div { let inv = 1.0 / pixels as f32; for d in dst { *d *= inv; } }
+/// Mutable-provenance view of [`TaskGaps`] captured by parallel worker closures.
+#[derive(Clone, Copy)]
+struct TaskGapView {
+    base: *mut f32,
+    c: usize,
+    n_tasks: usize,
+    has_gap: bool,
+    direct: bool,
+}
+
+// SAFETY: each task `t < n_tasks` accesses only its disjoint `[t * c .. (t + 1) * c]` range,
+// so concurrent workers never alias. When `direct` is true, `base` is unused and every task
+// runs sequentially on thread 0 against its own `sc.gap`.
+unsafe impl Send for TaskGapView {}
+unsafe impl Sync for TaskGapView {}
+
+impl TaskGaps {
+    #[inline]
+    fn new(has_gap: bool, parallel: bool, n_tasks: usize, c: usize, scratch: &mut [ThreadScratch]) -> Self {
+        if !has_gap || n_tasks == 0 {
+            return Self { buf: Vec::new(), c, n_tasks, has_gap, direct: true };
+        }
+        if !parallel || n_tasks <= 1 {
+            scratch[0].gap.clear();
+            scratch[0].gap.resize(c, 0.0);
+            return Self { buf: Vec::new(), c, n_tasks, has_gap: true, direct: true };
+        }
+        let buf = vec![0.0f32; n_tasks.checked_mul(c).expect("GAP task buffer overflow")];
+        Self { buf, c, n_tasks, has_gap: true, direct: false }
+    }
+
+    /// Take a mutable-provenance view before the task closures borrow `self`.
+    #[inline]
+    fn view(&mut self) -> TaskGapView {
+        TaskGapView { base: self.buf.as_mut_ptr(), c: self.c, n_tasks: self.n_tasks, has_gap: self.has_gap, direct: self.direct }
+    }
+
+    #[inline(never)]
+    fn reduce(self, dst: &mut [f32], scratch: &[ThreadScratch], div: Option<usize>) {
+        if !self.has_gap { return; }
+        dst.fill(0.0);
+        if self.n_tasks == 0 { return; }
+        if self.direct {
+            for (d, &v) in dst.iter_mut().zip(&scratch[0].gap) { *d = v; }
+        } else {
+            // Fixed task order with f64 accumulation is bit-identical across thread interleavings.
+            let mut acc = vec![0.0f64; self.c];
+            for t in 0..self.n_tasks {
+                let row = &self.buf[t * self.c..(t + 1) * self.c];
+                for (a, &v) in acc.iter_mut().zip(row) { *a += f64::from(v); }
+            }
+            for (d, &a) in dst.iter_mut().zip(&acc) { *d = a as f32; }
+        }
+        if let Some(pixels) = div && pixels > 0 {
+            let inv = 1.0 / pixels as f32; for d in dst { *d *= inv; }
+        }
+    }
+}
+
+impl TaskGapView {
+    #[inline]
+    fn task_ptr(&self, t: usize, sc: &mut ThreadScratch) -> Option<*mut f32> {
+        if !self.has_gap {
+            None
+        } else if self.direct {
+            Some(sc.gap.as_mut_ptr())
+        } else {
+            debug_assert!(t < self.n_tasks);
+            // SAFETY: `t < n_tasks`, `base` carries mutable provenance from `TaskGaps::view`, and
+            // this task writes only its disjoint `[t * c .. (t + 1) * c]` slice.
+            Some(unsafe { self.base.add(t * self.c) })
+        }
+    }
 }
 
 /// Unified portable scalar oracle for one depthwise row sub-range `x_range` from explicit row pointers.
@@ -277,6 +351,30 @@ unsafe fn dw_row_ptrs_xrange(
             return;
         }
     }
+    #[cfg(target_arch = "aarch64")]
+    if w.c.is_multiple_of(4) && w.c > 0 {
+        let (c, kh, kw, sw, pad_left) = (w.c, w.kh, w.kw, x_axis.stride, x_axis.pad);
+        let (int0, int1) = interior_x_bounds(x0..x1, in_w, x_axis);
+        let (quad_end, wp, bp) = (int0 + ((int1 - int0) & !3), w.data.as_ptr(), w.bias.as_ref().map(AlignedBuf::as_ptr));
+        let ran = if int0 >= quad_end {
+            false
+        } else if kh == 3 && kw == 3 && (sw == 1 || sw == 2) {
+            let rows = [row_ptrs[0], row_ptrs[1], row_ptrs[2]];
+            unsafe { if sw == 1 { neon::dw3x3_interior::<1>(rows, wp, bp, c, pad_left, x0, int0, quad_end, out_buf); } else { neon::dw3x3_interior::<2>(rows, wp, bp, c, pad_left, x0, int0, quad_end, out_buf); } }
+            true
+        } else if sw == 1 && matches!(kw, 5 | 7) && kh <= 7 && let Some(ky0) = row_ptrs.iter().take(kh).position(Option::is_some) {
+            let ky1 = row_ptrs.iter().take(kh).rposition(Option::is_some).unwrap_or(ky0);
+            unsafe { if kw == 7 { neon::dw_ptrs_tile_kw::<7>(row_ptrs, ky0, ky1, wp, bp, c, pad_left, x0, int0, quad_end, out_buf); } else { neon::dw_ptrs_tile_kw::<5>(row_ptrs, ky0, ky1, wp, bp, c, pad_left, x0, int0, quad_end, out_buf); } }
+            true
+        } else { false };
+        if ran {
+            for (bx0, bx1) in [(x0, int0), (quad_end, x1)] {
+                if bx0 < bx1 { unsafe { dw_conv_row_ptrs_xrange_scalar(row_ptrs, in_w, w, x_axis, bx0..bx1, out_buf.add((bx0 - x0) * c), Activation::None, None) }; }
+            }
+            if act != Activation::None || gap_acc.is_some() { unsafe { neon::apply_act_gap_row(out_buf, x1 - x0, c, act, gap_acc) }; }
+            return;
+        }
+    }
     unsafe { dw_conv_row_ptrs_xrange_scalar(row_ptrs, in_w, w, x_axis, x0..x1, out_buf, act, gap_acc) };
 }
 
@@ -312,13 +410,15 @@ pub(super) fn dw_conv_nhwc(
     assert!(geom.y.k == w.kh && geom.x.k == w.kw && w.kh <= 7 && inp.len() >= in_hw.area() * c && out.len() >= out_hw.area() * c);
     assert!(gap_out.as_ref().is_none_or(|g| g.len() >= c));
     let (nt, has_gap, out_addr) = (pool.map_or(1, EnginePool::num_threads), gap_out.is_some(), out.as_mut_ptr() as usize);
-    if has_gap { reset_scratch_gaps(scratch, nt, c); }
     let rpt = if pool.is_some() { (out_hw.h / (nt * 4)).clamp(1, 16) } else { out_hw.h.max(1) };
-    par_or_single_with(pool, scratch, out_hw.h.div_ceil(rpt), |sc, t| {
-        let (y0, y1, gp) = (t * rpt, ((t + 1) * rpt).min(out_hw.h), has_gap.then_some(sc.gap.as_mut_ptr()));
+    let n_tasks = out_hw.h.div_ceil(rpt);
+    let mut gaps = TaskGaps::new(has_gap, pool.is_some(), n_tasks, c, scratch);
+    let gap_view = gaps.view();
+    par_or_single_with(pool, scratch, n_tasks, |sc, t| {
+        let (y0, y1, gp) = (t * rpt, ((t + 1) * rpt).min(out_hw.h), gap_view.task_ptr(t, sc));
         for oy in y0..y1 { unsafe { dw_row_xrange(inp.as_ptr(), in_hw, w, geom, oy, 0..out_hw.w, (out_addr as *mut f32).add(oy * out_hw.w * c), act, gp) }; }
     });
-    if let Some(gap) = gap_out { reduce_scratch_gaps(gap, scratch, nt, Some(out_hw.area())); }
+    if let Some(gap) = gap_out { gaps.reduce(gap, scratch, Some(out_hw.area())); }
 }
 
 #[cfg(test)]
@@ -377,12 +477,10 @@ impl FfnTilePlan {
 #[inline] fn ffn_mc(c_exp: usize) -> usize { if c_exp >= 512 { 48 } else if c_exp >= 256 { 72 } else { MC } }
 
 #[inline(never)]
-fn prep_ffn(pool: Option<&EnginePool>, ffn: FfnSpec<'_>, c_in: usize, a_len: usize, mc_eff: usize, has_gap: bool, scratch: &mut [ThreadScratch]) -> usize {
+fn prep_ffn(pool: Option<&EnginePool>, ffn: FfnSpec<'_>, c_in: usize, a_len: usize, mc_eff: usize, scratch: &mut [ThreadScratch]) {
     let (c_exp, c_out, nt) = (ffn.pw1.n, ffn.pw2.n, pool.map_or(1, EnginePool::num_threads));
     assert!(ffn.pw1.k == c_in && ffn.pw2.k == c_exp && ffn.b1.len() == c_exp && ffn.b2.len() == c_out && (!ffn.has_res || c_out == c_in));
     for s in scratch.iter_mut().take(nt) { if a_len > 0 { s.buf_a.ensure_len(a_len); } s.buf_b.ensure_len(mc_eff * c_exp); }
-    if has_gap { reset_scratch_gaps(scratch, nt, c_out); }
-    nt
 }
 
 /// Tile-pipelined L2-resident fused FFN (`optional SE scale -> PW1+act1 -> PW2+ResAdd+GAP`).
@@ -394,9 +492,12 @@ pub(super) fn ffn_fused(
 ) {
     let (mc_eff, c_out, out_addr, has_gap) = (ffn_mc(ffn.pw1.n), ffn.pw2.n, out.as_mut_ptr() as usize, gap_out.is_some());
     assert!(inp.len() >= m * c_in && out.len() >= m * c_out && se_scale.is_none_or(|s| s.len() >= c_in) && gap_out.as_ref().is_none_or(|g| g.len() >= c_out));
-    let nt = prep_ffn(pool, ffn, c_in, se_scale.map_or(0, |_| mc_eff * c_in), mc_eff, has_gap, scratch);
-    par_or_single_with(pool, scratch, m.div_ceil(mc_eff), |sc, ti| {
-        let (r0, rm, gap) = (ti * mc_eff, (m - ti * mc_eff).min(mc_eff), has_gap.then_some(sc.gap.as_mut_ptr()));
+    prep_ffn(pool, ffn, c_in, se_scale.map_or(0, |_| mc_eff * c_in), mc_eff, scratch);
+    let n_tasks = m.div_ceil(mc_eff);
+    let mut gaps = TaskGaps::new(has_gap, pool.is_some(), n_tasks, c_out, scratch);
+    let gap_view = gaps.view();
+    par_or_single_with(pool, scratch, n_tasks, |sc, ti| {
+        let (r0, rm, gap) = (ti * mc_eff, (m - ti * mc_eff).min(mc_eff), gap_view.task_ptr(ti, sc));
         let in_ptr = inp[r0 * c_in..].as_ptr();
         let x_mid = if let Some(scale) = se_scale {
             let dst = sc.buf_a.as_mut_ptr();
@@ -408,7 +509,7 @@ pub(super) fn ffn_fused(
         } else { in_ptr };
         unsafe { ffn.tile(x_mid, c_in, sc.buf_b.as_mut_ptr(), (out_addr as *mut f32).add(r0 * c_out), rm, gap) };
     });
-    if let Some(gap) = gap_out { reduce_scratch_gaps(gap, scratch, nt, Some(m)); }
+    if let Some(gap) = gap_out { gaps.reduce(gap, scratch, Some(m)); }
 }
 
 /// Fused single-pass `DW 3x3 (pad=1) -> PW1+act1 -> PW2+ResAdd+GAP` in L2 (parallel or single).
@@ -424,9 +525,12 @@ pub(super) fn dw3x3_ffn_fused(
     let nt = pool.map_or(1, EnginePool::num_threads);
     let plan = FfnTilePlan::new(out_hw, ffn.pw1.n, budget, pool.is_some(), nt);
     let out_addr = out.as_mut_ptr() as usize;
-    prep_ffn(pool, ffn, c_in, plan.mc_eff * c_in, plan.mc_eff, has_gap, scratch);
+    prep_ffn(pool, ffn, c_in, plan.mc_eff * c_in, plan.mc_eff, scratch);
+    let mut gaps = TaskGaps::new(has_gap, pool.is_some(), plan.tasks, c_out, scratch);
+    let gap_view = gaps.view();
     par_or_single_with(pool, scratch, plan.tasks, |sc, ti| {
-        let (dw_buf, hidden, out_ptr, gap) = (sc.buf_a.as_mut_ptr(), sc.buf_b.as_mut_ptr(), out_addr as *mut f32, has_gap.then_some(sc.gap.as_mut_ptr()));
+        let gap = gap_view.task_ptr(ti, sc);
+        let (dw_buf, hidden, out_ptr) = (sc.buf_a.as_mut_ptr(), sc.buf_b.as_mut_ptr(), out_addr as *mut f32);
         match plan.tiling {
             SpatialTile::RowChunks { chunk_w, rpt } => {
                 for oy in (ti * rpt)..((ti + 1) * rpt).min(out_hw.h) {
@@ -445,7 +549,7 @@ pub(super) fn dw3x3_ffn_fused(
             }
         }
     });
-    if let Some(gap) = gap_out { reduce_scratch_gaps(gap, scratch, nt, Some(out_hw.area())); }
+    if let Some(gap) = gap_out { gaps.reduce(gap, scratch, Some(out_hw.area())); }
 }
 
 // ---------- MaxPool 2x2 s1 SAME_UPPER & AveragePool 3x2 s(3,2) ----------
@@ -456,6 +560,8 @@ pub(super) unsafe fn maxpool2x2_same_upper_row_ext(
 ) {
     #[cfg(target_arch = "x86_64")]
     if has_avx2_fma() && c.is_multiple_of(8) { unsafe { avx2::maxpool2x2_row(row0, row1, w, c, out.ptr, out.stride, has_right_edge) }; return; }
+    #[cfg(target_arch = "aarch64")]
+    if c.is_multiple_of(4) && c > 0 { unsafe { neon::maxpool2x2_row(row0, row1, w, c, out.ptr, out.stride, has_right_edge) }; return; }
     unsafe { maxpool2x2_same_upper_row_scalar_ext(row0, row1, w, c, out, has_right_edge) };
 }
 
@@ -526,19 +632,24 @@ fn sum_rect_nhwc(
     let (bh, bw) = (y_r.len(), x_r.len());
     let par = (bh * bw >= 4096 && bh >= 4).then_some(pool);
     let nt = par.map_or(1, EnginePool::num_threads);
-    reset_scratch_gaps(scratch, nt, c);
     let (rpt, inp_addr) = (if par.is_some() { (bh / (nt * 4)).clamp(1, 32) } else { bh.max(1) }, inp.as_ptr() as usize);
-    par_or_single_with(par, scratch, bh.div_ceil(rpt), |sc, t| {
-        let (y0, y1) = (y_r.start + t * rpt, (y_r.start + (t + 1) * rpt).min(y_r.end));
+    let n_tasks = bh.div_ceil(rpt);
+    let mut gaps = TaskGaps::new(true, par.is_some(), n_tasks, c, scratch);
+    let gap_view = gaps.view();
+    par_or_single_with(par, scratch, n_tasks, |sc, t| {
+        let (y0, y1, gp) = (y_r.start + t * rpt, (y_r.start + (t + 1) * rpt).min(y_r.end), gap_view.task_ptr(t, sc));
+        let Some(gp) = gp else { return };
         for iy in y0..y1 {
             let row = unsafe { std::slice::from_raw_parts((inp_addr as *const f32).add((iy * w + x_r.start) * c), bw * c) };
             #[cfg(target_arch = "x86_64")]
-            if has_avx2_fma() { unsafe { avx2::add_pixels_to_acc(row.as_ptr(), bw, c, sc.gap.as_mut_ptr()) }; continue; }
-            // Row-level sum before adding to `sc.gap` prevents multi-row f32 precision loss on large feature maps.
-            for ch in 0..c { let mut s = 0.0f32; for p in 0..bw { s += row[p * c + ch]; } sc.gap[ch] += s; }
+            if has_avx2_fma() { unsafe { avx2::add_pixels_to_acc(row.as_ptr(), bw, c, gp) }; continue; }
+            #[cfg(target_arch = "aarch64")]
+            if c.is_multiple_of(4) && c > 0 { unsafe { neon::add_pixels_to_acc(row.as_ptr(), bw, c, gp) }; continue; }
+            // Row-level sum before adding to the task accumulator prevents multi-row f32 precision loss on large feature maps.
+            for ch in 0..c { let mut s = 0.0f32; for p in 0..bw { s += row[p * c + ch]; } unsafe { *gp.add(ch) += s }; }
         }
     });
-    reduce_scratch_gaps(out, scratch, nt, None);
+    gaps.reduce(out, scratch, None);
 }
 
 type BandSum<'a> = dyn FnMut(Range<usize>, Range<usize>, &mut [f32]) + 'a;
@@ -691,7 +802,7 @@ pub(super) fn fused_lat_up2_pan_head(
 /// Prepacked weights for `ConvTranspose(2x2, s2)` pair (`x -> ReLU(ct1) -> Sigmoid(ct2) -> 4x4 prob`).
 pub(super) struct DualConvTranspose {
     pub c_head: usize, pub ct1_w: PackedB, pub ct1_b4: AlignedBuf, pub ct2_w: PackedB,
-    #[cfg(target_arch = "x86_64")] pub ct2_w_rm: AlignedBuf,
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))] pub ct2_w_rm: AlignedBuf,
     pub ct2_b4: [f32; 4],
 }
 
@@ -705,7 +816,7 @@ impl DualConvTranspose {
         let (ct1_w, mut ct1_b4) = (PackedB::from_matmul_kn(&mat1, c_head, n1, PanelWidth::auto_kn(c_head, n1)), AlignedBuf::zeroed(n1));
         for dst in ct1_b4.as_mut_slice().chunks_exact_mut(c_head) { dst.copy_from_slice(b1); }
         let (w2, ct2_w) = (&w2[..n1], PackedB::from_matmul_kn(&w2[..n1], c_head, 4, PanelWidth::N16));
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         let ct2_w_rm = {
             let mut tr = AlignedBuf::zeroed(n1);
             let out = tr.as_mut_slice();
@@ -713,7 +824,7 @@ impl DualConvTranspose {
             tr
         };
         let _ = w2;
-        Self { c_head, ct1_w, ct1_b4, ct2_w, #[cfg(target_arch = "x86_64")] ct2_w_rm, ct2_b4: [b2; 4] }
+        Self { c_head, ct1_w, ct1_b4, ct2_w, #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))] ct2_w_rm, ct2_b4: [b2; 4] }
     }
 
     #[inline(never)]
@@ -731,6 +842,8 @@ impl DualConvTranspose {
         unsafe { gemm_packed_tile(in_row, c, &self.ct1_w, mid_buf, 4 * c, w4, Epilogue::bias_act(Some(self.ct1_b4.as_slice()), Activation::Relu)) };
         #[cfg(target_arch = "x86_64")]
         if has_avx2_fma() && c.is_multiple_of(8) && c > 0 { unsafe { avx2::ct2_sigmoid_scatter(mid_buf, self.ct2_w_rm.as_ptr(), self.ct2_b4[0], c, w4, rows) }; return; }
+        #[cfg(target_arch = "aarch64")]
+        if c.is_multiple_of(4) && c > 0 { unsafe { neon::ct2_sigmoid_scatter(mid_buf, self.ct2_w_rm.as_ptr(), self.ct2_b4[0], c, w4, rows) }; return; }
         unsafe { gemm_packed_tile(mid_buf, c, &self.ct2_w, out4_buf, 4, w4 * 4, Epilogue::bias_act(Some(&self.ct2_b4), Activation::Sigmoid)); Self::scatter_4x4(out4_buf, w4, rows); }
     }
 
@@ -753,9 +866,13 @@ pub(super) fn layernorm_rows(inp: &[f32], rows: usize, d: usize, gamma: &[f32], 
     assert!(d > 0 && gamma.len() >= d && beta.len() >= d && inp.len() >= rows * d && out.len() >= rows * d);
     #[cfg(target_arch = "x86_64")]
     if has_avx2_fma() && d.is_multiple_of(8) { unsafe { avx2::layernorm_rows(inp, rows, d, gamma, beta, eps, out) }; return; }
+    #[cfg(target_arch = "aarch64")]
+    { unsafe { neon::layernorm_rows(inp, rows, d, gamma, beta, eps, out) } }
+    #[cfg(not(target_arch = "aarch64"))]
     layernorm_rows_scalar(inp, rows, d, gamma, beta, eps, out);
 }
 
+#[cfg(any(test, not(target_arch = "aarch64")))]
 #[inline(never)]
 pub(super) fn layernorm_rows_scalar(inp: &[f32], rows: usize, d: usize, gamma: &[f32], beta: &[f32], eps: f32, out: &mut [f32]) {
     let inv_d = 1.0f32 / d as f32;
@@ -809,6 +926,8 @@ pub(super) unsafe fn svtr_mha_head_from_qkv(qkv_b: *const f32, t_len: usize, c: 
     let (qh, kh, vh, scores) = unsafe { gather_qkv_head(qkv_b, t_len, c, h, head_dim, d_pad, scale, scratch_buf) };
     #[cfg(target_arch = "x86_64")]
     if has_avx2_fma() && d_pad == 16 { unsafe { avx2::svtr_mha_head_d16(qh, kh, vh, t_len, head_dim, scores, out_b, c, h) }; return; }
+    #[cfg(target_arch = "aarch64")]
+    if d_pad.is_multiple_of(4) && d_pad > 0 { unsafe { neon::svtr_mha_head(qh, kh, vh, t_len, head_dim, d_pad, scores, out_b, c, h) }; return; }
     unsafe { svtr_mha_head_scalar(qh, kh, vh, t_len, head_dim, d_pad, scores, out_b, c, h) };
 }
 
@@ -1086,6 +1205,301 @@ mod avx2 {
                 }
             }
             for dr in 0..rows { unsafe { _mm256_storeu_ps(tmp.as_mut_ptr(), al[dr]); _mm256_storeu_ps(tmp.as_mut_ptr().add(8), ah[dr]); std::ptr::copy_nonoverlapping(tmp.as_ptr(), out_b.add((t1 + dr) * c + h * head_dim), head_dim); } }
+            t1 += rows;
+        }
+    }
+}
+
+// ---------- aarch64 NEON Kernels ----------
+
+#[cfg(target_arch = "aarch64")]
+mod neon {
+    use std::arch::aarch64::*;
+
+    use super::{apply_act_scalar, Activation};
+    use crate::native::math::{apply_act_neon, neon_sigmoid_f32, softmax_inplace_neon};
+
+    #[inline]
+    unsafe fn load_bias(b_ptr: Option<*const f32>, ch: usize) -> float32x4_t {
+        b_ptr.map_or_else(|| unsafe { vdupq_n_f32(0.0) }, |bp| unsafe { vld1q_f32(bp.add(ch)) })
+    }
+
+    #[inline(never)]
+    pub(super) unsafe fn add_pixels_to_acc(pixels: *const f32, n_px: usize, c: usize, acc: *mut f32) {
+        let mut ch = 0usize;
+        while ch + 8 <= c {
+            let (mut s0, mut s1) = (unsafe { vdupq_n_f32(0.0) }, unsafe { vdupq_n_f32(0.0) });
+            let mut p = unsafe { pixels.add(ch) };
+            for _ in 0..n_px {
+                s0 = unsafe { vaddq_f32(s0, vld1q_f32(p)) };
+                s1 = unsafe { vaddq_f32(s1, vld1q_f32(p.add(4))) };
+                p = p.wrapping_add(c);
+            }
+            unsafe {
+                vst1q_f32(acc.add(ch), vaddq_f32(vld1q_f32(acc.add(ch)), s0));
+                vst1q_f32(acc.add(ch + 4), vaddq_f32(vld1q_f32(acc.add(ch + 4)), s1));
+            }
+            ch += 8;
+        }
+        while ch + 4 <= c {
+            let mut s = unsafe { vdupq_n_f32(0.0) };
+            let mut p = unsafe { pixels.add(ch) };
+            for _ in 0..n_px {
+                s = unsafe { vaddq_f32(s, vld1q_f32(p)) };
+                p = p.wrapping_add(c);
+            }
+            unsafe { vst1q_f32(acc.add(ch), vaddq_f32(vld1q_f32(acc.add(ch)), s)) };
+            ch += 4;
+        }
+        while ch < c {
+            let mut s = 0.0f32;
+            for px in 0..n_px { s += unsafe { *pixels.add(px * c + ch) }; }
+            unsafe { *acc.add(ch) += s };
+            ch += 1;
+        }
+    }
+
+    #[inline(never)]
+    pub(super) unsafe fn apply_act_gap_row(out_buf: *mut f32, n_px: usize, c: usize, act: Activation, gap_acc: Option<*mut f32>) {
+        if act != Activation::None {
+            let (total, mut i) = (n_px * c, 0usize);
+            while i + 4 <= total { unsafe { vst1q_f32(out_buf.add(i), apply_act_neon(vld1q_f32(out_buf.add(i)), act)) }; i += 4; }
+            while i < total { unsafe { *out_buf.add(i) = apply_act_scalar(*out_buf.add(i), act) }; i += 1; }
+        }
+        if let Some(gp) = gap_acc { unsafe { add_pixels_to_acc(out_buf, n_px, c, gp) }; }
+    }
+
+    macro_rules! accum_dw3x3_quad {
+        ($sw:expr, $c:expr, $p:expr, $w:expr, $a:ident) => {{
+            let (p, [wa, wb, wc]) = ($p, $w);
+            if $sw == 1 {
+                for i in 0..6 {
+                    let v = unsafe { vld1q_f32(p.add(i * $c)) };
+                    if i >= 2 { $a[i - 2] = unsafe { vfmaq_f32($a[i - 2], v, wc) }; }
+                    if (1..5).contains(&i) { $a[i - 1] = unsafe { vfmaq_f32($a[i - 1], v, wb) }; }
+                    if i < 4 { $a[i] = unsafe { vfmaq_f32($a[i], v, wa) }; }
+                }
+            } else {
+                for q in 0..4 {
+                    let x = unsafe { vld1q_f32(p.add(2 * q * $c)) };
+                    if q > 0 { $a[q - 1] = unsafe { vfmaq_f32($a[q - 1], x, wc) }; }
+                    $a[q] = unsafe { vfmaq_f32($a[q], x, wa) };
+                    $a[q] = unsafe { vfmaq_f32($a[q], vld1q_f32(p.add((2 * q + 1) * $c)), wb) };
+                }
+                $a[3] = unsafe { vfmaq_f32($a[3], vld1q_f32(p.add(8 * $c)), wc) };
+            }
+        }};
+    }
+
+    #[cold] #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn dw3x3_edge(rows: &[Option<*const f32>; 3], w_ptr: *const f32, b_ptr: Option<*const f32>, sw: usize, c: usize, n_quads: usize, in_off0: usize, out_off0: usize, in_step: usize, out_step: usize, out_buf: *mut f32) {
+        for ch in (0..c).step_by(4) {
+            let (bvec, mut dst) = (unsafe { load_bias(b_ptr, ch) }, unsafe { out_buf.add(out_off0 + ch) });
+            for q in 0..n_quads {
+                let mut a = [bvec; 4];
+                for (ky, &rp_opt) in rows.iter().enumerate() {
+                    let Some(rp) = rp_opt else { continue };
+                    let (p, wk) = (unsafe { rp.add(in_off0 + q * in_step + ch) }, unsafe { w_ptr.add(ky * 3 * c + ch) });
+                    let w = unsafe { [vld1q_f32(wk), vld1q_f32(wk.add(c)), vld1q_f32(wk.add(2 * c))] };
+                    if sw == 1 { accum_dw3x3_quad!(1, c, p, w, a); } else { accum_dw3x3_quad!(2, c, p, w, a); }
+                }
+                for (j, &v) in a.iter().enumerate() { unsafe { vst1q_f32(dst.add(j * c), v) }; }
+                dst = dst.wrapping_add(out_step);
+            }
+        }
+    }
+
+    /// Single-pass 3x3 NEON interior depthwise kernel (`SW` in `{1, 2}`): 9 weights + 4 accs + 1 input.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn dw3x3_interior<const SW: usize>(rows: [Option<*const f32>; 3], w_ptr: *const f32, b_ptr: Option<*const f32>, c: usize, pad_left: usize, x0: usize, int0: usize, quad_end: usize, out_buf: *mut f32) {
+        let (in_step, out_step, mut tx0) = (4 * SW * c, 4 * c, int0);
+        while tx0 < quad_end {
+            let tx1 = (tx0 + 64).min(quad_end);
+            let (n_quads, in_off0, out_off0) = ((tx1 - tx0) / 4, (tx0 * SW - pad_left) * c, (tx0 - x0) * c);
+            if let [Some(r0), Some(r1), Some(r2)] = rows {
+                for ch in (0..c).step_by(4) {
+                    let bvec = unsafe { load_bias(b_ptr, ch) };
+                    let w: [[float32x4_t; 3]; 3] = std::array::from_fn(|ky| std::array::from_fn(|kx| unsafe { vld1q_f32(w_ptr.add((ky * 3 + kx) * c + ch)) }));
+                    let (mut p0, mut p1, mut p2, mut dst) = unsafe { (r0.add(in_off0 + ch), r1.add(in_off0 + ch), r2.add(in_off0 + ch), out_buf.add(out_off0 + ch)) };
+                    for _ in 0..n_quads {
+                        let mut a = [bvec; 4];
+                        accum_dw3x3_quad!(SW, c, p0, w[0], a);
+                        accum_dw3x3_quad!(SW, c, p1, w[1], a);
+                        accum_dw3x3_quad!(SW, c, p2, w[2], a);
+                        for (q, &v) in a.iter().enumerate() { unsafe { vst1q_f32(dst.add(q * c), v) }; }
+                        p0 = p0.wrapping_add(in_step); p1 = p1.wrapping_add(in_step); p2 = p2.wrapping_add(in_step); dst = dst.wrapping_add(out_step);
+                    }
+                }
+            } else {
+                unsafe { dw3x3_edge(&rows, w_ptr, b_ptr, SW, c, n_quads, in_off0, out_off0, in_step, out_step, out_buf) };
+            }
+            tx0 = tx1;
+        }
+    }
+
+    /// Sliding-register NEON `5x5`/`7x7`/`1x5`/`1x7` depthwise kernel (`KW <= 7` weights + 4 inputs + 4 accs).
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn dw_ptrs_tile_kw<const KW: usize>(row_ptrs: &[Option<*const f32>], ky_first: usize, ky_last: usize, w_ptr: *const f32, b_ptr: Option<*const f32>, c: usize, pad_left: usize, x0: usize, int0: usize, quad_end: usize, out_buf: *mut f32) {
+        #[repr(C, align(16))] struct DwStripAcc([f32; 64 * 4]);
+        let mut strip = std::mem::MaybeUninit::<DwStripAcc>::uninit();
+        let (acc_base, mut tx0) = (strip.as_mut_ptr() as *mut f32, int0);
+        while tx0 < quad_end {
+            let tx1 = (tx0 + 64).min(quad_end);
+            let (tile_w, ix_tile) = (tx1 - tx0, tx0 - pad_left);
+            for ch in (0..c).step_by(4) {
+                let (bvec, out_base) = (unsafe { load_bias(b_ptr, ch) }, unsafe { out_buf.add((tx0 - x0) * c + ch) });
+                for dx in 0..tile_w { unsafe { vst1q_f32(acc_base.add(dx * 4), bvec) }; }
+                for (ky, &rp_opt) in row_ptrs.iter().enumerate().take(ky_last + 1).skip(ky_first) {
+                    let Some(rp) = rp_opt else { continue };
+                    let (in_row, w_ky) = unsafe { (rp.add(ix_tile * c + ch), w_ptr.add(ky * KW * c + ch)) };
+                    let (dst_base, dst_stride) = if ky == ky_last { (out_base, c) } else { (acc_base, 4) };
+                    let w: [float32x4_t; KW] = std::array::from_fn(|k| unsafe { vld1q_f32(w_ky.add(k * c)) });
+                    for dx in (0..tile_w).step_by(4) {
+                        let mut a: [float32x4_t; 4] = std::array::from_fn(|i| unsafe { vld1q_f32(acc_base.add((dx + i) * 4)) });
+                        let p = unsafe { in_row.add(dx * c) };
+                        let mut x: [float32x4_t; 4] = std::array::from_fn(|i| unsafe { vld1q_f32(p.add(i * c)) });
+                        for (kx, &wk) in w.iter().enumerate() {
+                            if kx > 0 { x[(kx - 1) & 3] = unsafe { vld1q_f32(p.add((kx + 3) * c)) }; }
+                            for i in 0..4 { a[i] = unsafe { vfmaq_f32(a[i], x[(kx + i) & 3], wk) }; }
+                        }
+                        for (i, &v) in a.iter().enumerate() { unsafe { vst1q_f32(dst_base.add((dx + i) * dst_stride), v) }; }
+                    }
+                }
+            }
+            tx0 = tx1;
+        }
+    }
+
+    #[inline(never)]
+    pub(super) unsafe fn maxpool2x2_row(row0: *const f32, row1: Option<*const f32>, w: usize, c: usize, out_row: *mut f32, out_stride: usize, has_right_edge: bool) {
+        let r1 = row1.unwrap_or(row0);
+        for ox in 0..w {
+            let (off, off_r, dst) = (ox * c, if has_right_edge || ox + 1 < w { (ox + 1) * c } else { ox * c }, unsafe { out_row.add(ox * out_stride) });
+            let mut ch = 0usize;
+            while ch + 4 <= c {
+                unsafe {
+                    let m0 = vmaxnmq_f32(vld1q_f32(row0.add(off + ch)), vld1q_f32(row0.add(off_r + ch)));
+                    let m1 = vmaxnmq_f32(vld1q_f32(r1.add(off + ch)), vld1q_f32(r1.add(off_r + ch)));
+                    vst1q_f32(dst.add(ch), vmaxnmq_f32(m0, m1));
+                }
+                ch += 4;
+            }
+            while ch < c {
+                unsafe { *dst.add(ch) = (*row0.add(off + ch)).max(*row0.add(off_r + ch)).max((*r1.add(off + ch)).max(*r1.add(off_r + ch))); }
+                ch += 1;
+            }
+        }
+    }
+
+    /// Unified NEON `DualConvTranspose` CT2: 4x4 dot products + vectorized `neon_sigmoid_f32` store.
+    #[inline(never)]
+    pub(super) unsafe fn ct2_sigmoid_scatter(mid_buf: *const f32, w_rm: *const f32, b2: f32, c: usize, w4: usize, r: [*mut f32; 4]) {
+        let wp: [*const f32; 4] = std::array::from_fn(|q| unsafe { w_rm.add(q * c) });
+        let (vb2, zero) = (unsafe { vdupq_n_f32(b2) }, unsafe { vdupq_n_f32(0.0) });
+        for ox in 0..w4 {
+            let p = unsafe { mid_buf.add(ox * 4 * c) };
+            let mut acc = [[zero; 4]; 4];
+            for ch in (0..c).step_by(4) {
+                unsafe {
+                    let x: [float32x4_t; 4] = std::array::from_fn(|s| vld1q_f32(p.add(s * c + ch)));
+                    let w: [float32x4_t; 4] = std::array::from_fn(|q| vld1q_f32(wp[q].add(ch)));
+                    for s in 0..4 { for q in 0..4 { acc[s][q] = vfmaq_f32(acc[s][q], x[s], w[q]); } }
+                }
+            }
+            let d: [[f32; 4]; 4] = std::array::from_fn(|s| std::array::from_fn(|q| unsafe { vaddvq_f32(acc[s][q]) }));
+            for qy in 0..2 {
+                for dy in 0..2 {
+                    let (q0, q1, s0, s1) = (dy * 2, dy * 2 + 1, qy * 2, qy * 2 + 1);
+                    let vals = [d[s0][q0], d[s0][q1], d[s1][q0], d[s1][q1]];
+                    unsafe {
+                        let sig = neon_sigmoid_f32(vaddq_f32(vld1q_f32(vals.as_ptr()), vb2));
+                        vst1q_f32(r[2 * qy + dy].add(4 * ox), sig);
+                    }
+                }
+            }
+        }
+    }
+
+    #[inline(never)]
+    pub(super) unsafe fn layernorm_rows(inp: &[f32], rows: usize, d: usize, gamma: &[f32], beta: &[f32], eps: f32, out: &mut [f32]) {
+        let (inv_d, chunks, rem, gp, bp) = (1.0f32 / d as f32, d / 4, d % 4, gamma.as_ptr(), beta.as_ptr());
+        let zero = unsafe { vdupq_n_f32(0.0) };
+        for r in 0..rows {
+            let (src, dst) = (unsafe { inp.as_ptr().add(r * d) }, unsafe { out.as_mut_ptr().add(r * d) });
+            let mut vsum = zero;
+            for i in 0..chunks { vsum = unsafe { vaddq_f32(vsum, vld1q_f32(src.add(i * 4))) }; }
+            let mut sum = unsafe { vaddvq_f32(vsum) };
+            for i in 0..rem { sum += unsafe { *src.add(chunks * 4 + i) }; }
+            let (mean, vmean, mut vvar) = (sum * inv_d, unsafe { vdupq_n_f32(sum * inv_d) }, zero);
+            for i in 0..chunks {
+                let diff = unsafe { vsubq_f32(vld1q_f32(src.add(i * 4)), vmean) };
+                vvar = unsafe { vfmaq_f32(vvar, diff, diff) };
+            }
+            let mut var_sum = unsafe { vaddvq_f32(vvar) };
+            for i in 0..rem {
+                let diff = unsafe { *src.add(chunks * 4 + i) } - mean;
+                var_sum += diff * diff;
+            }
+            let (inv_std, vinv) = (1.0 / (var_sum * inv_d + eps).sqrt(), unsafe { vdupq_n_f32(1.0 / (var_sum * inv_d + eps).sqrt()) });
+            for i in 0..chunks {
+                let norm = unsafe { vmulq_f32(vsubq_f32(vld1q_f32(src.add(i * 4)), vmean), vinv) };
+                let vg = unsafe { vld1q_f32(gp.add(i * 4)) };
+                let vb = unsafe { vld1q_f32(bp.add(i * 4)) };
+                unsafe { vst1q_f32(dst.add(i * 4), vfmaq_f32(vb, norm, vg)) };
+            }
+            for i in 0..rem {
+                let idx = chunks * 4 + i;
+                unsafe { *dst.add(idx) = (*src.add(idx) - mean) * inv_std * *gp.add(idx) + *bp.add(idx) };
+            }
+        }
+    }
+
+    /// 4-query-row NEON multi-head attention mirroring the AVX2 path across any multiple-of-4 `d_pad`.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn svtr_mha_head(qh: *const f32, kh: *const f32, vh: *const f32, t_len: usize, head_dim: usize, d_pad: usize, scores: &mut [f32], out_b: *mut f32, c: usize, h: usize) {
+        let vd = head_dim.div_ceil(4);
+        let compute_row_scores = |qp: *const f32, dst: &mut [f32]| {
+            let sp = dst.as_mut_ptr();
+            for t2 in 0..t_len {
+                let (kp, mut acc) = (unsafe { kh.add(t2 * d_pad) }, unsafe { vdupq_n_f32(0.0) });
+                for vi in 0..vd {
+                    let i = vi * 4;
+                    acc = unsafe { vfmaq_f32(acc, vld1q_f32(qp.add(i)), vld1q_f32(kp.add(i))) };
+                }
+                unsafe { *sp.add(t2) = vaddvq_f32(acc) };
+            }
+            if t_len > 0 { unsafe { softmax_inplace_neon(&mut dst[..t_len]) }; }
+        };
+        let zero = unsafe { vdupq_n_f32(0.0) };
+        let mut t1 = 0usize;
+        while t1 < t_len {
+            let rows = (t_len - t1).min(4);
+            for dr in 0..rows { compute_row_scores(unsafe { qh.add((t1 + dr) * d_pad) }, &mut scores[dr * t_len..(dr + 1) * t_len]); }
+            let sp = scores.as_ptr();
+            for vi in 0..vd {
+                let i0 = vi * 4;
+                let mut acc = [zero; 4];
+                for t2 in 0..t_len {
+                    let vv = unsafe { vld1q_f32(vh.add(t2 * d_pad + i0)) };
+                    for (dr, slot) in acc.iter_mut().enumerate().take(rows) {
+                        let w = unsafe { vdupq_n_f32(*sp.add(dr * t_len + t2)) };
+                        *slot = unsafe { vfmaq_f32(*slot, w, vv) };
+                    }
+                }
+                if i0 + 4 <= head_dim {
+                    for (dr, &a) in acc.iter().enumerate().take(rows) { unsafe { vst1q_f32(out_b.add((t1 + dr) * c + h * head_dim + i0), a) }; }
+                } else {
+                    let mut tmp = [0.0f32; 4];
+                    for (dr, &a) in acc.iter().enumerate().take(rows) {
+                        unsafe { vst1q_f32(tmp.as_mut_ptr(), a) };
+                        for (j, &v) in tmp.iter().enumerate().take(head_dim - i0) { unsafe { *out_b.add((t1 + dr) * c + h * head_dim + i0 + j) = v; } }
+                    }
+                }
+            }
             t1 += rows;
         }
     }
