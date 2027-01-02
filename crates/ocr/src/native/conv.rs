@@ -664,7 +664,7 @@ pub(super) fn fused_lat_up2_pan_head(
 ) {
     if fine.h == 0 || fine.w == 0 { return; }
     let (in_c, fpn_c, c_head, kh, nt) = (scaled_lat_w.k, dw.c, scaled_pw.n, dw.kh, pool.num_threads());
-    assert!(kh <= 7 && scaled_lat_w.n == fpn_c && scaled_pw.k == fpn_c && coarse.h > 0 && coarse.w > 0);
+    assert!(kh <= 7 && kh == 2 * pad + 1 && dw.kw == 2 * pad + 1 && scaled_lat_w.n == fpn_c && scaled_pw.k == fpn_c && coarse.h > 0 && coarse.w > 0);
     assert!(p2.len() >= fine.area() * in_c && out3.len() >= coarse.area() * fpn_c && pan_out.len() >= fine.area() * c_head);
     for s in scratch.iter_mut().take(nt) { s.buf_a.ensure_len(fine.w * fpn_c); s.buf_b.ensure_len(8 * fine.w * fpn_c); s.buf_c.ensure_len(fine.w * fpn_c); }
     let (y_axis, x_axis) = (ConvAxis::new(kh, 1, pad), ConvAxis::new(dw.kw, 1, pad));

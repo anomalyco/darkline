@@ -221,7 +221,7 @@ impl<'a> WorkPool<'a> {
     fn try_par_ranges_raw(self, enable: bool, total: usize, min_chunk: usize, align: usize, func: fn(*const (), usize, usize), data: *const ()) {
         #[cfg(all(feature = "paddle", not(target_arch = "wasm32")))]
         if enable && let Some(pool) = self.0 && pool.num_threads() > 1 {
-            let mut chunk = total.div_ceil(pool.num_threads() * 2).max(min_chunk);
+            let mut chunk = total.div_ceil(pool.num_threads() * 2).max(min_chunk.max(1));
             if align > 1 { chunk = chunk.div_ceil(align) * align; }
             let data_addr = data as usize;
             pool.try_par_for(total.div_ceil(chunk), |_tid, ci| func(data_addr as *const (), ci * chunk, ((ci + 1) * chunk).min(total)));

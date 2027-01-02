@@ -446,7 +446,7 @@ impl PaddleEngine {
             }
         }
         let slot = Arc::downgrade(&self.det_workspace);
-        cancel.on_cancel(move || {
+        let _cancel_guard = cancel.on_cancel_scoped(move || {
             if let Some(slot) = slot.upgrade() {
                 let _g = slot.0.lock().unwrap_or_else(|e| e.into_inner());
                 slot.1.notify_all();

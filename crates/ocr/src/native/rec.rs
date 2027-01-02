@@ -181,6 +181,7 @@ fn match_layernorm<'a>(c: &Cursor<'a>, inp: &str, d: usize) -> Option<(LayerNorm
     let (pow, exp) = c.binary_scalar("Pow", sub, 3)?;
     if !exp.is_finite() || (exp - 2.0).abs() > 1e-5 { return None; }
     let (add_eps, eps) = c.binary_scalar("Add", match_reduce_mean_last(c, pow)?, 3)?;
+    if !(eps.is_finite() && eps > 0.0) { return None; }
     let (mul, gamma) = c.binary_init_f32("Mul", c.binary("Div", sub, c.unary("Sqrt", add_eps)?)?, Broadcast::LastAxis { rank: 3, len: d })?;
     let (out, beta) = c.binary_init_f32("Add", mul, Broadcast::LastAxis { rank: 3, len: d })?;
     Some((LayerNorm { gamma: AlignedBuf::from_slice(gamma), beta: AlignedBuf::from_slice(beta), eps }, out))
@@ -227,6 +228,7 @@ fn match_svtr_block<'a>(c: &Cursor<'a>, x: &str, dim: usize) -> Option<(SvtrBloc
     let qkv_t = c.transpose(rsh_out_0, &[2, 0, 3, 1, 4])?;
     let q = match_sq_slice(c, qkv_t, 0)?;
     let (q_mul, scale) = c.binary_scalar("Mul", q, 4)?;
+    if !scale.is_finite() { return None; }
     let q_shape_node = match_shape(c, q)?;
     let (q_rsh, q_shape) = match_reshape(c, q_mul)?;
     if q_shape != q_shape_node { return None; }

@@ -283,12 +283,21 @@ impl<'a> Cursor<'a> {
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn fold_bn(w: &[f32], b: Option<&[f32]>, oc: usize, gamma: &[f32], beta: &[f32], mean: &[f32], var: &[f32], eps: f32) -> Option<(Vec<f32>, Vec<f32>)> {
-    if gamma.len() != oc || beta.len() != oc || mean.len() != oc || var.len() != oc || !w.len().is_multiple_of(oc) { return None; }
+    if oc == 0 || !eps.is_finite() || gamma.len() != oc || beta.len() != oc || mean.len() != oc || var.len() != oc || !w.len().is_multiple_of(oc) { return None; }
     let (inner, mut w_out, mut b_out) = (w.len() / oc, vec![0.0f32; w.len()], vec![0.0f32; oc]);
     for o in 0..oc {
-        let scale = gamma[o] as f64 / (var[o] as f64 + eps as f64).sqrt();
-        b_out[o] = ((b.map_or(0.0, |bs| bs[o] as f64) - mean[o] as f64) * scale + beta[o] as f64) as f32;
-        for (dst, &src) in w_out[o * inner..(o + 1) * inner].iter_mut().zip(&w[o * inner..(o + 1) * inner]) { *dst = (src as f64 * scale) as f32; }
+        let denom = var[o] as f64 + eps as f64;
+        if !(denom > 0.0 && denom.is_finite()) { return None; }
+        let scale = gamma[o] as f64 / denom.sqrt();
+        if !scale.is_finite() { return None; }
+        let bo = ((b.map_or(0.0, |bs| bs[o] as f64) - mean[o] as f64) * scale + beta[o] as f64) as f32;
+        if !bo.is_finite() { return None; }
+        b_out[o] = bo;
+        for (dst, &src) in w_out[o * inner..(o + 1) * inner].iter_mut().zip(&w[o * inner..(o + 1) * inner]) {
+            let wo = (src as f64 * scale) as f32;
+            if !wo.is_finite() { return None; }
+            *dst = wo;
+        }
     }
     Some((w_out, b_out))
 }

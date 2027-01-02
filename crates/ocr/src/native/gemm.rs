@@ -409,7 +409,15 @@ mod avx2 {
 
     macro_rules! asm_ctc_cmp_rows {
         (@one $y0:literal, $y1:literal, $off:literal, $dst:literal, $tail:literal) => {
-            concat!("vmaxps ymm12, ",$y0,", ",$y1,"\nvbroadcastss ymm13, dword ptr [{b} + ",$off,"]\nvcmpps ",$dst,", ymm12, ymm13, 14\n",$tail)
+            // Quiet _CMP_GT_OQ (30) on both halves separately so a NaN in $y1 cannot mask a valid
+            // argmax in $y0 (and never raises #IA when MXCSR.IM is unmasked).
+            concat!(
+                "vbroadcastss ymm13, dword ptr [{b} + ",$off,"]\n",
+                "vcmpps ymm12, ",$y0,", ymm13, 30\n",
+                "vcmpps ymm14, ",$y1,", ymm13, 30\n",
+                "vorps ",$dst,", ymm12, ymm14\n",
+                $tail
+            )
         };
         () => {
             concat!(
@@ -447,6 +455,7 @@ mod avx2 {
         ($name:ident, $shape:tt, $flags_tail:expr) => {
             #[inline(never)] #[target_feature(enable = "avx2,fma")]
             unsafe fn $name(lda_bytes: usize, n_tiles: usize, epi: &mut MicroEpi) -> usize {
+                debug_assert!(n_tiles >= 1);
                 let ret: usize;
                 unsafe {
                     core::arch::asm!(
@@ -736,7 +745,9 @@ mod avx2 {
         for dr in 0..r_len {
             let (i, src) = (r0 + dr, unsafe { tile_ptr.add(dr * 16) });
             let (v0, v1) = unsafe { (_mm256_load_ps(src), _mm256_load_ps(src.add(8))) };
-            if _mm256_movemask_ps(_mm256_cmp_ps(_mm256_max_ps(v0, v1), _mm256_set1_ps(st.thresh[i]), _CMP_GT_OQ)) == 0 { continue; }
+            let vt = _mm256_set1_ps(st.thresh[i]);
+            let hit = _mm256_or_ps(_mm256_cmp_ps(v0, vt, _CMP_GT_OQ), _mm256_cmp_ps(v1, vt, _CMP_GT_OQ));
+            if _mm256_movemask_ps(hit) == 0 { continue; }
             let (old_max, mut new_max, mut new_arg) = (st.max[i], st.max[i], st.argmax[i]);
             for l in 0..n_len { let val = unsafe { *src.add(l) }; if val > new_max { (new_max, new_arg) = (val, (n0 + l) as u32); } }
             if new_max > old_max {

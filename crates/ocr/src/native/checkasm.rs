@@ -199,6 +199,34 @@ fn checkasm_math_accuracy_and_simd_parity() {
         let mut sm_ref = rng.sym(len, 12.0); let mut sm_a = CanaryBuf::from(&sm_ref, len % 4);
         softmax_inplace(&mut sm_a); softmax_inplace_scalar(&mut sm_ref); sm_a.check("softmax"); assert_close(&sm_a, &sm_ref, 2e-6, "softmax");
     }
+    // NaN/Inf parity: NaN must not turn into 0.0 (sigmoid 1.0) or mask a larger finite softmax max.
+    #[cfg(target_arch = "x86_64")]
+    if has_avx2_fma() {
+        use std::arch::x86_64::*;
+        let special = [f32::NAN, f32::NEG_INFINITY, f32::INFINITY, -0.0, 0.0, -1000.0, 1000.0, -f32::NAN];
+        let (mut eo, mut so) = ([0.0f32; 8], [0.0f32; 8]);
+        unsafe {
+            let v = _mm256_loadu_ps(special.as_ptr());
+            _mm256_storeu_ps(eo.as_mut_ptr(), avx2_exp_ps(v));
+            _mm256_storeu_ps(so.as_mut_ptr(), avx2_sigmoid_ps(v));
+        }
+        assert!(eo[0].is_nan() && eo[7].is_nan() && so[0].is_nan() && so[7].is_nan());
+        assert_eq!((eo[1], eo[2], so[1], so[2]), (0.0, f32::INFINITY, 0.0, 1.0));
+    }
+    let mut sm_nan = [100.0f32, 0.0, 0.0, 0.0, f32::NAN, 0.0, 0.0, 0.0];
+    softmax_inplace(&mut sm_nan);
+    assert!(sm_nan.iter().all(|v| v.is_nan()), "softmax NaN propagation: {sm_nan:?}");
+    // CTC: a NaN in the upper 8 lanes of a 16-class panel must not mask a valid argmax in the lower 8.
+    let mut ctc_bias = vec![0.0f32; 32];
+    ctc_bias[16] = 100.0;
+    ctc_bias[24] = f32::NAN;
+    let w_ctc = PackedB::from_matmul_kn(&vec![0.0f32; 4 * 32], 4, 32, PanelWidth::N16);
+    let hidden = vec![0.0f32; 7 * 4];
+    let starts = vec![true; 7];
+    let (mut cls, mut prob, mut sc) = (vec![0u32; 7], vec![0.0f32; 7], vec![ThreadScratch::default()]);
+    let pool = EnginePool::new(1);
+    ctc_argmax_cond_softmax(&pool, &hidden, &w_ctc, &ctc_bias, 7, &starts, &mut cls, &mut prob, &mut sc, &crate::CancelToken::new());
+    assert!(cls.iter().all(|&c| c == 16), "CTC NaN masked valid argmax: {cls:?}");
 }
 
 // ---------- 3. Direct NHWC Dense Conv & Depthwise Conv (Full + Row-Range) ----------

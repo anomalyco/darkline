@@ -140,7 +140,9 @@ mod avx2 {
             p = _mm256_add_ps(p, _mm256_and_ps(p, top));
         }
         let pow2k = _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_add_epi32(ki, _mm256_set1_epi32(127)), 23));
-        _mm256_and_ps(_mm256_mul_ps(p, pow2k), zero_mask)
+        // Preserve NaN lanes as quiet NaN (all-ones) instead of masking them to +0.0.
+        let is_nan = _mm256_cmp_ps(x, x, _CMP_UNORD_Q);
+        _mm256_or_ps(_mm256_and_ps(_mm256_mul_ps(p, pow2k), zero_mask), is_nan)
     }
 
     #[inline] #[target_feature(enable = "avx2,fma")]
@@ -158,7 +160,9 @@ mod avx2 {
     #[inline(never)] #[target_feature(enable = "avx2,fma")]
     pub(crate) unsafe fn softmax_inplace_avx2(x: &mut [f32]) {
         let (chunks, rem) = x.as_chunks_mut::<8>();
-        let vmax = chunks.iter().fold(_mm256_set1_ps(f32::NEG_INFINITY), |a, c| _mm256_max_ps(a, unsafe { _mm256_loadu_ps(c.as_ptr()) }));
+        // Keep `a` (initialized to -Inf, never NaN) as the second operand so `vmaxps` cannot
+        // overwrite a valid finite maximum with a NaN lane and pass `x - m > 0` to `exp_avx2::<true>`.
+        let vmax = chunks.iter().fold(_mm256_set1_ps(f32::NEG_INFINITY), |a, c| _mm256_max_ps(unsafe { _mm256_loadu_ps(c.as_ptr()) }, a));
         let m = rem.iter().copied().fold(unsafe { hmax256_ps(vmax) }, f32::max);
         let (vm, mut vsum) = (_mm256_set1_ps(m), _mm256_setzero_ps());
         for c in chunks.iter_mut() {
