@@ -1889,26 +1889,34 @@ impl EditDoc {
         let mut expanded: HashSet<Ref> = HashSet::new();
         let mut main_refs: Vec<(u32, Ref)> = Vec::new();
         let mut pending_info = info_c;
+        // Reading objects is most of this walk, so a batch of the queue is read in parallel, then
+        // taken in the order of a one-at-a-time walk. The references are found on the reading
+        // thread too: after the batch, the walk was ~15% slower on the spec.
+        let read_refs = |r: Ref| {
+            let mut refs = Vec::new();
+            lin_refs(&fetch(r)?, false, &mut refs);
+            Some(refs.into_iter().filter_map(canon).collect::<Vec<_>>())
+        };
         loop {
-            while let Some(r) = queue.pop_front() {
-                if !expanded.insert(r) {
-                    continue;
-                }
-                if let std::collections::hash_map::Entry::Vacant(e) = num_map.entry(r) {
-                    let n = next;
-                    next += 1;
-                    e.insert(n);
-                    main_refs.push((n, r));
-                }
-                let Some(obj) = fetch(r) else { continue };
-                let mut refs = Vec::new();
-                lin_refs(&obj, false, &mut refs);
-                for raw in refs {
-                    if let Some(c) = canon(raw)
-                        && !expanded.contains(&c)
-                    {
-                        queue.push_back(c);
+            while !queue.is_empty() {
+                let batch: Vec<Ref> = queue.drain(..queue.len().min(256)).collect();
+                let todo: HashSet<Ref> = batch.iter().copied().filter(|r| !expanded.contains(r)).collect();
+                #[cfg(feature = "threads")]
+                let mut read: HashMap<Ref, _> = todo.par_iter().map(|&r| (r, read_refs(r))).collect();
+                #[cfg(not(feature = "threads"))]
+                let mut read: HashMap<Ref, _> = todo.iter().map(|&r| (r, read_refs(r))).collect();
+                for r in batch {
+                    if !expanded.insert(r) {
+                        continue;
                     }
+                    if let std::collections::hash_map::Entry::Vacant(e) = num_map.entry(r) {
+                        let n = next;
+                        next += 1;
+                        e.insert(n);
+                        main_refs.push((n, r));
+                    }
+                    let Some(refs) = read.remove(&r).flatten() else { continue };
+                    queue.extend(refs.into_iter().filter(|c| !expanded.contains(c)));
                 }
             }
             // Info goes after the document's other remaining objects, just before Encrypt.
@@ -1997,22 +2005,42 @@ impl EditDoc {
         buf.extend_from_slice(b" >>\nstartxref\n0\n%%EOF\n");
 
         let recompressed = std::sync::atomic::AtomicUsize::new(0);
-        let mut lmap = LinRefMap { nums: &num_map, drop, pages, clamp, dupes: &dupes };
-        for (i, &r) in first_refs.iter().enumerate() {
-            let num = 2 + i as u32;
-            offsets[num as usize] = buf.len() as u64;
-            emit_lin_object(self, &mut buf, num, r, &fetch, &mut lmap, crypt.as_ref(), o, compress_metadata, doc_xmp, &recompressed)?;
-        }
+        // Objects are read, (re)compressed and encrypted in parallel a batch at a time, then
+        // appended in order: `compress --linearize` 1.7-3x. Batches size as in `write_objects`.
+        let emit = |buf: &mut Vec<u8>, offsets: &mut [u64], items: &[(u32, Ref)]| -> Result<()> {
+            let one = |&(num, r): &(u32, Ref)| -> Result<Vec<u8>> {
+                let mut b = Vec::new();
+                let mut lmap = LinRefMap { nums: &num_map, drop, pages, clamp, dupes: &dupes };
+                emit_lin_object(self, &mut b, num, r, &fetch, &mut lmap, crypt.as_ref(), o, compress_metadata, doc_xmp, &recompressed)?;
+                Ok(b)
+            };
+            let mut per = 32usize;
+            let mut rest = items;
+            while !rest.is_empty() {
+                let (batch, tail) = rest.split_at(rest.len().min(per));
+                rest = tail;
+                #[cfg(feature = "threads")]
+                let out: Vec<Result<Vec<u8>>> = batch.par_iter().map(one).collect();
+                #[cfg(not(feature = "threads"))]
+                let out: Vec<Result<Vec<u8>>> = batch.iter().map(one).collect();
+                let bytes: usize = out.iter().map(|b| b.as_ref().map_or(0, Vec::len)).sum();
+                per = if bytes > 16 << 20 { (per / 2).max(8) } else { (per * 2).min(512) };
+                for (&(num, _), b) in batch.iter().zip(out) {
+                    offsets[num as usize] = buf.len() as u64;
+                    buf.extend_from_slice(&b?);
+                }
+            }
+            Ok(())
+        };
+        let first: Vec<(u32, Ref)> = first_refs.iter().enumerate().map(|(i, &r)| (2 + i as u32, r)).collect();
+        emit(&mut buf, &mut offsets, &first)?;
         let end_page1 = buf.len() as u64;
         let hint_off = buf.len() as u64;
         offsets[hint_num as usize] = hint_off;
         let hint_end = buf.len() + hint_len as usize;
         buf.resize(hint_end, 0);
 
-        for &(num, r) in &main_refs {
-            offsets[num as usize] = buf.len() as u64;
-            emit_lin_object(self, &mut buf, num, r, &fetch, &mut lmap, crypt.as_ref(), o, compress_metadata, doc_xmp, &recompressed)?;
-        }
+        emit(&mut buf, &mut offsets, &main_refs)?;
         if let (Some(c), Some(en)) = (crypt.as_ref(), encrypt_num) {
             offsets[en as usize] = buf.len() as u64;
             let mut b = Vec::new();
@@ -2172,30 +2200,66 @@ impl EditDoc {
 
     /// Streams with the same dictionary and data, reachable from `root`: duplicate -> first.
     fn find_duplicates(&self, root: Ref, info: Option<Ref>, fetch: &(dyn Fn(Ref) -> Option<Obj> + Sync), drop: &HashSet<Ref>) -> HashMap<Ref, Ref> {
+        // An object's references and, for a stream that may be merged, where its data is and its
+        // dictionary written out, worked out on the reading thread (the data is hashed after the
+        // walk: hashing it in the walk's batches was ~15% slower on the spec).
+        let walk = |r: Ref| {
+            fetch(r).map(|o| {
+                let mut refs = Vec::new();
+                o.refs(&mut refs);
+                let key = match o {
+                    Obj::Stream(s) if !s.dict.is_type(b"XRef") && !s.dict.is_type(b"ObjStm") => {
+                        let mut db = Vec::new();
+                        write_dict_with_src(&mut db, &s.dict, &[b"Length"]);
+                        Some((s.data, db))
+                    }
+                    _ => None,
+                };
+                (refs, key)
+            })
+        };
         let mut seen = HashSet::new();
         let mut queue: VecDeque<Ref> = VecDeque::from([root]);
         queue.extend(info);
         let mut streams = Vec::new();
-        while let Some(r) = queue.pop_front() {
-            if drop.contains(&r) || !seen.insert(r) {
-                continue;
+        // `release_all` walks the whole mapping: every 1024 objects read rather than every 128
+        // makes `optimize` on the spec ~9% faster.
+        let mut read_since = 0usize;
+        // Reading objects is most of this walk, so a batch of the queue is read in parallel, then
+        // taken in the order of a one-at-a-time walk, so the first of equal streams stays the
+        // same: `optimize` on the spec 1.14-1.24x.
+        while !queue.is_empty() {
+            let batch: Vec<Ref> = queue.drain(..queue.len().min(256)).collect();
+            let todo: HashSet<Ref> = batch.iter().copied().filter(|r| !drop.contains(r) && !seen.contains(r)).collect();
+            #[cfg(feature = "threads")]
+            let mut read: HashMap<Ref, _> = todo.par_iter().map(|&r| (r, walk(r))).collect();
+            #[cfg(not(feature = "threads"))]
+            let mut read: HashMap<Ref, _> = todo.iter().map(|&r| (r, walk(r))).collect();
+            for r in batch {
+                if drop.contains(&r) || !seen.insert(r) {
+                    continue;
+                }
+                let Some((refs, key)) = read.remove(&r).flatten() else { continue };
+                if let Some((data, db)) = key {
+                    streams.push((r, data, db));
+                }
+                queue.extend(refs.into_iter().filter(|x| !seen.contains(x)));
             }
-            self.relax(seen.len());
-            let Some(o) = fetch(r) else { continue };
-            if matches!(o, Obj::Stream(_)) {
-                streams.push(r);
+            read_since += todo.len();
+            if read_since >= 1024 {
+                read_since = 0;
+                for s in &self.sources {
+                    s.release_all();
+                }
             }
-            let mut refs = Vec::new();
-            o.refs(&mut refs);
-            queue.extend(refs.into_iter().filter(|x| !seen.contains(x)));
         }
         let keyed: Vec<(Ref, u64, u64, usize)> = streams
             .chunks(256)
             .flat_map(|chunk| {
                 #[cfg(feature = "threads")]
-                let v: Vec<_> = chunk.par_iter().filter_map(|&r| self.stream_key(r, fetch)).collect();
+                let v: Vec<_> = chunk.par_iter().filter_map(|(r, data, db)| self.stream_key(*r, data, db)).collect();
                 #[cfg(not(feature = "threads"))]
-                let v: Vec<_> = chunk.iter().filter_map(|&r| self.stream_key(r, fetch)).collect();
+                let v: Vec<_> = chunk.iter().filter_map(|(r, data, db)| self.stream_key(*r, data, db)).collect();
                 self.relax(127);
                 v
             })
@@ -2241,27 +2305,21 @@ impl EditDoc {
 
     /// A stream's identity for deduplication: two hashes of its dictionary (with `Ref::src`) and
     /// data, and its length.
-    fn stream_key(&self, r: Ref, fetch: &(dyn Fn(Ref) -> Option<Obj> + Sync)) -> Option<(Ref, u64, u64, usize)> {
-        let Obj::Stream(s) = fetch(r)? else { return None };
-        if s.dict.is_type(b"XRef") || s.dict.is_type(b"ObjStm") {
-            return None;
-        }
-        let data = self.stream_raw(&s.data)?;
-        let mut db = Vec::new();
-        write_dict_with_src(&mut db, &s.dict, &[b"Length"]);
+    fn stream_key(&self, r: Ref, d: &Data, db: &[u8]) -> Option<(Ref, u64, u64, usize)> {
+        let data = self.stream_raw(d)?;
         let h1 = {
             let mut h = rustc_hash::FxHasher::default();
-            std::hash::Hasher::write(&mut h, &db);
+            std::hash::Hasher::write(&mut h, db);
             std::hash::Hasher::write(&mut h, &data);
             std::hash::Hasher::finish(&h)
         };
         let h2 = {
             let mut h = std::collections::hash_map::DefaultHasher::new();
             std::hash::Hasher::write(&mut h, &data);
-            std::hash::Hasher::write(&mut h, &db);
+            std::hash::Hasher::write(&mut h, db);
             std::hash::Hasher::finish(&h)
         };
-        if let (Data::Source { src, .. }, Cow::Borrowed(b)) = (&s.data, &data) {
+        if let (Data::Source { src, .. }, Cow::Borrowed(b)) = (d, &data) {
             self.sources[*src as usize].release(b);
         }
         Some((r, h1, h2, data.len()))
