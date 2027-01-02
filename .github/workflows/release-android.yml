@@ -5,6 +5,12 @@ name: Release Android (Google Play)
 # uploads the AAB + R8 mapping to the Google Play internal testing track.
 on:
   workflow_dispatch:
+    inputs:
+      channel:
+        description: dev (X.Y.Z-dev.<code>) or stable (clean X.Y.Z for Google Play production)
+        type: choice
+        options: [dev, stable]
+        default: dev
   schedule:
     - cron: "0 0,17,18,23 * * *"
 
@@ -44,6 +50,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
+          CHANNEL: ${{ github.event_name == 'workflow_dispatch' && inputs.channel || 'dev' }}
 
   build:
     needs: plan
