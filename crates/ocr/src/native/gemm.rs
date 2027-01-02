@@ -140,23 +140,48 @@ struct AccTile([f32; 128]);
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", all(target_arch = "wasm32", target_feature = "simd128")))]
 struct CtcState {
+    /// Maximum logit over all classes (calibration denominator), and its threshold.
     max: [f32; MC_CTC_MAX],
     thresh: [f32; MC_CTC_MAX],
+    /// Decoded class (allowed-only when a mask is active) and its logit maximum.
     argmax: [u32; MC_CTC_MAX],
     sum_exp: [f32; MC_CTC_MAX],
+    /// When a script mask is active: max logit over allowed classes and the panel-entry
+    /// threshold `min(thresh, allowed_max)` so allowed classes are never skipped.
+    allowed_max: [f32; MC_CTC_MAX],
+    allowed_thresh: [f32; MC_CTC_MAX],
 }
 
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64", all(target_arch = "wasm32", target_feature = "simd128")))]
 impl CtcState {
     fn new() -> Self {
-        Self { max: [f32::NEG_INFINITY; MC_CTC_MAX], thresh: [f32::NEG_INFINITY; MC_CTC_MAX], argmax: [0; MC_CTC_MAX], sum_exp: [0.0; MC_CTC_MAX] }
+        Self {
+            max: [f32::NEG_INFINITY; MC_CTC_MAX],
+            thresh: [f32::NEG_INFINITY; MC_CTC_MAX],
+            argmax: [0u32; MC_CTC_MAX],
+            sum_exp: [0.0; MC_CTC_MAX],
+            allowed_max: [f32::NEG_INFINITY; MC_CTC_MAX],
+            allowed_thresh: [f32::NEG_INFINITY; MC_CTC_MAX],
+        }
     }
 
-    fn write_output(&self, rm: usize, is_line_start: &[bool], cls_out: &mut [u32], prob_out: &mut [f32]) {
+    fn write_output(&self, rm: usize, is_line_start: &[bool], cls_out: &mut [u32], prob_out: &mut [f32], masked: bool) {
         for r in 0..rm {
             let c = self.argmax[r];
             cls_out[r] = c;
-            prob_out[r] = if c != 0 && (r == 0 || is_line_start[r] || c != self.argmax[r - 1]) { 1.0 / self.sum_exp[r] } else { 0.0 };
+            prob_out[r] = if c != 0 && (r == 0 || is_line_start[r] || c != self.argmax[r - 1]) {
+                if masked {
+                    if self.allowed_max[r].is_finite() && self.sum_exp[r] > 0.0 {
+                        (self.allowed_max[r] - self.max[r]).exp() / self.sum_exp[r]
+                    } else {
+                        0.0
+                    }
+                } else {
+                    1.0 / self.sum_exp[r]
+                }
+            } else {
+                0.0
+            };
         }
     }
 }
@@ -740,40 +765,87 @@ mod avx2 {
         }
     }
 
-    #[cold] #[target_feature(enable = "avx2,fma")]
-    unsafe fn ctc_update_rows_16(tile_ptr: *const f32, r0: usize, r_len: usize, n0: usize, n_len: usize, st: &mut CtcState) {
+    #[cold] #[allow(clippy::too_many_arguments)] #[target_feature(enable = "avx2,fma")]
+    unsafe fn ctc_update_rows_16(tile_ptr: *const f32, r0: usize, r_len: usize, n0: usize, n_len: usize, pm: u16, masked: bool, st: &mut CtcState) {
         for dr in 0..r_len {
             let (i, src) = (r0 + dr, unsafe { tile_ptr.add(dr * 16) });
             let (v0, v1) = unsafe { (_mm256_load_ps(src), _mm256_load_ps(src.add(8))) };
-            let vt = _mm256_set1_ps(st.thresh[i]);
+            let thr = if masked && pm != 0 { st.allowed_thresh[i] } else { st.thresh[i] };
+            let vt = _mm256_set1_ps(thr);
             let hit = _mm256_or_ps(_mm256_cmp_ps(v0, vt, _CMP_GT_OQ), _mm256_cmp_ps(v1, vt, _CMP_GT_OQ));
             if _mm256_movemask_ps(hit) == 0 { continue; }
-            let (old_max, mut new_max, mut new_arg) = (st.max[i], st.max[i], st.argmax[i]);
-            for l in 0..n_len { let val = unsafe { *src.add(l) }; if val > new_max { (new_max, new_arg) = (val, (n0 + l) as u32); } }
-            if new_max > old_max {
-                if st.sum_exp[i] > 0.0 { st.sum_exp[i] *= (old_max - new_max).exp(); }
-                (st.max[i], st.thresh[i], st.argmax[i]) = (new_max, new_max - 24.0, new_arg);
+            let (old_max, old_thresh) = (st.max[i], st.thresh[i]);
+            let mut panel_max = f32::NEG_INFINITY;
+            if masked {
+                if pm != 0 {
+                    let mut a_max = st.allowed_max[i];
+                    for l in 0..n_len {
+                        let val = unsafe { *src.add(l) };
+                        if val > panel_max { panel_max = val; }
+                        if (pm >> l) & 1 != 0 && val > a_max { (a_max, st.argmax[i]) = (val, (n0 + l) as u32); }
+                    }
+                    st.allowed_max[i] = a_max;
+                } else {
+                    for l in 0..n_len { let val = unsafe { *src.add(l) }; if val > panel_max { panel_max = val; } }
+                }
+            } else {
+                let mut panel_arg = 0u32;
+                for l in 0..n_len { let val = unsafe { *src.add(l) }; if val > panel_max { (panel_max, panel_arg) = (val, (n0 + l) as u32); } }
+                if panel_max > old_max { st.argmax[i] = panel_arg; }
             }
-            let vm = _mm256_set1_ps(st.max[i]);
-            let e = _mm256_add_ps(unsafe { exp_avx2::<true>(_mm256_sub_ps(v0, vm)) }, unsafe { exp_avx2::<true>(_mm256_sub_ps(v1, vm)) });
-            st.sum_exp[i] += unsafe { hsum256_ps(e) };
+            if panel_max > old_max {
+                if st.sum_exp[i] > 0.0 { st.sum_exp[i] *= (old_max - panel_max).exp(); }
+                (st.max[i], st.thresh[i]) = (panel_max, panel_max - 24.0);
+            }
+            if masked { st.allowed_thresh[i] = st.thresh[i].min(st.allowed_max[i]); }
+            if panel_max > old_thresh {
+                let vm = _mm256_set1_ps(st.max[i]);
+                let e = _mm256_add_ps(unsafe { exp_avx2::<true>(_mm256_sub_ps(v0, vm)) }, unsafe { exp_avx2::<true>(_mm256_sub_ps(v1, vm)) });
+                st.sum_exp[i] += unsafe { hsum256_ps(e) };
+            }
         }
     }
 
-    #[inline(never)] #[target_feature(enable = "avx2,fma")]
-    pub(super) unsafe fn ctc_tile(a_ptr: *const f32, w_ctc: &PackedB, bias: &[f32], rm: usize, is_line_start: &[bool], cls_out: &mut [u32], prob_out: &mut [f32]) {
+    #[inline(never)] #[allow(clippy::too_many_arguments)] #[target_feature(enable = "avx2,fma")]
+    pub(super) unsafe fn ctc_tile(a_ptr: *const f32, w_ctc: &PackedB, bias: &[f32], rm: usize, is_line_start: &[bool], cls_out: &mut [u32], prob_out: &mut [f32], allowed_mask: Option<&[u16]>) {
         debug_assert!(rm <= MC_CTC_MAX);
         let (c_dict, k, lda_b, mut tile) = (w_ctc.n, w_ctc.k, w_ctc.k * 4, MaybeUninit::<AccTile>::uninit());
         let tile_ptr = tile.as_mut_ptr() as *mut f32;
         let mut st = CtcState::new();
-        for pb in 0..c_dict.div_ceil(16) {
+        let Some(mask) = allowed_mask else {
+            for pb in 0..c_dict.div_ceil(16) {
+                let (n0, n_len, bp, mut padded_bias) = (pb * 16, (c_dict - pb * 16).min(16), w_ctc.panel_ptr(pb, 0), [f32::NEG_INFINITY; 16]);
+                let bias_p = if n_len == 16 { unsafe { bias.as_ptr().add(n0) } } else { padded_bias[..n_len].copy_from_slice(&bias[n0..n0 + n_len]); padded_bias.as_ptr() };
+                let (mut ep, mut r) = (MicroEpi { bias: bias_p, out: tile_ptr, mode: MicroEpiMode::Ctc, ns: 1, ..MicroEpi::PLAIN }, 0usize);
+                while r + 6 <= rm {
+                    let sl = MultiKSlice { a_ptr: unsafe { a_ptr.add(r * k) }, b_ptr: bp, k_len: k };
+                    (ep.thresh, ep.slices) = (unsafe { st.thresh.as_ptr().add(r) }, &sl);
+                    if unsafe { ukernel_6x16_asm(lda_b, 1, &mut ep) } != 0 { unsafe { ctc_update_rows_16(tile_ptr, r, 6, n0, n_len, 0, false, &mut st) }; }
+                    r += 6;
+                }
+                if r < rm {
+                    let (r_len, b0, b1) = (rm - r, unsafe { _mm256_loadu_ps(bias_p) }, unsafe { _mm256_loadu_ps(bias_p.add(8)) });
+                    unsafe { ukernel_tail(r_len, PanelWidth::N16, a_ptr.add(r * k), k, bp, k, tile_ptr, false) };
+                    for dr in 0..r_len {
+                        let src = unsafe { tile_ptr.add(dr * 16) };
+                        unsafe { _mm256_store_ps(src, _mm256_add_ps(_mm256_load_ps(src), b0)); _mm256_store_ps(src.add(8), _mm256_add_ps(_mm256_load_ps(src.add(8)), b1)); }
+                    }
+                    unsafe { ctc_update_rows_16(tile_ptr, r, r_len, n0, n_len, 0, false, &mut st) };
+                }
+            }
+            st.write_output(rm, is_line_start, cls_out, prob_out, false);
+            return;
+        };
+        debug_assert!(mask.len() == c_dict.div_ceil(16));
+        for (pb, &pm) in mask.iter().enumerate() {
             let (n0, n_len, bp, mut padded_bias) = (pb * 16, (c_dict - pb * 16).min(16), w_ctc.panel_ptr(pb, 0), [f32::NEG_INFINITY; 16]);
             let bias_p = if n_len == 16 { unsafe { bias.as_ptr().add(n0) } } else { padded_bias[..n_len].copy_from_slice(&bias[n0..n0 + n_len]); padded_bias.as_ptr() };
             let (mut ep, mut r) = (MicroEpi { bias: bias_p, out: tile_ptr, mode: MicroEpiMode::Ctc, ns: 1, ..MicroEpi::PLAIN }, 0usize);
             while r + 6 <= rm {
                 let sl = MultiKSlice { a_ptr: unsafe { a_ptr.add(r * k) }, b_ptr: bp, k_len: k };
-                (ep.thresh, ep.slices) = (unsafe { st.thresh.as_ptr().add(r) }, &sl);
-                if unsafe { ukernel_6x16_asm(lda_b, 1, &mut ep) } != 0 { unsafe { ctc_update_rows_16(tile_ptr, r, 6, n0, n_len, &mut st) }; }
+                let thr = if pm != 0 { unsafe { st.allowed_thresh.as_ptr().add(r) } } else { unsafe { st.thresh.as_ptr().add(r) } };
+                (ep.thresh, ep.slices) = (thr, &sl);
+                if unsafe { ukernel_6x16_asm(lda_b, 1, &mut ep) } != 0 { unsafe { ctc_update_rows_16(tile_ptr, r, 6, n0, n_len, pm, true, &mut st) }; }
                 r += 6;
             }
             if r < rm {
@@ -783,10 +855,10 @@ mod avx2 {
                     let src = unsafe { tile_ptr.add(dr * 16) };
                     unsafe { _mm256_store_ps(src, _mm256_add_ps(_mm256_load_ps(src), b0)); _mm256_store_ps(src.add(8), _mm256_add_ps(_mm256_load_ps(src.add(8)), b1)); }
                 }
-                unsafe { ctc_update_rows_16(tile_ptr, r, r_len, n0, n_len, &mut st) };
+                unsafe { ctc_update_rows_16(tile_ptr, r, r_len, n0, n_len, pm, true, &mut st) };
             }
         }
-        st.write_output(rm, is_line_start, cls_out, prob_out);
+        st.write_output(rm, is_line_start, cls_out, prob_out, true);
     }
 }
 
@@ -797,19 +869,19 @@ pub(super) use avx2::apply_act_avx2;
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "wasm32", target_feature = "simd128")))]
 mod simd4 {
-    use super::{store_scalar, AccTile, Activation, CtcState, Epilogue, KSlice, PackedB, MC, MC_CTC_MAX};
+    use super::{store_scalar, AccTile, CtcState, Epilogue, KSlice, PackedB, MC, MC_CTC_MAX};
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    use super::Activation;
+    #[cfg(target_arch = "aarch64")]
+    use crate::native::math::{apply_act_neon, exp_neon};
 
     #[cfg(target_arch = "aarch64")]
     mod arch {
         use std::arch::aarch64::*;
         pub type V4 = float32x4_t;
-        #[inline(always)] pub unsafe fn splat(x: f32) -> V4 { unsafe { vdupq_n_f32(x) } }
         #[inline(always)] pub unsafe fn load(p: *const f32) -> V4 { unsafe { vld1q_f32(p) } }
         #[inline(always)] pub unsafe fn store(p: *mut f32, v: V4) { unsafe { vst1q_f32(p, v) } }
         #[inline(always)] pub unsafe fn add(a: V4, b: V4) -> V4 { unsafe { vaddq_f32(a, b) } }
-        #[inline(always)] pub unsafe fn fma(acc: V4, b: V4, a: V4) -> V4 { unsafe { vfmaq_f32(acc, b, a) } }
-        // `vmaxnmq_f32` returns 0.0 for NaN, matching scalar `x.max(0.0)`, x86 `vmaxps`, and wasm `f32x4_pmax`.
-        #[inline(always)] pub unsafe fn max_zero(v: V4, zero: V4) -> V4 { unsafe { vmaxnmq_f32(v, zero) } }
     }
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     mod arch {
@@ -824,6 +896,7 @@ mod simd4 {
     }
     use arch::*;
 
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     #[allow(clippy::needless_range_loop, clippy::too_many_arguments)]
     unsafe fn ukernel_rx<const MR: usize, const NVEC: usize>(a_ptr: *const f32, lda: usize, b_ptr: *const f32, b_stride: usize, k: usize, c_ptr: *mut f32, c_stride: usize, accumulate: bool) {
         let mut acc = [[unsafe { splat(0.0) }; NVEC]; MR];
@@ -840,17 +913,89 @@ mod simd4 {
         for r in 0..MR { for v in 0..NVEC { unsafe { store(c_ptr.add(r * c_stride + v * 4), acc[r][v]) }; } }
     }
 
+    /// NEON `MR x (4*NVEC)` microkernel, k-unrolled by 4 with `vfmaq_laneq_f32` broadcasting one
+    /// loaded A vector per row instead of four scalar splats. B is streamed one vector at a time
+    /// so `4x24` uses 24 accumulators + 4 A + 1 B = 29 of the 32 NEON registers.
+    #[cfg(target_arch = "aarch64")]
+    #[allow(clippy::needless_range_loop, clippy::too_many_arguments)]
+    unsafe fn ukernel_neon_rx<const MR: usize, const NVEC: usize>(a_ptr: *const f32, lda: usize, b_ptr: *const f32, b_stride: usize, k: usize, c_ptr: *mut f32, c_stride: usize, accumulate: bool) {
+        use std::arch::aarch64::*;
+        let mut acc = [[unsafe { vdupq_n_f32(0.0) }; NVEC]; MR];
+        if accumulate {
+            for r in 0..MR { for v in 0..NVEC { acc[r][v] = unsafe { vld1q_f32(c_ptr.add(r * c_stride + v * 4)) }; } }
+        }
+        let a_rows: [*const f32; MR] = std::array::from_fn(|r| unsafe { a_ptr.add(r * lda) });
+        let k4 = k & !3;
+        let mut kk = 0usize;
+        while kk < k4 {
+            let a_vec: [float32x4_t; MR] = std::array::from_fn(|r| unsafe { vld1q_f32(a_rows[r].add(kk)) });
+            let bp = unsafe { b_ptr.add(kk * b_stride) };
+            macro_rules! k_lane {
+                ($lane:literal) => {{
+                    let b_base = unsafe { bp.add($lane * b_stride) };
+                    for v in 0..NVEC {
+                        let bv = unsafe { vld1q_f32(b_base.add(v * 4)) };
+                        for r in 0..MR {
+                            acc[r][v] = unsafe { vfmaq_laneq_f32::<$lane>(acc[r][v], bv, a_vec[r]) };
+                        }
+                    }
+                }};
+            }
+            k_lane!(0);
+            k_lane!(1);
+            k_lane!(2);
+            k_lane!(3);
+            kk += 4;
+        }
+        for kk in k4..k {
+            let bp = unsafe { b_ptr.add(kk * b_stride) };
+            for r in 0..MR {
+                let av = unsafe { vdupq_n_f32(*a_rows[r].add(kk)) };
+                for v in 0..NVEC {
+                    let bv = unsafe { vld1q_f32(bp.add(v * 4)) };
+                    acc[r][v] = unsafe { vfmaq_f32(acc[r][v], bv, av) };
+                }
+            }
+        }
+        for r in 0..MR { for v in 0..NVEC { unsafe { vst1q_f32(c_ptr.add(r * c_stride + v * 4), acc[r][v]) }; } }
+    }
+
     #[inline]
-    unsafe fn ukernel_rows<const MR: usize>(nr: usize, a: *const f32, lda: usize, b: *const f32, k: usize, tile: *mut f32, accumulate: bool) {
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn ukernel_rows<const MR: usize>(nr: usize, n_len: usize, a: *const f32, lda: usize, b: *const f32, k: usize, tile: *mut f32, accumulate: bool) {
         #[cfg(target_arch = "aarch64")]
-        if nr == 16 { unsafe { ukernel_rx::<MR, 4>(a, lda, b, 16, k, tile, 16, accumulate) }; }
-        else { for col in [0, 12] { unsafe { ukernel_rx::<MR, 3>(a, lda, b.add(col), 24, k, tile.add(col), 24, accumulate) }; } }
+        {
+            if nr == 16 { unsafe { ukernel_neon_rx::<MR, 4>(a, lda, b, 16, k, tile, 16, accumulate) }; }
+            else if n_len <= 12 { unsafe { ukernel_neon_rx::<MR, 3>(a, lda, b, 24, k, tile, 24, accumulate) }; }
+            else { unsafe { ukernel_neon_rx::<MR, 6>(a, lda, b, 24, k, tile, 24, accumulate) }; }
+        }
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-        for col in (0..nr).step_by(8) { unsafe { ukernel_rx::<MR, 2>(a, lda, b.add(col), nr, k, tile.add(col), nr, accumulate) }; }
+        {
+            let _ = n_len;
+            for col in (0..nr).step_by(8) { unsafe { ukernel_rx::<MR, 2>(a, lda, b.add(col), nr, k, tile.add(col), nr, accumulate) }; }
+        }
+    }
+
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn ukernel_rows_dispatch(rm: usize, nr: usize, n_len: usize, a: *const f32, lda: usize, b: *const f32, k: usize, tile: *mut f32, accumulate: bool) {
+        #[cfg(target_arch = "aarch64")]
+        match rm {
+            4 => unsafe { ukernel_rows::<4>(nr, n_len, a, lda, b, k, tile, accumulate) },
+            3 => unsafe { ukernel_rows::<3>(nr, n_len, a, lda, b, k, tile, accumulate) },
+            2 => unsafe { ukernel_rows::<2>(nr, n_len, a, lda, b, k, tile, accumulate) },
+            _ => unsafe { ukernel_rows::<1>(nr, n_len, a, lda, b, k, tile, accumulate) },
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        if rm == 4 { unsafe { ukernel_rows::<4>(nr, n_len, a, lda, b, k, tile, accumulate) } }
+        else { for dr in 0..rm { unsafe { ukernel_rows::<1>(nr, n_len, a.add(dr * lda), lda, b, k, tile.add(dr * nr), accumulate) } } }
     }
 
     #[allow(clippy::too_many_arguments)]
     unsafe fn store_epilogue(tile: *const f32, nr: usize, m_len: usize, n0: usize, n_len: usize, out: *mut f32, ldc: usize, epi: Epilogue<'_>) {
+        #[cfg(target_arch = "aarch64")]
+        let full_vecs = n_len / 4;
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
         let (full_vecs, zero, is_relu) = (if matches!(epi.act, Activation::None | Activation::Relu) { n_len / 4 } else { 0 }, unsafe { splat(0.0) }, epi.act == Activation::Relu);
         for r in 0..m_len {
             let (src_row, dst_row, res_row) = (unsafe { tile.add(r * nr) }, unsafe { out.add(r * ldc + n0) }, epi.residual.map(|(p, ldr)| unsafe { p.add(r * ldr + n0) }));
@@ -860,6 +1005,9 @@ mod simd4 {
                     let mut val = load(src_row.add(off));
                     if let Some(bias) = epi.bias { val = add(val, load(bias.as_ptr().add(n0 + off))); }
                     if let Some(rp) = res_row { val = add(val, load(rp.add(off))); }
+                    #[cfg(target_arch = "aarch64")]
+                    { val = apply_act_neon(val, epi.act); }
+                    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
                     if is_relu { val = max_zero(val, zero); }
                     if let Some(gp) = epi.gap_acc { store(gp.add(n0 + off), add(load(gp.add(n0 + off)), val)); }
                     store(dst_row.add(off), val);
@@ -881,8 +1029,7 @@ mod simd4 {
                     for &KSlice { a, k_off, k_len } in slices {
                         if k_len > 0 {
                             let (a_r, bp) = (unsafe { a.add(row * lda) }, b.panel_ptr(pb, k_off));
-                            if rm == 4 { unsafe { ukernel_rows::<4>(nr, a_r, lda, bp, k_len, tile_ptr, !first) }; }
-                            else { for dr in 0..rm { unsafe { ukernel_rows::<1>(nr, a_r.add(dr * lda), lda, bp, k_len, tile_ptr.add(dr * nr), !first) }; } }
+                            unsafe { ukernel_rows_dispatch(rm, nr, n_len, a_r, lda, bp, k_len, tile_ptr, !first) };
                             first = false;
                         }
                     }
@@ -895,44 +1042,188 @@ mod simd4 {
         }
     }
 
+    /// Vectorized full-16-class online-softmax update for one CTC row on `aarch64`.
+    #[cfg(target_arch = "aarch64")]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn ctc_update_row_16_neon(src: *const f32, i: usize, n0: usize, bias_v: [V4; 4], pm: u16, masked: bool, st: &mut CtcState) {
+        use std::arch::aarch64::*;
+        let (v0, v1, v2, v3) = unsafe {
+            (
+                vaddq_f32(vld1q_f32(src), bias_v[0]),
+                vaddq_f32(vld1q_f32(src.add(4)), bias_v[1]),
+                vaddq_f32(vld1q_f32(src.add(8)), bias_v[2]),
+                vaddq_f32(vld1q_f32(src.add(12)), bias_v[3]),
+            )
+        };
+        // `vmaxnmq_f32` ignores NaN lanes so a NaN cannot mask a valid logit elsewhere in the panel.
+        let pm_vec = unsafe { vmaxnmq_f32(vmaxnmq_f32(v0, v1), vmaxnmq_f32(v2, v3)) };
+        let panel_max = unsafe { vmaxnmvq_f32(pm_vec) };
+        let (old_max, old_thresh) = (st.max[i], st.thresh[i]);
+        if masked {
+            let thr = if pm != 0 { st.allowed_thresh[i] } else { old_thresh };
+            if panel_max <= thr || panel_max.is_nan() { return; }
+            if pm != 0 && panel_max > st.allowed_max[i] {
+                let mut vals = [0.0f32; 16];
+                unsafe {
+                    vst1q_f32(vals.as_mut_ptr(), v0);
+                    vst1q_f32(vals.as_mut_ptr().add(4), v1);
+                    vst1q_f32(vals.as_mut_ptr().add(8), v2);
+                    vst1q_f32(vals.as_mut_ptr().add(12), v3);
+                }
+                let (mut a_max, mut a_arg) = (st.allowed_max[i], st.argmax[i]);
+                for (l, &val) in vals.iter().enumerate() {
+                    if (pm >> l) & 1 != 0 && val > a_max { (a_max, a_arg) = (val, (n0 + l) as u32); }
+                }
+                (st.allowed_max[i], st.argmax[i]) = (a_max, a_arg);
+            }
+            if panel_max > st.max[i] {
+                if st.sum_exp[i] > 0.0 { st.sum_exp[i] *= (old_max - panel_max).exp(); }
+                (st.max[i], st.thresh[i]) = (panel_max, panel_max - 24.0);
+            }
+            st.allowed_thresh[i] = st.thresh[i].min(st.allowed_max[i]);
+            if panel_max > old_thresh {
+                let vm = unsafe { vdupq_n_f32(st.max[i]) };
+                let e = unsafe {
+                    vaddq_f32(
+                        vaddq_f32(exp_neon::<true>(vsubq_f32(v0, vm)), exp_neon::<true>(vsubq_f32(v1, vm))),
+                        vaddq_f32(exp_neon::<true>(vsubq_f32(v2, vm)), exp_neon::<true>(vsubq_f32(v3, vm))),
+                    )
+                };
+                st.sum_exp[i] += unsafe { vaddvq_f32(e) };
+            }
+        } else {
+            if panel_max <= old_thresh || panel_max.is_nan() { return; }
+            if panel_max > old_max {
+                let mut vals = [0.0f32; 16];
+                unsafe {
+                    vst1q_f32(vals.as_mut_ptr(), v0);
+                    vst1q_f32(vals.as_mut_ptr().add(4), v1);
+                    vst1q_f32(vals.as_mut_ptr().add(8), v2);
+                    vst1q_f32(vals.as_mut_ptr().add(12), v3);
+                }
+                // Strict equality on ascending lanes keeps the lowest-class tie-break of the scalar path.
+                let mut arg = 0u32;
+                for (l, &val) in vals.iter().enumerate() {
+                    if val == panel_max { arg = (n0 + l) as u32; break; }
+                }
+                if st.sum_exp[i] > 0.0 { st.sum_exp[i] *= (old_max - panel_max).exp(); }
+                (st.max[i], st.thresh[i], st.argmax[i]) = (panel_max, panel_max - 24.0, arg);
+            }
+            let vm = unsafe { vdupq_n_f32(st.max[i]) };
+            let e = unsafe {
+                vaddq_f32(
+                    vaddq_f32(exp_neon::<true>(vsubq_f32(v0, vm)), exp_neon::<true>(vsubq_f32(v1, vm))),
+                    vaddq_f32(exp_neon::<true>(vsubq_f32(v2, vm)), exp_neon::<true>(vsubq_f32(v3, vm))),
+                )
+            };
+            st.sum_exp[i] += unsafe { vaddvq_f32(e) };
+        }
+    }
+
     /// Panel-outer zero-logit CTC tile for `aarch64` NEON & `wasm32` SIMD128 (streams `w_ctc` once per `MC_CTC` rows).
-    #[inline(never)]
-    pub(super) unsafe fn ctc_tile(a_ptr: *const f32, w_ctc: &PackedB, bias: &[f32], rm: usize, is_line_start: &[bool], cls_out: &mut [u32], prob_out: &mut [f32]) {
+    #[inline(never)] #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn ctc_tile(a_ptr: *const f32, w_ctc: &PackedB, bias: &[f32], rm: usize, is_line_start: &[bool], cls_out: &mut [u32], prob_out: &mut [f32], allowed_mask: Option<&[u16]>) {
         debug_assert!(rm <= MC_CTC_MAX);
         let (c_dict, k, mut tile) = (w_ctc.n, w_ctc.k, std::mem::MaybeUninit::<AccTile>::uninit());
         let tile_ptr = tile.as_mut_ptr() as *mut f32;
         let mut st = CtcState::new();
-        for pb in 0..c_dict.div_ceil(16) {
+        let Some(mask) = allowed_mask else {
+            for pb in 0..c_dict.div_ceil(16) {
+                let (n0, n_len, bp) = (pb * 16, (c_dict - pb * 16).min(16), w_ctc.panel_ptr(pb, 0));
+                #[cfg(target_arch = "aarch64")]
+                let bias_v: Option<[V4; 4]> = (n_len == 16).then(|| unsafe {
+                    let p = bias.as_ptr().add(n0);
+                    [load(p), load(p.add(4)), load(p.add(8)), load(p.add(12))]
+                });
+                let mut r = 0usize;
+                while r < rm {
+                    let r_len = (rm - r).min(4);
+                    let a_r = unsafe { a_ptr.add(r * k) };
+                    unsafe { ukernel_rows_dispatch(r_len, 16, 16, a_r, k, bp, k, tile_ptr, false) };
+                    for dr in 0..r_len {
+                        let i = r + dr;
+                        let src = unsafe { tile_ptr.add(dr * 16) };
+                        #[cfg(target_arch = "aarch64")]
+                        if let Some(bv) = bias_v {
+                            unsafe { ctc_update_row_16_neon(src, i, n0, bv, 0, false, &mut st) };
+                            continue;
+                        }
+                        let row = unsafe { std::slice::from_raw_parts(src, n_len) };
+                        let (mut panel_max, mut panel_arg) = (f32::NEG_INFINITY, 0u32);
+                        let mut vals = [0.0f32; 16];
+                        for l in 0..n_len {
+                            let v = row[l] + bias[n0 + l];
+                            vals[l] = v;
+                            if v > panel_max { (panel_max, panel_arg) = (v, (n0 + l) as u32); }
+                        }
+                        if panel_max <= st.thresh[i] { continue; }
+                        if panel_max > st.max[i] {
+                            if st.sum_exp[i] > 0.0 { st.sum_exp[i] *= (st.max[i] - panel_max).exp(); }
+                            (st.max[i], st.thresh[i], st.argmax[i]) = (panel_max, panel_max - 24.0, panel_arg);
+                        }
+                        let m = st.max[i];
+                        let mut acc = 0.0f32;
+                        for &v in &vals[..n_len] { acc += (v - m).exp(); }
+                        st.sum_exp[i] += acc;
+                    }
+                    r += r_len;
+                }
+            }
+            st.write_output(rm, is_line_start, cls_out, prob_out, false);
+            return;
+        };
+        debug_assert!(mask.len() == c_dict.div_ceil(16));
+        for (pb, &pm) in mask.iter().enumerate() {
             let (n0, n_len, bp) = (pb * 16, (c_dict - pb * 16).min(16), w_ctc.panel_ptr(pb, 0));
+            #[cfg(target_arch = "aarch64")]
+            let bias_v: Option<[V4; 4]> = (n_len == 16).then(|| unsafe {
+                let p = bias.as_ptr().add(n0);
+                [load(p), load(p.add(4)), load(p.add(8)), load(p.add(12))]
+            });
             let mut r = 0usize;
             while r < rm {
                 let r_len = (rm - r).min(4);
                 let a_r = unsafe { a_ptr.add(r * k) };
-                if r_len == 4 { unsafe { ukernel_rows::<4>(16, a_r, k, bp, k, tile_ptr, false) }; }
-                else { for dr in 0..r_len { unsafe { ukernel_rows::<1>(16, a_r.add(dr * k), k, bp, k, tile_ptr.add(dr * 16), false) }; } }
+                unsafe { ukernel_rows_dispatch(r_len, 16, 16, a_r, k, bp, k, tile_ptr, false) };
                 for dr in 0..r_len {
-                    let (i, row) = (r + dr, unsafe { std::slice::from_raw_parts(tile_ptr.add(dr * 16), n_len) });
-                    let (mut panel_max, mut panel_arg) = (f32::NEG_INFINITY, 0u32);
+                    let i = r + dr;
+                    let src = unsafe { tile_ptr.add(dr * 16) };
+                    #[cfg(target_arch = "aarch64")]
+                    if let Some(bv) = bias_v {
+                        unsafe { ctc_update_row_16_neon(src, i, n0, bv, pm, true, &mut st) };
+                        continue;
+                    }
+                    let row = unsafe { std::slice::from_raw_parts(src, n_len) };
+                    let mut panel_max = f32::NEG_INFINITY;
                     let mut vals = [0.0f32; 16];
                     for l in 0..n_len {
                         let v = row[l] + bias[n0 + l];
                         vals[l] = v;
-                        if v > panel_max { (panel_max, panel_arg) = (v, (n0 + l) as u32); }
+                        if v > panel_max { panel_max = v; }
                     }
-                    if panel_max <= st.thresh[i] { continue; }
-                    if panel_max > st.max[i] {
-                        if st.sum_exp[i] > 0.0 { st.sum_exp[i] *= (st.max[i] - panel_max).exp(); }
-                        (st.max[i], st.thresh[i], st.argmax[i]) = (panel_max, panel_max - 24.0, panel_arg);
+                    if pm != 0 {
+                        let (mut a_max, mut a_arg) = (st.allowed_max[i], st.argmax[i]);
+                        for (l, &val) in vals.iter().enumerate().take(n_len) {
+                            if (pm >> l) & 1 != 0 && val > a_max { (a_max, a_arg) = (val, (n0 + l) as u32); }
+                        }
+                        (st.allowed_max[i], st.argmax[i]) = (a_max, a_arg);
                     }
-                    let m = st.max[i];
-                    let mut acc = 0.0f32;
-                    for &v in &vals[..n_len] { acc += (v - m).exp(); }
-                    st.sum_exp[i] += acc;
+                    if panel_max > st.thresh[i] {
+                        if panel_max > st.max[i] {
+                            if st.sum_exp[i] > 0.0 { st.sum_exp[i] *= (st.max[i] - panel_max).exp(); }
+                            (st.max[i], st.thresh[i]) = (panel_max, panel_max - 24.0);
+                        }
+                        let m = st.max[i];
+                        let mut acc = 0.0f32;
+                        for &v in &vals[..n_len] { acc += (v - m).exp(); }
+                        st.sum_exp[i] += acc;
+                    }
+                    st.allowed_thresh[i] = st.thresh[i].min(st.allowed_max[i]);
                 }
                 r += r_len;
             }
         }
-        st.write_output(rm, is_line_start, cls_out, prob_out);
+        st.write_output(rm, is_line_start, cls_out, prob_out, true);
     }
 }
 
@@ -943,13 +1234,14 @@ mod simd4 {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ctc_argmax_cond_softmax(
     pool: &EnginePool, hidden: &[f32], w_ctc: &PackedB, bias: &[f32], total_t: usize,
-    is_line_start: &[bool], out_classes: &mut [u32], out_probs: &mut [f32],
+    is_line_start: &[bool], allowed_mask: Option<&[u16]>, out_classes: &mut [u32], out_probs: &mut [f32],
     scratch: &mut [ThreadScratch], cancel: &crate::CancelToken,
 ) {
     if total_t == 0 { return; }
     let (c_dict, nt) = (w_ctc.n, pool.num_threads());
     assert!(w_ctc.panel == PanelWidth::N16 && w_ctc.k > 0 && hidden.len() >= total_t * w_ctc.k);
     assert!(bias.len() == c_dict && is_line_start.len() == total_t && out_classes.len() == total_t && out_probs.len() == total_t);
+    assert!(allowed_mask.is_none_or(|m| m.len() == c_dict.div_ceil(16)));
     let mc_ctc = if total_t >= nt * MC_CTC_MAX { MC_CTC_MAX } else { (total_t.div_ceil(nt).div_ceil(6) * 6).clamp(6, MC_CTC_MAX) };
     let (cls_addr, prob_addr) = (out_classes.as_mut_ptr() as usize, out_probs.as_mut_ptr() as usize);
     pool.par_for_with(scratch, total_t.div_ceil(mc_ctc), |sc, ti| {
@@ -960,13 +1252,13 @@ pub(super) fn ctc_argmax_cond_softmax(
         #[cfg(any(target_arch = "aarch64", all(target_arch = "wasm32", target_feature = "simd128")))]
         {
             let _ = sc;
-            unsafe { simd4::ctc_tile(a_ptr, w_ctc, bias, rm, starts, cls_out, prob_out) };
+            unsafe { simd4::ctc_tile(a_ptr, w_ctc, bias, rm, starts, cls_out, prob_out, allowed_mask) };
         }
         #[cfg(not(any(target_arch = "aarch64", all(target_arch = "wasm32", target_feature = "simd128"))))]
         {
             #[cfg(target_arch = "x86_64")]
-            if has_avx2_fma() { unsafe { avx2::ctc_tile(a_ptr, w_ctc, bias, rm, starts, cls_out, prob_out) }; return; }
-            unsafe { ctc_tile_scalar(a_ptr, w_ctc, bias, rm, sc.buf_a.acquire(c_dict).as_mut_ptr(), starts, cls_out, prob_out) };
+            if has_avx2_fma() { unsafe { avx2::ctc_tile(a_ptr, w_ctc, bias, rm, starts, cls_out, prob_out, allowed_mask) }; return; }
+            unsafe { ctc_tile_scalar(a_ptr, w_ctc, bias, rm, sc.buf_a.acquire(c_dict).as_mut_ptr(), starts, cls_out, prob_out, allowed_mask) };
         }
     });
 }
@@ -977,17 +1269,33 @@ pub(super) fn ctc_argmax_cond_softmax(
 #[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn ctc_tile_scalar(
     a_ptr: *const f32, w_ctc: &PackedB, bias: &[f32], rm: usize, row_buf: *mut f32,
-    is_line_start: &[bool], cls_out: &mut [u32], prob_out: &mut [f32],
+    is_line_start: &[bool], cls_out: &mut [u32], prob_out: &mut [f32], allowed_mask: Option<&[u16]>,
 ) {
     let (c_dict, k) = (w_ctc.n, w_ctc.k);
+    assert!(allowed_mask.is_none_or(|m| m.len() == c_dict.div_ceil(16)));
     for r in 0..rm {
         let sl = [KSlice { a: unsafe { a_ptr.add(r * k) }, k_off: 0, k_len: k }];
         unsafe { gemm_packed_multi_k_scalar(&sl, k, w_ctc, row_buf, c_dict, 1, Epilogue::bias_act(Some(bias), Activation::None)) };
         let row = unsafe { std::slice::from_raw_parts(row_buf, c_dict) };
-        let (best_c, best_v) = row.iter().enumerate().fold((0usize, f32::NEG_INFINITY), |a, (i, &v)| if v > a.1 { (i, v) } else { a });
+        let (best_c, prob) = if let Some(mask) = allowed_mask {
+            let (mut max_all, mut best_allowed, mut best_c) = (f32::NEG_INFINITY, f32::NEG_INFINITY, 0usize);
+            for (i, &v) in row.iter().enumerate() {
+                if v > max_all { max_all = v; }
+                if (mask[i / 16] >> (i % 16)) & 1 != 0 && v > best_allowed { (best_allowed, best_c) = (v, i); }
+            }
+            let prob = if best_allowed.is_finite() && max_all.is_finite() {
+                let sum = row.iter().map(|&v| (v - max_all).exp()).sum::<f32>();
+                if sum > 0.0 { (best_allowed - max_all).exp() / sum } else { 0.0 }
+            } else {
+                0.0
+            };
+            (best_c, prob)
+        } else {
+            let (best_c, best_v) = row.iter().enumerate().fold((0usize, f32::NEG_INFINITY), |a, (i, &v)| if v > a.1 { (i, v) } else { a });
+            let prob = 1.0 / row.iter().map(|&v| (v - best_v).exp()).sum::<f32>();
+            (best_c, prob)
+        };
         cls_out[r] = best_c as u32;
-        prob_out[r] = if best_c != 0 && (r == 0 || is_line_start[r] || best_c as u32 != cls_out[r - 1]) {
-            1.0 / row.iter().map(|&v| (v - best_v).exp()).sum::<f32>()
-        } else { 0.0 };
+        prob_out[r] = if best_c != 0 && (r == 0 || is_line_start[r] || best_c as u32 != cls_out[r - 1]) { prob } else { 0.0 };
     }
 }

@@ -82,15 +82,22 @@ fn linux_physical_cores() -> Option<usize> {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_physical_cores() -> Option<usize> {
-    use std::ffi::{c_char, c_int, c_void};
+fn sysctl_usize(name: &std::ffi::CStr) -> Option<usize> {
+    use std::ffi::{c_int, c_void};
     unsafe extern "C" {
-        fn sysctlbyname(name: *const c_char, oldp: *mut c_void, oldlenp: *mut usize, newp: *mut c_void, newlen: usize) -> c_int;
+        fn sysctlbyname(name: *const std::ffi::c_char, oldp: *mut c_void, oldlenp: *mut usize, newp: *mut c_void, newlen: usize) -> c_int;
     }
-    let (mut count, mut size): (c_int, usize) = (0, size_of::<c_int>());
-    // SAFETY: `c"hw.physicalcpu"` is NUL-terminated; `count` has `size` writable bytes.
-    let rc = unsafe { sysctlbyname(c"hw.physicalcpu".as_ptr(), std::ptr::from_mut(&mut count).cast(), &mut size, std::ptr::null_mut(), 0) };
-    (rc == 0 && size == size_of::<c_int>() && count > 0).then_some(count as usize)
+    let (mut value, mut size): (c_int, usize) = (0, size_of::<c_int>());
+    // SAFETY: `name` is NUL-terminated; `value` is writable for `size` bytes.
+    let rc = unsafe { sysctlbyname(name.as_ptr(), std::ptr::from_mut(&mut value).cast(), &mut size, std::ptr::null_mut(), 0) };
+    (rc == 0 && size == size_of::<c_int>() && value > 0).then_some(value as usize)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_physical_cores() -> Option<usize> {
+    // Prefer performance cores on heterogeneous Apple Silicon so efficient cores do not stall
+    // parallel layer barriers; fall back to total physical cores on Intel Macs and VMs.
+    sysctl_usize(c"hw.perflevel0.physicalcpu").or_else(|| sysctl_usize(c"hw.physicalcpu"))
 }
 
 #[cfg(windows)]

@@ -172,6 +172,37 @@ fn wants_cjk(langs: &[String]) -> bool {
     langs.iter().any(|l| matches!(l.split(['-', '_']).next().unwrap_or("").to_ascii_lowercase().as_str(), "zh" | "ja" | "ko" | "yue"))
 }
 
+/// Whether an explicit language list asks for non-CJK scripts only, so the default
+/// multilingual recogniser should mask CJK dictionary classes. Auto-detect (empty list),
+/// unknown/undetermined tags, any CJK primary tag, and any CJK script subtag return false.
+#[cfg(any(feature = "paddle", test))]
+pub(crate) fn should_mask_cjk(langs: &[String]) -> bool {
+    const CJK_PRIMARY: &[&str] = &[
+        "zh", "ja", "ko", "yue", "cmn", "nan", "wuu", "hsn", "hak", "gan", "cdo", "cjy", "lzh", "ii", "ain", "ryu",
+    ];
+    const CJK_SCRIPT: &[&str] = &[
+        "hans", "hant", "hani", "hanb", "jpan", "hrkt", "hira", "kana", "kore", "hang", "bopo",
+    ];
+    const UNKNOWN_PRIMARY: &[&str] = &["und", "mul", "auto", "zxx"];
+    if langs.is_empty() {
+        return false;
+    }
+    for l in langs {
+        let mut parts = l.trim().split(['-', '_']);
+        let primary = parts.next().unwrap_or("").to_ascii_lowercase();
+        if primary.is_empty()
+            || UNKNOWN_PRIMARY.contains(&primary.as_str())
+            || CJK_PRIMARY.contains(&primary.as_str())
+        {
+            return false;
+        }
+        if parts.any(|p| CJK_SCRIPT.contains(&p.to_ascii_lowercase().as_str())) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Where model files live by default: `$READER_OCR_MODELS`, else
 /// `~/.cache/reader-ocr/models`. Apps should pass their own bundle path.
 pub fn default_models_dir() -> PathBuf {
@@ -534,5 +565,25 @@ mod tests {
         let a = crate::OcrOptions { languages: vec!["de".into(), "en".into()], ..Default::default() };
         let b = crate::OcrOptions { languages: vec!["en".into(), "de".into()], ..Default::default() };
         assert_ne!(crate::cache_key("img", &a, "windows", "10.0"), crate::cache_key("img", &b, "windows", "10.0"));
+    }
+
+    #[test]
+    fn should_mask_cjk_only_for_explicit_non_cjk_requests() {
+        let tags = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Auto-detect and CJK/unknown/script-tagged requests never mask.
+        for v in [
+            &[][..], &["zh"], &["zh-Hans"], &["zh_Hant"], &["en", "zh"], &["ja"], &["ja-Jpan"], &["ko"],
+            &["ko-Kore"], &["yue"], &["cmn"], &["und"], &["mul"], &["auto"], &["zxx"], &["en-Hani"],
+            &["en-Hira"], &["en-Kana"], &["en-Hang"], &["en-Bopo"], &[" "], &["-GB"],
+        ] {
+            assert!(!super::should_mask_cjk(&tags(v)), "should not mask {v:?}");
+        }
+        // Explicit non-CJK requests mask CJK classes.
+        for v in [
+            &["en"][..], &["en-US"], &["en_GB"], &["de", "fr"], &["ru"], &["ar"], &["es-MX"], &["EN"],
+            &[" fr "],
+        ] {
+            assert!(super::should_mask_cjk(&tags(v)), "should mask {v:?}");
+        }
     }
 }

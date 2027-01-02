@@ -6,8 +6,8 @@ use std::ops::Range;
 
 use super::blocks::{
     match_backbone_block, match_dense_conv, match_dense_conv_squeeze_bn, match_dw_conv,
-    match_dw_conv_squeeze_bn, match_gelu, match_hardswish, match_silu, match_stem_v6,
-    BackboneBlock, Cursor, DenseConv, RawDenseConv, StemInput, StemV6,
+    match_dw_conv_squeeze_bn, match_gelu, match_hardswish, match_lcnet_v3_block, match_silu,
+    match_stem_v6, BackboneBlock, Cursor, DenseConv, LcNetV3Block, RawDenseConv, StemInput, StemV6,
 };
 use super::conv::{
     avgpool_3x2_nhwc, conv_dense_row, dw_conv_nhwc, layernorm_rows, svtr_mha_head_from_qkv,
@@ -137,13 +137,15 @@ impl LayerNorm {
 }
 
 struct SvtrBlock { ln1: LayerNorm, qkv: Linear, num_heads: usize, scale: f32, proj: Linear, ln2: LayerNorm, ffn1: Linear, ffn2: Linear }
-enum RecStem { V6(Box<StemV6>), Tiny { conv0: DenseConv, conv1: DenseConv } }
+enum RecStem { V6(Box<StemV6>), LcNetV3(DenseConv), Tiny { conv0: DenseConv, conv1: DenseConv } }
+enum RecBackbone { V6(Vec<BackboneBlock>), LcNetV3(Vec<LcNetV3Block>) }
 enum RecNeck {
     SmallSvtr { shortcut: Linear, proj_in: Linear, local_dw: DwWeights, svtr: Box<[SvtrBlock; 2]>, final_ln: LayerNorm },
+    V5Svtr { conv_in: DenseConv, proj_in: Linear, svtr: Box<[SvtrBlock; 2]>, final_ln: LayerNorm, proj_out: Linear, conv_out: DenseConv, head: Linear },
     TinyNeck { dw: DwWeights, dw_hs: Activation, pw: Linear, pw_hs: Activation, lin0: Linear },
 }
 
-pub(crate) struct NativeRecModel { stem: RecStem, blocks: Vec<BackboneBlock>, neck: RecNeck, ctc: Linear }
+pub(crate) struct NativeRecModel { stem: RecStem, blocks: RecBackbone, neck: RecNeck, ctc: Linear }
 pub(crate) struct RecognizedPage { classes: Vec<u32>, probs: Vec<f32>, offsets: Vec<usize> }
 
 impl RecognizedPage {
@@ -176,14 +178,36 @@ fn match_reduce_mean_last<'a>(c: &Cursor<'a>, inp: &str) -> Option<&'a str> {
 }
 
 #[inline(never)]
+fn match_reshape_vec_param<'a>(c: &Cursor<'a>, d: usize) -> Option<(&'a str, &'a [f32])> {
+    let n = c.next_op("Reshape").filter(|n| n.inputs.len() == 2 && n.attr_i("allowzero").unwrap_or(0) == 0)?;
+    let vals = c.init_f32_1d(n.inputs[0], d)?;
+    if c.init_i64_1d(n.inputs[1])? != [-1] { return None; }
+    Some((n.output, vals))
+}
+
+#[inline(never)]
 fn match_layernorm<'a>(c: &Cursor<'a>, inp: &str, d: usize) -> Option<(LayerNorm, &'a str)> {
     let sub = c.binary("Sub", inp, match_reduce_mean_last(c, inp)?)?;
     let (pow, exp) = c.binary_scalar("Pow", sub, 3)?;
     if !exp.is_finite() || (exp - 2.0).abs() > 1e-5 { return None; }
     let (add_eps, eps) = c.binary_scalar("Add", match_reduce_mean_last(c, pow)?, 3)?;
     if !(eps.is_finite() && eps > 0.0) { return None; }
-    let (mul, gamma) = c.binary_init_f32("Mul", c.binary("Div", sub, c.unary("Sqrt", add_eps)?)?, Broadcast::LastAxis { rank: 3, len: d })?;
-    let (out, beta) = c.binary_init_f32("Add", mul, Broadcast::LastAxis { rank: 3, len: d })?;
+    let sd = c.unary("Sqrt", add_eps)?;
+    let (out, gamma, beta) = if c.peek().is_some_and(|n| n.op_type == "Shape") {
+        let shape = match_shape(c, inp)?;
+        let _unused_shape_dim = match_slice(c, shape, 2, 3)?;
+        let (gamma_name, gamma) = match_reshape_vec_param(c, d)?;
+        let (beta_name, beta) = match_reshape_vec_param(c, d)?;
+        let dv = c.binary("Div", sub, sd)?;
+        let mul = c.comm("Mul", dv, gamma_name)?;
+        let out = c.comm("Add", mul, beta_name)?;
+        (out, gamma, beta)
+    } else {
+        let dv = c.binary("Div", sub, sd)?;
+        let (mul, gamma) = c.binary_init_f32("Mul", dv, Broadcast::LastAxis { rank: 3, len: d })?;
+        let (out, beta) = c.binary_init_f32("Add", mul, Broadcast::LastAxis { rank: 3, len: d })?;
+        (out, gamma, beta)
+    };
     Some((LayerNorm { gamma: AlignedBuf::from_slice(gamma), beta: AlignedBuf::from_slice(beta), eps }, out))
 }
 
@@ -197,7 +221,7 @@ fn match_avgpool_3x2<'a>(c: &Cursor<'a>, inp: &str) -> Option<&'a str> {
     let ap = c.unary_node("AveragePool", inp)?;
     if ap.attr_ints("kernel_shape") != Some(&[3, 2]) || ap.attr_ints("strides") != Some(&[3, 2])
         || ap.attr_ints("pads").unwrap_or(&[0; 4]) != [0; 4] || ap.attr_i("ceil_mode").unwrap_or(0) != 0
-        || ap.attr_s("auto_pad").unwrap_or("NOTSET") != "NOTSET"
+        || ap.attr_i("count_include_pad").unwrap_or(0) != 0 || ap.attr_s("auto_pad").unwrap_or("NOTSET") != "NOTSET"
         || (ap.has_attr("dilations") && ap.attr_ints("dilations") != Some(&[1, 1]))
     { return None; }
     Some(ap.output)
@@ -206,8 +230,16 @@ fn match_avgpool_3x2<'a>(c: &Cursor<'a>, inp: &str) -> Option<&'a str> {
 #[inline(never)]
 fn match_slice<'a>(c: &Cursor<'a>, inp: &str, start: i64, end: i64) -> Option<&'a str> {
     let s = c.next_op("Slice")?;
-    (s.inputs.len() >= 4 && s.inputs[0] == inp && c.init_i64_1d(s.inputs[1])? == [start] && c.init_i64_1d(s.inputs[2])? == [end]
-        && c.init_i64_1d(s.inputs[3])? == [0] && (s.inputs.len() < 5 || c.init_i64_1d(s.inputs[4])? == [1])).then_some(s.output)
+    let ok = if c.graph.opset < 10 {
+        let axes_ok = s.attr_ints("axes").unwrap_or(&[0]) == [0];
+        let steps_ok = !s.has_attr("steps") || s.attr_ints("steps") == Some(&[1]);
+        s.inputs.len() == 1 && s.inputs[0] == inp && axes_ok && steps_ok
+            && s.attr_ints("starts") == Some(&[start]) && s.attr_ints("ends") == Some(&[end])
+    } else {
+        s.inputs.len() >= 4 && s.inputs[0] == inp && c.init_i64_1d(s.inputs[1])? == [start] && c.init_i64_1d(s.inputs[2])? == [end]
+            && c.init_i64_1d(s.inputs[3])? == [0] && (s.inputs.len() < 5 || c.init_i64_1d(s.inputs[4])? == [1])
+    };
+    ok.then_some(s.output)
 }
 fn match_sq_slice<'a>(c: &Cursor<'a>, inp: &str, idx: i64) -> Option<&'a str> { c.unary_attr_ints("Squeeze", match_slice(c, inp, idx, idx + 1)?, "axes", &[0]) }
 
@@ -229,9 +261,16 @@ fn match_svtr_block<'a>(c: &Cursor<'a>, x: &str, dim: usize) -> Option<(SvtrBloc
     let q = match_sq_slice(c, qkv_t, 0)?;
     let (q_mul, scale) = c.binary_scalar("Mul", q, 4)?;
     if !scale.is_finite() { return None; }
-    let q_shape_node = match_shape(c, q)?;
-    let (q_rsh, q_shape) = match_reshape(c, q_mul)?;
-    if q_shape != q_shape_node { return None; }
+    let q_rsh = if c.peek().is_some_and(|n| n.op_type == "Shape") {
+        let q_shape_node = match_shape(c, q)?;
+        let (q_rsh, q_shape) = match_reshape(c, q_mul)?;
+        if q_shape != q_shape_node { return None; }
+        q_rsh
+    } else {
+        let (q_add, offset) = c.binary_scalar("Add", q_mul, 4)?;
+        if !offset.is_finite() || offset != 0.0 { return None; }
+        q_add
+    };
     let (k, v) = (match_sq_slice(c, qkv_t, 1)?, match_sq_slice(c, qkv_t, 2)?);
     let qk = c.binary("MatMul", q_rsh, c.transpose(k, &[0, 1, 3, 2])?)?;
     let av = c.binary("MatMul", c.unary_attr_i("Softmax", qk, "axis", 3)?, v)?;
@@ -321,18 +360,123 @@ fn match_tiny_stem<'a>(c: &Cursor<'a>, inp: &str) -> Option<(RecStem, &'a str, u
     Some((RecStem::Tiny { conv0: rc0.into_dense(), conv1: rc1.into_dense() }, out, ch))
 }
 
-/// Strictly match and compile `PP-OCRv6_small_rec` or `PP-OCRv6_tiny_rec`; `None` falls back to `rten`.
+#[inline(never)]
+fn match_lcnet_v3_stem<'a>(c: &Cursor<'a>, inp: &str) -> Option<(RecStem, &'a str, usize)> {
+    let rc = match_dense_conv(c, inp)?;
+    if !rc.is_dense(3, 2, 3) || rc.oc == 0 { return None; }
+    let (out, ch) = (rc.out_name, rc.oc);
+    Some((RecStem::LcNetV3(rc.into_dense()), out, ch))
+}
+
+#[inline(never)]
+fn match_lcnet_v3_backbone<'a>(c: &Cursor<'a>, mut cur: &'a str, mut cur_c: usize) -> Option<(Vec<LcNetV3Block>, &'a str, usize)> {
+    let (mut blocks, mut h, mut w_div) = (Vec::new(), REC_H / 2, 2usize);
+    while c.peek().is_some_and(|n| n.op_type == "Conv") {
+        let (blk, out, out_c) = match_lcnet_v3_block(c, cur, cur_c)?;
+        let (sh, sw) = blk.strides();
+        if !h.is_multiple_of(sh) { return None; }
+        h /= sh;
+        w_div = w_div.checked_mul(sw)?;
+        blocks.push(blk);
+        (cur, cur_c) = (out, out_c);
+    }
+    if h != 3 || w_div != 4 || blocks.is_empty() { return None; }
+    Some((blocks, match_avgpool_3x2(c, cur)?, cur_c))
+}
+
+#[inline(never)]
+fn match_v5_neck<'a>(c: &Cursor<'a>, pool_out: &str, cur_c: usize) -> Option<(RecNeck, &'a str, usize)> {
+    let pool_unsq = c.unary_attr_ints("Unsqueeze", pool_out, "axes", &[0])?;
+    let (pool_add, zero) = c.binary_scalar("Add", pool_unsq, 5)?;
+    if !zero.is_finite() || zero != 0.0 { return None; }
+    let pool = c.unary_attr_ints("Squeeze", pool_add, "axes", &[0])?;
+
+    let rc1 = match_dense_conv(c, pool)?;
+    if !(rc1.kh == 1 && rc1.kw == 3 && rc1.sh == 1 && rc1.sw == 1 && rc1.ic == cur_c) { return None; }
+    let h0 = rc1.oc;
+    let swish0 = match_silu(c, rc1.out_name)?;
+    let conv_in = rc1.into_dense();
+    let rc2 = match_dense_conv(c, swish0)?;
+    if !rc2.is_pw(h0) { return None; }
+    let dim = rc2.oc;
+    let swish1 = match_silu(c, rc2.out_name)?;
+    let proj_in = Linear::from_pw_conv(rc2, h0)?;
+
+    let shape_a = match_shape(c, swish1)?;
+    let seq_len = match_sq_slice(c, shape_a, 3)?;
+    let shape_b = match_shape(c, swish1)?;
+    let sl2 = match_slice(c, shape_b, 0, 2)?;
+    let cat_s = c.next_op("Concat")?;
+    if cat_s.inputs.len() != 2 || cat_s.inputs[0] != sl2 || cat_s.attr_i("axis")? != 0 || c.init_i64_1d(cat_s.inputs[1])? != [-1] { return None; }
+    let (rsh_in, rsh_in_shape) = match_reshape(c, swish1)?;
+    if rsh_in_shape != cat_s.output { return None; }
+    let tr = c.transpose(rsh_in, &[0, 2, 1])?;
+    let (svtr0, s0_out) = match_svtr_block(c, tr, dim)?;
+    let (svtr1, s1_out) = match_svtr_block(c, s0_out, dim)?;
+    let (final_ln, fln_out) = match_layernorm(c, s1_out, dim)?;
+
+    // Reassemble [1, T, dim] -> [1, dim, 1, T] through four scalar Reshape/Unsqueeze/Concat shape entries.
+    let mut scalar_names = Vec::with_capacity(4);
+    for expected in [Some(0i64), Some(1), None, Some(dim as i64)] {
+        let r = c.next_op("Reshape").filter(|n| n.inputs.len() == 2 && n.attr_i("allowzero").unwrap_or(0) == 0)?;
+        if !c.init_i64_1d(r.inputs[1])?.is_empty() { return None; }
+        match expected {
+            Some(v) => if c.init_i64_scalar(r.inputs[0]) != Some(v) { return None; },
+            None => if r.inputs[0] != seq_len { return None; },
+        }
+        scalar_names.push(r.output);
+    }
+    let mut parts = Vec::with_capacity(4);
+    for name in scalar_names { parts.push(c.unary_attr_ints("Unsqueeze", name, "axes", &[0])?); }
+    let cat = c.next_op("Concat")?;
+    if cat.attr_i("axis") != Some(0) || cat.inputs.len() != 4 || cat.inputs != parts { return None; }
+    let (rsh_back, rsh_shape) = match_reshape(c, fln_out)?;
+    if rsh_shape != cat.output { return None; }
+    let tr_b = c.transpose(rsh_back, &[0, 3, 1, 2])?;
+
+    let rc3 = match_dense_conv(c, tr_b)?;
+    if !rc3.is_pw(dim) || rc3.oc != cur_c { return None; }
+    let swish4 = match_silu(c, rc3.out_name)?;
+    let proj_out = Linear::from_pw_conv(rc3, dim)?;
+    let cat_all = c.concat(1, &[pool, swish4])?;
+    let rc4 = match_dense_conv(c, cat_all)?;
+    if !(rc4.kh == 1 && rc4.kw == 3 && rc4.sh == 1 && rc4.sw == 1 && rc4.ic == 2 * cur_c) { return None; }
+    let h1 = rc4.oc;
+    let swish5 = match_silu(c, rc4.out_name)?;
+    let conv_out = rc4.into_dense();
+    let rc5 = match_dense_conv(c, swish5)?;
+    if !rc5.is_pw(h1) { return None; }
+    let ctc_k = rc5.oc;
+    let swish6 = match_silu(c, rc5.out_name)?;
+    let head = Linear::from_pw_conv(rc5, h1)?;
+    let out_sq = c.unary_attr_ints("Squeeze", swish6, "axes", &[2])?;
+    let out_tr = c.transpose(out_sq, &[0, 2, 1])?;
+    Some((RecNeck::V5Svtr { conv_in, proj_in, svtr: Box::new([svtr0, svtr1]), final_ln, proj_out, conv_out, head }, out_tr, ctc_k))
+}
+
+/// Strictly match and compile supported recognition graphs; `None` falls back to `rten`.
 #[inline(never)]
 pub(crate) fn try_load_rec(onnx_bytes: &[u8]) -> Option<NativeRecModel> {
     let graph = parse_onnx(onnx_bytes)?;
     let c = Cursor::new(&graph);
-    let (stem, stem_out, stem_c, is_small) = if let Some((s, out)) = c.try_match(|c| match_stem_v6(c, graph.input)) {
-        let ch = s.conv4.w.n; (RecStem::V6(Box::new(s)), out, ch, true)
+    let (stem, blocks, neck, neck_out, ctc_k) = if let Some((stem, stem_out)) = c.try_match(|c| match_stem_v6(c, graph.input)) {
+        let stem_c = stem.conv4.w.n;
+        let (bb, pool_out, cur_c) = match_backbone(&c, stem_out, stem_c)?;
+        let (neck, neck_out, ctc_k) = match_small_neck(&c, pool_out, cur_c)?;
+        (RecStem::V6(Box::new(stem)), RecBackbone::V6(bb), neck, neck_out, ctc_k)
+    } else if let Some((stem, bb, neck, neck_out, ctc_k)) = c.try_match(|c| {
+        let (stem, stem_out, stem_c) = match_lcnet_v3_stem(c, graph.input)?;
+        let (bb, pool_out, cur_c) = match_lcnet_v3_backbone(c, stem_out, stem_c)?;
+        let (neck, neck_out, ctc_k) = match_v5_neck(c, pool_out, cur_c)?;
+        Some((stem, bb, neck, neck_out, ctc_k))
+    }) {
+        (stem, RecBackbone::LcNetV3(bb), neck, neck_out, ctc_k)
     } else {
-        let (s, out, ch) = match_tiny_stem(&c, graph.input)?; (s, out, ch, false)
+        let (stem, stem_out, stem_c) = match_tiny_stem(&c, graph.input)?;
+        let (bb, pool_out, cur_c) = match_backbone(&c, stem_out, stem_c)?;
+        let (neck, neck_out, ctc_k) = match_tiny_neck(&c, pool_out, cur_c)?;
+        (stem, RecBackbone::V6(bb), neck, neck_out, ctc_k)
     };
-    let (blocks, pool_out, cur_c) = match_backbone(&c, stem_out, stem_c)?;
-    let (neck, neck_out, ctc_k) = if is_small { match_small_neck(&c, pool_out, cur_c)? } else { match_tiny_neck(&c, pool_out, cur_c)? };
     let (ctc, logits) = match_linear(&c, neck_out, ctc_k, None, Some(PanelWidth::N16))?;
     (c.unary_attr_i("Softmax", logits, "axis", 2)? == graph.output && c.is_eof()).then_some(NativeRecModel { stem, blocks, neck, ctc })
 }
@@ -343,7 +487,7 @@ impl NativeRecModel {
     /// Run recognition for all planned lines on a page (LPT-ordered via reversed `plan.asc_order`,
     /// inter-line or intra-line parallel, followed by one page-wide blocked CTC GEMM + online softmax).
     #[inline(never)]
-    pub fn recognize_page(&self, pool: &EnginePool, img: ImageRef<'_>, plan: &RecBatchPlan<'_>, arena: &mut RecArena, cancel: &CancelToken) -> Result<RecognizedPage, OcrError> {
+    pub fn recognize_page(&self, pool: &EnginePool, img: ImageRef<'_>, plan: &RecBatchPlan<'_>, arena: &mut RecArena, cancel: &CancelToken, allowed_mask: Option<&[u16]>) -> Result<RecognizedPage, OcrError> {
         let (n_lines, nt, k) = (plan.len(), pool.num_threads(), self.ctc.w.k);
         arena.ensure_scratch(nt);
         let too_large = || OcrError::InvalidImage("recognition page too large".into());
@@ -378,7 +522,7 @@ impl NativeRecModel {
         }
         cancel.check()?;
         let (mut classes, mut probs) = (vec![0u32; total_t], vec![0.0f32; total_t]);
-        ctc_argmax_cond_softmax(pool, arena.hidden_page.as_slice(), &self.ctc.w, self.ctc.bias.as_slice(), total_t, &is_line_start, &mut classes, &mut probs, &mut arena.scratch, cancel);
+        ctc_argmax_cond_softmax(pool, arena.hidden_page.as_slice(), &self.ctc.w, self.ctc.bias.as_slice(), total_t, &is_line_start, allowed_mask, &mut classes, &mut probs, &mut arena.scratch, cancel);
         cancel.check()?;
         Ok(RecognizedPage { classes, probs, offsets })
     }
@@ -386,9 +530,9 @@ impl NativeRecModel {
     #[inline(never)]
     fn run_line(&self, pool: Option<&EnginePool>, img: ImageRef<'_>, line: &PlannedLine<'_>, out_hidden: &mut [f32], lb: &mut LineBufs, scratch: &mut [ThreadScratch]) {
         let (wi, bw) = (line.width(), line.padded_width());
-        let mut hw = Hw::new(REC_H / 4, bw / 4);
-        match &self.stem {
+        let mut hw = match &self.stem {
             RecStem::V6(stem) => {
+                let hw = Hw::new(REC_H / 4, bw / 4);
                 crop_line_nhwc(img, line.strip, wi, bw, lb.b.acquire(REC_H * bw * 3));
                 let dst = lb.a.acquire(hw.area() * stem.conv4.w.n).as_mut_ptr() as usize;
                 let src = lb.b.as_slice();
@@ -396,17 +540,31 @@ impl NativeRecModel {
                     let x = tile * 64;
                     unsafe { stem.run_tile(StemInput::F32 { data: src, hw: Hw::new(REC_H, bw) }, 0..hw.h, x..(x + 64).min(hw.w), dst as *mut f32, sc) };
                 });
+                hw
+            }
+            RecStem::LcNetV3(conv) => {
+                crop_line_nhwc(img, line.strip, wi, bw, lb.b.acquire(REC_H * bw * 3));
+                tiny_conv(pool, &lb.b, &mut lb.a, Hw::new(REC_H, bw), conv, Activation::None);
+                Hw::new(REC_H / 2, bw / 2)
             }
             RecStem::Tiny { conv0, conv1 } => {
                 // Crop into `lb.a` (same capacity as `conv1` output) so `lb.c` stays tiny for `TinyNeck`.
                 crop_line_nhwc(img, line.strip, wi, bw, lb.a.acquire(REC_H * bw * 3));
                 tiny_conv(pool, &lb.a, &mut lb.b, Hw::new(REC_H, bw), conv0, Activation::Gelu);
                 tiny_conv(pool, &lb.b, &mut lb.a, Hw::new(REC_H / 2, bw / 2), conv1, Activation::None);
+                Hw::new(REC_H / 4, bw / 4)
             }
+        };
+        match &self.blocks {
+            RecBackbone::V6(blocks) => { for blk in blocks { hw = blk.run_pingpong(pool, &mut lb.a, &mut lb.b, hw, scratch); } }
+            RecBackbone::LcNetV3(blocks) => { for blk in blocks { hw = blk.run_pingpong(pool, &mut lb.a, &mut lb.b, hw, scratch); } }
         }
-        for blk in &self.blocks { hw = blk.run_pingpong(pool, &mut lb.a, &mut lb.b, hw, scratch); }
         debug_assert_eq!(hw.h, 3);
-        let (channels, tlen) = (self.blocks.last().unwrap().pw2_w.n, hw.w / 2);
+        let channels = match &self.blocks {
+            RecBackbone::V6(blocks) => blocks.last().map_or(0, |b| b.pw2_w.n),
+            RecBackbone::LcNetV3(blocks) => blocks.last().map_or(0, |b| b.out_channels()),
+        };
+        let tlen = hw.w / 2;
         avgpool_3x2_nhwc(lb.a.as_slice(), hw.w, channels, lb.b.acquire(tlen * channels));
         // Below 64 steps the barriers cost more than parallelizing attention saves.
         let neck_pool = pool.filter(|_| tlen >= 64);
@@ -430,6 +588,36 @@ impl NativeRecModel {
                 final_ln.run(lb.b.as_slice(), tlen, dim, out_hidden);
                 add_inplace(out_hidden, lb.a.as_slice(), tlen * dim);
             }
+            RecNeck::V5Svtr { conv_in, proj_in, svtr, final_ln, proj_out, conv_out, head } => {
+                let (dim, c_pool) = (proj_in.w.n, proj_out.w.n);
+                let tmp = lb.c.acquire(tlen * conv_in.w.n);
+                run_conv_1x3(conv_in, lb.b.as_slice(), c_pool, tlen, tmp, Activation::Silu);
+                proj_in.run(neck_pool, lb.c.as_slice(), lb.a.acquire(tlen * dim), tlen, Activation::Silu);
+                lb.c.acquire(tlen * dim);
+                for blk in svtr.iter() {
+                    blk.ln1.run(lb.a.as_slice(), tlen, dim, lb.c.as_mut_slice());
+                    blk.qkv.run(neck_pool, lb.c.as_slice(), lb.qkv.acquire(tlen * 3 * dim), tlen, Activation::None);
+                    blk.attention(neck_pool, lb.qkv.as_slice(), tlen, lb.c.as_mut_slice(), scratch);
+                    blk.proj.add(neck_pool, lb.c.as_slice(), lb.a.as_mut_slice(), tlen);
+                    blk.ln2.run(lb.a.as_slice(), tlen, dim, lb.c.as_mut_slice());
+                    blk.ffn1.run(neck_pool, lb.c.as_slice(), lb.qkv.acquire(tlen * blk.ffn1.w.n), tlen, Activation::Silu);
+                    blk.ffn2.add(neck_pool, lb.qkv.as_slice(), lb.a.as_mut_slice(), tlen);
+                }
+                final_ln.run(lb.a.as_slice(), tlen, dim, lb.c.as_mut_slice());
+                proj_out.run(neck_pool, lb.c.as_slice(), lb.a.acquire(tlen * c_pool), tlen, Activation::Silu);
+                let cat = lb.c.acquire(tlen * 2 * c_pool);
+                {
+                    let (pool_s, proj_s) = (lb.b.as_slice(), lb.a.as_slice());
+                    for t in 0..tlen {
+                        let row = &mut cat[t * 2 * c_pool..(t + 1) * 2 * c_pool];
+                        row[..c_pool].copy_from_slice(&pool_s[t * c_pool..(t + 1) * c_pool]);
+                        row[c_pool..].copy_from_slice(&proj_s[t * c_pool..(t + 1) * c_pool]);
+                    }
+                }
+                let out1 = lb.a.acquire(tlen * conv_out.w.n);
+                run_conv_1x3(conv_out, lb.c.as_slice(), 2 * c_pool, tlen, out1, Activation::Silu);
+                head.run(neck_pool, lb.a.as_slice(), out_hidden, tlen, Activation::Silu);
+            }
             RecNeck::TinyNeck { dw, dw_hs, pw, pw_hs, lin0 } => {
                 let neck_geom = Conv2d::new(ConvAxis::new(1, 1, 0), ConvAxis::new(5, 1, 2));
                 dw_conv_nhwc(None, lb.b.as_slice(), Hw::new(1, tlen), dw, &neck_geom, lb.a.acquire(tlen * dw.c), *dw_hs, None, scratch);
@@ -438,6 +626,14 @@ impl NativeRecModel {
             }
         }
     }
+}
+
+#[inline(never)]
+fn run_conv_1x3(conv: &DenseConv, inp: &[f32], ic: usize, tlen: usize, dst: &mut [f32], act: Activation) {
+    let (oc, geom) = (conv.w.n, Conv2d::new(ConvAxis::new(1, 1, 0), ConvAxis::new(3, 1, 1)));
+    debug_assert_eq!(conv.w.k, 3 * ic);
+    assert!(inp.len() >= tlen * ic && dst.len() >= tlen * oc);
+    unsafe { conv_dense_row(InGrid::new(inp.as_ptr(), Hw::new(1, tlen), ic), &conv.w, &geom, 0, tlen, OutRow::new(dst.as_mut_ptr(), oc), conv.epi(act)); }
 }
 
 #[inline(never)]
@@ -488,4 +684,94 @@ fn rec_matcher_guards() {
         let inits = [f32_tensor("exp", &[], &[exp]), f32_tensor("eps", &[], &[1e-5]), f32_tensor("gm", &[4], &[1.0; 4]), f32_tensor("bt", &[4], &[0.0; 4])];
         assert_eq!(with_cursor(11, &ln, &inits, |c| match_layernorm(c, "x", 4).is_some()), ok);
     }
+}
+
+
+#[cfg(test)]
+#[test]
+fn rec_v5_matcher_guards() {
+    use super::onnx::test_pb::*;
+
+    // Empty 1D INT64 tensor (dims = [0]) must return None from init_i64_scalar instead of panicking.
+    let empty_i64 = [i64_tensor("e", &[0], &[])];
+    assert!(with_cursor(7, &[], &empty_i64, |c| c.init_i64_scalar("e").is_none()));
+
+    // Opset-7 Slice attribute form vs opset 10+ input form.
+    let attr_slice = [node("Slice", &["x"], "y", &[attr_ints("starts", &[2]), attr_ints("ends", &[3]), attr_ints("axes", &[0])])];
+    assert!(with_cursor(7, &attr_slice, &[], |c| match_slice(c, "x", 2, 3) == Some("y")));
+    assert!(with_cursor(10, &attr_slice, &[], |c| match_slice(c, "x", 2, 3).is_none()));
+    let bad_axes = [node("Slice", &["x"], "y", &[attr_ints("starts", &[2]), attr_ints("ends", &[3]), attr_ints("axes", &[1])])];
+    assert!(with_cursor(7, &bad_axes, &[], |c| match_slice(c, "x", 2, 3).is_none()));
+
+    // Conv bias via Reshape(init_1d[oc], [1, -1, 1, 1]) -> Add is folded; a bad shape is left unconsumed.
+    let conv_attrs = [attr_ints("dilations", &[1, 1]), attr_ints("kernel_shape", &[3, 3]), attr_ints("strides", &[2, 2]), attr_i("group", 1), attr_ints("pads", &[1, 1, 1, 1])];
+    let conv_nodes = [
+        node("Conv", &["x", "cw"], "cv", &conv_attrs),
+        node("Reshape", &["cb", "bshape"], "cbr", &[]),
+        node("Add", &["cv", "cbr"], "out", &[]),
+    ];
+    let conv_inits = [f32_tensor("cw", &[16, 3, 3, 3], &[0.0; 16 * 3 * 9]), f32_tensor("cb", &[16], &[0.0; 16]), i64_tensor("bshape", &[4], &[1, -1, 1, 1])];
+    assert!(with_cursor(7, &conv_nodes, &conv_inits, |c| match_dense_conv(c, "x").is_some_and(|r| r.out_name == "out" && r.bias.is_some())));
+    let bad_shape_inits = [f32_tensor("cw", &[16, 3, 3, 3], &[0.0; 16 * 3 * 9]), f32_tensor("cb", &[16], &[0.0; 16]), i64_tensor("bshape", &[4], &[16, 1, 1, 1])];
+    assert!(with_cursor(7, &conv_nodes, &bad_shape_inits, |c| match_dense_conv(c, "x").is_some_and(|r| r.out_name == "cv" && r.bias.is_none())));
+
+    // BatchNormalization spatial=0 is not folded; spatial=1 is.
+    let bn_inits = [
+        f32_tensor("cw", &[16, 3, 3, 3], &[0.0; 16 * 3 * 9]),
+        f32_tensor("g", &[16], &[1.0; 16]), f32_tensor("bt", &[16], &[0.0; 16]),
+        f32_tensor("mn", &[16], &[0.0; 16]), f32_tensor("vr", &[16], &[1.0; 16]),
+    ];
+    for spatial in [0, 1] {
+        let bn_nodes = [
+            node("Conv", &["x", "cw"], "cv", &conv_attrs),
+            node("BatchNormalization", &["cv", "g", "bt", "mn", "vr"], "out", &[attr_i("spatial", spatial), attr_f("epsilon", 1e-5)]),
+        ];
+        let want = if spatial == 1 { "out" } else { "cv" };
+        assert!(with_cursor(7, &bn_nodes, &bn_inits, |c| match_dense_conv(c, "x").is_some_and(|r| r.out_name == want && r.bias.is_some() == (spatial == 1))));
+    }
+
+    // Minimal LCNetV3 block (no SE) for LAB finiteness and spatial-invariant guards.
+    let block = |s2: f32, b3: f32| {
+        let nodes = vec![
+            node("Conv", &["x", "dw_w", "dw_b"], "dw", &[
+                attr_ints("dilations", &[1, 1]), attr_ints("kernel_shape", &[3, 3]), attr_ints("strides", &[1, 1]),
+                attr_i("group", 16), attr_ints("pads", &[1, 1, 1, 1]),
+            ]),
+            node("Mul", &["s1", "dw"], "m1", &[]),
+            node("Add", &["m1", "b1"], "a1", &[]),
+            node("HardSigmoid", &["a1"], "hs1", &[attr_f("alpha", 1.0 / 6.0), attr_f("beta", 0.5)]),
+            node("Mul", &["a1", "hs1"], "h1", &[]),
+            node("Mul", &["s2", "h1"], "m2", &[]),
+            node("Add", &["m2", "b2"], "a2", &[]),
+            node("Conv", &["a2", "pw_w", "pw_b"], "pw", &[
+                attr_ints("dilations", &[1, 1]), attr_ints("kernel_shape", &[1, 1]), attr_ints("strides", &[1, 1]),
+                attr_i("group", 1), attr_ints("pads", &[0, 0, 0, 0]),
+            ]),
+            node("Mul", &["s3", "pw"], "m3", &[]),
+            node("Add", &["m3", "b3"], "a3", &[]),
+            node("HardSigmoid", &["a3"], "hs3", &[attr_f("alpha", 1.0 / 6.0), attr_f("beta", 0.5)]),
+            node("Mul", &["a3", "hs3"], "h3", &[]),
+            node("Mul", &["s4", "h3"], "m4", &[]),
+            node("Add", &["m4", "b4"], "out", &[]),
+        ];
+        let inits = vec![
+            f32_tensor("dw_w", &[16, 1, 3, 3], &[0.0; 16 * 9]), f32_tensor("dw_b", &[16], &[0.0; 16]),
+            f32_tensor("pw_w", &[32, 16, 1, 1], &[0.0; 32 * 16]), f32_tensor("pw_b", &[32], &[0.0; 32]),
+            f32_tensor("s1", &[1], &[1.0]), f32_tensor("b1", &[1], &[0.0]),
+            f32_tensor("s2", &[1], &[s2]), f32_tensor("b2", &[1], &[0.0]),
+            f32_tensor("s3", &[1], &[1.0]), f32_tensor("b3", &[1], &[b3]),
+            f32_tensor("s4", &[1], &[1.0]), f32_tensor("b4", &[1], &[0.0]),
+        ];
+        (nodes, inits)
+    };
+    let (nodes, inits) = block(1.0, 0.0);
+    assert!(with_cursor(7, &nodes, &inits, |c| match_lcnet_v3_block(c, "x", 16).is_some_and(|(b, out, oc)| out == "out" && oc == 32 && b.out_channels() == 32)));
+    assert!(with_cursor(7, &nodes, &inits, |c| match_lcnet_v3_block(c, "x", 32).is_none()));
+    for (s2, b3) in [(f32::NAN, 0.0), (f32::INFINITY, 0.0), (1.0, f32::NEG_INFINITY)] {
+        let (nodes, inits) = block(s2, b3);
+        assert!(with_cursor(7, &nodes, &inits, |c| match_lcnet_v3_block(c, "x", 16).is_none()));
+    }
+    // Backbone requires final spatial h == 3 and w_div == 4 (one 3x3 stride-1 block leaves h=24, w_div=2).
+    let (nodes, inits) = block(1.0, 0.0);
+    assert!(with_cursor(7, &nodes, &inits, |c| match_lcnet_v3_backbone(c, "x", 16).is_none()));
 }

@@ -186,6 +186,7 @@ fn match_fpn<'a>(c: &Cursor<'a>, taps: [&'a str; 4], chs: [usize; 4]) -> Option<
 #[inline(never)]
 pub(crate) fn try_load_det(onnx_bytes: &[u8]) -> Option<NativeDetModel> {
     let graph = parse_onnx(onnx_bytes)?;
+    if graph.opset < 11 { return None; }
     let c = Cursor::new(&graph);
     let (stem, stem_out) = match_stem_v6(&c, graph.input)?;
     let MatchedStages { blocks, taps, chs } = match_stages(&c, stem_out, stem.conv4.w.n)?;

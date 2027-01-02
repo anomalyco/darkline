@@ -194,6 +194,21 @@ fn checkasm_math_accuracy_and_simd_parity() {
             }
         }}
     }
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::*;
+        unsafe { for c in xs.as_chunks::<4>().0 {
+            let v = vld1q_f32(c.as_ptr());
+            for (vo, f, atol, rtol, name) in [
+                (neon_gelu_f32(v), gelu_scalar as fn(f32) -> f32, 2e-6, 1e-6, "gelu"), (neon_exp_f32(v), f32::exp, 1e-6, 2e-6, "exp"),
+                (neon_sigmoid_f32(v), sigmoid_scalar, 1e-6, 0.0, "sigmoid"), (neon_silu_f32(v), silu_scalar, 2e-6, 2e-6, "silu"),
+                (neon_hardswish_f32(v, 1.0 / 6.0, 0.5), |x| hardswish_scalar(x, 1.0 / 6.0, 0.5), 2e-6, 1e-6, "hswish"),
+            ] {
+                let mut out = [0.0f32; 4]; vst1q_f32(out.as_mut_ptr(), vo);
+                for (&a, &x) in out.iter().zip(c) { let r = f(x); if r.is_infinite() { assert_eq!(a, r, "{name}"); } else { assert!((a - r).abs() <= atol + rtol * r.abs(), "{name}({x})"); } }
+            }
+        }}
+    }
     let mut rng = Rng::new(303);
     for len in [1usize, 3, 7, 8, 9, 15, 16, 17, 31, 127, 257] {
         let mut sm_ref = rng.sym(len, 12.0); let mut sm_a = CanaryBuf::from(&sm_ref, len % 4);
@@ -213,6 +228,25 @@ fn checkasm_math_accuracy_and_simd_parity() {
         assert!(eo[0].is_nan() && eo[7].is_nan() && so[0].is_nan() && so[7].is_nan());
         assert_eq!((eo[1], eo[2], so[1], so[2]), (0.0, f32::INFINITY, 0.0, 1.0));
     }
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::aarch64::*;
+        let special = [f32::NAN, f32::NEG_INFINITY, f32::INFINITY, -0.0, 0.0, -1000.0, 1000.0, -f32::NAN];
+        let (mut eo, mut so, mut go, mut ho) = ([0.0f32; 8], [0.0f32; 8], [0.0f32; 8], [0.0f32; 8]);
+        unsafe {
+            for (i, c) in special.as_chunks::<4>().0.iter().enumerate() {
+                let v = vld1q_f32(c.as_ptr());
+                let off = i * 4;
+                vst1q_f32(eo.as_mut_ptr().add(off), neon_exp_f32(v));
+                vst1q_f32(so.as_mut_ptr().add(off), neon_sigmoid_f32(v));
+                vst1q_f32(go.as_mut_ptr().add(off), neon_gelu_f32(v));
+                vst1q_f32(ho.as_mut_ptr().add(off), neon_hardswish_f32(v, 1.0 / 6.0, 0.5));
+            }
+        }
+        assert!(eo[0].is_nan() && eo[7].is_nan() && so[0].is_nan() && so[7].is_nan());
+        assert_eq!((eo[1], eo[2], so[1], so[2]), (0.0, f32::INFINITY, 0.0, 1.0));
+        assert!(go[0].is_nan() && go[7].is_nan() && ho[0].is_nan() && ho[7].is_nan());
+    }
     let mut sm_nan = [100.0f32, 0.0, 0.0, 0.0, f32::NAN, 0.0, 0.0, 0.0];
     softmax_inplace(&mut sm_nan);
     assert!(sm_nan.iter().all(|v| v.is_nan()), "softmax NaN propagation: {sm_nan:?}");
@@ -225,8 +259,92 @@ fn checkasm_math_accuracy_and_simd_parity() {
     let starts = vec![true; 7];
     let (mut cls, mut prob, mut sc) = (vec![0u32; 7], vec![0.0f32; 7], vec![ThreadScratch::default()]);
     let pool = EnginePool::new(1);
-    ctc_argmax_cond_softmax(&pool, &hidden, &w_ctc, &ctc_bias, 7, &starts, &mut cls, &mut prob, &mut sc, &crate::CancelToken::new());
+    ctc_argmax_cond_softmax(&pool, &hidden, &w_ctc, &ctc_bias, 7, &starts, None, &mut cls, &mut prob, &mut sc, &crate::CancelToken::new());
     assert!(cls.iter().all(|&c| c == 16), "CTC NaN masked valid argmax: {cls:?}");
+}
+
+#[test]
+fn checkasm_ctc_masked_parity() {
+    let (mut rng, (pool, mut scratch)) = (Rng::new(505), pool_scratch(2));
+
+    // Crafted case: c_dict = 53 (3 full panels + 5-class tail). Mask keeps blank (0),
+    // class 3, panel-2 classes 32/36, tail classes 49/52; panel 1 (classes 16..32) is
+    // completely masked (0x0000). A masked class sits 30 logits above the best allowed
+    // class (class 2 = 80 vs class 32 = 50), beyond the 24-logit conditional-softmax
+    // window, so the allowed path must still find class 32 while calibrating its
+    // probability against the full softmax denominator.
+    let (cd, tt, k) = (53usize, 7usize, 3usize);
+    let mut bias: Vec<f32> = (0..cd).map(|i| -10.0 - 0.1 * i as f32).collect();
+    bias[0] = 20.0;
+    bias[2] = 80.0;
+    bias[17] = 75.0;
+    bias[32] = 50.0;
+    bias[36] = 45.0;
+    bias[49] = 30.0;
+    bias[52] = 40.0;
+    let mask: Vec<u16> = vec![0x0009, 0x0000, 0x0011, 0x0012];
+    let w_ctc = PackedB::from_matmul_kn(&vec![0.0f32; k * cd], k, cd, PanelWidth::N16);
+    let hid = rng.sym(tt * k, 1.0);
+    let starts = vec![true; tt];
+    let (mut cls, mut prob) = (CanaryBuf::<u32>::new(tt, 0), CanaryBuf::new(tt, 1));
+    ctc_argmax_cond_softmax(&pool, &hid, &w_ctc, &bias, tt, &starts, Some(&mask), &mut cls, &mut prob, &mut scratch, &crate::CancelToken::new());
+    cls.check("ctc masked cls"); prob.check("ctc masked probs");
+    let (mut cls_sc, mut prob_sc, mut row_buf) = (vec![0u32; tt], vec![0.0f32; tt], vec![0.0f32; cd]);
+    unsafe { ctc_tile_scalar(hid.as_ptr(), &w_ctc, &bias, tt, row_buf.as_mut_ptr(), &starts, &mut cls_sc, &mut prob_sc, Some(&mask)) };
+    let max_all = bias.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let denom: f32 = bias.iter().map(|&v| (v - max_all).exp()).sum();
+    let expected_p = (bias[32] - max_all).exp() / denom;
+    for t in 0..tt {
+        assert_eq!(cls[t], 32, "masked ctc class t={t}");
+        assert_eq!(cls_sc[t], 32, "masked ctc scalar class t={t}");
+        assert!((prob[t] - expected_p).abs() < 1e-5, "masked ctc full-softmax prob t={t}: {} vs {expected_p}", prob[t]);
+        assert!((prob[t] - prob_sc[t]).abs() < 1e-5, "masked ctc prob parity t={t}: {} vs {}", prob[t], prob_sc[t]);
+    }
+
+    // Randomised parity against the scalar oracle and exact full-softmax reference across
+    // tails, completely masked panels, partial panels, and masked classes far above allowed.
+    for &(tt, k, cd) in &[(1usize, 13, 17), (19, 80, 257), (37, 120, 67), (193, 120, 145)] {
+        let (hid, wr, mut bias) = (rng.sym(tt * k, 1.0), rng.sym(k * cd, 0.5), rng.sym(cd, 0.5));
+        if tt == 37 { bias[2] += 35.0; }
+        let mut mask = vec![0u16; cd.div_ceil(16)];
+        for (pb, slot) in mask.iter_mut().enumerate() {
+            let (n0, n_len) = (pb * 16, (cd - pb * 16).min(16));
+            let mut bits = match pb {
+                0 => 0x0001 | (1 << 5) | (1 << 9),
+                1 => 0x0000,
+                _ => 0x9999,
+            };
+            if n_len < 16 { bits &= (1 << n_len) - 1; }
+            if (n0..n0 + 16).contains(&(cd - 1)) { bits |= 1 << (cd - 1 - n0); }
+            *slot = bits;
+        }
+        let (w_ctc, is_start) = (PackedB::from_matmul_kn(&wr, k, cd, PanelWidth::N16), (0..tt).map(|t| matches!(t, 0 | 10 | 96)).collect::<Vec<_>>());
+        let (mut cls_a, mut prob_a) = (CanaryBuf::<u32>::new(tt, 0), CanaryBuf::new(tt, 1));
+        ctc_argmax_cond_softmax(&pool, &hid, &w_ctc, &bias, tt, &is_start, Some(&mask), &mut cls_a, &mut prob_a, &mut scratch, &crate::CancelToken::new());
+        cls_a.check("ctc masked cls"); prob_a.check("ctc masked probs");
+        let (mut cls_sc, mut prob_sc, mut row_buf) = (vec![0u32; tt], vec![0.0f32; tt], vec![0.0f32; cd]);
+        unsafe { ctc_tile_scalar(hid.as_ptr(), &w_ctc, &bias, tt, row_buf.as_mut_ptr(), &is_start, &mut cls_sc, &mut prob_sc, Some(&mask)) };
+        let (mut prev, mut logits) = (0u32, vec![0.0f32; cd]);
+        for t in 0..tt {
+            if is_start[t] { prev = 0; }
+            for o in 0..cd { logits[o] = (0..k).fold(bias[o], |s, i| s + hid[t * k + i] * wr[i * cd + o]); }
+            let max_all = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+            let (rc, rv) = logits.iter().enumerate().fold((0usize, f32::NEG_INFINITY), |a, (i, &v)| {
+                if (mask[i / 16] >> (i % 16)) & 1 != 0 && v > a.1 { (i, v) } else { a }
+            });
+            let rp = (rv - max_all).exp() / logits.iter().map(|&v| (v - max_all).exp()).sum::<f32>();
+            assert_eq!(cls_a[t] as usize, rc, "ctc masked t={t}");
+            assert_eq!(cls_sc[t] as usize, rc, "ctc masked scalar t={t}");
+            if rc != 0 && rc as u32 != prev {
+                assert!((prob_a[t] - rp).abs() < 1e-5, "ctc masked prob t={t}: {} vs {rp}", prob_a[t]);
+                assert!((prob_sc[t] - rp).abs() < 1e-5, "ctc masked scalar prob t={t}: {} vs {rp}", prob_sc[t]);
+                assert!((prob_a[t] - prob_sc[t]).abs() < 1e-5, "ctc masked parity t={t}: {} vs {}", prob_a[t], prob_sc[t]);
+            } else if rc == 0 {
+                assert_eq!(prob_a[t], 0.0, "ctc masked blank prob t={t}");
+            }
+            prev = rc as u32;
+        }
+    }
 }
 
 // ---------- 3. Direct NHWC Dense Conv & Depthwise Conv (Full + Row-Range) ----------
@@ -334,10 +452,10 @@ fn checkasm_pool_dual_ct_ln_mha_ffn_ctc() {
         if cd > 50 { bias[16..48].iter_mut().for_each(|b| *b -= 45.0); bias[5] += 18.0; bias[cd - 3] += 18.0; }
         if tt == 193 { bias[cd - 3] = bias[5]; wr.chunks_exact_mut(cd).for_each(|r| r[cd - 3] = r[5]); }
         let (w_ctc, is_start, mut cls_a, mut prob_a) = (PackedB::from_matmul_kn(&wr, k, cd, PanelWidth::N16), (0..tt).map(|t| matches!(t, 0 | 10 | 96)).collect::<Vec<_>>(), CanaryBuf::<u32>::new(tt, 0), CanaryBuf::new(tt, 1));
-        ctc_argmax_cond_softmax(&pool, &hid, &w_ctc, &bias, tt, &is_start, &mut cls_a, &mut prob_a, &mut scratch, &crate::CancelToken::new());
+        ctc_argmax_cond_softmax(&pool, &hid, &w_ctc, &bias, tt, &is_start, None, &mut cls_a, &mut prob_a, &mut scratch, &crate::CancelToken::new());
         cls_a.check("ctc cls"); prob_a.check("ctc probs");
         let (mut cls_sc, mut prob_sc, mut row_buf) = (vec![0u32; tt], vec![0.0f32; tt], vec![0.0f32; cd]);
-        unsafe { ctc_tile_scalar(hid.as_ptr(), &w_ctc, &bias, tt, row_buf.as_mut_ptr(), &is_start, &mut cls_sc, &mut prob_sc) };
+        unsafe { ctc_tile_scalar(hid.as_ptr(), &w_ctc, &bias, tt, row_buf.as_mut_ptr(), &is_start, &mut cls_sc, &mut prob_sc, None) };
         let (mut prev, mut logits) = (0u32, vec![0.0; cd]);
         for t in 0..tt {
             if is_start[t] { prev = 0; }
@@ -566,4 +684,34 @@ fn checkasm_image_simd_crop_postprocess_and_pool() {
     let after = std::sync::atomic::AtomicUsize::new(0);
     pool.par_for(19, |_tid, i| { after.fetch_add(i + 1, std::sync::atomic::Ordering::Relaxed); });
     assert_eq!(after.load(std::sync::atomic::Ordering::Relaxed), 19 * 20 / 2);
+}
+
+#[test]
+fn checkasm_gap_deterministic_across_runs() {
+    let (mut rng, (pool, mut scratch)) = (Rng::new(707), pool_scratch(4));
+    // Depthwise conv with enough rows to split across all four workers.
+    let (h, w, c) = (24usize, 16usize, 48usize);
+    let (hw, geom) = (Hw::new(h, w), Conv2d::new(ConvAxis::new(3, 1, 1), ConvAxis::new(3, 1, 1)));
+    let (inp, dw) = (rng.sym(h * w * c, 1.0), rng.dw(c, 3, 3, true));
+    let out_hw = geom.out_hw(hw);
+    let mut out = vec![0.0f32; out_hw.area() * c];
+    let mut gap_ref = vec![0.0f32; c];
+    dw_conv_nhwc(Some(&pool), &inp, hw, &dw, &geom, &mut out, Activation::Relu, Some(&mut gap_ref), &mut scratch);
+    for _ in 0..9 {
+        let mut gap = vec![0.0f32; c];
+        dw_conv_nhwc(Some(&pool), &inp, hw, &dw, &geom, &mut out, Activation::Relu, Some(&mut gap), &mut scratch);
+        for (a, b) in gap.iter().zip(&gap_ref) { assert_eq!(a.to_bits(), b.to_bits(), "dw_conv_nhwc GAP not deterministic"); }
+    }
+    // Fused FFN with four 96-row tasks on the same pool.
+    let (m, cin, cexp) = (300usize, 48usize, 96usize);
+    let (inp, se, pw1, pw2, b1, b2) = (rng.sym(m * cin, 1.0), rng.vec(cin, 0.2, 1.0), rng.packed_kn(cin, cexp, PanelWidth::N16), rng.packed_kn(cexp, cin, PanelWidth::N16), rng.sym(cexp, 0.2), rng.sym(cin, 0.2));
+    let spec = FfnSpec { pw1: &pw1, b1: &b1, act1: Activation::Gelu, pw2: &pw2, b2: &b2, has_res: true };
+    let mut out = vec![0.0f32; m * cin];
+    let mut gap_ref = vec![0.0f32; cin];
+    ffn_fused(Some(&pool), &inp, m, cin, Some(&se), spec, &mut out, Some(&mut gap_ref), &mut scratch);
+    for _ in 0..9 {
+        let mut gap = vec![0.0f32; cin];
+        ffn_fused(Some(&pool), &inp, m, cin, Some(&se), spec, &mut out, Some(&mut gap), &mut scratch);
+        for (a, b) in gap.iter().zip(&gap_ref) { assert_eq!(a.to_bits(), b.to_bits(), "ffn_fused GAP not deterministic"); }
+    }
 }

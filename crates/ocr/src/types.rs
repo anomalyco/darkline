@@ -270,6 +270,21 @@ pub(crate) fn is_cjk(c: char) -> bool {
         | 0xF900..=0xFAFF | 0xFF00..=0xFFEF | 0x20000..=0x2FA1F | 0x3000..=0x303F)
 }
 
+/// True if `c` is written in a CJK script block (Han ideographs and radicals,
+/// Kana, Bopomofo, Hangul, CJK punctuation/symbols, halfwidth Katakana). Used to
+/// build script masks for explicit non-CJK language requests; `is_cjk` above is
+/// left untouched for layout decisions.
+#[cfg(any(feature = "paddle", test))]
+pub(crate) fn is_cjk_script_char(c: char) -> bool {
+    matches!(c as u32,
+        0x1100..=0x11FF | 0x2E80..=0x2FDF | 0x3000..=0x303F
+        | 0x3040..=0x30FF | 0x3100..=0x312F | 0x3130..=0x318F | 0x3190..=0x31FF
+        | 0x3400..=0x4DBF | 0x4E00..=0x9FFF
+        | 0xA960..=0xA97F | 0xAC00..=0xD7AF | 0xD7B0..=0xD7FF
+        | 0xF900..=0xFAFF | 0xFF65..=0xFF9F
+        | 0x20000..=0x323AF)
+}
+
 pub(crate) fn is_rtl(c: char) -> bool {
     matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF)
 }
@@ -377,5 +392,24 @@ impl TextLayer {
 
     pub fn from_json(s: &str) -> Result<TextLayer, serde_json::Error> {
         serde_json::from_str(s)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_cjk_script_char;
+
+    #[test]
+    fn cjk_script_char_masks_only_cjk_blocks() {
+        // Kept: ASCII, Latin (incl. diacritics), Greek, Cyrillic, Arabic, digits,
+        // currency/math symbols, and fullwidth ASCII/punctuation.
+        for c in ['A', 'z', '1', '!', '*', 'é', 'ß', 'α', 'Ж', 'ب', '€', '∑', '（', '，', '￥'] {
+            assert!(!is_cjk_script_char(c), "should keep {c:?} U+{:04X}", c as u32);
+        }
+        // Masked: Han (base, ext A, ext B, compat), radicals, kana, halfwidth kana,
+        // Bopomofo, Hangul (jamo, syllables), CJK punctuation/symbols.
+        for c in ['中', '㐀', '𠀀', '豈', '⼀', 'あ', 'カ', 'ｱ', 'ㄅ', 'ᄀ', 'ㄱ', '한', '。', '、', '々'] {
+            assert!(is_cjk_script_char(c), "should mask {c:?} U+{:04X}", c as u32);
+        }
     }
 }
