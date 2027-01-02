@@ -258,7 +258,7 @@ impl TextIndex {
 
     /// The page's search text, from the index or extracted (and indexed when it fits),
     /// keeping the extracted text layer when `keep_text` asks for it.
-    fn page_text_inner(&self, doc: &Document, page: usize, keep_text: bool) -> Result<(Arc<PageText>, bool, Option<Arc<TextPage>>)> {
+    pub(crate) fn page_text_inner(&self, doc: &Document, page: usize, keep_text: bool) -> Result<(Arc<PageText>, bool, Option<Arc<TextPage>>)> {
         if let Some(pt) = self.page(page) {
             return Ok((pt, false, None));
         }
