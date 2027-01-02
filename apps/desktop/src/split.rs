@@ -885,9 +885,29 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     with_other(s, |s| crate::app::settle(s, tx)).unwrap_or(false)
 }
 
+/// The non-Start partner tab index that `id` would split beside if dropped on a canvas edge.
+fn partner_for(s: &App, id: u64) -> Option<usize> {
+    if !s.tabs.iter().any(|t| t.id == id && t.doc.is_some() && !t.start) {
+        return None;
+    }
+    let beside = if s.tab().is_some_and(|t| t.id == id) { s.prev_tab } else { s.tab().map(|t| t.id) };
+    beside.filter(|b| *b != id).and_then(|b| s.tabs.iter().position(|t| t.id == b && !t.start))
+}
+
+/// Which outer third of the canvas `at` would split `id` into, using the exact same eligibility
+/// check as `tear_out` so the preview tint never offers an impossible split.
+pub fn drop_side(s: &App, id: u64, at: [f32; 2]) -> Option<usize> {
+    partner_for(s, id)?;
+    edge(s, at)
+}
+
 /// A tab dragged off the strip, over the canvas: its outer thirds offer to split.
 pub fn tear_move(s: &mut App, at: [f32; 2], torn: bool) {
-    let side = (torn && s.tab().is_some_and(|t| t.doc.is_some())).then(|| edge(s, at)).flatten();
+    let side = if torn {
+        s.tab().and_then(|t| drop_side(s, t.id, at))
+    } else {
+        None
+    };
     s.split_drop = side;
 }
 
@@ -897,8 +917,7 @@ pub fn tear_out(s: &mut App, id: &str, at: Option<[f32; 2]>) -> bool {
     let side = at.and_then(|at| edge(s, at)).filter(|_| s.split_drop.is_some());
     s.split_drop = None;
     let (Some(side), Ok(id)) = (side, id.parse::<u64>()) else { return false };
-    let beside = if s.tab().is_some_and(|t| t.id == id) { s.prev_tab } else { s.tab().map(|t| t.id) };
-    let Some(i) = beside.filter(|b| *b != id).and_then(|b| s.tabs.iter().position(|t| t.id == b && !t.start)) else { return false };
+    let Some(i) = partner_for(s, id) else { return false };
     s.activate(i);
     open_with(s, id);
     if side == 0 {
@@ -914,10 +933,11 @@ fn edge(s: &App, at: [f32; 2]) -> Option<usize> {
     if y < 0.0 || y > h || x < 0.0 || x > w {
         return None;
     }
+    let rtl = crate::i18n::direction() == rune::Direction::Rtl;
     if x < w / 3.0 {
-        Some(0)
+        Some(if rtl { 1 } else { 0 })
     } else if x > w * 2.0 / 3.0 {
-        Some(1)
+        Some(if rtl { 0 } else { 1 })
     } else {
         None
     }

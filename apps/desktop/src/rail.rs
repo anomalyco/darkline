@@ -21,6 +21,8 @@ static PIN: Icon = Icon { name: "pin-tabs", view: 16.0, body: r#"<path d="M5 2h6
 pub struct State {
     pub edit: Option<groups::Edit>,
     pub peek: bool,
+    /// Temporarily expanded while a tab dragged from another window hovers a compact rail.
+    pub incoming_peek: bool,
     /// The resize edge under the pointer, or being dragged: what lights its handle.
     pub edge: bool,
     pub resizing: bool,
@@ -107,8 +109,9 @@ pub fn body(s: &App, k: &Kit, window: (f32, f32), y: f32, viewer: El) -> El {
     let limit = (window.0 - 360.0).clamp(180.0, 420.0);
     let width = layout.width.clamp(180.0, limit);
     let reserved = reserved(layout, window.0);
-    let compact = !layout.pinned && !s.rail.peek;
-    let peeking = !layout.pinned && s.rail.peek;
+    let open_peek = s.rail.peek || s.rail.incoming_peek;
+    let compact = !layout.pinned && !open_peek;
+    let peeking = !layout.pinned && open_peek;
     let painted = if compact { COMPACT } else { width };
     let content = chrome::body(s, k, k.dark, (window.0 - reserved, window.1), y, viewer);
     // Rune mirrors the start/end pins along with the spacer under RTL.
@@ -128,6 +131,10 @@ pub fn body(s: &App, k: &Kit, window: (f32, f32), y: f32, viewer: El) -> El {
             } else {
                 tx.live_only();
             }
+        })
+        .chain_on_layout_tx(|s: &mut App, rect, tx: &mut Tx| {
+            s.windows.record_strip_rect(rect, true);
+            tx.live_only();
         })
         .on_secondary_press(context)
         .child(chrome::strip(s, k, None, true, compact));
@@ -226,10 +233,15 @@ fn header(s: &App, k: &Kit, g: &TabGroup, count: usize, active: bool, vertical: 
     let badge = if g.collapsed { format!(" {count}") } else { String::new() };
     let length = if vertical { height } else { (rune::text::measure(&format!("{name}{badge}"), &[], k.ty.small_medium, None).0.ceil() + if g.collapsed { 86.0 } else { 70.0 }).clamp(96.0, 224.0) };
     let selected = (g.collapsed && active) || s.rail.over == Some(Target::Group(id));
+    let ring = if s.window_focused || s.rail.over == Some(Target::Group(id)) { accent } else { k.c.icon_muted };
     let mut chip = row().h(height).gap(4.0).center_y().radius(k.radius.md)
-        .fill(accent.alpha(if selected { 0.24 } else { 0.11 }))
+        .fill(if selected && !s.window_focused && s.rail.over != Some(Target::Group(id)) {
+            k.c.hover
+        } else {
+            accent.alpha(if selected { 0.24 } else { 0.11 })
+        })
         .help(name.clone()).label(format!("{name} {count}"));
-    if selected { chip = chip.border(1.0, accent); }
+    if selected { chip = chip.border(1.0, ring); }
     chip = if vertical { chip.w_full() } else { chip.w(length) };
     let dot = el().size(8.0, 8.0).radius(4.0).fill(accent);
     if compact { return (chip.justify_center().child(dot), length); }
@@ -250,15 +262,21 @@ fn header(s: &App, k: &Kit, g: &TabGroup, count: usize, active: bool, vertical: 
 // The kit reorders whole groups but confines each tab to its original range. While groups
 // exist, use the same slots as drop targets so a single gesture can change membership too.
 fn target(e: El, key: Target) -> El {
-    e.on_layout_tx(move |s: &mut App, rect, tx: &mut Tx| {
+    e.chain_on_layout_tx(move |s: &mut App, rect, tx: &mut Tx| {
         s.rail.rows.insert(key, rect);
+        match key {
+            Target::Tab(id) => s.windows.record_tab_rect(id, rect),
+            Target::Group(id) => s.windows.record_group_rect(id, rect),
+        }
         tx.live_only();
     })
 }
 
 pub fn decorate(s: &App, e: El, id: u64, vertical: bool, k: &Kit) -> El {
-    if s.tab_groups.is_empty() { return e; }
+    // Always record resting tab slot rects so cross-window drag-and-drop and exact-slot insertion
+    // work even when no tab groups exist.
     let mut e = target(e, Target::Tab(id));
+    if s.tab_groups.is_empty() { return e; }
     if vertical && s.rail.over == Some(Target::Tab(id)) { e = e.border(1.0, k.c.border_focus).radius(k.radius.md); }
     e.claims_drag_axis(!vertical).drag_threshold(5.0).on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| drag_tab(s, id, d, tx))
 }
@@ -274,14 +292,20 @@ pub(crate) fn drag_tab(s: &mut App, id: u64, d: &mut Drag, tx: &mut Tx) {
                 .map(|t| Target::Tab(t.id)).find(|&key| hit(key)));
         if d.phase == Phase::Move {
             s.rail.over = over;
-            crate::split::tear_move(s, [x,y], over.is_none());
+            let outside = over.is_none() && crate::windows::outside_source_strip(s, [x, y]);
+            crate::windows::tear_move_tab(s, id, [x, y], outside);
         } else {
             s.rail.over = None;
             if d.cancelled() {
-                s.split_drop = None;
+                // If the gesture arena took over this drag for a cross-window transfer, keep it.
+                if !crate::windows::transfer_owned_by_arena(s) && crate::windows::cancel_transfer(s) {
+                    tx.cancel_pointer();
+                }
                 return;
             }
-            if over.is_some() { s.split_drop = None; }
+            if over.is_some() {
+                crate::windows::cancel_transfer(s);
+            }
             match over {
                 Some(Target::Group(g)) => groups::set_group(s, id, Some(g)),
                 Some(Target::Tab(other)) => {
@@ -290,8 +314,10 @@ pub(crate) fn drag_tab(s: &mut App, id: u64, d: &mut Drag, tx: &mut Tx) {
                 }
                 None => {
                     let across = if s.tab_layout.vertical { d.dx.abs() } else { d.dy.abs() };
-                    if s.split_drop.is_some() || across > 20.0 {
+                    if s.split_drop.is_some() || across > 20.0 || crate::windows::outside_source_strip(s, [x, y]) {
                         crate::windows::tear_out_tab(s, &id.to_string(), Some([x, y]), tx);
+                    } else {
+                        crate::windows::cancel_transfer(s);
                     }
                 }
             }

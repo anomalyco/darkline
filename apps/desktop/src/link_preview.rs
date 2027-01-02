@@ -726,8 +726,8 @@ fn blocked(s: &App) -> bool {
         || s.viewer.open.is_some()
         || s.edit.closing.is_some()
         || s.recovery.offer
-        || s.recovery.changed.is_some()
-        || s.recovery.failed.is_some()
+        || crate::recovery::changed_here(s)
+        || crate::recovery::failed_here(s)
         || s.recovery.result.is_some()
         || s.about.open
         || s.whats_new.open

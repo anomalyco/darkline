@@ -2262,6 +2262,63 @@ impl App {
         self.refit_views_with_zoom_ratio(1.0, None);
     }
 
+    /// Refit a single tab (for example, one just transferred from another window) to this
+    /// window's current viewport, backing scale, and UI text scale, preserving its anchor and
+    /// effective manual zoom.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn refit_transferred_tab(&mut self, idx: usize) {
+        let new_k = sanitize_text_scale(self.text_scale);
+        let (vp, scale) = (self.viewport, self.scale);
+        let Some(tab) = self.tabs.get_mut(idx) else { return };
+        let old_k = sanitize_text_scale(tab.view.ui_scale);
+        let ratio = if (new_k - old_k).abs() > 1e-4 { old_k / new_k } else { 1.0 };
+        if (ratio - 1.0).abs() > 1e-4 {
+            tab.view.ui_scale = new_k;
+            tab.view.zoomed_from = None;
+            tab.view.back_scroll = None;
+            if let Some(b) = &mut tab.view.back {
+                b.1 *= ratio;
+            }
+        } else {
+            tab.view.ui_scale = new_k;
+        }
+        if tab.doc.is_none() || vp[0] <= 0.0 || vp[1] <= 0.0 {
+            if (ratio - 1.0).abs() > 1e-4 && tab.view.placed {
+                let (min_z, max_z) = tab.view.zoom_bounds();
+                tab.view.layout.zoom = (tab.view.layout.zoom * ratio).clamp(min_z, max_z);
+            }
+            return;
+        }
+        if !tab.view.placed {
+            tab.view.viewport = vp;
+            Self::place(tab, vp, scale, new_k);
+            return;
+        }
+        let v = &mut tab.view;
+        let old_vp = if v.viewport[0] > 0.0 { v.viewport } else { vp };
+        v.viewport = vp;
+        let (min_z, max_z) = v.zoom_bounds();
+        let zoom = v.fit_zoom(v.fit, vp).unwrap_or(v.layout.zoom * ratio).clamp(min_z, max_z);
+        if !v.layout.is_empty() && ((ratio - 1.0).abs() > 1e-4 || (old_vp[0] - vp[0]).abs() > 0.5 || (old_vp[1] - vp[1]).abs() > 0.5) {
+            let anchor = [old_vp[0] * 0.5, 0.0];
+            let w = reader_core::Point::new(v.scroll[0] + anchor[0], v.scroll[1] + anchor[1]);
+            let (page, pt) = v.layout.to_page(w);
+            v.layout = Layout::arranged(v.layout.sizes.clone(), zoom, vp, scale, v.layout.arrange);
+            let nw = v.layout.to_view(page, pt);
+            v.scroll = [nw.x - vp[0] * 0.5, nw.y];
+            if v.fit != Fit::None {
+                v.centre_across(vp);
+            }
+            v.apply_scroll(vp, scale);
+        } else {
+            v.zoom_to(zoom, [vp[0] * 0.5, 0.0], vp, scale);
+            if v.fit != Fit::None {
+                v.centre_across(vp);
+                v.apply_scroll(vp, scale);
+            }
+        }
+    }
+
     pub fn refit_views_with_zoom_ratio(&mut self, ratio: f32, other_vp: Option<[f32; 2]>) {
         let (viewport, scale) = (self.viewport, self.scale);
         if viewport[0] <= 0.0 {
@@ -2403,6 +2460,9 @@ impl App {
         // In the split: it ends, and the tab of the other pane stays active.
         let in_split = self.split.is_some();
         let closed_id = self.tabs[i].id;
+        if self.windows.transfer.as_ref().is_some_and(|t| t.tab_id == closed_id) {
+            crate::windows::cancel_transfer(self);
+        }
         let keep = crate::split::closing(self, closed_id);
         let mut tab = self.tabs.remove(i);
         // The file couldn't be opened: the start screen waits for another. A Start tab's own goes.
@@ -2528,6 +2588,7 @@ impl App {
         let used: HashSet<u64> = self.tabs.iter().filter_map(|t| t.group).collect();
         self.tab_groups.retain(|g| used.contains(&g.id));
         self.rail.prune(&self.tabs, &self.tab_groups);
+        self.windows.current_strip_geom.borrow_mut().prune(&self.tabs, &self.tab_groups);
     }
 
     /// The tab layout or groups changed: keep them with the session.
@@ -2698,7 +2759,7 @@ impl App {
             sidebar: first.sidebar,
             sidebar_panel: first.sidebar_panel,
             sidebar_w: first.sidebar_w,
-            tab_layout: self.tab_layout,
+            tab_layout: first.tab_layout.unwrap_or(self.tab_layout),
             tab_groups: first.tab_groups,
             recent: self.recent.clone(),
             recent_meta: crate::recents::saved(self),
@@ -2735,6 +2796,10 @@ impl App {
     /// session. Full screen (presenting) and minimized aren't: the place from before them is.
     pub fn placed(s: &mut App, p: rune::WindowPlacement, _tx: &mut Tx) -> bool {
         s.windows.current_minimized = p.minimized;
+        if p.scale.is_finite() && p.scale > 0.0 && p.content_size.0 > 0 && p.content_size.1 > 0 {
+            s.windows.current_live_placement = Some(p);
+            s.windows.note_opened();
+        }
         if p.full_screen || p.minimized {
             return false;
         }

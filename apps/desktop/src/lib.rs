@@ -366,32 +366,34 @@ pub fn view(s: &App, cx: &mut Cx<App>) -> El {
         s.edit.placement.window_layer.set(!layer.is_empty());
         with_viewer(cx)
     };
+    windows::transfer_layer(s, k, cx, &mut layer);
     let layer: Vec<El> = layer.into_iter().map(|e| chrome::overlay(e, s.keyed)).collect();
     launch::mark("app.view.built");
     // The window lays out in the interface's language's direction (the pages keep the PDF's).
     // A paste with no field focused (the browser's ⌘V, macOS's Edit ▸ Paste): a text box copied
     // here while the clipboard holds its words (edit/text_box.rs), else what the clipboard holds,
     // for an image on the page (edit/picture.rs).
-    rune_kit::root(root, layer)
+    let root_el = rune_kit::root(root, layer)
         .dir(i18n::direction())
         .on_paste_content(edit::text_box::on_paste)
         .on_window_focus(|s: &mut App, focused: bool, tx: &mut Tx| {
             let was = s.window_focused;
             keymap::alt_focus(s, focused, tx);
             if focused {
-                // Grid page selection reads window_focused in view() to switch between active
-                // accent and inactive grey; commit when regaining focus with selected grid pages.
-                let grid_selected = !was && arrange::grid(s) && s.tab().is_some_and(|t| !t.edit.selected.is_empty());
-                if !grid_selected {
+                // Active tab/group styling and grid page selection read window_focused in view();
+                // rebuild when focus actually transitions from unfocused to focused.
+                if was {
                     tx.live_only();
                 }
             } else {
                 s.clear_bars();
                 s.stop_key_scroll();
                 s.clear_finger();
+                windows::cancel_transfer_from(s, &s.windows.current.clone());
                 link_preview::dismiss(s);
             }
-        })
+        });
+    windows::attach_transfer_arena(s, root_el)
         .on_wheel(|s: &mut App, _, tx: &mut Tx| {
             s.alt_tap = None;
             tx.live_only();
@@ -450,8 +452,10 @@ pub(crate) fn on_focus(s: &mut App, focused: bool, _tx: &mut Tx) {
         menu::sync(s);
     } else {
         s.stop_key_scroll();
+        s.clear_finger();
         s.held = None;
         s.space = None;
+        windows::cancel_transfer_from(s, &s.windows.current.clone());
         link_preview::dismiss(s);
     }
 }

@@ -751,6 +751,16 @@ pub fn file_changed(s: &mut App, i: usize) {
 /// a copy (both versions kept), their version over it, or the file as it is now (their changes
 /// discarded). A close or quit waiting on the save goes on after any of those, and stops at
 /// Cancel.
+/// True when the file-changed prompt belongs to a tab in the currently resident window.
+pub fn changed_here(s: &App) -> bool {
+    s.recovery.changed.is_some_and(|id| s.tabs.iter().any(|t| t.id == id))
+}
+
+/// True when the save-failed prompt belongs to a tab in the currently resident window.
+pub fn failed_here(s: &App) -> bool {
+    s.recovery.failed.as_ref().is_some_and(|(id, _)| s.tabs.iter().any(|t| t.id == *id))
+}
+
 pub fn changed_dialog(s: &App, k: &Kit, layer: &mut Vec<El>) {
     let Some(id) = s.recovery.changed else { return };
     let Some(tab) = s.tabs.iter().find(|t| t.id == id) else { return };

@@ -322,9 +322,20 @@ pub fn gap(s: &App, id: u64) -> Option<usize> {
     (sc.open && sc.tab == Some(id) && sc.rescan.is_none() && sc.offer_backs.is_none() && sc.run.as_ref().is_none_or(|r| r.backs.is_none())).then_some(sc.at)
 }
 
+/// True when the resident window owns the open scan row.
+fn owned_here(s: &App) -> bool {
+    if let Some(id) = s.scan.tab {
+        return s.tabs.iter().any(|t| t.id == id);
+    }
+    match s.scan.window.as_deref() {
+        Some(w) if s.windows.contains(w) => w == s.windows.current,
+        _ => s.windows.is_focused(),
+    }
+}
+
 /// The row is up (it gives way to Crop, which takes the same place).
 pub fn shown(s: &App) -> bool {
-    s.scan.open && !s.edit.cr.on
+    s.scan.open && owned_here(s) && !s.edit.cr.on
 }
 
 fn pick(s: &mut App, d: DeviceInfo) {
@@ -1003,6 +1014,9 @@ pub fn pill(s: &App) -> Option<String> {
 
 /// One of the row's popovers is open (its Esc is the popover's).
 pub fn popover_open(s: &App) -> bool {
+    if !owned_here(s) {
+        return false;
+    }
     let sc = &s.scan;
     sc.options_open || sc.help_open || sc.address_open || sc.menu_open
 }

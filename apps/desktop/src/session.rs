@@ -216,6 +216,8 @@ pub struct SavedWindowSession {
     pub tabs: Vec<SavedTab>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split: Option<SavedSplit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_layout: Option<TabLayout>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tab_groups: Vec<TabGroup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -728,6 +730,7 @@ mod saved_tests {
                 SavedTab { path: "/y.pdf".into(), ..Default::default() },
             ],
             split: Some(SavedSplit { tabs: [0, 1], focus: 0, stacked: true, ratio: 0.6, ..Default::default() }),
+            tab_layout: Some(TabLayout { vertical: true, width: 260.0, pinned: false }),
             tab_groups: Vec::new(),
             window: Some(SavedWindow { position: (40, 60), size: (1000, 700), scale: 1.5, maximized: true }),
         };

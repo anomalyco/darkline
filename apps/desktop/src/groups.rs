@@ -63,10 +63,15 @@ pub fn toggle_vertical(s: &mut App, tx: &mut Tx) {
     // The centred title and the strip occupy the same band. Retire the old labels
     // with the old workspace, rather than fading them across the new title.
     tx.instant();
+    let cur = s.windows.current.clone();
+    crate::windows::cancel_transfer_from(s, &cur);
     s.rail.peek = false;
+    s.rail.incoming_peek = false;
+    s.windows.current_incoming_active = false;
     s.tab_drag = Default::default();
     s.reveal_tab = true;
     s.tab_layout.vertical = !s.tab_layout.vertical;
+    s.windows.current_strip_geom.borrow_mut().clear_for_orientation(s.tab_layout.vertical);
     s.mark_tabs_changed();
 }
 
@@ -151,6 +156,7 @@ pub fn toggle_group(s: &mut App, group: u64) {
         return;
     };
     g.collapsed = !g.collapsed;
+    s.windows.current_strip_geom.borrow_mut().prune(&s.tabs, &s.tab_groups);
     s.mark_tabs_changed();
 }
 

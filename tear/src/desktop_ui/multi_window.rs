@@ -32,6 +32,7 @@ use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, Wor
 const HOST: &str = "desktop-ui-multi-window";
 const BUG_ROUTES: &str = "multi-window-routes-to-primary";
 const BUG_DROPS_WINDOWS: &str = "multi-window-drops-session-windows";
+const BUG_DROP_APPENDS: &str = "multi-window-drop-appends-ignoring-slot";
 const NAMES: [&str; 4] = ["alpha.pdf", "beta.pdf", "gamma.pdf", "delta.pdf"];
 const MAX_WINDOWS: usize = 4;
 const MAX_STEPS: usize = 10;
@@ -146,6 +147,7 @@ pub struct WinSnap {
     tabs: Vec<TabSnap>,
     active: usize,
     sidebar: bool,
+    vertical: bool,
     window: Option<SavedWindow>,
     closing: bool,
 }
@@ -155,6 +157,7 @@ pub struct RestoredWin {
     tabs: Vec<String>,
     active: usize,
     sidebar: bool,
+    vertical: bool,
     window: Option<SavedWindow>,
 }
 
@@ -242,6 +245,17 @@ fn check_invariants(rt: &Rt) -> Result<(), String> {
     if !w.contains(PRIMARY_KEY) && !rt.window_closed() {
         return Err("primary window is gone but Rune does not report it closed".into());
     }
+    if w.transfer.is_some() {
+        return Err(format!("tab transfer lingered at rest: {:?}", w.transfer));
+    }
+    if s.split_drop.is_some() || w.current_incoming_active || s.rail.incoming_peek || w.current_strip_geom.borrow().resting.is_some() {
+        return Err(format!("resident window {} kept stale drag preview state at rest", w.current));
+    }
+    for (k, pw) in &w.parked {
+        if pw.split_drop.is_some() || pw.incoming_active || pw.rail.incoming_peek || pw.strip_geom.borrow().resting.is_some() {
+            return Err(format!("parked window {k} kept stale drag preview state at rest"));
+        }
+    }
     Ok(())
 }
 
@@ -265,6 +279,7 @@ fn snapshot_window_at(rt: &mut Rt, key: &str) -> Result<WinSnap, String> {
             .collect(),
         active: s.active,
         sidebar: s.sidebar,
+        vertical: s.tab_layout.vertical,
         window: s.window,
         closing: matches!(s.edit.closing, Some(Closing::Window)),
     })
@@ -366,9 +381,11 @@ pub enum Action {
     FocusWindow { idx: u8 },
     RotateInFocused,
     ToggleSidebarInFocused,
+    ToggleVerticalInFocused,
     GoToPageInFocused,
     MoveTabToNewWindow,
     MoveTabToWindow { target: u8 },
+    DragTabToWindowSlot { target: u8, slot: u8, cancel: bool },
     UndoInFocused,
     CloseWindow { idx: u8 },
     CloseAnswer { discard: bool },
@@ -456,6 +473,7 @@ fn run_session_roundtrip(rt: &mut Rt, bug: Option<&str>) -> Result<RestoredSnap,
     let extra = loaded.windows.clone();
     let loaded_active = loaded.active;
     let loaded_sidebar = loaded.sidebar;
+    let loaded_layout = loaded.tab_layout;
     let loaded_window = loaded.window;
     let saved_windows = loaded.windows.len();
 
@@ -470,6 +488,7 @@ fn run_session_roundtrip(rt: &mut Rt, bug: Option<&str>) -> Result<RestoredSnap,
             s.active = loaded_active.min(s.tabs.len() - 1);
         }
         s.sidebar = loaded_sidebar;
+        s.tab_layout = loaded_layout;
         s.window = loaded_window;
         s.windows.pending_restore = extra;
     });
@@ -521,6 +540,7 @@ fn run_session_roundtrip(rt: &mut Rt, bug: Option<&str>) -> Result<RestoredSnap,
                 tabs: s.tabs.iter().map(|t| file_name_str(&t.path)).collect(),
                 active: s.active,
                 sidebar: s.sidebar,
+                vertical: s.tab_layout.vertical,
                 window: s.window,
             })
         })??;
@@ -639,6 +659,180 @@ fn apply(rt: &mut Rt, action: &Action, bug: Option<&str>, dir: &Path) -> Result<
                 }
             })?;
             settle_key(rt, &runner, 1)?;
+        }
+        Action::ToggleVerticalInFocused => {
+            let focused = rt.state.windows.focused.clone();
+            let first = rt
+                .state
+                .windows
+                .order
+                .first()
+                .cloned()
+                .ok_or("no open windows")?;
+            let runner = if bug == Some(BUG_ROUTES) && first != focused {
+                first
+            } else {
+                focused
+            };
+            with_key(rt, &runner, |s, tx| {
+                if let Some(c) = commands::by_id("toggle-vertical-tabs") {
+                    c.run(s, tx);
+                }
+            })?;
+            settle_key(rt, &runner, 2)?;
+        }
+        Action::DragTabToWindowSlot { target, slot, cancel } => {
+            let src_key = rt.state.windows.focused.clone();
+            let order = rt.state.windows.order.clone();
+            let dst_key = order
+                .get(*target as usize)
+                .cloned()
+                .ok_or("drag target index out of range")?;
+            // Place all live windows cleanly side by side (non-overlapping) for the drag, then
+            // restore their original saved geometry so the model's geometry invariant stays exact.
+            let mut saved_geoms = Vec::with_capacity(order.len());
+            for (i, k) in order.iter().enumerate() {
+                let prev = with_key(rt, k, |s, _| {
+                    let prev = s.window;
+                    s.window = Some(SavedWindow {
+                        position: (i as i32 * 1300, 0),
+                        size: (WINDOW.0 as u32, WINDOW.1 as u32),
+                        scale: 1.0,
+                        maximized: false,
+                    });
+                    s.windows.current_live_placement = None;
+                    prev
+                })?;
+                saved_geoms.push((k.clone(), prev));
+                settle_key(rt, k, 2)?;
+            }
+            let src_idx = order.iter().position(|k| *k == src_key).unwrap();
+            let dst_idx = order.iter().position(|k| *k == dst_key).unwrap();
+            let dx_win = (dst_idx as f32 - src_idx as f32) * 1300.0;
+
+            let tab_id = with_key(rt, &src_key, |s, _| s.tab().map(|t| t.id))?
+                .ok_or("no active tab to drag")?;
+            let src_rect = with_runtime(rt, &src_key, |wrt| {
+                wrt.presented(&format!("t-{tab_id}")).map(|p| p.0)
+            })?
+            .ok_or_else(|| format!("source tab t-{tab_id} not presented in {src_key}"))?;
+
+            let (dst_vertical, dst_ids, dst_strip) = with_key(rt, &dst_key, |s, _| {
+                (
+                    s.tab_layout.vertical,
+                    s.tabs.iter().map(|t| t.id).collect::<Vec<_>>(),
+                    s.windows.current_strip_geom.borrow().strip,
+                )
+            })?;
+            let dst_rects: Vec<[f32; 4]> = with_runtime(rt, &dst_key, |wrt| {
+                dst_ids
+                    .iter()
+                    .filter_map(|id| wrt.presented(&format!("t-{id}")).map(|p| p.0))
+                    .collect()
+            })?;
+
+            let want_slot = (*slot as usize).min(dst_rects.len());
+            let dst_local = if dst_rects.is_empty() {
+                let sr = dst_strip.unwrap_or([120.0, 0.0, 400.0, 36.0]);
+                [sr[0] + 40.0, sr[1] + 18.0]
+            } else if want_slot < dst_rects.len() {
+                let r = dst_rects[want_slot];
+                if dst_vertical {
+                    [r[0] + r[2] * 0.4, r[1] + r[3] * 0.2]
+                } else {
+                    [r[0] + r[2] * 0.2, r[1] + r[3] * 0.5]
+                }
+            } else {
+                let r = *dst_rects.last().unwrap();
+                if dst_vertical {
+                    [r[0] + r[2] * 0.4, r[1] + r[3] * 0.85]
+                } else {
+                    [r[0] + r[2] * 0.85, r[1] + r[3] * 0.5]
+                }
+            };
+
+            let sx = src_rect[0] + src_rect[2] * 0.35;
+            let sy = src_rect[1] + src_rect[3] * 0.5;
+            let tx_pt = dx_win + dst_local[0];
+            let ty_pt = dst_local[1];
+
+            with_runtime(rt, &src_key, |wrt| {
+                wrt.pointer_move(sx, sy);
+                wrt.pointer_down(sx, sy);
+                wrt.frame(FRAME);
+                wrt.pointer_move(tx_pt, ty_pt);
+                wrt.frame(FRAME);
+            })?;
+            settle_key(rt, &dst_key, 2)?;
+
+            let has_ghost = with_runtime(rt, &dst_key, |wrt| wrt.find("tab-transfer-ghost").is_some())?;
+            if !has_ghost {
+                return Err(format!(
+                    "missing live ghost tab in {dst_key} (vertical={dst_vertical}) for slot {want_slot}"
+                ));
+            }
+            let got_slot = with_key(rt, &dst_key, |s, _| s.tab_drag.incoming_slot())?;
+            if !dst_rects.is_empty() && got_slot != Some(want_slot) {
+                return Err(format!(
+                    "incoming_slot in {dst_key} (vertical={dst_vertical}) is {got_slot:?}, expected Some({want_slot})"
+                ));
+            }
+
+            if *cancel {
+                with_runtime(rt, &src_key, |wrt| {
+                    wrt.key(reader_desktop::rune::KeyEvent {
+                        key: reader_desktop::rune::Key::Escape,
+                        mods: reader_desktop::rune::Mods::default(),
+                    });
+                    wrt.frame(FRAME);
+                    wrt.pointer_up(tx_pt, ty_pt);
+                    wrt.frame(FRAME);
+                })?;
+                settle_key(rt, &dst_key, 2)?;
+                let ghost_left = with_runtime(rt, &dst_key, |wrt| wrt.find("tab-transfer-ghost").is_some())?;
+                let slot_left = with_key(rt, &dst_key, |s, _| s.tab_drag.incoming_slot())?;
+                if ghost_left || slot_left.is_some() {
+                    return Err(format!("ghost or incoming slot survived Escape cancel in {dst_key}"));
+                }
+            } else if bug == Some(BUG_DROP_APPENDS) {
+                with_runtime(rt, &src_key, |wrt| {
+                    wrt.update(|s, tx| {
+                        windows::cancel_transfer(s);
+                        windows::move_tab_to_window(s, tab_id, &dst_key, tx);
+                    });
+                    wrt.pointer_up(tx_pt, ty_pt);
+                    wrt.frame(FRAME);
+                })?;
+            } else {
+                with_runtime(rt, &src_key, |wrt| {
+                    wrt.pointer_up(tx_pt, ty_pt);
+                    wrt.frame(FRAME);
+                })?;
+            }
+
+            if !*cancel
+                && rt.state.windows.contains(PRIMARY_KEY)
+                && rt.state.tabs.is_empty()
+                && rt.state.windows.order.len() > 1
+            {
+                let _ = rt.request_close();
+            }
+            for (k, prev) in saved_geoms {
+                if rt.state.windows.contains(&k) {
+                    with_key(rt, &k, |s, _| {
+                        s.window = prev;
+                        s.windows.current_live_placement = None;
+                    })?;
+                    settle_key(rt, &k, 2)?;
+                }
+            }
+            if rt.state.windows.contains(&dst_key) {
+                let ghost_left = with_runtime(rt, &dst_key, |wrt| wrt.find("tab-transfer-ghost").is_some())?;
+                let slot_left = with_key(rt, &dst_key, |s, _| s.tab_drag.incoming_slot())?;
+                if ghost_left || slot_left.is_some() {
+                    return Err(format!("ghost or incoming slot lingered after drop in {dst_key}"));
+                }
+            }
         }
         Action::GoToPageInFocused => {
             let focused = rt.state.windows.focused.clone();
@@ -1011,6 +1205,7 @@ pub struct ModelWin {
     tabs: Vec<ModelTab>,
     active: usize,
     sidebar: bool,
+    vertical: bool,
     window: Option<SavedWindow>,
 }
 
@@ -1036,6 +1231,7 @@ impl Model {
                 }],
                 active: 0,
                 sidebar: false,
+                vertical: false,
                 window: None,
             }],
             focused: 0,
@@ -1138,6 +1334,7 @@ impl Test for MultiWindow {
         }
         if !fw.tabs.is_empty() {
             c.push(Choice::exact(ToggleSidebarInFocused).weight(6));
+            c.push(Choice::exact(ToggleVerticalInFocused).weight(5));
         }
         if fw.tabs.len() >= 2 && m.wins.len() < MAX_WINDOWS {
             c.push(Choice::exact(MoveTabToNewWindow).weight(5));
@@ -1145,7 +1342,12 @@ impl Test for MultiWindow {
         if m.wins.len() >= 2 && !fw.tabs.is_empty() {
             for ti in 0..m.wins.len() {
                 if ti != m.focused {
-                    c.push(Choice::exact(MoveTabToWindow { target: ti as u8 }).weight(4));
+                    c.push(Choice::exact(MoveTabToWindow { target: ti as u8 }).weight(3));
+                    let n = m.wins[ti].tabs.len();
+                    for slot in 0..=n {
+                        c.push(Choice::exact(DragTabToWindowSlot { target: ti as u8, slot: slot as u8, cancel: false }).weight(5));
+                    }
+                    c.push(Choice::exact(DragTabToWindowSlot { target: ti as u8, slot: 0, cancel: true }).weight(3));
                 }
             }
         }
@@ -1180,6 +1382,7 @@ impl Test for MultiWindow {
                     return Err(fail("multi-window/state", "new window past the cap"));
                 }
                 let geom = cascade(m.wins[m.focused].window);
+                let vertical = m.wins[m.focused].vertical;
                 let key = format!("win-{}", m.next_seq);
                 m.next_seq += 1;
                 m.wins.push(ModelWin {
@@ -1187,6 +1390,7 @@ impl Test for MultiWindow {
                     tabs: Vec::new(),
                     active: 0,
                     sidebar: false,
+                    vertical,
                     window: geom,
                 });
                 m.focused = m.wins.len() - 1;
@@ -1287,6 +1491,45 @@ impl Test for MultiWindow {
                 }
                 w.sidebar = !w.sidebar;
             }
+            Action::ToggleVerticalInFocused => {
+                if m.closing.is_some() {
+                    return Err(fail("multi-window/state", "toggle vertical while a close prompt is open"));
+                }
+                m.wins[m.focused].vertical = !m.wins[m.focused].vertical;
+            }
+            Action::DragTabToWindowSlot { target, slot, cancel } => {
+                if m.closing.is_some() {
+                    return Err(fail("multi-window/state", "drag tab while a close prompt is open"));
+                }
+                let ti = *target as usize;
+                let fi = m.focused;
+                if m.wins.len() < 2 || ti >= m.wins.len() || ti == fi {
+                    return Err(fail("multi-window/drag", format!("bad drag target {target}")));
+                }
+                if m.wins[fi].tabs.is_empty() {
+                    return Err(fail("multi-window/drag", "nothing to drag"));
+                }
+                if !*cancel {
+                    let at = m.wins[fi].active;
+                    let tab = m.wins[fi].tabs.remove(at);
+                    if m.wins[fi].active >= m.wins[fi].tabs.len() {
+                        m.wins[fi].active = m.wins[fi].tabs.len().saturating_sub(1);
+                    } else if at < m.wins[fi].active {
+                        m.wins[fi].active -= 1;
+                    }
+                    let pos = (*slot as usize).min(m.wins[ti].tabs.len());
+                    m.wins[ti].tabs.insert(pos, tab);
+                    m.wins[ti].active = pos;
+                    let target_key = m.wins[ti].key.clone();
+                    if m.wins[fi].tabs.is_empty() {
+                        m.wins.remove(fi);
+                        m.focused = m.wins.iter().position(|w| w.key == target_key)
+                            .ok_or_else(|| fail("multi-window/drag", "target disappeared"))?;
+                    } else {
+                        m.focused = ti;
+                    }
+                }
+            }
             Action::GoToPageInFocused => {
                 let w = &mut m.wins[m.focused];
                 let at = w.active;
@@ -1317,6 +1560,7 @@ impl Test for MultiWindow {
                     return Err(fail("multi-window/move", "fewer than two tabs to tear out"));
                 }
                 let geom = cascade(m.wins[fi].window);
+                let vertical = m.wins[fi].vertical;
                 let at = m.wins[fi].active;
                 let tab = m.wins[fi].tabs.remove(at);
                 if m.wins[fi].active >= m.wins[fi].tabs.len() {
@@ -1331,6 +1575,7 @@ impl Test for MultiWindow {
                     tabs: vec![tab],
                     active: 0,
                     sidebar: false,
+                    vertical,
                     window: geom,
                 });
                 m.focused = m.wins.len() - 1;
@@ -1478,7 +1723,7 @@ impl Test for MultiWindow {
         }
         let strict_page = match &a {
             Action::MoveTabToNewWindow => Some((m.wins.len() - 1, 0usize)),
-            Action::MoveTabToWindow { .. } => Some((m.focused, m.wins[m.focused].active)),
+            Action::MoveTabToWindow { .. } | Action::DragTabToWindowSlot { cancel: false, .. } => Some((m.focused, m.wins[m.focused].active)),
             Action::GoToPageInFocused => Some((m.focused, m.wins[m.focused].active)),
             _ => None,
         };
@@ -1507,6 +1752,15 @@ impl Test for MultiWindow {
                     format!(
                         "window {} sidebar={}, the model {}",
                         mw.key, sw.sidebar, mw.sidebar
+                    ),
+                ));
+            }
+            if sw.vertical != mw.vertical {
+                return Err(fail(
+                    "multi-window/vertical",
+                    format!(
+                        "window {} vertical={}, the model {}",
+                        mw.key, sw.vertical, mw.vertical
                     ),
                 ));
             }
@@ -1644,6 +1898,15 @@ impl Test for MultiWindow {
                         format!(
                             "restored window {i} sidebar {}, the model {}",
                             rw.sidebar, mw.sidebar
+                        ),
+                    ));
+                }
+                if rw.vertical != mw.vertical {
+                    return Err(fail(
+                        "multi-window/session-vertical",
+                        format!(
+                            "restored window {i} vertical {}, the model {}",
+                            rw.vertical, mw.vertical
                         ),
                     ));
                 }

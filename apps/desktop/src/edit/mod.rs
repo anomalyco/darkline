@@ -1753,7 +1753,7 @@ pub fn closing_dialog(s: &App, k: &rune_kit::Kit, layer: &mut Vec<rune::El>) {
     }
     let Some(closing) = s.edit.closing else { return };
     // Its Save met a file another app changed: that question first (recovery::changed_dialog).
-    if s.recovery.changed.is_some() {
+    if crate::recovery::changed_here(s) {
         return;
     }
     let Some(tab) = asked(s, closing).and_then(|i| s.tabs.get(i)) else { return };
