@@ -480,6 +480,9 @@ pub fn panel(s: &App, k: &Kit, dark: bool) -> El {
         .w_full()
         .growth(GrowthSpec::default())
         .virtual_rows(n, ROW_H, |_: &App, i| format!("p{i}").into(), move |s: &App, i| thumb(s, i, dark))
+        // Keys depend only on the index, and rune rekeys itself when `n` changes. Without a
+        // version every commit formats and compares all `n` keys: ~0.8 ms on 20,000 pages.
+        .virtual_rows_version(0u8)
         .on_visible_rows(|s: &mut App, r| {
             if r == s.edit.rows {
                 return false;
