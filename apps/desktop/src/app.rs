@@ -370,6 +370,14 @@ pub struct App {
     pub key_trigger: Option<KeyTrigger>,
     /// A hand pan (Space or the middle button) in progress: where the pointer was last.
     pub panning: Option<[f32; 2]>,
+    /// A finger on the pages that scrolls them (viewer.rs).
+    pub finger: Option<crate::viewer::Finger>,
+    /// Active touch long-press selection's (tab id, pane side, focused split side) so moves/lifts stay scoped.
+    pub finger_hold: Option<(u64, Option<usize>, Option<usize>)>,
+    /// Raw Rune `Drag::clicks` of the last non-tap touch (a swallowed coast-catch tap or a drag
+    /// cancelled by pinch/blur) in the current click run, subtracted so following touches are not
+    /// misread as double-tap selections.
+    pub finger_click_offset: u32,
     /// Two panes (split.rs), and the canvas they share: its size (`viewport` is the focused
     /// pane's) and where it is in the window.
     pub split: Option<crate::split::Split>,
@@ -742,6 +750,9 @@ fn restored(headless: bool) -> App {
         scroll_keys: Vec::new(),
         key_trigger: None,
         panning: None,
+        finger: None,
+        finger_hold: None,
+        finger_click_offset: 0,
         split: None,
         compare: None,
         overlay: Default::default(),
@@ -2162,6 +2173,7 @@ impl App {
     pub fn activate(&mut self, i: usize) {
         if i < self.tabs.len() && i != self.active {
             self.stop_key_scroll();
+            self.clear_finger();
             crate::edit::markup::leave_tab(self);
             crate::link_preview::dismiss(self);
             // One of the split's tabs: the split, with its pane focused.
@@ -2234,6 +2246,7 @@ impl App {
             return;
         }
         self.stop_key_scroll();
+        self.clear_finger();
         if i == self.active || self.split.is_some() {
             crate::edit::markup::leave_tab(self);
         }
@@ -2719,6 +2732,35 @@ impl App {
         let Some(tab) = self.tab_mut() else { return false };
         tab.view.wheel_at(e, [dx, dy], viewport, scale, now, coast);
         self.panned()
+    }
+
+    /// A finger's drag by (dx, dy) content points (`View::finger_pan`); true as for `pan`.
+    pub fn finger_pan(&mut self, dx: f32, dy: f32) -> bool {
+        if self.in_other.is_none() {
+            self.scroll_keys.clear();
+        }
+        let (viewport, scale) = (self.viewport, self.scale);
+        let Some(tab) = self.tab_mut() else { return false };
+        tab.view.finger_pan([dx, dy], viewport, scale);
+        self.panned()
+    }
+
+    /// The finger lifted at `vel` content points a second: the pages coast on, `settle` stepping
+    /// them (Reduce Motion: they stay). True when they do.
+    pub fn finger_fling(&mut self, vel: [f32; 2], now: f64) -> bool {
+        let (viewport, still) = (self.viewport, self.reduced_motion.get());
+        let Some(tab) = self.tab_mut().filter(|_| !still) else { return false };
+        tab.view.finger_fling(vel, viewport, now);
+        tab.view.coasting()
+    }
+
+    /// Drop active touch scroll/hold state (for example on window blur, tab switch, or pinch),
+    /// recording any aborted press's click count so the next touch is not misread as a double-tap.
+    pub fn clear_finger(&mut self) {
+        if let Some(f) = self.finger.take() {
+            self.finger_click_offset = self.finger_click_offset.max(f.clicks());
+        }
+        self.finger_hold = None;
     }
 
     /// Drop held/hovered scroll-bar state across visible views (for example on window blur).
