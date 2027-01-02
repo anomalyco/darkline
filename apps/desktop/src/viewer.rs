@@ -145,7 +145,7 @@ fn page(app: &App, tab: &Tab, v: &View, i: usize, k: &Kit, theme: &PdfViewTheme,
             }
             let e = crate::edit::markup::overlay(app, i, z, k, e);
             let e = crate::edit::measure::overlay(app, i, z, k, e);
-            let e = crate::edit::find_fields::overlay(app, i, z, crate::chrome::kit(app.dark_pages()), e);
+            let e = if grid { e } else { crate::edit::find_fields::overlay(app, i, z, crate::chrome::kit(app.dark_pages()), e) };
             let e = crate::synctex::overlay(app, i, z, k, e);
             let e = crate::edit::crop::overlay(app, i, z, k, e);
             let e = crate::snapshot::overlay(app, i, z, k, e);
@@ -238,6 +238,10 @@ fn hit(tab: &Tab, x: f32, y: f32) -> (usize, Point) {
 }
 
 fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
+    // Finding form fields, the pages take clicks for its blanks alone.
+    if crate::edit::find_fields::active(s) {
+        return;
+    }
     // A press on the pages outside the model open in its place: back to reading.
     if d.phase == Phase::Down {
         crate::scene3d::press_outside(s);
@@ -1158,6 +1162,13 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
                 return;
             }
             if s.tab().is_some_and(|t| bars_on(s, t) && bar_at(&t.view, s.viewport, p.x, p.y, BAR_STRIP).is_some()) {
+                if !dismissed && (s.active, s.split.as_ref().map(|sp| sp.focus)) == before {
+                    tx.live_only();
+                }
+                return;
+            }
+            // Finding form fields: the pages take clicks for its blanks alone.
+            if crate::edit::find_fields::active(s) {
                 if !dismissed && (s.active, s.split.as_ref().map(|sp| sp.focus)) == before {
                     tx.live_only();
                 }

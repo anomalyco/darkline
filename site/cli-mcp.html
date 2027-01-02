@@ -194,7 +194,7 @@ irm https://anoma.ly/release/darkline/cli/%RELEASE_CHANNEL%/install-ps1 | iex</c
     </section>
     <section>
       <h2>Commands</h2>
-      <p>92 commands share the app’s engine and take the same page ranges. Each one prints JSON with <code>--json</code>, in a versioned format you can look up with <code>darkline schema</code>.</p>
+      <p>92 commands share the app’s engine and take the same page ranges. Each one prints JSON with <code>--json</code>, in a versioned format you can look up with <code>darkline schema</code>. <code>darkline form detect</code> lists the blanks of a form that has no fields; with <code>-o</code> or <code>--in-place</code> it makes the ones you keep fields, leaving out <code>--skip</code> numbers.</p>
       <dl class="list commands">
         <div><dt>Inspect</dt><dd><code>info</code> <code>outline</code> <code>links</code> <code>annotations</code> <code>forms</code> <code>scripts</code> <code>attachments</code> <code>media</code> <code>fonts</code> <code>runs</code> <code>blocks</code> <code>images</code> <code>models</code> <code>layers</code> <code>destinations</code> <code>labels</code> <code>standards</code> <code>takeoff</code></dd></div>
         <div><dt>Text and search</dt><dd><code>text</code> <code>words</code> <code>chars</code> <code>hidden</code> <code>export</code> <code>search</code> <code>find</code> <code>grep</code> <code>ocr</code> <code>textdiff</code></dd></div>
@@ -217,6 +217,7 @@ irm https://anoma.ly/release/darkline/cli/%RELEASE_CHANNEL%/install-ps1 | iex</c
         <div><dt>Files</dt><dd><code>darkline mcp</code> works on PDF files in the folders you allow.</dd></div>
         <div><dt>The open app</dt><dd>The app’s <code>--mcp</code> option connects an agent to the Darkline window you have open, so it can read, search, highlight and edit alongside you. Switch it on in Settings, Agents.</dd></div>
       </dl>
+      <p>The document tools include <code>forms</code>: its <code>detect</code> op lists the blanks of a form with no fields, and with <code>apply: true</code> adds them as fields.</p>
 <pre><code>{
   "mcpServers": {
     "darkline": {

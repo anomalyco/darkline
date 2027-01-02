@@ -305,7 +305,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
         | split_merge::poll(s)
         | impose::poll(s)
         | watermarks::poll(s)
-        | find_fields::poll(s)
+        | find_fields::poll(s, tx)
         | pdfa::poll(s)
         | greyscale::poll(s)
         | accessibility::poll(s, tx)
@@ -822,6 +822,7 @@ pub fn undo(s: &mut App) {
     }
     clamp_selection(s);
     show(s, s.active);
+    find_fields::clear_added(s);
     // Undo never runs a document's scripts again: the step holds what they made.
     crate::js::undone(s);
 }

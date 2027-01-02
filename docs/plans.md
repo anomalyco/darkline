@@ -12,7 +12,7 @@ do yet: one line each, and the features planned but deferred by the owner, their
 - **Desktop only (2026-12-29):** More, the tab menu, All commands and the text selection menu offer a handoff for open PDFs when OpenCode is enabled. The browser and phone apps lack the native local client MCP socket and desktop URL handler. Revisit when those platforms can register tools with a local project. A selected passage travels only on the clipboard.
 
 ### Find form fields
-- **Desktop, web and CLI first (2026-12-30):** a flat form's blanks are looked over on the pages, then added as fields. On iOS and Android the finder (`reader_export::blanks`) builds, but there is no C call or review yet. Back when: the desktop's review has settled.
+- **Desktop, web, CLI and MCP first (2026-12-30):** a flat form's blanks are looked over on the pages, then added as fields. Mobile web, iOS and Android are deferred for now: the finder (`reader_export::blanks`) builds, but there is no C call or review yet, and the touch reader has no review. Back when: the desktop's review has settled.
 - **Out:** scans (they draw no rules to read), filling from saved details, one field over a row of single-letter boxes.
 
 ### Agents: find, patterns and acting on matches

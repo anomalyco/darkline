@@ -3,7 +3,7 @@
 
 use reader_core::{CancelToken, Document, RenderRequest};
 use reader_ops::Bytes;
-use reader_ops::edit::form_author::{ButtonImage, FieldKindSpec, FieldPatch, FieldSpec, WidgetLook};
+use reader_ops::edit::form_author::{ButtonImage, CheckStyle, FieldKindSpec, FieldPatch, FieldSpec, LookPatch, WidgetLook};
 use reader_ops::edit::forms::{self, ColorSpec, F_HIDDEN, F_NO_VIEW, F_PRINT, FieldChange, Value};
 use reader_ops::edit::{self, EditDoc, Op, SaveOptions};
 use reader_ops::inspect::Inspector;
@@ -1230,4 +1230,258 @@ fn inspector_form_handles_inline_parent_external_parent_and_mismatched_ft_ff() {
     let annot_names: Vec<_> = annots.iter().filter_map(|a| a.field.as_deref()).collect();
     assert!(annot_names.contains(&"inline_parent.inline_leaf"), "annot_names={annot_names:?}");
     assert!(annot_names.contains(&"ext_grp.ext_leaf"), "annot_names={annot_names:?}");
+}
+
+// ---- Blanks as fields: rotated check boxes, transparency, and lazy page rotations ----
+
+/// A one-page 300 x 400 PDF with optional `/Rotate` and content.
+fn page_pdf(rotate: i32, content: &str) -> Vec<u8> {
+    pdf_of(vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".into(),
+        format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Rotate {rotate} >>"),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+    ])
+}
+
+fn render_saved(d: &EditDoc) -> reader_core::Bitmap {
+    let bytes = d.to_bytes(&SaveOptions::default()).unwrap();
+    Document::from_bytes(bytes, None).unwrap().render(&RenderRequest::page(0, 2.0), &CancelToken::new()).unwrap()
+}
+
+fn is_empty_color(d: &EditDoc, mk: &reader_ops::pdf::Dict, key: &[u8]) -> bool {
+    matches!(mk.get(key).map(|o| d.resolve(o)), Some(Obj::Array(a)) if a.is_empty())
+}
+
+/// Check boxes turned 90, 180 and 270 degrees carry `/MK /R`, swap their appearance box on
+/// 90/270, and rotate it with `/Matrix`.
+#[test]
+fn rotated_check_boxes_have_matching_boxes_and_matrices() {
+    let mut d = open(&page_pdf(0, ""));
+    let specs: Vec<FieldSpec> = [90, 180, 270]
+        .into_iter()
+        .enumerate()
+        .map(|(i, angle)| {
+            let x = 40.0 + i as f64 * 70.0;
+            FieldSpec {
+                name: format!("cb{angle}"),
+                label: None,
+                page: 0,
+                rect: [x, 40.0, x + 20.0, 52.0],
+                kind: FieldKindSpec::Check { on_state: "Yes".into(), checked: false, style: Default::default() },
+                read_only: false,
+                required: false,
+                hidden: false,
+                no_export: false,
+                look: WidgetLook { border_color: None, background: None, border_width: 0.0, rotate: angle, ..Default::default() },
+            }
+        })
+        .collect();
+    d.apply(Op::AddFields { specs }).unwrap();
+    let fields = forms::fields(&d);
+    for angle in [90, 180, 270] {
+        let f = named(&fields, &format!("cb{angle}"));
+        let annot = f.widgets[0].annot;
+        let mk = mk_of(&d, annot);
+        assert_eq!(mk.get(b"R").and_then(|r| d.resolve(r).as_f64()), Some(angle as f64), "{angle}: {mk:?}");
+        assert!(is_empty_color(&d, &mk, b"BG") && is_empty_color(&d, &mk, b"BC"), "{angle}: transparent look must be explicit: {mk:?}");
+        let wd = d.get_dict(annot).unwrap();
+        let states = d.dget(&wd, b"AP").and_then(|ap| ap.as_dict().and_then(|a| d.dget(a, b"N"))).and_then(|n| n.as_dict().cloned()).expect("no /AP /N states");
+        let (ew, eh) = if angle % 180 == 90 { (12.0, 20.0) } else { (20.0, 12.0) };
+        let expected_m = match angle {
+            90 => [0.0, 1.0, -1.0, 0.0, 20.0, 0.0],
+            180 => [-1.0, 0.0, 0.0, -1.0, 20.0, 12.0],
+            _ => [0.0, -1.0, 1.0, 0.0, 0.0, 12.0],
+        };
+        for key in [b"Yes".as_slice(), b"Off".as_slice()] {
+            let r = states.get(key).or_else(|| states.get(b"Off")).and_then(|o| o.as_ref()).unwrap_or_else(|| panic!("{angle} {key:?}: no state reference"));
+            let Obj::Stream(s) = d.get(r).unwrap() else { panic!("{angle} {key:?}: not a stream") };
+            let bbox: Vec<f64> = s.dict.get(b"BBox").and_then(|o| o.as_array()).unwrap().iter().filter_map(|v| v.as_f64()).collect();
+            assert_eq!(bbox.len(), 4, "{angle} {key:?}: {bbox:?}");
+            for (got, want) in bbox.iter().zip([0.0, 0.0, ew, eh]) {
+                assert!((*got - want).abs() < 1e-6, "{angle} {key:?}: bbox {bbox:?} != [0, 0, {ew}, {eh}]");
+            }
+            let matrix: Vec<f64> = s.dict.get(b"Matrix").and_then(|o| o.as_array()).map(|a| a.iter().filter_map(|v| v.as_f64()).collect()).unwrap_or_default();
+            assert_eq!(matrix.len(), 6, "{angle} {key:?}: no /Matrix: {matrix:?}");
+            for (got, want) in matrix.iter().zip(expected_m) {
+                assert!((*got - want).abs() < 1e-6, "{angle} {key:?}: matrix {matrix:?} != {expected_m:?}");
+            }
+        }
+    }
+}
+
+/// Adding a check box leaves exactly the two state appearances its widget references, with no
+/// earlier pair leaked as unreferenced Form XObjects.
+#[test]
+fn adding_a_check_box_leaks_no_unreferenced_form_xobjects() {
+    let mut d = open(&page_pdf(0, ""));
+    d.apply(Op::AddFields {
+        specs: vec![FieldSpec {
+            name: "cb".into(),
+            label: None,
+            page: 0,
+            rect: [40.0, 40.0, 70.0, 70.0],
+            kind: FieldKindSpec::Check { on_state: "Yes".into(), checked: false, style: Default::default() },
+            read_only: false,
+            required: false,
+            hidden: false,
+            no_export: false,
+            look: WidgetLook::default(),
+        }],
+    })
+    .unwrap();
+    let saved = d.to_bytes(&SaveOptions::default()).unwrap();
+    let src = reader_ops::pdf::Source::open(Arc::new(Bytes::Owned(saved.clone())), None, 0).unwrap();
+    let mut forms_found: Vec<u32> = Vec::new();
+    for n in 1..=src.max_object_number() {
+        if let Some(obj) = src.get(n, 0)
+            && obj.as_dict().is_some_and(|dict| dict.name(b"Subtype") == Some(b"Form"))
+        {
+            forms_found.push(n);
+        }
+    }
+    let reopened = open(&saved);
+    let fields = forms::fields(&reopened);
+    let annot = named(&fields, "cb").widgets[0].annot;
+    let wd = reopened.get_dict(annot).unwrap();
+    let states = reopened.dget(&wd, b"AP").and_then(|ap| ap.as_dict().and_then(|a| reopened.dget(a, b"N"))).and_then(|n| n.as_dict().cloned()).expect("no /AP /N states");
+    let mut refs: Vec<u32> = Vec::new();
+    for key in [b"Yes".as_slice(), b"Off".as_slice()] {
+        let r = states.get(key).and_then(|o| o.as_ref()).unwrap_or_else(|| panic!("no {key:?} state"));
+        refs.push(r.num);
+    }
+    forms_found.sort();
+    refs.sort();
+    assert_eq!(forms_found.len(), 2, "leaked Form XObjects: {forms_found:?}");
+    assert_eq!(forms_found, refs, "a Form XObject isn't referenced by the widget's /AP");
+}
+
+fn checked_box_doc(page_rotate: i32, widget_rotate: i32, rect: [f64; 4]) -> EditDoc {
+    let mut d = open(&page_pdf(page_rotate, ""));
+    d.apply(Op::AddFields {
+        specs: vec![FieldSpec {
+            name: "cb".into(),
+            label: None,
+            page: 0,
+            rect,
+            kind: FieldKindSpec::Check { on_state: "Yes".into(), checked: true, style: CheckStyle::Check },
+            read_only: false,
+            required: false,
+            hidden: false,
+            no_export: false,
+            look: WidgetLook { border_color: None, background: None, border_width: 0.0, rotate: widget_rotate, ..Default::default() },
+        }],
+    })
+    .unwrap();
+    d
+}
+
+fn ink_stats(b: &reader_core::Bitmap, rect: [f64; 4]) -> (usize, Vec<bool>) {
+    let mut map = Vec::new();
+    for y in (rect[1] * 2.0) as u32..(rect[3] * 2.0) as u32 {
+        for x in (rect[0] * 2.0) as u32..(rect[2] * 2.0) as u32 {
+            let i = ((y * b.width + x) * 4) as usize;
+            map.push(b.data[i] < 200 || b.data[i + 1] < 200 || b.data[i + 2] < 200);
+        }
+    }
+    (map.iter().filter(|v| **v).count(), map)
+}
+
+fn total_ink(b: &reader_core::Bitmap) -> usize {
+    (0..(b.width * b.height) as usize).filter(|&i| {
+        let i = i * 4;
+        b.data[i] < 200 || b.data[i + 1] < 200 || b.data[i + 2] < 200
+    }).count()
+}
+
+/// A checked box on a page rotated 90, 180 or 270 degrees draws its tick upright inside the box,
+/// exactly as it does on an unrotated page.
+#[test]
+fn a_checked_box_on_a_rotated_page_draws_upright_inside_the_box() {
+    let rect = [100.0, 100.0, 140.0, 124.0];
+    let reference = render_saved(&checked_box_doc(0, 0, rect));
+    let (ref_ink, ref_map) = ink_stats(&reference, rect);
+    assert!(ref_ink > 20, "the reference check mark isn't drawn");
+    assert_eq!(total_ink(&reference), ref_ink, "the reference mark draws outside its box");
+    for angle in [90, 180, 270] {
+        let b = render_saved(&checked_box_doc(angle, angle, rect));
+        let (ink, map) = ink_stats(&b, rect);
+        assert!(ink > 20, "{angle}: the check mark isn't drawn");
+        assert_eq!(total_ink(&b), ink, "{angle}: the check mark is drawn outside its box");
+        let inter = map.iter().zip(&ref_map).filter(|(a, b)| **a && **b).count();
+        let union = map.iter().zip(&ref_map).filter(|(a, b)| **a || **b).count();
+        assert!(inter * 100 >= union * 80, "{angle}: the tick doesn't match the upright reference ({inter}/{union})");
+    }
+}
+
+/// An appearance with explicit empty `/MK /BG [] /BC []` and a `q Q` `/Off` stream stays
+/// transparent when filled off and on, and editing its look to no background or border keeps the
+/// printed page visible.
+#[test]
+fn transparent_check_boxes_keep_the_printed_background() {
+    let noop = "q Q";
+    let content = "0 0 1 rg 50 300 60 60 re f";
+    let make = |mk: &str, bs: &str| -> Vec<u8> {
+        pdf_of(vec![
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [5 0 R] >>".into(),
+            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+            format!("<< /FT /Btn /T (agree) /V /Off /AS /Off /Type /Annot /Subtype /Widget /Rect [50 300 110 360] /P 3 0 R /MK << {mk} >> {bs}/AP << /N << /Yes 6 0 R /Off 7 0 R >> >> >>"),
+            format!("<< /Type /XObject /Subtype /Form /BBox [0 0 60 60] /Length {} >>\nstream\n{noop}\nendstream", noop.len()),
+            format!("<< /Type /XObject /Subtype /Form /BBox [0 0 60 60] /Length {} >>\nstream\n{noop}\nendstream", noop.len()),
+        ])
+    };
+    let blue_corners = |b: &reader_core::Bitmap, what: &str| {
+        for (x, y) in [(53.0, 43.0), (107.0, 43.0), (53.0, 97.0), (107.0, 97.0)] {
+            let i = (((y * 2.0) as u32 * b.width + (x * 2.0) as u32) * 4) as usize;
+            let p = [b.data[i], b.data[i + 1], b.data[i + 2], b.data[i + 3]];
+            assert!(p[0] < 64 && p[1] < 64 && p[2] > 160, "{what}: page background at ({x}, {y}) was painted over: {p:?}");
+        }
+    };
+    let mut d = open(&make("/BG [] /BC []", ""));
+    let agree = named(&forms::fields(&d), "agree").field;
+    d.apply(Op::SetFields { values: vec![(agree, Value::On(None))] }).unwrap();
+    blue_corners(&render_saved(&d), "filled off");
+    let annot = named(&forms::fields(&d), "agree").widgets[0].annot;
+    let mk = mk_of(&d, annot);
+    assert!(is_empty_color(&d, &mk, b"BG") && is_empty_color(&d, &mk, b"BC"), "{mk:?}");
+    d.apply(Op::SetFields { values: vec![(agree, Value::On(Some("Yes".into())))] }).unwrap();
+    blue_corners(&render_saved(&d), "filled on");
+
+    // Editing an explicitly styled box to no background and no border writes the empty arrays and
+    // keeps the printed background, with the border width at zero.
+    let mut styled = open(&make("/BG [1 1 1] /BC [0.4 0.4 0.4]", "/BS << /W 1 /S /S >> "));
+    let patch = FieldPatch {
+        look: Some(LookPatch { background: Some(None), border_color: Some(None), border_width: Some(0.0), ..Default::default() }),
+        ..Default::default()
+    };
+    styled.apply(Op::EditField { name: "agree".into(), patch }).unwrap();
+    let annot = named(&forms::fields(&styled), "agree").widgets[0].annot;
+    let mk = mk_of(&styled, annot);
+    assert!(is_empty_color(&styled, &mk, b"BG") && is_empty_color(&styled, &mk, b"BC"), "{mk:?}");
+    let wd = styled.get_dict(annot).unwrap();
+    let bw = styled.dget(&wd, b"BS").and_then(|b| b.as_dict().and_then(|bd| styled.dget(bd, b"W"))).and_then(|w| w.as_f64());
+    assert_eq!(bw, Some(0.0), "border width wasn't written to zero");
+    blue_corners(&render_saved(&styled), "edited to transparent");
+}
+
+/// `page_rotations` reads only the requested pages, tolerates duplicates, and ignores a page that
+/// isn't in the document without panicking.
+#[test]
+fn page_rotations_reads_only_requested_pages() {
+    let bytes = pdf_of(vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Rotate 90 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Rotate 180 >>".into(),
+    ]);
+    let d = open(&bytes);
+    let one = edit::page_rotations(&d, [1]);
+    assert_eq!(one.len(), 1, "{one:?}");
+    assert_eq!(one.get(&1), Some(&180));
+    assert!(!one.contains_key(&0), "page 0 was read though not asked for");
+    let repeated = edit::page_rotations(&d, [1, 1, 5]);
+    assert_eq!(repeated.get(&1), Some(&180), "{repeated:?}");
+    assert_eq!(repeated.get(&5).copied().unwrap_or(0), 0, "{repeated:?}");
 }

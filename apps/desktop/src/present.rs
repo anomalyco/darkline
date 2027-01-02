@@ -210,6 +210,7 @@ pub fn enter(s: &mut App, tx: &mut Tx) {
     if is_active(s) {
         return;
     }
+    crate::edit::find_fields::close(s);
     let saved_reading = crate::reading::active(s);
     // The presentation shows the pages: out of reading mode first, so the page it starts on is
     // the one reading had reached.
@@ -283,6 +284,7 @@ pub fn enter(s: &mut App, tx: &mut Tx) {
 /// come back as the document asked, and the cached bitmaps go.
 pub fn exit(s: &mut App, tx: &mut Tx) {
     let Some(mut sess) = s.present.active.take() else { return };
+    crate::edit::find_fields::close(s);
     let count = sess.doc.page_count();
     let fx = sess.machine.step(PresentationEvent::Exit, sess.now_ms);
     let mut restore = None;

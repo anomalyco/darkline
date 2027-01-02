@@ -1274,6 +1274,9 @@ fn pick(s: &mut App, page: usize, pt: [f64; 2]) -> Option<Ref> {
 /// tool armed, only a text mark is picked so it can be recoloured or deleted without disarming.
 /// True when one was.
 pub fn click(s: &mut App, page: usize, pt: [f64; 2]) -> bool {
+    if super::find_fields::active(s) {
+        return false;
+    }
     let tool = s.edit.mk.tool;
     if tool != Tool::Select && !tool.marks() {
         return false;

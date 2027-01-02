@@ -7,8 +7,9 @@
 //! by the inspector), radio exclusivity and the widgets' appearances are checked against the model.
 
 use crate::common;
-use reader_core::{CancelToken, Document, RenderRequest};
+use reader_core::{Bitmap, CancelToken, Document, RenderRequest};
 use reader_ops::Bytes;
+use reader_ops::edit::form_author::{FieldKindSpec, FieldPatch, FieldSpec, LookPatch};
 use reader_ops::edit::forms::{self, Kind, Value};
 use reader_ops::edit::journal::{Fit, Journal};
 use reader_ops::edit::{self, AssembleOptions, EditDoc, Op, Pick, SaveMode, SaveOptions};
@@ -29,6 +30,16 @@ const BUG: &str = "radio-left-on";
 /// Planted via `--bug-name`: reproduces pre-fix `Inspector::form` where `c.get::<Dict>(b"Parent")`
 /// hit `hayro-syntax`'s `parent_chain` guard and dropped inherited parent attributes across `/Kids`.
 const BUG_PARENT_INHERIT: &str = "form-inspect-drops-parent-inheritance";
+/// Planted via `--bug-name`: reproduces the pre-fix check box appearance that filled its box with
+/// white instead of leaving the page's printed box and background showing through.
+const BUG_CHECKBOX_PAINTS_WHITE: &str = "checkbox-paints-white";
+/// Planted via `--bug-name`: reproduces the pre-fix check box appearance that omitted its turn
+/// matrix, so a check mark on a rotated page is drawn turned with the page.
+const BUG_ROTATED_TICK_UNTURNED: &str = "rotated-tick-unturned";
+/// Planted via `--bug-name`: re-detection ignores the form's existing fields, so fields already
+/// added (or skipped) keep being offered as blanks.
+const BUG_DETECT_IGNORES_EXISTING: &str = "detect-ignores-existing";
+const DETECT_TURNS: [i32; 3] = [90, 180, 270];
 const INHERIT_TEXTS: [&str; 4] = ["Ada Lovelace", "Bo Li", "Order 42", "Parent Value"];
 const INHERIT_CHOICES: [(&str, &str); 3] = [("e0", "Alpha"), ("e1", "Beta"), ("e2", "Gamma")];
 const HOST: &str = "session";
@@ -181,6 +192,29 @@ pub enum Action {
     Reopen { incremental: bool },
     Crash,
     InspectParentInheritance { text_idx: usize, max_len: i32, align: i32, opt_idx: usize, depth: u8, clear_v: bool },
+    /// Find the blanks of a flat-form PDF at one of three page rotations, add them, check the
+    /// unchecked box keeps the printed background, a checked mark stays upright, and re-detection
+    /// respects the form's existing fields (with one blank skipped by `skip`'s parity).
+    DetectBlanks { turn: usize, skip: usize },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DetectObs {
+    pub rotate: i32,
+    pub found: usize,
+    pub checkbox_specs: usize,
+    pub text_specs: usize,
+    pub unchecked_changed: usize,
+    pub edited_changed: usize,
+    pub unchecked_again_changed: usize,
+    pub tick_ink: usize,
+    pub ref_ink: usize,
+    pub tick_upright_permille: u32,
+    pub tick_other_permille: u32,
+    pub recheck: usize,
+    pub hidden_recheck: usize,
+    pub skipped_recheck: usize,
+    pub skipped_is_checkbox: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -560,6 +594,7 @@ pub enum Reply {
     Refused(String),
     Replayed(usize),
     ParentInheritance(Box<ParentInheritanceObs>),
+    DetectBlanks(Box<DetectObs>),
 }
 
 fn build_inherited_form_pdf(val: &str, max_len: i32, align: i32, opt_idx: usize, depth: u8, clear_v: bool, drop_parent_attrs: bool) -> Vec<u8> {
@@ -736,6 +771,330 @@ fn run_parent_inheritance_probe(
     })))
 }
 
+/// A flat form with a printed check box on a coloured panel, its label, and a labelled empty
+/// box, drawn upright on the page as displayed for each `/Rotate` by turning the content back
+/// with `cm`.
+fn flat_form_pdf(rotate: i32) -> Vec<u8> {
+    const LW: f64 = 240.0;
+    const LH: f64 = 160.0;
+    let rot = rotate.rem_euclid(360) / 90 * 90;
+    let (pw, ph) = if rot % 180 == 90 { (LH, LW) } else { (LW, LH) };
+    let cm = match rot {
+        90 => format!("0 1 -1 0 {LH} 0 cm"),
+        180 => format!("-1 0 0 -1 {LW} {LH} cm"),
+        270 => format!("0 -1 1 0 0 {LW} cm"),
+        _ => "1 0 0 1 0 0 cm".to_string(),
+    };
+    let content = format!(
+        "q {cm}\n0.55 0.75 0.95 rg 30 122 24 24 re f\n0.05 0.05 0.05 RG 1 w 36 128 12 12 re S\n0.05 0.05 0.05 RG 1 w 64 58 140 18 re S\n0 0 0 rg BT /F1 10 Tf 6 131 Td (Agree) Tj ET\nBT /F1 10 Tf 12 64 Td (Surname:) Tj ET\nQ\n"
+    );
+    common::pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {pw} {ph}] /Rotate {rot} /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+    ])
+}
+
+fn flat_blanks(bytes: &[u8]) -> Result<Vec<reader_export::Blank>, Failure> {
+    let doc = common::ok("detect-open", Document::from_bytes(bytes.to_vec(), None))?;
+    let cancel = CancelToken::new();
+    let mut out = Vec::new();
+    for p in 0..doc.page_count() {
+        out.extend(common::ok("detect-blanks", reader_export::blanks(&doc, p, &cancel))?);
+    }
+    Ok(out)
+}
+
+fn detect_rotations(doc: &EditDoc, blanks: &[reader_export::Blank]) -> std::collections::HashMap<usize, i32> {
+    edit::page_rotations(doc, blanks.iter().map(|b| b.page))
+}
+
+fn save_bytes(doc: &EditDoc) -> Result<Vec<u8>, Failure> {
+    common::ok("detect-save", doc.to_bytes(&SaveOptions { mode: SaveMode::Rewrite, new_file: true, ..Default::default() }))
+}
+
+fn render_page(bytes: &[u8], scale: f64) -> Result<Bitmap, Failure> {
+    let doc = common::ok("detect-render-open", Document::from_bytes(bytes.to_vec(), None))?;
+    common::ok("detect-render", doc.render(&RenderRequest::page(0, scale as f32), &CancelToken::new()))
+}
+
+/// Pixels in `rect` (page space) that differ by more than `tol` in any channel.
+fn changed_pixels(a: &Bitmap, b: &Bitmap, rect: [f64; 4], scale: f64, tol: u8) -> usize {
+    if a.width != b.width || a.height != b.height {
+        return usize::MAX / 2;
+    }
+    let x0 = (rect[0] * scale).floor().max(0.0) as u32;
+    let y0 = (rect[1] * scale).floor().max(0.0) as u32;
+    let x1 = ((rect[2] * scale).ceil().max(0.0) as u32).min(a.width);
+    let y1 = ((rect[3] * scale).ceil().max(0.0) as u32).min(a.height);
+    let mut n = 0;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = ((y * a.width + x) * 4) as usize;
+            if i + 4 <= a.data.len() && i + 4 <= b.data.len() && (0..4).any(|c| a.data[i + c].abs_diff(b.data[i + c]) > tol) {
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+struct InkMask {
+    side: usize,
+    bits: Vec<bool>,
+}
+
+/// Dark pixels inside `rect`, inset from its printed frame, on a square grid.
+fn ink_mask(b: &Bitmap, rect: [f64; 4], scale: f64) -> InkMask {
+    let inset = 1.5;
+    let x0 = ((rect[0] + inset) * scale).ceil().max(0.0) as i64;
+    let y0 = ((rect[1] + inset) * scale).ceil().max(0.0) as i64;
+    let x1 = ((rect[2] - inset) * scale).floor().min(b.width as f64) as i64;
+    let y1 = ((rect[3] - inset) * scale).floor().min(b.height as f64) as i64;
+    let w = (x1 - x0).max(0) as usize;
+    let h = (y1 - y0).max(0) as usize;
+    let side = w.min(h);
+    let ox = x0.max(0) as usize + (w.saturating_sub(side)) / 2;
+    let oy = y0.max(0) as usize + (h.saturating_sub(side)) / 2;
+    let mut bits = vec![false; side * side];
+    for y in 0..side {
+        for x in 0..side {
+            let px = ox + x;
+            let py = oy + y;
+            let i = (py * b.width as usize + px) * 4;
+            if i + 2 < b.data.len() {
+                let (r, g, bl) = (b.data[i], b.data[i + 1], b.data[i + 2]);
+                bits[y * side + x] = r < 110 && g < 110 && bl < 110;
+            }
+        }
+    }
+    InkMask { side, bits }
+}
+
+fn rotate_mask(m: &InkMask, turns: usize) -> InkMask {
+    let s = m.side;
+    let mut bits = vec![false; s * s];
+    for y in 0..s {
+        for x in 0..s {
+            let (sx, sy) = match turns % 4 {
+                1 => (y, s - 1 - x),
+                2 => (s - 1 - x, s - 1 - y),
+                3 => (s - 1 - y, x),
+                _ => (x, y),
+            };
+            bits[y * s + x] = m.bits[sy * s + sx];
+        }
+    }
+    InkMask { side: s, bits }
+}
+
+/// The smallest mismatch between `target` and `reference` over one-pixel shifts, as
+/// (mismatched pixels, doubled ink) so a sub-point alignment difference doesn't hide the shape.
+fn mask_diff(target: &InkMask, reference: &InkMask) -> (usize, usize) {
+    let s = target.side.min(reference.side);
+    if s == 0 {
+        return (0, 0);
+    }
+    let mut best: Option<(usize, usize)> = None;
+    for dy in -1isize..=1 {
+        for dx in -1isize..=1 {
+            let (mut diff, mut den) = (0usize, 0usize);
+            for y in 0..s {
+                for x in 0..s {
+                    let a = target.bits[y * target.side + x];
+                    let rx = x as isize - dx;
+                    let ry = y as isize - dy;
+                    let b = if rx >= 0 && rx < reference.side as isize && ry >= 0 && ry < reference.side as isize {
+                        reference.bits[ry as usize * reference.side + rx as usize]
+                    } else {
+                        false
+                    };
+                    if a {
+                        den += 1;
+                    }
+                    if b {
+                        den += 1;
+                    }
+                    if a != b {
+                        diff += 1;
+                    }
+                }
+            }
+            let take = match best {
+                None => true,
+                Some((bd, bn)) => diff * bn < bd * den.max(1),
+            };
+            if take {
+                best = Some((diff, den));
+            }
+        }
+    }
+    best.unwrap_or((0, 0))
+}
+
+/// Remove the checked appearance's turn matrix, leaving the mark drawn unrotated in the page's
+/// user space (the pre-fix bug on a rotated page).
+fn drop_tick_matrix(doc: &mut EditDoc, name: &str) -> Result<(), Failure> {
+    for f in forms::fields(doc) {
+        if f.name != name {
+            continue;
+        }
+        for w in &f.widgets {
+            let Some(wd) = doc.get_dict(w.annot) else { continue };
+            let Some(ap) = doc.dget(&wd, b"AP").and_then(|o| o.as_dict().cloned()) else { continue };
+            let Some(n) = doc.dget(&ap, b"N").and_then(|o| o.as_dict().cloned()) else { continue };
+            let Some(r) = n.get(b"Yes").and_then(|o| o.as_ref()) else { continue };
+            if let Some(Obj::Stream(mut s)) = doc.get(r) {
+                s.dict.remove(b"Matrix");
+                doc.set(r, Obj::Stream(s));
+                return Ok(());
+            }
+        }
+    }
+    Err(Failure::assert("detect-tick-form", format!("no /AP /N /Yes form for {name}")))
+}
+
+fn run_detect_blanks_probe(app: &Session, turn: usize, skip: usize) -> Result<Reply, Failure> {
+    let rotate = DETECT_TURNS[turn % DETECT_TURNS.len()];
+    let bug = app.bug_name.as_deref();
+    let bytes = flat_form_pdf(rotate);
+    let mut ed = reopen_bytes(bytes.clone())?;
+    let blanks = flat_blanks(&bytes)?;
+    let mut specs = reader_export::blank_fields(&blanks, &forms::fields(&ed), &detect_rotations(&ed, &blanks));
+    let found = specs.len();
+    let checkbox_specs = specs.iter().filter(|s| matches!(&s.kind, FieldKindSpec::Check { .. })).count();
+    let text_specs = specs.iter().filter(|s| matches!(&s.kind, FieldKindSpec::Text { .. })).count();
+    let check_spec = specs.iter().find(|s| matches!(&s.kind, FieldKindSpec::Check { .. })).ok_or_else(|| Failure::assert("detect-find-check", "no check box blank found"))?;
+    let check_name = check_spec.name.clone();
+    let check_rect = check_spec.rect;
+    if bug == Some(BUG_CHECKBOX_PAINTS_WHITE) {
+        for s in &mut specs {
+            if matches!(&s.kind, FieldKindSpec::Check { .. }) {
+                s.look.background = Some([1.0, 1.0, 1.0]);
+                s.look.border_color = Some([0.4, 0.4, 0.4]);
+                s.look.border_width = 1.0;
+            }
+        }
+    }
+    common::ok("detect-add", ed.apply(Op::AddFields { specs }))?;
+    let bg_rect = [check_rect[0] - 1.0, check_rect[1] - 1.0, check_rect[2] + 1.0, check_rect[3] + 1.0];
+    let flat_bmp = render_page(&bytes, 1.0)?;
+    let unchecked_bmp = render_page(&save_bytes(&ed)?, 1.0)?;
+    let unchecked_changed = changed_pixels(&flat_bmp, &unchecked_bmp, bg_rect, 1.0, 12);
+    let patch = FieldPatch {
+        look: Some(LookPatch { background: Some(None), border_color: Some(None), border_width: Some(0.0), ..Default::default() }),
+        ..Default::default()
+    };
+    common::ok("detect-edit-look", ed.apply(Op::EditField { name: check_name.clone(), patch }))?;
+    let edited_bmp = render_page(&save_bytes(&ed)?, 1.0)?;
+    let edited_changed = changed_pixels(&flat_bmp, &edited_bmp, bg_rect, 1.0, 12);
+    let field = forms::fields(&ed).into_iter().find(|f| f.name == check_name).ok_or_else(|| Failure::assert("detect-check-field", "check box vanished"))?;
+    common::ok("detect-check-set", ed.apply(Op::SetFields { values: vec![(field.field, Value::On(Some("Yes".into())))] }))?;
+    if bug == Some(BUG_ROTATED_TICK_UNTURNED) {
+        drop_tick_matrix(&mut ed, &check_name)?;
+    }
+    let tick_bmp = render_page(&save_bytes(&ed)?, 3.0)?;
+    // The upright check mark on the same flat form, with no page rotation.
+    let ref_bytes = flat_form_pdf(0);
+    let mut ref_ed = reopen_bytes(ref_bytes.clone())?;
+    let ref_blanks = flat_blanks(&ref_bytes)?;
+    let ref_specs = reader_export::blank_fields(&ref_blanks, &forms::fields(&ref_ed), &detect_rotations(&ref_ed, &ref_blanks));
+    common::ok("detect-ref-add", ref_ed.apply(Op::AddFields { specs: ref_specs }))?;
+    let ref_field = forms::fields(&ref_ed).into_iter().find(|f| matches!(&f.kind, Kind::Check)).ok_or_else(|| Failure::assert("detect-ref-field", "reference check box missing"))?;
+    common::ok("detect-ref-set", ref_ed.apply(Op::SetFields { values: vec![(ref_field.field, Value::On(Some("Yes".into())))] }))?;
+    let ref_bmp = render_page(&save_bytes(&ref_ed)?, 3.0)?;
+    let target_mask = ink_mask(&tick_bmp, check_rect, 3.0);
+    let ref_mask = ink_mask(&ref_bmp, check_rect, 3.0);
+    let tick_ink = target_mask.bits.iter().filter(|b| **b).count();
+    let ref_ink = ref_mask.bits.iter().filter(|b| **b).count();
+    let (u_diff, u_den) = mask_diff(&target_mask, &ref_mask);
+    let tick_upright_permille = if u_den > 0 { (u_diff * 1000 / u_den) as u32 } else { 1000 };
+    let mut tick_other_permille = 1000u32;
+    for turns in 1..4 {
+        let rotated = rotate_mask(&ref_mask, turns);
+        let (d, n) = mask_diff(&target_mask, &rotated);
+        let pm = if n > 0 { (d * 1000 / n) as u32 } else { 1000 };
+        tick_other_permille = tick_other_permille.min(pm);
+    }
+    let field = forms::fields(&ed).into_iter().find(|f| f.name == check_name).ok_or_else(|| Failure::assert("detect-uncheck-field", "check box vanished"))?;
+    common::ok("detect-uncheck", ed.apply(Op::SetFields { values: vec![(field.field, Value::On(None))] }))?;
+    let unchecked_again_bmp = render_page(&save_bytes(&ed)?, 1.0)?;
+    let unchecked_again_changed = changed_pixels(&flat_bmp, &unchecked_again_bmp, bg_rect, 1.0, 12);
+    let existing = if bug == Some(BUG_DETECT_IGNORES_EXISTING) { Vec::new() } else { forms::fields(&ed) };
+    let recheck = reader_export::blank_fields(&blanks, &existing, &detect_rotations(&ed, &blanks)).len();
+    // A hidden widget over a blank must not suppress it.
+    let mut hidden_ed = reopen_bytes(bytes.clone())?;
+    let hidden_specs = reader_export::blank_fields(&blanks, &forms::fields(&hidden_ed), &detect_rotations(&hidden_ed, &blanks));
+    let mut hidden_check = hidden_specs.into_iter().find(|s| matches!(&s.kind, FieldKindSpec::Check { .. })).ok_or_else(|| Failure::assert("detect-hidden-spec", "no check box blank for hidden widget"))?;
+    hidden_check.name = "Hidden Existing".into();
+    hidden_check.hidden = true;
+    common::ok("detect-add-hidden", hidden_ed.apply(Op::AddFields { specs: vec![hidden_check] }))?;
+    let hidden_existing = if bug == Some(BUG_DETECT_IGNORES_EXISTING) { Vec::new() } else { forms::fields(&hidden_ed) };
+    let hidden_recheck = reader_export::blank_fields(&blanks, &hidden_existing, &detect_rotations(&hidden_ed, &blanks)).len();
+    // One blank left out when adding comes back alone on re-detection.
+    let skip_checkbox = skip % 2 == 0;
+    let mut skip_ed = reopen_bytes(bytes.clone())?;
+    let skip_specs = reader_export::blank_fields(&blanks, &forms::fields(&skip_ed), &detect_rotations(&skip_ed, &blanks));
+    let keep: Vec<FieldSpec> = skip_specs.into_iter().filter(|s| matches!(&s.kind, FieldKindSpec::Check { .. }) == !skip_checkbox).collect();
+    if keep.is_empty() {
+        return Err(Failure::assert("detect-skip-keep", "no field kept to add"));
+    }
+    common::ok("detect-add-skip", skip_ed.apply(Op::AddFields { specs: keep }))?;
+    let skip_existing = if bug == Some(BUG_DETECT_IGNORES_EXISTING) { Vec::new() } else { forms::fields(&skip_ed) };
+    let skip_again = reader_export::blank_fields(&blanks, &skip_existing, &detect_rotations(&skip_ed, &blanks));
+    let skipped_recheck = skip_again.len();
+    let skipped_is_checkbox = skip_again.len() == 1 && matches!(&skip_again[0].kind, FieldKindSpec::Check { .. });
+    Ok(Reply::DetectBlanks(Box::new(DetectObs {
+        rotate,
+        found,
+        checkbox_specs,
+        text_specs,
+        unchecked_changed,
+        edited_changed,
+        unchecked_again_changed,
+        tick_ink,
+        ref_ink,
+        tick_upright_permille,
+        tick_other_permille,
+        recheck,
+        hidden_recheck,
+        skipped_recheck,
+        skipped_is_checkbox,
+    })))
+}
+
+fn check_detect_obs(turn: usize, skip: usize, obs: &DetectObs) -> Result<(), Failure> {
+    expect_eq!("detect-rotate", obs.rotate, DETECT_TURNS[turn % DETECT_TURNS.len()]);
+    expect_eq!("detect-found", obs.found, 2);
+    expect_eq!("detect-checkbox-specs", obs.checkbox_specs, 1);
+    expect_eq!("detect-text-specs", obs.text_specs, 1);
+    if obs.unchecked_changed > 4 {
+        return Err(Failure::assert("checkbox-paints-white", format!("an unchecked check box changed {} pixels of its printed background", obs.unchecked_changed)));
+    }
+    if obs.edited_changed > 4 {
+        return Err(Failure::assert("checkbox-paints-white-after-edit", format!("removing its background/border changed {} pixels of the printed box", obs.edited_changed)));
+    }
+    if obs.unchecked_again_changed > 4 {
+        return Err(Failure::assert("checkbox-paints-white-after-uncheck", format!("unchecking it changed {} pixels of its printed background", obs.unchecked_again_changed)));
+    }
+    if obs.ref_ink < 20 || obs.tick_ink < 20 {
+        return Err(Failure::assert("detect-tick-drawn", format!("the check mark has {} ink pixels (upright reference {})", obs.tick_ink, obs.ref_ink)));
+    }
+    if obs.tick_upright_permille > 150 {
+        return Err(Failure::assert("rotated-tick-unturned", format!("the check mark on a rotated page differs from the upright one by {}‰ (other turns {}‰)", obs.tick_upright_permille, obs.tick_other_permille)));
+    }
+    if obs.tick_upright_permille + 50 > obs.tick_other_permille {
+        return Err(Failure::assert("rotated-tick-orientation", format!("the upright turn {}‰ is not clearly better than the other turns (best {}‰)", obs.tick_upright_permille, obs.tick_other_permille)));
+    }
+    expect_eq!("detect-recheck-existing", obs.recheck, 0);
+    expect_eq!("detect-hidden-recheck", obs.hidden_recheck, 2);
+    expect_eq!("detect-skipped-recheck", obs.skipped_recheck, 1);
+    expect_eq!("detect-skipped-kind", obs.skipped_is_checkbox, skip % 2 == 0);
+    Ok(())
+}
+
 /// The session as a reader sees it: its fields and their widgets' looks; what saving would write
 /// (rewritten), read by the editor and by the inspector; what appending would write; undo and redo.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -866,6 +1225,9 @@ impl Host for SessionHost {
             }
             Action::InspectParentInheritance { text_idx, max_len, align, opt_idx, depth, clear_v } => {
                 return run_parent_inheritance_probe(app, text_idx, max_len, align, opt_idx, depth, clear_v);
+            }
+            Action::DetectBlanks { turn, skip } => {
+                return run_detect_blanks_probe(app, turn, skip);
             }
         }
         Ok(Reply::Done)
@@ -1002,6 +1364,19 @@ impl Test for FormsTest {
             )
             .weight(12),
         );
+        c.push(
+            Choice::generated(
+                "detect-blanks",
+                g::object([(
+                    "DetectBlanks",
+                    g::object([
+                        ("turn", g::int(0, DETECT_TURNS.len() as i64 - 1)),
+                        ("skip", g::int(0, 1)),
+                    ]),
+                )]),
+            )
+            .weight(14),
+        );
         c
     }
 
@@ -1043,7 +1418,7 @@ impl Test for FormsTest {
             }
             // The journal keeps what undo can replay; redo doesn't survive a crash.
             Action::Crash => s.redo.clear(),
-            Action::FillBad { .. } | Action::SaveCopy { .. } | Action::Reopen { .. } | Action::InspectParentInheritance { .. } => {}
+            Action::FillBad { .. } | Action::SaveCopy { .. } | Action::Reopen { .. } | Action::InspectParentInheritance { .. } | Action::DetectBlanks { .. } => {}
         }
         w.send(HOST, action);
         Ok(())
@@ -1083,6 +1458,7 @@ impl Test for FormsTest {
             }
             (_, Reply::Refused(why)) => return Err(Failure::assert("save", why)),
             (Action::Crash, Reply::Replayed(n)) => expect_eq!("journal-replay-count", n, s.undo.len()),
+            (Action::DetectBlanks { turn, skip }, Reply::DetectBlanks(obs)) => check_detect_obs(*turn, *skip, &obs)?,
             (Action::InspectParentInheritance { text_idx, max_len, align, opt_idx, clear_v, .. }, Reply::ParentInheritance(obs)) => {
                 let want_val = INHERIT_TEXTS[*text_idx % INHERIT_TEXTS.len()];
                 let want_leaf = InheritFieldObs {

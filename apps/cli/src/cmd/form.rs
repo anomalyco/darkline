@@ -487,21 +487,30 @@ fn detected(input: &Input, doc: &EditDoc, pages: &str, threads: usize) -> Result
     let cancel = CancelToken::new();
     let found = par_map(&pages, threads, |&p| reader_export::blanks(source, p, &cancel));
     let blanks = found.into_iter().collect::<reader_core::Result<Vec<_>>>().map_err(Fail::from)?.concat();
-    Ok(reader_export::blank_fields(&blanks, &forms::fields(doc), &reader_ops::edit::page_rotations(doc)))
+    let rotate = reader_ops::edit::page_rotations(doc, blanks.iter().map(|b| b.page));
+    Ok(reader_export::blank_fields(&blanks, &forms::fields(doc), &rotate))
 }
 
 fn detect(a: &DetectArgs, g: &Global) -> Result<(), Fail> {
+    let files = crate::input::expand(&a.files.files)?;
+    if !a.skip.is_empty() && files.len() > 1 {
+        return Err(Fail::usage("--skip applies to one file at a time"));
+    }
     let w = &a.files.write;
     if w.output.is_some() || w.in_place || w.dry_run {
+        if w.dry_run && w.output.is_none() && !w.in_place {
+            return Err(Fail::usage("--dry-run needs -o or --in-place: without them form detect lists the blanks"));
+        }
         return edit_each_with("form", &a.files, g, |input, doc| {
             let mut specs = detected(input, doc, &a.pages, g.threads)?;
             if let Some(n) = a.skip.iter().find(|&&n| n == 0 || n > specs.len()) {
                 return Err(Fail::usage(format!("--skip {n}: the list has {}", specs.len())));
             }
+            let skip: HashSet<usize> = a.skip.iter().copied().collect();
             let mut n = 0;
             specs.retain(|_| {
                 n += 1;
-                !a.skip.contains(&n)
+                !skip.contains(&n)
             });
             let names: Vec<String> = specs.iter().map(|s| s.name.clone()).collect();
             if !specs.is_empty() {
@@ -515,7 +524,9 @@ fn detect(a: &DetectArgs, g: &Global) -> Result<(), Fail> {
         return Err(Fail::usage("--skip leaves blanks out of the fields added: give -o or --in-place too"));
     }
     let password = a.files.password.get()?;
-    crate::input::each_file(&a.files.files, password, g.json, |input| {
+    let many = files.len() > 1;
+    let mut printed = false;
+    crate::input::each_input(&files, password, g.json, |input| {
         let doc = super::edit::open(input, password)?;
         let blanks: Vec<DetectedBlank> = detected(input, &doc, &a.pages, g.threads)?
             .into_iter()
@@ -538,6 +549,11 @@ fn detect(a: &DetectArgs, g: &Global) -> Result<(), Fail> {
         }
         if blanks.is_empty() {
             note(format!("{}: no blanks found", input.name));
+            return Ok(());
+        }
+        if many {
+            line(format!("{}==> {} <==", if printed { "\n" } else { "" }, input.name))?;
+            printed = true;
         }
         for b in &blanks {
             let kind = match b.kind {

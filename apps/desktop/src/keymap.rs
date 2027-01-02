@@ -584,7 +584,7 @@ fn run(s: &mut App, ev: &KeyEvent, tx: &mut Tx, phase: Phase) -> bool {
         return false;
     }
     // Fields just added, the first with the keys and nothing typed: undo is the page's.
-    let added = ev.key == Key::Command('z') && !ev.mods.shift && crate::edit::find_fields::fresh(s, tx);
+    let added = ev.edit_command() == Some('z') && !ev.mods.shift && crate::edit::find_fields::fresh(s, tx);
     if tx.text_focused() && edits_text(ev) && !added {
         return false;
     }
