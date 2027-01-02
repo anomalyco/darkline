@@ -370,6 +370,8 @@ pub struct App {
     pub key_trigger: Option<KeyTrigger>,
     /// A hand pan (Space or the middle button) in progress: where the pointer was last.
     pub panning: Option<[f32; 2]>,
+    /// A finger on the pages that scrolls them (viewer.rs).
+    pub finger: Option<crate::viewer::Finger>,
     /// Two panes (split.rs), and the canvas they share: its size (`viewport` is the focused
     /// pane's) and where it is in the window.
     pub split: Option<crate::split::Split>,
@@ -742,6 +744,7 @@ fn restored(headless: bool) -> App {
         scroll_keys: Vec::new(),
         key_trigger: None,
         panning: None,
+        finger: None,
         split: None,
         compare: None,
         overlay: Default::default(),
@@ -2719,6 +2722,26 @@ impl App {
         let Some(tab) = self.tab_mut() else { return false };
         tab.view.wheel_at(e, [dx, dy], viewport, scale, now, coast);
         self.panned()
+    }
+
+    /// A finger's drag by (dx, dy) content points (`View::finger_pan`); true as for `pan`.
+    pub fn finger_pan(&mut self, dx: f32, dy: f32) -> bool {
+        if self.in_other.is_none() {
+            self.scroll_keys.clear();
+        }
+        let (viewport, scale) = (self.viewport, self.scale);
+        let Some(tab) = self.tab_mut() else { return false };
+        tab.view.finger_pan([dx, dy], viewport, scale);
+        self.panned()
+    }
+
+    /// The finger lifted at `vel` content points a second: the pages coast on, `settle` stepping
+    /// them (Reduce Motion: they stay). True when they do.
+    pub fn finger_fling(&mut self, vel: [f32; 2], now: f64) -> bool {
+        let (viewport, still) = (self.viewport, self.reduced_motion.get());
+        let Some(tab) = self.tab_mut().filter(|_| !still) else { return false };
+        tab.view.finger_fling(vel, viewport, now);
+        tab.view.coasting()
     }
 
     /// Drop held/hovered scroll-bar state across visible views (for example on window blur).

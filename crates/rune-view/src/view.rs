@@ -2025,38 +2025,61 @@ impl View {
                 self.settle(viewport);
                 self.gesture = Gesture::Return { from, at: inst };
             } else if synth && !e.cancelled {
-                let mut vel = self.trackpad.release(event_time);
-                let speed = vel[0].hypot(vel[1]);
-                if speed > f64::from(MAX_COAST_VELOCITY) {
-                    let k = f64::from(MAX_COAST_VELOCITY) / speed;
-                    vel[0] *= k;
-                    vel[1] *= k;
-                }
-                let pos = [
-                    (f64::from(self.scroll[0]) + f64::from(self.wheel_fraction[0])).clamp(0.0, f64::from(max[0])),
-                    (f64::from(self.scroll[1]) + f64::from(self.wheel_fraction[1])).clamp(0.0, f64::from(max[1])),
-                ];
-                for i in 0..2 {
-                    if (vel[i] < 0.0 && pos[i] <= 0.0) || (vel[i] > 0.0 && pos[i] >= f64::from(max[i])) {
-                        vel[i] = 0.0;
-                    }
-                }
-                if vel[0].hypot(vel[1]) > COAST_STOP_VELOCITY {
-                    self.coast = Some(Coast {
-                        last_time: now,
-                        pos,
-                        vel,
-                        last_scroll: self.scroll,
-                        size: [self.layout.width, self.layout.height],
-                    });
-                    self.gesture = Gesture::Momentum { axes };
-                } else {
-                    self.gesture = Gesture::Idle;
-                }
+                let vel = self.trackpad.release(event_time);
+                self.start_coast(vel, axes, viewport, now);
             } else {
                 self.trackpad.reset();
                 self.gesture = if e.cancelled || synth { Gesture::Idle } else { Gesture::Momentum { axes } };
             }
+        }
+    }
+
+    /// Coast on from here at `vel` content points a second (`Self::step_coast`), unless that goes
+    /// only past the ends.
+    fn start_coast(&mut self, mut vel: [f64; 2], axes: Option<[bool; 2]>, viewport: [f32; 2], now: f64) {
+        let speed = vel[0].hypot(vel[1]);
+        if speed > f64::from(MAX_COAST_VELOCITY) {
+            let k = f64::from(MAX_COAST_VELOCITY) / speed;
+            vel[0] *= k;
+            vel[1] *= k;
+        }
+        let max = [(self.layout.width - viewport[0]).max(0.0), (self.layout.height - viewport[1]).max(0.0)];
+        let pos = [
+            (f64::from(self.scroll[0]) + f64::from(self.wheel_fraction[0])).clamp(0.0, f64::from(max[0])),
+            (f64::from(self.scroll[1]) + f64::from(self.wheel_fraction[1])).clamp(0.0, f64::from(max[1])),
+        ];
+        for i in 0..2 {
+            if (vel[i] < 0.0 && pos[i] <= 0.0) || (vel[i] > 0.0 && pos[i] >= f64::from(max[i])) {
+                vel[i] = 0.0;
+            }
+        }
+        if vel[0].hypot(vel[1]) > COAST_STOP_VELOCITY {
+            self.coast = Some(Coast {
+                last_time: now,
+                pos,
+                vel,
+                last_scroll: self.scroll,
+                size: [self.layout.width, self.layout.height],
+            });
+            self.gesture = Gesture::Momentum { axes };
+        } else {
+            self.gesture = Gesture::Idle;
+        }
+    }
+
+    /// A finger on a touchscreen dragged the pages by `d` content points: they follow it on both
+    /// axes, stopping at the ends, with what the device pixel rounds off carried to its next move.
+    pub fn finger_pan(&mut self, d: [f32; 2], viewport: [f32; 2], scale: f32) {
+        self.stop_scroll_motion();
+        self.gesture = Gesture::Idle;
+        self.pan_fractional(d, false, viewport, scale);
+    }
+
+    /// The finger lifted at `vel` content points a second: the pages coast on, as after a
+    /// touchpad's flick. Every platform: none sends momentum for a touchscreen's drag.
+    pub fn finger_fling(&mut self, vel: [f32; 2], viewport: [f32; 2], now: f64) {
+        if now.is_finite() && vel[0].hypot(vel[1]) >= MIN_COAST_VELOCITY {
+            self.start_coast(vel.map(f64::from), None, viewport, now);
         }
     }
 
