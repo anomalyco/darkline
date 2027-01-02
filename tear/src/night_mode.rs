@@ -17,8 +17,9 @@
 //! faults instead of the default: seams-antialiased-clip clips the images to rectangles drawn as
 //! paths (a point mid-edge), which clip antialiased as every rectangle did before #642;
 //! mask-dropped leaves the second bar's mask out, as a mask without /CS was before #643;
-//! mask-nearest takes /Interpolate off the first picture, which then enlarges its mask with
-//! nearest-neighbour as every mask without /Interpolate was before #660; edges-thick gives the
+//! mask-nearest repeats each pixel of the first picture's mask 4 x 4 times, which draws its steps
+//! as nearest-neighbour drew every mask without /Interpolate before #660 (taking the flag off the
+//! picture no longer does: small enlargements are smoothed without it, #1264); edges-thick gives the
 //! fourth framed image a tiny shear that bypasses rectilinear grid-fitting, reproducing the
 //! thickened edge pixel of #667; stencil-uninverted replaces the 1-bit /ImageMask with an opaque
 //! RGB black/white image so dark keep-images themes leave the stencil dark on dark paper;
@@ -1060,10 +1061,14 @@ fn pages(plant: Option<&str>) -> Vec<u8> {
         "<< /ShadingType 2 /ColorSpace /DeviceGray /Coords [4 0 124 0] /Extend [true true] /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >>".into(),
         "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /A 27 0 R /B 28 0 R >> >> /Contents 26 0 R >>".into(),
         stream("", "q 45 0 0 28 4.3 18 cm /A Do Q q 45 0 0 28 68.3 18 cm /B Do Q"),
-        picture(if plant == Some(NEAREST_BUG) { "/SMask 29 0 R" } else { "/Interpolate true /SMask 29 0 R" }),
+        picture("/Interpolate true /SMask 29 0 R"),
         picture("/Interpolate true /SMask 30 0 R"),
-        stream("/Type /XObject /Subtype /Image /Width 32 /Height 20 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode", &ring_and_bars()),
-        stream("/Type /XObject /Subtype /Image /Width 32 /Height 20 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode /Interpolate true", &ring_and_bars()),
+        if plant == Some(NEAREST_BUG) {
+            stream("/Type /XObject /Subtype /Image /Width 128 /Height 80 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode", &ring_and_bars(4))
+        } else {
+            stream("/Type /XObject /Subtype /Image /Width 32 /Height 20 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode", &ring_and_bars(1))
+        },
+        stream("/Type /XObject /Subtype /Image /Width 32 /Height 20 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode /Interpolate true", &ring_and_bars(1)),
         "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /F 33 0 R >> >> /Contents 32 0 R >>".into(),
         stream("", &format!(
             "q 50 0 0 24 12 36 cm /F Do Q q 50 0 0 24 72.25 36.25 cm /F Do Q q 50 0 0 24 12.5 4.5 cm /F Do Q q 50 {} 0 24 72.9 4.9 cm /F Do Q",
@@ -1149,10 +1154,11 @@ fn picture(extra: &str) -> String {
 }
 
 /// `pictures`' 32 x 20 soft mask, hex: a ring and four bars 1.4 pixels thick, each pixel its
-/// coverage.
-fn ring_and_bars() -> String {
+/// coverage, repeated `times` across and down.
+fn ring_and_bars(times: usize) -> String {
     let mut hex = String::new();
     for y in 0..20 {
+        let mut row = String::new();
         for x in 0..32 {
             let mut covered = 0;
             for j in 0..8 {
@@ -1164,8 +1170,9 @@ fn ring_and_bars() -> String {
                     }
                 }
             }
-            hex += &format!("{:02x}", (covered * 255 + 32) / 64);
+            row += &format!("{:02x}", (covered * 255 + 32) / 64).repeat(times);
         }
+        hex += &row.repeat(times);
     }
     hex + ">"
 }

@@ -102,6 +102,27 @@ const DECODED_IMAGES_MAX_KEYS: usize = 4096;
 /// single buffered inflate.
 const FLATE_WINDOW_MIN_PIXELS: u64 = 1_000_000;
 
+/// From this enlargement up, an image that doesn't ask for interpolation shows its pixels: each is
+/// drawn at least four times, so one more or less no longer shows.
+const SMOOTH_BELOW: f64 = 4.0;
+
+/// Whether an image of `width` x `height` pixels drawn `extent` device pixels large is smoothed
+/// without asking for it. Most scans leave /Interpolate out, and nearest-neighbour at a small
+/// enlargement draws some rows and columns twice and others once: a 150 dpi page's text was
+/// jagged at 200% (1.28x, #1264). Less than a pixel's enlargement is a 1:1 image on a fractional
+/// offset, which smoothing would only blur. An image one pixel across is a rule or a band, not a
+/// picture, and keeps its exact columns.
+fn smooths(width: u32, height: u32, extent: (f64, f64)) -> bool {
+    let (w, h) = (f64::from(width), f64::from(height));
+    width > 1
+        && height > 1
+        && extent.0 >= w
+        && extent.1 >= h
+        && (extent.0 >= w + 1.0 || extent.1 >= h + 1.0)
+        && extent.0 < w * SMOOTH_BELOW
+        && extent.1 < h * SMOOTH_BELOW
+}
+
 static DECODED_IMAGES_BUDGET: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(DEFAULT_DECODED_IMAGES_BYTES);
 
@@ -685,8 +706,10 @@ impl Renderer<'_> {
         }
         // Decoded, resized, or grid-fitted for this scale's pixels: a list keeps its scale
         // so zooming in never stretches a baked snap or skips grid-fitting on a later fractional zoom.
+        // A rotated image keeps its scale too when that decides whether it's smoothed (`smooths`).
+        let by_scale = matches!(&image, hayro_interpret::Image::Raster(r) if !r.interpolate());
         if self.ctx.recording()
-            && (image.width() > target_width || image.height() > target_height || (fit && rectilinear))
+            && (image.width() > target_width || image.height() > target_height || (fit && (rectilinear || by_scale)))
         {
             self.ctx.scale_bound();
         }
@@ -915,6 +938,23 @@ impl Renderer<'_> {
                             let paper_sized = area >= self.page_area * 0.35 || bounds.width() >= w * 0.90 || bounds.height() >= h * 0.90;
                             super::night::adapt(self.theme, &mut image, alpha.as_ref(), paper_sized, self.in_type3_glyph)
                         };
+                        if !self.in_type3_glyph {
+                            // A window's size is the whole image's, so a tile draws as the page does.
+                            let (w, h) = full_size.unwrap_or((image.width(), image.height()));
+                            let smooth = smooths(w, h, (extent_w, extent_h));
+                            if let Some(alpha) = alpha.as_mut() {
+                                // A mask of another size has an enlargement of its own.
+                                alpha.interpolate |= if (alpha.width, alpha.height) == (image.width(), image.height()) {
+                                    smooth
+                                } else {
+                                    smooths(alpha.width, alpha.height, (extent_w, extent_h))
+                                };
+                            }
+                            match &mut image {
+                                ImageData::Luma(d) => d.interpolate |= smooth,
+                                ImageData::Rgb(d) => d.interpolate |= smooth,
+                            }
+                        }
                         // An image and its mask are one picture, and a soft mask often holds the
                         // shapes (labels, outlines): enlarging the colours smoothly and the mask
                         // with nearest-neighbour drew some mask rows twice, so 4 pt bars of a
