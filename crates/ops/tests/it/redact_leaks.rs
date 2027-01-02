@@ -1952,6 +1952,121 @@ fn hybrid_parents_and_inherited_field_values_are_isolated() {
     assert!(!term_out.windows(b"SECRET_CLIP_TIP".len()).any(|w| w == b"SECRET_CLIP_TIP"), "remove_hidden_media left term-matching /TU on retained hybrid");
 }
 
+/// Sibling Form XObjects and ExtGState `/SMask /G` groups at the same nesting depth often reuse
+/// the same resource name (`/F1`) for completely different fonts (1-byte WinAnsi vs 2-byte Type0,
+/// inline dicts, unknown-width fonts, or Type 3 fonts). Font and Type 3 caches must never leak
+/// across sibling scopes.
+fn sibling_form_and_smask_scopes_do_not_collide_in_font_or_type3_caches() {
+    let cmap = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /U def 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfrange <0000> <00FF> <0000> endbfrange endcmap CMapName currentdict /CMap defineresource pop end end";
+    // 1. Sibling indirect Form XObjects at depth 1: /Fm1 defines /F1 as 1-byte Helvetica, /Fm2
+    // defines /F1 as a 2-byte Type0 Identity-H font drawing "keep SECRET tail" on one line.
+    // Under /Fm1's cached 1-byte Helvetica metrics, "keep " (10 bytes) advances twice as far,
+    // pushing "SECRET" out of the redaction box and misaligning surviving 2-byte CIDs.
+    let type0_line = b"BT /F1 16 Tf 10 150 Td <006B00650065007000200053004500430052004500540020007400610069006C> Tj ET";
+    let sibling_type0 = page_res(
+        "/Font << /F1 5 0 R >> /XObject << /Fm1 6 0 R /Fm2 7 0 R >>",
+        b"/Fm1 Do /Fm2 Do",
+        vec![
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 5 0 R >> >>",
+                b"BT /F1 16 Tf 20 50 Td (alpha) Tj ET",
+            ),
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 8 0 R >> >>",
+                type0_line,
+            ),
+            obj("<< /Type /Font /Subtype /Type0 /BaseFont /TestCID /Encoding /Identity-H /DescendantFonts [9 0 R] /ToUnicode 10 0 R >>"),
+            obj("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /TestCID /CIDSystemInfo << /Registry (Test) /Ordering (Identity) /Supplement 0 >> /DW 600 >>"),
+            stream("", cmap),
+        ],
+    );
+    let areas = secret_areas(&sibling_type0, None);
+    let out = redact_save(&sibling_type0, &Ask::new(areas)).unwrap();
+    let raw = scan(&out, None);
+    assert!(!holds(&raw, b"\0S\0E\0C\0R\0E\0T") && !holds(&raw, b"005300450043005200450054"), "sibling Form /F1 collision leaked 2-byte SECRET");
+    assert!(!holds(&raw, b"\0C\0R\0E\0T") && !holds(&raw, b"0043005200450054"), "sibling Form /F1 collision leaked tail of 2-byte SECRET");
+    let text = Document::from_bytes(out, None).unwrap().text_page(0).unwrap().text();
+    assert!(!text.contains("SECRET") && !text.contains("ECRET"), "extracted text still contains SECRET: {text:?}");
+    assert!(text.contains("keep") && text.contains("tail"), "surviving 2-byte text corrupted: {text:?}");
+    assert!(text.contains("alpha"), "unrelated sibling form text missing: {text:?}");
+
+    // 2. Sibling Form XObjects using inline (direct) /F1 dictionaries (no indirect Ref):
+    // /Fm1 has inline Helvetica (known: true), /Fm2 has inline custom font without /Widths
+    // (known: false, so any hit must remove the whole string rather than using Helvetica widths).
+    let sibling_inline = page_res(
+        "/Font << /F1 5 0 R >> /XObject << /Fm1 6 0 R /Fm2 7 0 R >>",
+        b"/Fm1 Do /Fm2 Do",
+        vec![
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>",
+                b"BT /F1 16 Tf 20 50 Td (alpha) Tj ET",
+            ),
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /CustomNoWidths >> >> >>",
+                b"BT /F1 20 Tf 20 150 Td (SECRET) Tj ET",
+            ),
+        ],
+    );
+    // Redact only the leading edge of SECRET (x 15..35): unknown-width font must drop the whole
+    // string so "ECRET" cannot survive under Helvetica's cached metrics.
+    let inline_out = redact_save(&sibling_inline, &Ask::new(vec![(0, vec![[15.0, 25.0, 35.0, 65.0]])])).unwrap();
+    assert!(!holds(&scan(&inline_out, None), b"ECRET"), "inline sibling /F1 collision reused known Helvetica widths");
+
+    // 3. Sibling Form XObjects where /Fm1 binds /F1 to Helvetica (type3 = None) and /Fm2 binds /F1
+    // to a Type 3 font whose glyph square reaches into the redaction area.
+    let sibling_type3 = page_res(
+        "/Font << /F1 5 0 R >> /XObject << /Fm1 6 0 R /Fm2 7 0 R >>",
+        b"/Fm1 Do /Fm2 Do",
+        vec![
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 5 0 R >> >>",
+                b"BT /F1 16 Tf 20 170 Td (label) Tj ET",
+            ),
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 8 0 R >> >>",
+                b"BT /F1 100 Tf 20 20 Td (a) Tj ET",
+            ),
+            obj("<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /sq 9 0 R >> /Encoding << /Type /Encoding /Differences [97 /sq] >> /FirstChar 97 /LastChar 97 /Widths [100] >>"),
+            stream("", b"100 0 0 0 1000 1000 d1 0 0 1000 1000 re f"),
+        ],
+    );
+    assert_eq!(pixel(&sibling_type3, None, 100, 120), [0, 0, 0], "Type 3 glyph square must render initially");
+    // Redact the right half of the 100x100 square (PDF x 20..120, y 20..120 => page y 80..180)
+    // so Helvetica's cached advance-center for 'a' (x ~47.8) stays outside the area; colliding
+    // with /Fm1's Helvetica (t3 = None) would leave black ink unredacted at (100, 120).
+    let t3_out = redact_save(&sibling_type3, &Ask::new(vec![(0, vec![[70.0, 75.0, 125.0, 185.0]])])).unwrap();
+    assert_eq!(pixel(&t3_out, None, 100, 120), [255, 255, 255], "sibling Form /F1 collision skipped Type 3 glyph cut");
+    assert_eq!(pixel(&t3_out, None, 50, 120), [0, 0, 0], "uncut half of Type 3 glyph should remain");
+
+    // 4. Cross-scope collision between an ExtGState /SMask /G group (depth 1) and a sibling Form
+    // XObject (depth 1) both binding /F1.
+    let smask_and_form = page_res(
+        "/Font << /F1 5 0 R >> /ExtGState << /GS1 6 0 R >> /XObject << /Fm2 8 0 R >>",
+        b"q /GS1 gs Q /Fm2 Do",
+        vec![
+            obj("<< /Type /ExtGState /SMask << /Type /Mask /S /Alpha /G 7 0 R >> >>"),
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 5 0 R >> >>",
+                b"BT /F1 16 Tf 20 50 Td (mask) Tj ET",
+            ),
+            stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 9 0 R >> >>",
+                type0_line,
+            ),
+            obj("<< /Type /Font /Subtype /Type0 /BaseFont /TestCID /Encoding /Identity-H /DescendantFonts [10 0 R] /ToUnicode 11 0 R >>"),
+            obj("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /TestCID /CIDSystemInfo << /Registry (Test) /Ordering (Identity) /Supplement 0 >> /DW 600 >>"),
+            stream("", cmap),
+        ],
+    );
+    let smask_areas = secret_areas(&smask_and_form, None);
+    let smask_out = redact_save(&smask_and_form, &Ask::new(smask_areas)).unwrap();
+    let smask_raw = scan(&smask_out, None);
+    assert!(!holds(&smask_raw, b"\0C\0R\0E\0T") && !holds(&smask_raw, b"0043005200450054"), "SMask /G /F1 collision leaked sibling Form 2-byte SECRET");
+    let smask_text = Document::from_bytes(smask_out, None).unwrap().text_page(0).unwrap().text();
+    assert!(!smask_text.contains("SECRET") && !smask_text.contains("ECRET"), "SMask collision left SECRET in text: {smask_text:?}");
+    assert!(smask_text.contains("keep") && smask_text.contains("tail"), "SMask collision corrupted surviving text: {smask_text:?}");
+}
+
 #[test]
 fn redaction_leaves_nothing_in_any_channel() {
     let cases: &[(&str, fn())] = &[
@@ -2001,6 +2116,7 @@ fn redaction_leaves_nothing_in_any_channel() {
         ("action_sweep_covers_all_owners_and_preserves_live_targets", action_sweep_covers_all_owners_and_preserves_live_targets),
         ("audit_hardening_form_and_action_edge_cases", audit_hardening_form_and_action_edge_cases),
         ("hybrid_parents_and_inherited_field_values_are_isolated", hybrid_parents_and_inherited_field_values_are_isolated),
+        ("sibling_form_and_smask_scopes_do_not_collide_in_font_or_type3_caches", sibling_form_and_smask_scopes_do_not_collide_in_font_or_type3_caches),
     ];
     for (name, case) in cases {
         eprintln!("case: {name}");

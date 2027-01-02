@@ -9,20 +9,28 @@
 //!   also match serial execution byte-for-byte across worker counts.
 //! - Pre-cancelled exports must return `ErrorKind::Cancelled` without writing any bytes.
 //!
-//! Planted bug (mutates only the host's parallel export request, never the invariant checks):
+//! - `copy_pages` parity & cancellation across empty, single-window, partial-batch, and
+//!   full-batch ranges for plain/HTML and Markdown copy plus pre-cancelled and mid-run cancelled
+//!   tokens.
+//!
+//! Planted bugs (mutate only the host's request, never the invariant checks):
 //! - `export-parallel-page-order`: swaps the last two pages in the parallel export call when
 //!   `page_count >= 8`, simulating out-of-order parallel chunk merging; caught by both byte-parity
 //!   and page-order invariants and shrunk to a minimal counterexample.
+//! - `copy-pages-drops-cancel-or-order`: reverses the last two 6-page windows or drops
+//!   cancellation on `copy_pages`; caught by serial-window parity, page-order, and cancellation
+//!   invariants and shrunk to a minimal counterexample.
 
 use crate::common;
-use reader_core::{CancelToken, Document, ErrorKind};
-use reader_export::{Format, Options, Report, TextMode, export};
+use reader_core::{Backend, Bitmap, CancelToken, DocInfo, Document, Error, ErrorKind, OutlineItem, PageContent, Point, Quad, Rasterizer, RawGlyph, RenderRequest, Result as CoreResult, Size, Transform};
+use reader_export::{Copy as ExportCopy, Format, Options, Pass, Report, TextMode, copy_pages, export, flow};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use tear_host::{Choice, ErasedTest, Failure, Host, HostCtx, Hosts, Test, TestInfo, World, expect_eq};
 
 const HOST: &str = "export-parallel";
 const BUG_PAGE_ORDER: &str = "export-parallel-page-order";
+const BUG_COPY_PAGES: &str = "copy-pages-drops-cancel-or-order";
 const MAX_STEPS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +78,19 @@ enum Action {
         threads: usize,
         mode: Mode,
     },
+    CopyPages {
+        page_count: usize,
+        start: usize,
+        len: usize,
+        cancel_mode: CopyCancelMode,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum CopyCancelMode {
+    None,
+    PreCancel,
+    MidRun,
 }
 
 struct Trial {
@@ -208,6 +229,68 @@ fn assert_page_order(label: &str, text: &str, pages: &[usize]) -> Result<(), Fai
     Ok(())
 }
 
+struct CopyCancelBackend {
+    pages: usize,
+    cancel_at: usize,
+    token: CancelToken,
+}
+
+impl Backend for CopyCancelBackend {
+    fn name(&self) -> &'static str {
+        "copy-cancel-probe"
+    }
+    fn page_count(&self) -> usize {
+        self.pages
+    }
+    fn page_size(&self, page: usize) -> CoreResult<Size> {
+        if page >= self.pages {
+            return Err(Error::page(page, self.pages));
+        }
+        Ok(Size { w: 612.0, h: 792.0 })
+    }
+    fn info(&self) -> DocInfo {
+        DocInfo::default()
+    }
+    fn outline(&self) -> Vec<OutlineItem> {
+        Vec::new()
+    }
+    fn content(&self, page: usize) -> CoreResult<PageContent> {
+        if page == self.cancel_at {
+            self.token.cancel();
+        }
+        let text = format!("Body marker {} on page {}.", page_token(page + 1), page + 1);
+        let q = Quad {
+            points: [
+                Point::new(72.0, 650.0),
+                Point::new(420.0, 650.0),
+                Point::new(420.0, 662.0),
+                Point::new(72.0, 662.0),
+            ],
+        };
+        Ok(PageContent {
+            glyphs: vec![RawGlyph { text, quad: q, size: 10.0, ..Default::default() }],
+            ..Default::default()
+        })
+    }
+    fn rasterizer(&self) -> &dyn Rasterizer {
+        self
+    }
+}
+
+impl Rasterizer for CopyCancelBackend {
+    fn render(&self, req: &RenderRequest, _cancel: &CancelToken) -> CoreResult<Bitmap> {
+        let side = ((64.0 * req.scale) as u32).max(1);
+        Ok(Bitmap {
+            width: side,
+            height: side,
+            data: vec![255; (side * side * 4) as usize],
+            page_to_pixel: Transform::scale(req.scale),
+            truncated: false,
+            provisional: false,
+        })
+    }
+}
+
 struct ParallelHost;
 
 impl Host for ParallelHost {
@@ -336,6 +419,120 @@ impl Host for ParallelHost {
                 }
                 Ok(())
             }
+            Action::CopyPages { page_count, start, len, cancel_mode } => {
+                let end = (start + len).min(page_count);
+                let range = start..end;
+                let planted = bug == Some(BUG_COPY_PAGES);
+
+                match cancel_mode {
+                    CopyCancelMode::None => {
+                        let path = trial.dir.join(format!("copy-{}.pdf", trial.seq));
+                        let build_pages = page_count.max(1);
+                        common::ok("write-copy-pdf", std::fs::write(&path, build_pdf(build_pages, false, true)))?;
+                        let doc = common::ok("open-copy-pdf", Document::open(&path))?;
+                        let cancel = CancelToken::new();
+                        let pass = common::ok("copy-pass", Pass::sample(&doc, &cancel))?;
+
+                        let mut serial = ExportCopy::default();
+                        let mut serial_md = ExportCopy::markdown();
+                        for w_start in (range.start..range.end).step_by(6) {
+                            let window: Vec<usize> = (w_start..(w_start + 6).min(range.end)).collect();
+                            let f = common::ok("copy-serial-flow", flow(&doc, &window, &pass, &cancel))?;
+                            for fb in &f.blocks {
+                                serial.block(&fb.block, None, None);
+                                serial_md.block(&fb.block, None, None);
+                            }
+                        }
+
+                        let mut copied = ExportCopy::default();
+                        let mut copied_md = ExportCopy::markdown();
+                        if planted && range.len() > 6 {
+                            // Planted defect: join the last two 6-page windows out of order.
+                            let split = range.end.saturating_sub(6).max(range.start);
+                            let mid = split.saturating_sub(6).max(range.start);
+                            common::ok("copy-planted-head", copy_pages(&doc, range.start..mid, &pass, &cancel, &mut copied))?;
+                            common::ok("copy-planted-tail", copy_pages(&doc, split..range.end, &pass, &cancel, &mut copied))?;
+                            common::ok("copy-planted-mid", copy_pages(&doc, mid..split, &pass, &cancel, &mut copied))?;
+                            common::ok("copy-planted-md-head", copy_pages(&doc, range.start..mid, &pass, &cancel, &mut copied_md))?;
+                            common::ok("copy-planted-md-tail", copy_pages(&doc, split..range.end, &pass, &cancel, &mut copied_md))?;
+                            common::ok("copy-planted-md-mid", copy_pages(&doc, mid..split, &pass, &cancel, &mut copied_md))?;
+                        } else {
+                            common::ok("copy-pages-plain", copy_pages(&doc, range.clone(), &pass, &cancel, &mut copied))?;
+                            common::ok("copy-pages-md", copy_pages(&doc, range.clone(), &pass, &cancel, &mut copied_md))?;
+                        }
+
+                        let (got_plain, got_html) = copied.finish_with_html();
+                        let (want_plain, want_html) = serial.finish_with_html();
+                        let got_md = copied_md.finish_markdown();
+                        let want_md = serial_md.finish_markdown();
+
+                        if range.is_empty() {
+                            expect_eq!("copy-pages-empty-plain", got_plain, String::new());
+                            expect_eq!("copy-pages-empty-html", got_html, String::new());
+                            expect_eq!("copy-pages-empty-md", got_md, String::new());
+                        } else {
+                            let pages: Vec<usize> = range.collect();
+                            assert_page_order("copy-pages-plain", &got_plain, &pages)?;
+                            assert_page_order("copy-pages-md", &got_md, &pages)?;
+                            expect_eq!("copy-pages-plain-parity", got_plain, want_plain);
+                            expect_eq!("copy-pages-html-parity", got_html, want_html);
+                            expect_eq!("copy-pages-md-parity", got_md, want_md);
+                        }
+                        Ok(())
+                    }
+                    CopyCancelMode::PreCancel => {
+                        let path = trial.dir.join(format!("copy-precancel-{}.pdf", trial.seq));
+                        let build_pages = page_count.max(1);
+                        common::ok("write-copy-pdf", std::fs::write(&path, build_pdf(build_pages, false, true)))?;
+                        let doc = common::ok("open-copy-pdf", Document::open(&path))?;
+                        let ok_tok = CancelToken::new();
+                        let pass = common::ok("copy-pass", Pass::sample(&doc, &ok_tok))?;
+                        let cancel = CancelToken::new();
+                        cancel.cancel();
+
+                        let call_tok = if planted { &ok_tok } else { &cancel };
+                        let mut out = ExportCopy::default();
+                        let err = match copy_pages(&doc, range, &pass, call_tok, &mut out) {
+                            Ok(()) => return Err(Failure::assert("copy-precancel-expected", "pre-cancelled copy_pages succeeded")),
+                            Err(e) => e,
+                        };
+                        if err.kind != ErrorKind::Cancelled {
+                            return Err(Failure::assert("copy-precancel-kind", format!("expected Cancelled, got {:?}", err.kind)));
+                        }
+                        expect_eq!("copy-precancel-empty-out", out.finish(), String::new());
+                        Ok(())
+                    }
+                    CopyCancelMode::MidRun => {
+                        let total = page_count.max(12);
+                        let run_end = end.max(12).min(total);
+                        let run_start = start.min(run_end.saturating_sub(1));
+                        let sample_tok = CancelToken::new();
+                        let mid_tok = CancelToken::new();
+                        let doc = Document::from_backend(Box::new(CopyCancelBackend {
+                            pages: total,
+                            cancel_at: run_start,
+                            token: mid_tok.clone(),
+                        }));
+                        // Sample on a fresh non-cancelling probe so Pass::sample completes cleanly.
+                        let sample_doc = Document::from_backend(Box::new(CopyCancelBackend {
+                            pages: total,
+                            cancel_at: usize::MAX,
+                            token: sample_tok.clone(),
+                        }));
+                        let pass = common::ok("copy-mid-pass", Pass::sample(&sample_doc, &sample_tok))?;
+                        let call_tok = if planted { &sample_tok } else { &mid_tok };
+                        let mut out = ExportCopy::default();
+                        let err = match copy_pages(&doc, run_start..run_end, &pass, call_tok, &mut out) {
+                            Ok(()) => return Err(Failure::assert("copy-midcancel-expected", "mid-run cancelled copy_pages succeeded")),
+                            Err(e) => e,
+                        };
+                        if err.kind != ErrorKind::Cancelled {
+                            return Err(Failure::assert("copy-midcancel-kind", format!("expected Cancelled, got {:?}", err.kind)));
+                        }
+                        Ok(())
+                    }
+                }
+            }
         }
     }
 
@@ -404,6 +601,27 @@ impl Test for ExportParallel {
                     c.push(Choice::exact(Action::Cancelled { page_count, threads, mode }).weight(2));
                 }
             }
+        }
+        // copy_pages parity across empty, single-window, partial-batch, and full/multi-batch ranges.
+        for (page_count, start, len) in [
+            (1usize, 0usize, 0usize),
+            (6, 0, 1),
+            (6, 0, 6),
+            (12, 2, 5),
+            (18, 0, 18),
+            (18, 3, 12),
+            (96, 0, 96),
+            (102, 0, 102),
+        ] {
+            let weight = if len > 6 { 8 } else { 4 };
+            c.push(Choice::exact(Action::CopyPages { page_count, start, len, cancel_mode: CopyCancelMode::None }).weight(weight));
+        }
+        // copy_pages pre-cancellation (including empty range 0..0) and mid-run cancellation.
+        for (page_count, start, len) in [(1usize, 0usize, 0usize), (18, 0, 18)] {
+            c.push(Choice::exact(Action::CopyPages { page_count, start, len, cancel_mode: CopyCancelMode::PreCancel }).weight(6));
+        }
+        for (page_count, start, len) in [(18usize, 0usize, 18usize), (102, 0, 102)] {
+            c.push(Choice::exact(Action::CopyPages { page_count, start, len, cancel_mode: CopyCancelMode::MidRun }).weight(6));
         }
         c
     }

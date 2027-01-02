@@ -308,3 +308,170 @@ fn parallel_markdown_and_text_match_serial_above_sample_threshold() {
         }
     }
 }
+
+struct CopyProbeBackend {
+    pages: usize,
+    caller: std::thread::ThreadId,
+    spawned_other: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    threads_seen: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<std::thread::ThreadId>>>,
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    cancel_on: Option<(usize, CancelToken)>,
+    panic_on: Option<usize>,
+}
+
+impl Backend for CopyProbeBackend {
+    fn name(&self) -> &'static str {
+        "copy-probe"
+    }
+    fn page_count(&self) -> usize {
+        self.pages
+    }
+    fn page_size(&self, page: usize) -> Result<Size> {
+        if page >= self.pages {
+            return Err(Error::page(page, self.pages));
+        }
+        Ok(Size { w: 612.0, h: 792.0 })
+    }
+    fn info(&self) -> DocInfo {
+        DocInfo::default()
+    }
+    fn outline(&self) -> Vec<OutlineItem> {
+        Vec::new()
+    }
+    fn content(&self, page: usize) -> Result<PageContent> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tid = std::thread::current().id();
+        if tid != self.caller {
+            self.spawned_other.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.threads_seen.lock().unwrap().insert(tid);
+        if self.panic_on == Some(page) {
+            panic!("synthetic neighbor panic on page {page}");
+        }
+        if let Some((at, token)) = &self.cancel_on
+            && page == *at
+        {
+            token.cancel();
+        }
+        let glyphs = vec![
+            glyph(&format!("Chapter {} heading", page + 1), 72.0, 700.0, 260.0, 714.0, 14.0),
+            glyph(&format!("Paragraph marker PAGE{:03} in body text.", page + 1), 72.0, 660.0, 420.0, 672.0, 10.0),
+        ];
+        Ok(PageContent { glyphs, ..Default::default() })
+    }
+    fn rasterizer(&self) -> &dyn Rasterizer {
+        self
+    }
+}
+
+impl Rasterizer for CopyProbeBackend {
+    fn render(&self, req: &RenderRequest, _cancel: &CancelToken) -> Result<Bitmap> {
+        let (w, h) = ((64.0 * req.scale) as u32, (64.0 * req.scale) as u32);
+        Ok(Bitmap { width: w.max(1), height: h.max(1), data: vec![255; (w.max(1) * h.max(1) * 4) as usize], page_to_pixel: Transform::scale(req.scale), truncated: false, provisional: false })
+    }
+}
+
+#[test]
+fn copy_pages_stays_inline_without_threads_matches_serial_and_honors_cancel() {
+    let spawned_other = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let threads_seen = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let max_workers = if cfg!(feature = "threads") {
+        std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16)
+    } else {
+        1
+    };
+    let batch_pages = max_workers * 6;
+    let pages = 18usize.max(batch_pages);
+    let doc = Document::from_backend(Box::new(CopyProbeBackend {
+        pages,
+        caller: std::thread::current().id(),
+        spawned_other: spawned_other.clone(),
+        threads_seen: threads_seen.clone(),
+        calls: calls.clone(),
+        cancel_on: None,
+        panic_on: None,
+    }));
+    let cancel = CancelToken::new();
+    let pass = reader_export::Pass::sample(&doc, &cancel).unwrap();
+
+    // Parity against serial 6-page window flows for both plain/HTML and Markdown copy.
+    let mut serial = reader_export::Copy::default();
+    let mut serial_md = reader_export::Copy::markdown();
+    for start in (0..18).step_by(6) {
+        let window: Vec<usize> = (start..(start + 6).min(18)).collect();
+        let f = reader_export::flow(&doc, &window, &pass, &cancel).unwrap();
+        for fb in &f.blocks {
+            serial.block(&fb.block, None, None);
+            serial_md.block(&fb.block, None, None);
+        }
+    }
+
+    spawned_other.store(false, std::sync::atomic::Ordering::Relaxed);
+    let mut copied = reader_export::Copy::default();
+    reader_export::copy_pages(&doc, 0..18, &pass, &cancel, &mut copied).unwrap();
+    #[cfg(not(feature = "threads"))]
+    assert!(!spawned_other.load(std::sync::atomic::Ordering::Relaxed), "copy_pages must not spawn OS threads when the threads feature is disabled");
+    assert_eq!(copied.finish_with_html(), serial.finish_with_html(), "copy_pages plain/HTML output diverged from serial windows");
+
+    let mut copied_md = reader_export::Copy::markdown();
+    reader_export::copy_pages(&doc, 0..18, &pass, &cancel, &mut copied_md).unwrap();
+    assert_eq!(copied_md.finish_markdown(), serial_md.finish_markdown(), "copy_pages Markdown output diverged from serial windows");
+
+    // A full batch of `max_workers` windows reads each window inline instead of spawning nested
+    // per-page worker pools (`max_workers * 6` threads).
+    threads_seen.lock().unwrap().clear();
+    let mut full_batch = reader_export::Copy::default();
+    reader_export::copy_pages(&doc, 0..batch_pages, &pass, &cancel, &mut full_batch).unwrap();
+    assert!(
+        threads_seen.lock().unwrap().len() <= max_workers,
+        "full copy_pages batch must stay within {max_workers} worker threads, saw {}",
+        threads_seen.lock().unwrap().len()
+    );
+
+    // Empty range succeeds cleanly.
+    let mut empty = reader_export::Copy::default();
+    reader_export::copy_pages(&doc, 0..0, &pass, &cancel, &mut empty).unwrap();
+    assert_eq!(empty.finish(), "");
+
+    // Pre-cancelled copy_pages returns Cancelled immediately without reading pages (even on 0..0).
+    let precancel = CancelToken::new();
+    precancel.cancel();
+    let before_calls = calls.load(std::sync::atomic::Ordering::Relaxed);
+    for range in [0..0, 0..18] {
+        let mut out = reader_export::Copy::default();
+        let err = reader_export::copy_pages(&doc, range, &pass, &precancel, &mut out).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Cancelled);
+        assert_eq!(out.finish(), "");
+    }
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), before_calls, "pre-cancelled copy_pages must not read pages");
+
+    // Mid-run cancellation returns Cancelled deterministically.
+    let mid_cancel = CancelToken::new();
+    let doc_cancel = Document::from_backend(Box::new(CopyProbeBackend {
+        pages: 18,
+        caller: std::thread::current().id(),
+        spawned_other: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        threads_seen: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        cancel_on: Some((0, mid_cancel.clone())),
+        panic_on: None,
+    }));
+    let mut out = reader_export::Copy::default();
+    let err = reader_export::copy_pages(&doc_cancel, 0..18, &pass, &mid_cancel, &mut out).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Cancelled);
+
+    // Single-window inline path preserves panic containment (e.g. panic during flow_edges).
+    let doc_panic = Document::from_backend(Box::new(CopyProbeBackend {
+        pages: 7,
+        caller: std::thread::current().id(),
+        spawned_other: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        threads_seen: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+        calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        cancel_on: None,
+        panic_on: Some(6),
+    }));
+    let mut out = reader_export::Copy::default();
+    let err = reader_export::copy_pages(&doc_panic, 0..6, &pass, &cancel, &mut out).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Render, "single-window inline path must catch panics as Render");
+}
