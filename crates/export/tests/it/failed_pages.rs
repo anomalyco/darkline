@@ -230,3 +230,81 @@ fn plain_text_reports_lowest_index_page_error_deterministically() {
         }
     }
 }
+
+struct TaggedCancelBackend {
+    pages: usize,
+    heading_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Backend for TaggedCancelBackend {
+    fn name(&self) -> &'static str {
+        "tagged-cancel"
+    }
+    fn page_count(&self) -> usize {
+        self.pages
+    }
+    fn page_size(&self, _page: usize) -> Result<Size> {
+        Ok(Size { w: 612.0, h: 792.0 })
+    }
+    fn info(&self) -> DocInfo {
+        DocInfo::default()
+    }
+    fn outline(&self) -> Vec<OutlineItem> {
+        Vec::new()
+    }
+    fn page_headings(&self, page: usize) -> Vec<reader_core::StructHeading> {
+        self.heading_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        vec![reader_core::StructHeading { level: 1, page: Some(page), mcids: vec![page as i32], text: Some(format!("Heading {}", page + 1)) }]
+    }
+    fn content(&self, page: usize) -> Result<PageContent> {
+        let glyphs = vec![
+            glyph(&format!("Section {} title", page + 1), 72.0, 700.0, 260.0, 714.0, 14.0),
+            glyph(&format!("Body sentence for page {} with stable words.", page + 1), 72.0, 660.0, 420.0, 672.0, 10.0),
+        ];
+        Ok(PageContent { glyphs, ..Default::default() })
+    }
+    fn rasterizer(&self) -> &dyn Rasterizer {
+        self
+    }
+}
+
+impl Rasterizer for TaggedCancelBackend {
+    fn render(&self, req: &RenderRequest, _cancel: &CancelToken) -> Result<Bitmap> {
+        let (w, h) = ((64.0 * req.scale) as u32, (64.0 * req.scale) as u32);
+        Ok(Bitmap { width: w.max(1), height: h.max(1), data: vec![255; (w.max(1) * h.max(1) * 4) as usize], page_to_pixel: Transform::scale(req.scale), truncated: false, provisional: false })
+    }
+}
+
+#[test]
+fn precancelled_convert_does_not_scan_tagged_headings() {
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let doc = Document::from_backend(Box::new(TaggedCancelBackend { pages: 40, heading_calls: calls.clone() }));
+    let pages: Vec<usize> = (0..40).collect();
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let err = reader_export::convert(&doc, &pages, &Options::default(), None, &cancel).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Cancelled);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0, "pre-cancelled convert must not call page_headings");
+}
+
+#[test]
+fn parallel_markdown_and_text_match_serial_above_sample_threshold() {
+    let doc = Document::from_backend(Box::new(PagesBackend::new(28)));
+    let pages: Vec<usize> = (0..28).collect();
+    let cancel = CancelToken::new();
+    for (format, text_mode) in [(Format::Markdown, TextMode::Paragraphs), (Format::Text, TextMode::Paragraphs)] {
+        let mut serial = Vec::new();
+        let r1 = reader_export::export(&doc, &pages, &Options { format, text_mode, page_markers: true, threads: 1, ..Default::default() }, None, &cancel, &mut serial).unwrap();
+        for threads in [2usize, 4, 8, 0] {
+            let mut par = Vec::new();
+            let rn = reader_export::export(&doc, &pages, &Options { format, text_mode, page_markers: true, threads, ..Default::default() }, None, &cancel, &mut par).unwrap();
+            assert_eq!(par, serial, "parallel export diverged for format={format:?} threads={threads}");
+            assert_eq!(rn.furniture_lines, r1.furniture_lines);
+            assert_eq!(rn.heading_source, r1.heading_source);
+            assert_eq!(rn.pages, r1.pages);
+            assert_eq!(rn.blocks.headings, r1.blocks.headings);
+            assert_eq!(rn.blocks.paragraphs, r1.blocks.paragraphs);
+            assert_eq!(rn.blocks.footnotes, r1.blocks.footnotes);
+        }
+    }
+}

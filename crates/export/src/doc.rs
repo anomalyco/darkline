@@ -1,4 +1,4 @@
-//! Pass 2, over the whole document in order: body size, vocabulary, running heads and feet,
+//! Pass 2, over the whole document: body size, vocabulary, running heads and feet,
 //! headings (the outline's heuristic, or the tags), then each page's lines classified into
 //! headings, paragraphs, lists, code, captions and footnotes, and paragraphs joined across
 //! blocks and pages.
@@ -20,18 +20,12 @@ pub enum HeadingSource {
     None,
 }
 
-/// What pass 2 found, for the report.
-#[derive(Default)]
-pub(crate) struct Counts {
-    pub furniture: usize,
-}
-
 pub(crate) struct Built {
     pub blocks: Vec<Block>,
     /// Each block's sources (`blocks`' order).
     pub sources: Vec<Src>,
     pub heading_source: Option<HeadingSource>,
-    pub counts: Counts,
+    pub furniture_lines: usize,
     /// Text left out of the blocks: running heads, feet and page numbers, vertical lines.
     pub left_out: Vec<Source>,
     /// Deterministic document-pass heuristic scan-step count (furniture/shapes/heads).
@@ -580,6 +574,103 @@ enum Pre {
     List(Vec<ListItem>),
 }
 
+/// A contiguous run of pages before the cross-page joins. Footnote numbers start at 1
+/// within each run; the page order determines their final offsets.
+#[derive(Default)]
+struct Classified {
+    out: Vec<Pre>,
+    left_out: Vec<Source>,
+    feet: Vec<(usize, Rect)>,
+    furniture_lines: usize,
+    scan_ops: Cell<usize>,
+    notes: u32,
+}
+
+impl Classified {
+    fn append(&mut self, mut next: Self) {
+        // A repeated mark uses its first id but still consumes a number. Offset both
+        // ends of each reference by the count of starts, including those duplicates.
+        if self.notes != 0 && next.notes != 0 {
+            let offset = |text: &mut Inline| {
+                for n in text.iter_mut().filter_map(|s| s.note.as_mut()) {
+                    *n += self.notes;
+                }
+            };
+            for block in &mut next.out {
+                match block {
+                    Pre::Block(Block::Footnote { n, text, .. }, _) => {
+                        if *n != 0 {
+                            *n += self.notes;
+                        }
+                        offset(text);
+                    }
+                    Pre::Block(Block::Title(t) | Block::Para(t) | Block::Caption(t) | Block::Heading { text: t, .. }, _) => offset(t),
+                    Pre::Block(Block::List { items, .. }, _) => items.iter_mut().for_each(|(_, _, t)| offset(t)),
+                    Pre::Block(Block::Code(_) | Block::Table { .. } | Block::Figure { .. } | Block::Page { .. }, _) => {}
+                    Pre::List(items) => items.iter_mut().for_each(|item| offset(&mut item.4)),
+                }
+            }
+        }
+        self.notes += next.notes;
+        self.out.extend(next.out);
+        self.left_out.extend(next.left_out);
+        self.feet.extend(next.feet);
+        self.furniture_lines += next.furniture_lines;
+        self.scan_ops.set(self.scan_ops.get().saturating_add(next.scan_ops.get()));
+    }
+}
+
+fn classify_pages(
+    mut drafts: Vec<PageDraft>,
+    workers: usize,
+    cancel: &CancelToken,
+    classify: impl Fn(&mut Classified, PageDraft) -> reader_core::Result<()> + Sync,
+) -> reader_core::Result<Classified> {
+    let batch = |pages: Vec<PageDraft>| -> reader_core::Result<Classified> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut result = Classified::default();
+            for d in pages {
+                if cancel.is_cancelled() {
+                    return Err(Error::cancelled());
+                }
+                classify(&mut result, d)?;
+            }
+            Ok(result)
+        }))
+        .unwrap_or_else(|_| Err(Error::new(reader_core::ErrorKind::Unsupported, "document classification failed")))
+    };
+    if workers <= 1 {
+        return batch(drafts);
+    }
+    reader_core::par::scope(|sc| {
+        let size = drafts.len().div_ceil(workers);
+        let mut jobs = Vec::new();
+        // Split from the end so each draft moves once. The caller takes the first run.
+        for start in (size..drafts.len()).step_by(size).rev() {
+            let pages = drafts.split_off(start);
+            jobs.push(sc.spawn(move || batch(pages)));
+        }
+        let first = batch(drafts);
+        let rest: Vec<_> = jobs
+            .into_iter()
+            .rev()
+            .map(|job| {
+                job.join().unwrap_or_else(|_| {
+                    Err(Error::new(reader_core::ErrorKind::Unsupported, "document classification failed"))
+                })
+            })
+            .collect();
+        if cancel.is_cancelled() {
+            return Err(Error::cancelled());
+        }
+        let mut result = first?;
+        for part in rest {
+            result.append(part?);
+        }
+        Ok(result)
+    })
+}
+
 /// A list item before nesting: its marker's x, its size, numbered, its number, its text, where.
 type ListItem = (f32, f32, bool, Option<u32>, Inline, Src);
 
@@ -1069,17 +1160,60 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
         return Err(Error::cancelled());
     }
     let scan_ops = Cell::new(0usize);
-    let mut counts = Counts::default();
     let sample = context.first().copied();
+    // Keep short reading windows on the caller; allow at least four pages per worker.
+    let workers = if drafts.len() < 8 { 1 } else { crate::worker_count(opts.threads).min(16).min(drafts.len() / 4) };
     // Pages read turned upright: their sources go back on the page as it's shown, at the end.
     let turns: HashMap<usize, crate::page::Turn> = drafts.iter().filter(|d| d.turn.on()).map(|d| (d.page, d.turn)).collect();
-    // Body size, vocabulary, running heads and feet: the pages' own, and the context's.
-    let mut own = Measures::default();
-    for d in &drafts {
-        if sample.is_none_or(|s| !s.pages.contains(&d.page)) {
-            own.measure(d, false);
+    // Heading discovery reads the raw glyph lines. Measuring the laid-out blocks can
+    // run alongside it: the two passes determine body size from different text.
+    let lines: Vec<HeadingLines> = drafts.iter_mut().filter_map(|d| d.heading_lines.take()).collect();
+    let has_heading_lines = !lines.is_empty();
+    let headings = move || -> reader_core::Result<_> {
+        // Consume `lines` inside the closure (FnOnce) so single-threaded and wasm32 runs drop it
+        // immediately after heading discovery instead of holding it for the rest of `build`.
+        let mut lines = lines;
+        if lines.is_empty() || tagged {
+            return Ok(None);
         }
-    }
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            if let Some(s) = sample {
+                let window: HashSet<usize> = lines.iter().map(|h| h.page()).collect();
+                lines.extend(s.heading_lines.iter().filter(|h| !window.contains(&h.page())).cloned());
+                lines.sort_by_key(|h| h.page());
+            }
+            Some(text_headings(&lines))
+        }))
+        .map_err(|_| Error::new(reader_core::ErrorKind::Unsupported, "heading discovery failed"))
+    };
+    let measure = || -> reader_core::Result<Measures> {
+        let mut own = Measures::default();
+        for d in &drafts {
+            if cancel.is_cancelled() {
+                return Err(Error::cancelled());
+            }
+            if sample.is_none_or(|s| !s.pages.contains(&d.page)) {
+                own.measure(d, false);
+            }
+        }
+        Ok(own)
+    };
+    let (own, found) = if workers > 1 && !tagged && has_heading_lines {
+        let (own, found) = reader_core::par::scope(|sc| {
+            let job = sc.spawn(headings);
+            let own = measure();
+            let found = job.join().unwrap_or_else(|_| {
+                Err(Error::new(reader_core::ErrorKind::Unsupported, "heading discovery failed"))
+            });
+            (own, found)
+        });
+        if cancel.is_cancelled() {
+            return Err(Error::cancelled());
+        }
+        (own?, found?)
+    } else {
+        (measure()?, headings()?)
+    };
     let Measures { pages: mut seen, sizes: mut by_size, mut vocab, mut furniture, mut figures, labels: mut label_numbers, mut shapes, .. } = own;
     for s in context {
         for (k, n) in &s.sizes {
@@ -1110,6 +1244,9 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
     // section's label on its first page, Full Circle's "NEWS"; the census's cover title, its feet
     // below). A small or thin figure at its place on most pages (a logo, a band every slide repeats)
     // is furniture too; a chart the size of a paragraph isn't.
+    if cancel.is_cancelled() {
+        return Err(Error::cancelled());
+    }
     let seen_len = seen.len();
     let furniture: HashMap<String, FurnitureBucket> = furniture.into_iter().map(|(k, v)| (k, FurnitureBucket::from_entries(v, &scan_ops))).collect();
     let shapes: HashMap<String, ShapesBucket> = shapes.into_iter().map(|(k, v)| (k, ShapesBucket::from_entries(v, seen_len, &scan_ops))).collect();
@@ -1120,8 +1257,8 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
     // one of the document's labels and its number its own, is the article's heading: unless it
     // stands at one place on most pages, as a running head naming the article would. Several
     // articles that happen to end a full page share its last line's place (Art 123, 131, 139, 144).
-    let article = |l: &Line, bucket: Option<&FurnitureBucket>| {
-        label(&l.text).is_some_and(|(w, _)| labels.contains(&w)) && bucket.is_none_or(|b| b.article_places_under(l, most_pages, &scan_ops))
+    let article = |l: &Line, bucket: &FurnitureBucket, ops: &Cell<usize>| {
+        label(&l.text).is_some_and(|(w, _)| labels.contains(&w)) && bucket.article_places_under(l, most_pages, ops)
     };
     // And copied, not only alike with its numbers folded away: the same text at its height on
     // another page (not an article's date under its title, another article's on a later page), or
@@ -1129,7 +1266,7 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
     // under articles' titles), or at its place on a quarter of the pages
     // (a section's number over each: "SECTION 3.1"). Not a figure's source note on a few ("Source
     // data: Table 1"), a calendar's dates (Full Circle's "05/07/2026").
-    let copied = |l: &Line, page: usize, bucket: Option<&FurnitureBucket>| {
+    let copied = |l: &Line, page: usize, bucket: &FurnitureBucket, ops: &Cell<usize>| {
         // A front matter's page number at its start or end ("iii", "iv"): the body's are arabic.
         let words: Vec<&str> = l.text.split_whitespace().collect();
         let front = words.len() > 1 && [words[0], words[words.len() - 1]].iter().any(|w| w.len() <= 5 && w.chars().all(|c| "ivxlc".contains(c)));
@@ -1137,20 +1274,18 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
             return true;
         }
         let offsets = page_offsets(&l.text, page);
-        if bucket.is_some_and(|b| b.copied_match(l, page, most_pages, &offsets, &scan_ops)) {
+        if bucket.copied_match(l, page, most_pages, &offsets, ops) {
             return true;
         }
-        shapes.get(&shape(&l.text)).is_some_and(|s| s.here_at_least_quarter(l, seen_len, &scan_ops))
+        shapes.get(&shape(&l.text)).is_some_and(|s| s.here_at_least_quarter(l, seen_len, ops))
     };
     // A line half again larger than every copy of it is a masthead over the first page (PLOS ONE's
     // name over the paper, its running heads small over the rest): the document's.
-    let masthead = |l: &Line, page: usize, bucket: Option<&FurnitureBucket>| bucket.is_some_and(|b| b.masthead(l, page, &scan_ops));
-    let repeated = |l: &Line, h: f32, page: usize| {
+    let repeated = |l: &Line, h: f32, page: usize, ops: &Cell<usize>| {
         let key = furniture_key(&l.text);
-        let bucket = furniture.get(&key);
-        bucket.is_some_and(|b| b.copies_edge_at_least(l, h, need, &scan_ops)) && !article(l, bucket) && !masthead(l, page, bucket) && copied(l, page, bucket)
+        furniture.get(&key).is_some_and(|b| b.copies_edge_at_least(l, h, need, ops) && !article(l, b, ops) && !b.masthead(l, page, ops) && copied(l, page, b, ops))
     };
-    let title_line = |l: &Line| furniture.get(&furniture_key(&l.text)).is_none_or(|b| b.title_line(l, &scan_ops));
+    let title_line = |l: &Line, ops: &Cell<usize>| furniture.get(&furniture_key(&l.text)).is_none_or(|b| b.title_line(l, ops));
     // Further in, on most pages: a heading or a code line at one place on many pages of a manual
     // (PostgreSQL's "Synopsis") is the text, a statement's account block on all of them isn't.
     let most = most_pages;
@@ -1158,10 +1293,10 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
         let here = |o: &Rect| (o.x0 - r.x0).abs() <= 2.0 && (o.y0 - r.y0).abs() <= 2.0 && (o.x1 - r.x1).abs() <= 2.0 && (o.y1 - r.y1).abs() <= 2.0;
         figures.iter().filter(|(_, o)| here(o)).map(|e| e.0).collect::<HashSet<usize>>().len() >= most
     };
-    let is_furniture = |l: &Line, h: f32, page: usize| {
-        (edge(l, h) && (page_number(&l.text) || repeated(l, h, page)))
+    let is_furniture = |l: &Line, h: f32, page: usize, ops: &Cell<usize>| {
+        (edge(l, h) && (page_number(&l.text) || repeated(l, h, page, ops)))
             || ((l.bbox.y0 < 0.2 * h || l.bbox.y1 > 0.8 * h || across(l))
-                && furniture.get(&furniture_key(&l.text)).is_some_and(|b| b.copies_place_at_least(l, h, most, &scan_ops)))
+                && furniture.get(&furniture_key(&l.text)).is_some_and(|b| b.copies_place_at_least(l, h, most, ops)))
     };
 
     // Headings.
@@ -1174,27 +1309,14 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
                 hs.push(H { level: (*level).clamp(1, 6), page: d.page, top: bbox.map(|b| b.y0), bottom: bbox.map(|b| b.y1), folded: fold(title), title: title.clone() });
             }
         }
-    } else {
-        let mut lines: Vec<HeadingLines> = drafts.iter_mut().filter_map(|d| d.heading_lines.take()).collect();
-        // A window of pages: the sample's pages around it decide sizes and levels as the whole
-        // document's would.
-        if let Some(s) = sample
-            && !lines.is_empty()
-        {
-            let window: HashSet<usize> = lines.iter().map(|h| h.page()).collect();
-            lines.extend(s.heading_lines.iter().filter(|h| !window.contains(&h.page())).cloned());
-            lines.sort_by_key(|h| h.page());
+    } else if let Some((flat, title)) = found {
+        source = Some(if flat.is_empty() { HeadingSource::None } else { HeadingSource::Text });
+        let shift = title.is_some() as u8;
+        if let Some(t) = title {
+            hs.push(H { level: 0, page: t.page, top: Some(t.top), bottom: Some(t.bottom), folded: fold(&t.title), title: t.title });
         }
-        if !lines.is_empty() {
-            let (flat, title) = text_headings(&lines);
-            source = Some(if flat.is_empty() { HeadingSource::None } else { HeadingSource::Text });
-            let shift = title.is_some() as u8;
-            if let Some(t) = title {
-                hs.push(H { level: 0, page: t.page, top: Some(t.top), bottom: Some(t.bottom), folded: fold(&t.title), title: t.title });
-            }
-            for h in flat {
-                hs.push(H { level: (h.level + shift).min(6), page: h.page, top: Some(h.top), bottom: Some(h.bottom), folded: fold(&h.title), title: h.title });
-            }
+        for h in flat {
+            hs.push(H { level: (h.level + shift).min(6), page: h.page, top: Some(h.top), bottom: Some(h.bottom), folded: fold(&h.title), title: h.title });
         }
     }
     // No title from the headings (numbered headings start after a title page): the first
@@ -1228,6 +1350,13 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
         by_page.entry(h.page).or_default().push(i);
     }
     let heading_of = |page: usize, l: &Line, text: &str| -> Option<usize> {
+        // Most body lines are nowhere near a heading. Fold the text only for candidates.
+        let mut candidates = by_page.get(&page)?.iter().copied().filter(|&i| match (hs[i].top, hs[i].bottom) {
+            (Some(t), Some(b)) => l.bbox.y1.min(b + 2.0) - l.bbox.y0.max(t - 2.0) > 0.0,
+            (Some(t), None) => l.bbox.y1 >= t - 2.0 && l.bbox.y0 <= t + 3.0 * l.size,
+            _ => l.size >= body * 0.95,
+        }).peekable();
+        candidates.peek()?;
         let f = fold(text);
         if f.chars().count() < 2 {
             return None;
@@ -1239,14 +1368,9 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
             (Some(a), Some(b)) if a.is_uppercase() && b.is_uppercase() => Some(fold(cs.as_str())),
             _ => None,
         };
-        by_page.get(&page)?.iter().copied().find(|&i| {
+        candidates.find(|&i| {
             let h = &hs[i];
-            let near = match (h.top, h.bottom) {
-                (Some(t), Some(b)) => l.bbox.y1.min(b + 2.0) - l.bbox.y0.max(t - 2.0) > 0.0,
-                (Some(t), None) => l.bbox.y1 >= t - 2.0 && l.bbox.y0 <= t + 3.0 * l.size,
-                _ => l.size >= body * 0.95,
-            };
-            near && (whole_words(&h.title, &h.folded, &f) || capped.as_ref().is_some_and(|c| c.chars().count() >= 2 && whole_words(&h.title, &h.folded, c)))
+            whole_words(&h.title, &h.folded, &f) || capped.as_ref().is_some_and(|c| c.chars().count() >= 2 && whole_words(&h.title, &h.folded, c))
         })
     };
     // Where an internal link goes: a heading at (or just below) its destination.
@@ -1264,12 +1388,8 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
         }
     };
 
-    let mut out: Vec<Pre> = Vec::new();
-    let mut left_out: Vec<Source> = Vec::new();
-    let mut notes = 0u32;
-    // Lines of a page's foot row printed once, set after its body (`foot_row`): where they are.
-    let mut feet: Vec<(usize, Rect)> = Vec::new();
-    for mut d in drafts {
+    let classified = classify_pages(drafts, workers, cancel, |batch, mut d| {
+        let Classified { out, left_out, notes, feet, furniture_lines, scan_ops } = batch;
         let (h, page) = (d.size.h, d.page);
         left_out.extend(d.left.iter().map(|r| Source { page, rect: Rect::EMPTY, chars: r.clone() }));
         // Each page's start (the writers mark it, or break the page, as asked).
@@ -1299,7 +1419,7 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
         for l in &all {
             if edge(l, h) && outermost(&l.bbox) {
                 let pn = page_number(&l.text);
-                if pn || repeated(l, h, d.page) {
+                if pn || repeated(l, h, d.page, scan_ops) {
                     let key = (l.bbox.y0.to_bits(), l.bbox.y1.to_bits(), l.size.to_bits(), pn);
                     match head_seen.get_mut(&key) {
                         None => {
@@ -1406,7 +1526,7 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
                     runs.push(Run::Float(Block::Table { rows, header_rows, method, spans, widths }, Src::region(page, bbox, lines)))
                 }
                 Item::Figure { bbox, lines, .. } if !opts.keep_furniture && (bbox.width() < 0.15 * d.size.w || bbox.height() < 0.15 * h) && repeated_figure(&bbox) => {
-                    counts.furniture += 1;
+                    *furniture_lines += 1;
                     left_out.extend(Src::region(page, bbox, lines).lines);
                 }
                 Item::Figure { path, bbox, lines } => runs.push(Run::Float(Block::Figure { path, alt: String::new() }, Src::region(page, bbox, lines))),
@@ -1418,7 +1538,7 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
                     let opens: Vec<bool> = (0..lines.len())
                         .map(|k| {
                             let (l, next) = (&lines[k], lines.get(k + 1));
-                            next.is_some_and(|n| goes_on(l, n) && !is_furniture(n, h, page)) && title_line(l)
+                            next.is_some_and(|n| goes_on(l, n) && !is_furniture(n, h, page, scan_ops)) && title_line(l, scan_ops)
                         })
                         .collect();
                     let mut cur: Vec<Line> = Vec::new();
@@ -1430,13 +1550,13 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
                         // its name): the page's, its own line after its body, not in the paragraph
                         // the reading order would have it in.
                         if !opts.keep_furniture {
-                            let furn = !opens[k] && is_furniture(&l, h, page);
+                            let furn = !opens[k] && is_furniture(&l, h, page, scan_ops);
                             if !opens[k] && !furn && l.bbox.y1 > 0.9 * h && beside_head(&l) {
                                 foot_row.push(l);
                                 continue;
                             }
                             if furn || (!opens[k] && beside_head(&l)) || lone_foot(&l) {
-                                counts.furniture += 1;
+                                *furniture_lines += 1;
                                 left_out.extend(Src::of(page, std::slice::from_ref(&l)).lines);
                                 continue;
                             }
@@ -1557,8 +1677,8 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
                     if (l.bbox.x0 - x0).abs() < 2.0 * l.size
                         && let Some((m, _)) = note_mark(l)
                     {
-                        notes += 1;
-                        marks.entry(m).or_insert(notes);
+                        *notes += 1;
+                        marks.entry(m).or_insert(*notes);
                     }
                 }
             }
@@ -1592,7 +1712,7 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
                         let mut spans = std::mem::take(&mut l.spans);
                         match start {
                             Some((m, k)) => {
-                                flush(&mut cur, &mut out, &referenced);
+                                flush(&mut cur, out, &referenced);
                                 strip_front(&mut spans, k);
                                 for s in &mut spans {
                                     s.sup = false;
@@ -1608,11 +1728,11 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
                             },
                         }
                     }
-                    flush(&mut cur, &mut out, &referenced);
+                    flush(&mut cur, out, &referenced);
                 }
                 Run::Lines(mut ls) => {
                     // References to the page's footnotes.
-                    for l in &mut ls {
+                    for l in ls.iter_mut().filter(|l| l.spans.iter().any(|s| s.sup)) {
                         let mut spans = Vec::with_capacity(l.spans.len());
                         for mut s in std::mem::take(&mut l.spans) {
                             if !s.sup {
@@ -1632,7 +1752,7 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
                         }
                         l.spans = spans;
                     }
-                    classify(ls, page, body, &vocab, &labels, &mut out);
+                    classify(ls, page, body, &vocab, &labels, out);
                 }
             }
         }
@@ -1641,7 +1761,9 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
             feet.extend(src.lines.first().map(|s| (page, s.rect)));
             out.push(Pre::Block(Block::Para(l.spans), src));
         }
-    }
+        Ok(())
+    })?;
+    let Classified { mut out, mut left_out, feet, furniture_lines, scan_ops: page_ops, .. } = classified;
 
     // A figure's words that it didn't take in as labels (a legend, a panel's labels beside its
     // pictures: in its region, set smaller than the body) stay paragraphs of their own: they neither
@@ -1846,7 +1968,7 @@ pub(crate) fn build(mut drafts: Vec<PageDraft>, tagged: bool, opts: &Options, co
         }
         left_out.iter_mut().for_each(back);
     }
-    Ok(Built { blocks, sources, heading_source: source, counts, left_out, scan_ops: scan_ops.get() })
+    Ok(Built { blocks, sources, heading_source: source, furniture_lines, left_out, scan_ops: scan_ops.get().saturating_add(page_ops.get()) })
 }
 
 /// A run of lines (no headings in it) on page `page` as code, a caption, lists and paragraphs.
