@@ -129,7 +129,7 @@ enum SampleTarget {
 
 impl Tool {
     /// A text mark: marks the selection.
-    fn marks(self) -> bool {
+    pub fn marks(self) -> bool {
         matches!(self, Tool::Highlight | Tool::Underline | Tool::StrikeOut)
     }
     /// Drawing, the one mode.
@@ -1252,7 +1252,7 @@ fn place_note(s: &mut App, page: usize, at: [f64; 2]) {
 /// The annotation under a page point, topmost first, from the shown document's own listing:
 /// microseconds, no editor (`Document::annot_at`).
 /// A note's marker first: it's drawn at one size at any zoom, not over its rectangle.
-pub(super) fn hit(s: &App, page: usize, pt: [f64; 2]) -> Option<reader_core::outline::PageAnnot> {
+pub(crate) fn hit(s: &App, page: usize, pt: [f64; 2]) -> Option<reader_core::outline::PageAnnot> {
     hit_in(s.tab()?, page, pt)
 }
 

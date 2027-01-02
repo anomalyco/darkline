@@ -687,6 +687,8 @@ fn blocked(s: &App) -> bool {
         || !s.window_focused
         || s.space.is_some()
         || s.panning.is_some()
+        || s.finger.is_some()
+        || s.finger_hold.is_some()
         || s.split_drop.is_some()
         || s.drop_hover
         || s.custom.open
