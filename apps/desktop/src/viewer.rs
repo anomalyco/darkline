@@ -237,7 +237,12 @@ fn hit(tab: &Tab, x: f32, y: f32) -> (usize, Point) {
     tab.view.layout.to_page(Point::new(tab.view.scroll[0] + x, tab.view.scroll[1] + y))
 }
 
-fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
+/// `Drag::data` tag on `pages`'s `.on_drag` marking a gesture claimed by single-finger scroll/catch,
+/// so a subsequent `Move`/`Up` arriving after `App::finger` was cleared mid-drag (blur, tab switch,
+/// pinch) is cleanly ignored without suppressing `edge_scroll` for tool/annotation touch drags.
+const FINGER_DRAG: f32 = 1.0;
+
+fn on_drag(s: &mut App, side: Option<usize>, raw_clicks: u32, finger_tap: bool, d: &mut Drag, tx: &mut rune::Tx) {
     // Finding form fields, the pages take clicks for its blanks alone.
     if crate::edit::find_fields::active(s) {
         return;
@@ -265,8 +270,15 @@ fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
     if tab.view.layout.is_empty() || tab.view.pinch != 1.0 {
         return;
     }
+    let tab_id = tab.id;
     let (p, pt) = hit(tab, d.x, d.y);
     let grid = tab.view.layout.arrange.grid();
+    let finger = d.touch() && d.clicks <= 1 && !s.edit.mk.tool.marks();
+    // Never fall through to selection or tap handling on a cancelled touch or on a non-Down
+    // touch event whose finger scroll state was already cleared (focus loss, tab switch, pinch).
+    if finger && (d.cancelled() || (d.phase != Phase::Down && !finger_tap)) {
+        return;
+    }
     // Cmd+Shift+Click (macOS) / Ctrl+Shift+Click (Linux/Windows): SyncTeX inverse search.
     if !grid && d.phase == Phase::Down && d.clicks <= 1 && mods.cmd && mods.shift && crate::synctex::inverse_click(s, p, pt.x, pt.y) {
         return;
@@ -279,13 +291,24 @@ fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
         t.edit.selected.clear();
     }
     // In the grid a press picks the page, as in the thumbnails, and a double click opens it;
-    // a drag still selects text.
-    if grid && d.phase == Phase::Down {
+    // a drag still selects text. A finger may be about to scroll: its tap picks, as it lifts.
+    if grid && d.phase == if finger { Phase::Up } else { Phase::Down } {
         if d.clicks == 2 {
             crate::arrange::open(s, p);
             return;
         }
         crate::nav::jump(s, |s| crate::edit::pages::pick(s, p, mods));
+    }
+    // A finger scrolls the pages where a mouse's drag selects their text (`finger_drag` has the
+    // rest of the press, but for a tap's lift). A text mark that's on marks what it's dragged over,
+    // and a double tap selects, as the mouse's do.
+    if finger && d.phase != Phase::Up {
+        if d.phase == Phase::Down {
+            let focus = focused_split_side(s);
+            s.finger = Some(Finger { tab: tab_id, side, focus, at: [d.x, d.y], scrolled: false, caught: false, clicks: raw_clicks });
+            d.data = FINGER_DRAG;
+        }
+        return;
     }
     let Ok(tp) = doc.text_page(p) else { return };
     let caret = tp.caret_at(pt);
@@ -311,6 +334,10 @@ fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
             }
         }
         Phase::Up => {
+            // A finger's tap began no selection; what was selected lets go, as on a mouse's press.
+            if finger {
+                tab.view.selection = None;
+            }
             let click = tab.view.selection.is_none_or(|sel| sel.is_empty());
             if tab.view.selection.is_some_and(|sel| sel.is_empty()) {
                 tab.view.selection = None;
@@ -333,6 +360,188 @@ fn on_drag(s: &mut App, d: &mut Drag, tx: &mut rune::Tx) {
         }
     }
     crate::edit::markup::after_select(s, d.phase);
+}
+
+/// A finger on the pages that scrolls them: its tab, pane side, focused split side after press,
+/// last pane point, whether it has scrolled (its lift is then no tap), whether touchdown caught
+/// a coasting view (so lifting without dragging settles the catch instead of clicking), and the
+/// raw Rune click count of its press.
+#[derive(Clone, Copy, Debug)]
+pub struct Finger {
+    tab: u64,
+    side: Option<usize>,
+    focus: Option<usize>,
+    at: [f32; 2],
+    scrolled: bool,
+    caught: bool,
+    clicks: u32,
+}
+
+impl Finger {
+    pub(crate) fn clicks(self) -> u32 {
+        self.clicks
+    }
+}
+
+/// Outcome of handing a primary pointer drag event to the touch scroll state machine.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FingerDrag {
+    /// Not an active finger scroll/catch event; proceed to normal drag handling.
+    None,
+    /// Consumed by finger scroll, catch-tap, cancel, or stale tab/pane mismatch.
+    Handled,
+    /// Unscrolled, uncaught finger lifted cleanly on the same tab and pane: run tap in `on_drag`.
+    Tap,
+}
+
+fn focused_split_side(s: &App) -> Option<usize> {
+    crate::split::shown(s).then(|| s.split.as_ref().map(|sp| sp.focus)).flatten()
+}
+
+/// Whether `s`'s currently focused tab and split pane still match the gesture's `(tab, side, focus)`
+/// and the pane receiving `event_side`.
+fn pane_matches(s: &App, tab: u64, side: Option<usize>, focus: Option<usize>, event_side: Option<usize>) -> bool {
+    side == event_side && s.tab().map(|t| t.id) == Some(tab) && focused_split_side(s) == focus
+}
+
+/// The rest of a finger's press that scrolls (`App::finger`, set by `on_drag` where no tool took the
+/// press): the pages follow it and coast on when it lifts moving. The page canvas has its own camera,
+/// so Rune's touch scrolling, which is for its scroll views, doesn't reach it.
+fn finger_drag(s: &mut App, side: Option<usize>, raw_clicks: u32, d: &Drag, tx: &mut rune::Tx) -> FingerDrag {
+    let Some(f) = s.finger.filter(|_| d.phase != Phase::Down && d.touch()) else {
+        return FingerDrag::None;
+    };
+    if !pane_matches(s, f.tab, f.side, f.focus, side) || s.tab().is_none_or(|t| t.view.pinch != 1.0) {
+        s.finger = None;
+        s.finger_click_offset = s.finger_click_offset.max(raw_clicks.max(f.clicks));
+        return FingerDrag::Handled;
+    }
+    // Cancelled: a second finger came down to pinch, or a hold took over (`finger_hold`).
+    // Rune's `CancelPointer` does not clear `press_clicks`, so exclude this cancelled press from
+    // the next touch click run (a fresh `d.clicks == 1` press clears the offset automatically).
+    if d.cancelled() {
+        s.finger = None;
+        s.finger_click_offset = s.finger_click_offset.max(raw_clicks.max(f.clicks));
+        return FingerDrag::Handled;
+    }
+    if d.phase == Phase::Up {
+        s.finger = None;
+        if !f.scrolled {
+            // Catching a coasting view without dragging settles the catch: never click a link,
+            // clear selection, or pick a grid page on lift, and exclude it from the next click run.
+            if f.caught {
+                s.finger_click_offset = s.finger_click_offset.max(raw_clicks.max(f.clicks));
+                return FingerDrag::Handled;
+            }
+            return FingerDrag::Tap;
+        }
+    } else {
+        s.finger = Some(Finger { at: [d.x, d.y], scrolled: true, ..f });
+    }
+    let moved = s.finger_pan(f.at[0] - d.x, f.at[1] - d.y);
+    if d.phase == Phase::Up {
+        if s.finger_fling([-d.velocity[0], -d.velocity[1]], tx.clock()) {
+            tx.wake_after(std::time::Duration::ZERO);
+        }
+    } else if !moved {
+        tx.live_only();
+    }
+    FingerDrag::Handled
+}
+
+/// A finger held still on the pages: on text, with no tool on, it selects the word there, dragging on
+/// extends it by words, and the selection's menu opens as it lifts. Anywhere else it's a right-click.
+fn finger_hold(s: &mut App, side: Option<usize>, d: &mut Drag, tx: &mut rune::Tx) {
+    /// `Drag::data` of a hold that selects.
+    const SELECTS: f32 = 1.0;
+    match d.phase {
+        Phase::Down => {
+            s.finger = None;
+            s.finger_hold = None;
+            s.finger_click_offset = 0;
+            let before = (s.active, s.split.as_ref().map(|sp| sp.focus));
+            let dismissed = crate::link_preview::dismiss(s);
+            crate::split::pressed(s, side);
+            if let Some(tab_id) = hold_selects(s, d) {
+                d.data = SELECTS;
+                s.finger_hold = Some((tab_id, side, focused_split_side(s)));
+            } else {
+                let changed = dismissed || (s.active, s.split.as_ref().map(|sp| sp.focus)) != before;
+                context_press_focused(s, [d.x, d.y], d.window, changed, tx);
+            }
+        }
+        _ if d.data != SELECTS || d.cancelled() => {
+            if d.phase == Phase::Up || d.cancelled() {
+                s.finger_hold = None;
+            }
+        }
+        Phase::Move => {
+            let Some((hold_tab, hold_side, hold_focus)) = s.finger_hold else { return };
+            if !pane_matches(s, hold_tab, hold_side, hold_focus, side) {
+                s.finger_hold = None;
+                return;
+            }
+            edge_scroll(s, d, tx);
+            let Some(tab) = s.tab_mut().filter(|t| t.id == hold_tab && !t.start && t.error.is_none() && !t.view.layout.is_empty()) else {
+                s.finger_hold = None;
+                return;
+            };
+            let (p, pt) = hit(tab, d.x, d.y);
+            let Some(tp) = tab.doc.as_ref().and_then(|doc| doc.text_page(p).ok()) else { return };
+            if let Some(sel) = &mut tab.view.selection {
+                sel.extend(&tp, tp.caret_at(pt));
+            }
+        }
+        Phase::Up => {
+            let Some((hold_tab, hold_side, hold_focus)) = s.finger_hold.take() else { return };
+            if !pane_matches(s, hold_tab, hold_side, hold_focus, side) || !crate::export::has_selection(s) {
+                return;
+            }
+            let page = s
+                .tab()
+                .filter(|t| t.id == hold_tab && !t.start && t.error.is_none() && !t.view.layout.is_empty())
+                .and_then(|t| t.doc.as_ref()?.text_page(hit(t, d.x, d.y).0).ok());
+            let Some(tp) = page else { return };
+            crate::plugins::selection(s, &tp);
+            offer_primary(s, tx);
+            crate::chrome::page_menu_at(s, (d.x, d.y), d.window[0], d.window[1], tx);
+        }
+    }
+}
+
+/// The word under a held finger selected, returning its tab id. None where there's no text,
+/// or the press is a tool's, a scroll bar's or an annotation's.
+fn hold_selects(s: &mut App, d: &Drag) -> Option<u64> {
+    /// How far off a character a finger still means it, in view points.
+    const NEAR: f32 = 12.0;
+    if crate::edit::markup::busy(s) || s.edit.mk.tool.marks() || s.snapshot.on || s.edit.cr.on || crate::edit::measure::active(s) || crate::edit::tool_palette::placing(s) {
+        return None;
+    }
+    let tab = s.tab().filter(|t| !t.start && t.error.is_none())?;
+    let doc = tab.doc.clone()?;
+    let l = &tab.view.layout;
+    if l.is_empty() || l.arrange.grid() || !l.zoom.is_finite() || l.zoom <= 0.0 || tab.view.pinch != 1.0 || (bars_on(s, tab) && bar_at(&tab.view, s.viewport, d.x, d.y, BAR_STRIP).is_some()) {
+        return None;
+    }
+    let near = NEAR / l.zoom;
+    let (p, pt) = hit(tab, d.x, d.y);
+    if crate::edit::markup::hit(s, p, [pt.x as f64, pt.y as f64]).is_some() {
+        return None;
+    }
+    let tp = doc.text_page(p).ok()?;
+    let i = tp.char_near(pt)?;
+    let r = tp.chars[i].quad.bbox();
+    if pt.x < r.x0 - near || pt.x > r.x1 + near || pt.y < r.y0 - near || pt.y > r.y1 + near {
+        return None;
+    }
+    let sel = Selection::start(&tp, i, Granularity::Word);
+    if sel.is_empty() {
+        return None;
+    }
+    let tab = s.tab_mut()?;
+    let id = tab.id;
+    tab.view.selection = Some(sel);
+    Some(id)
 }
 
 /// The text a drag, double or triple click selected goes on Linux's primary selection, for a
@@ -1027,6 +1236,7 @@ fn wheel(s: &mut App, e: WheelEvent, tx: &mut rune::Tx) -> bool {
     s.alt_tap = None;
     let dismissed = crate::link_preview::dismiss(s);
     if e.mods.cmd {
+                s.clear_finger();
                 s.pinch(-e.dy / 200.0, [e.x, e.y]);
                 tx.wake_after(std::time::Duration::from_millis(60));
                 if !dismissed {
@@ -1061,6 +1271,7 @@ fn wheel(s: &mut App, e: WheelEvent, tx: &mut rune::Tx) -> bool {
 }
 
 fn magnify(s: &mut App, e: MagnifyEvent, tx: &mut rune::Tx) -> bool {
+    s.clear_finger();
     let dismissed = crate::link_preview::dismiss(s);
     s.pinch(e.delta, [e.x, e.y]);
     if e.phase == GesturePhase::Ended && !e.wheel {
@@ -1072,6 +1283,53 @@ fn magnify(s: &mut App, e: MagnifyEvent, tx: &mut rune::Tx) -> bool {
         }
     }
     true
+}
+
+/// A right-click on the pages of the pane on `side`, at its point `at` (`window` in the window's):
+/// the menu of what's there.
+fn context_press(s: &mut App, side: Option<usize>, at: [f32; 2], window: [f32; 2], tx: &mut rune::Tx) {
+    let before = (s.active, s.split.as_ref().map(|sp| sp.focus));
+    let dismissed = crate::link_preview::dismiss(s);
+    crate::split::pressed(s, side);
+    let changed = dismissed || (s.active, s.split.as_ref().map(|sp| sp.focus)) != before;
+    context_press_focused(s, at, window, changed, tx);
+}
+
+/// Context-menu dispatch on the already-focused target pane.
+fn context_press_focused(s: &mut App, at: [f32; 2], window: [f32; 2], changed: bool, tx: &mut rune::Tx) {
+    let ([x, y], [wx, wy]) = (at, window);
+    if !s.tab().is_some_and(|t| !t.start && t.error.is_none() && t.doc.is_some() && !t.view.layout.is_empty()) {
+        if !changed {
+            tx.live_only();
+        }
+        return;
+    }
+    if s.tab().is_some_and(|t| bars_on(s, t) && bar_at(&t.view, s.viewport, x, y, BAR_STRIP).is_some()) {
+        if !changed {
+            tx.live_only();
+        }
+        return;
+    }
+    // Finding form fields: the pages take clicks for its blanks alone.
+    if crate::edit::find_fields::active(s) {
+        if !changed {
+            tx.live_only();
+        }
+        return;
+    }
+    // On a stamp placed here: its own menu.
+    if crate::edit::stamping::context_menu(s, x, y, crate::own_menu::At::Point(wx, wy)) {
+        return;
+    }
+    // On another annotation (a highlight, a shape, a text box): its menu, not the page's.
+    if crate::edit::markup::context_menu(s, x, y, crate::own_menu::At::Point(wx, wy)) {
+        return;
+    }
+    // On what the page draws, with the Edit tool on: its own.
+    if crate::edit::elements::context_menu(s, x, y, crate::own_menu::At::Point(wx, wy)) {
+        return;
+    }
+    crate::chrome::page_menu_at(s, (x, y), wx, wy, tx)
 }
 
 /// A pane's pages: `shown` is its tab and view, `side` its place in a split (`None`: the only
@@ -1130,11 +1388,41 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
         })
         .pointer_buttons([PointerButton::Primary, PointerButton::Middle])
         .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut rune::Tx| {
+            let raw_clicks = d.clicks;
             // A press in the other pane focuses it, and still acts there.
             let dismissed_chooser = d.phase == Phase::Down && side == Some(0) && crate::split::choosing(s);
-            if d.phase == Phase::Down {
+            let caught = if d.phase == Phase::Down {
+                // Record whether the target pane was coasting before `split::pressed` halts it
+                // (including a synced split's follower pane driven by the focused pane's coast),
+                // so a catch tap on a coasting page never clicks, edits, or clears selection.
+                let target_coasting = match (side, &s.split) {
+                    (Some(p), Some(sp)) if sp.focus != p && crate::split::other(s).is_some() => {
+                        let synced = sp.sync.is_some() && !sp.adjusting;
+                        crate::split::other_view(s).is_some_and(|(_, v)| v.coasting())
+                            || (synced && s.tab().is_some_and(|t| t.view.coasting()))
+                    }
+                    _ => s.tab().is_some_and(|t| t.view.coasting()),
+                };
+                s.finger = None;
+                s.finger_hold = None;
                 crate::link_preview::dismiss(s);
                 crate::split::pressed(s, side);
+                // Preserve `finger_click_offset` only across a continuing touch click run (`clicks > 1`)
+                // on the same focused pane; any fresh run, pane switch, or non-touch press resets it.
+                if !d.touch() || raw_clicks <= 1 {
+                    s.finger_click_offset = 0;
+                }
+                target_coasting
+            } else {
+                false
+            };
+            // Normalize touch click count for all downstream handlers (markup, measure, tool palette,
+            // selection) so swallowed catch taps and cancelled presses never inflate `d.clicks`.
+            if d.touch() {
+                d.clicks = if caught { 1 } else { raw_clicks.saturating_sub(s.finger_click_offset).max(1) };
+                if d.cancelled() {
+                    s.finger_click_offset = s.finger_click_offset.max(raw_clicks);
+                }
             }
             if !dismissed_chooser && bar_drag(s, d, tx) {
                 return;
@@ -1147,47 +1435,40 @@ fn pages(app: &App, k: &Kit, dark: bool, side: Option<usize>, shown: Option<(&Ta
                     crate::edit::placement::hover(s, at, tx);
                 }
             } else if button == PointerButton::Primary {
-                edge_scroll(s, d, tx);
-                on_drag(s, d, tx);
+                // Touching a coasting page always catches the motion first before any tool,
+                // annotation, 3D, or SyncTeX handler can fire on the flying content.
+                if d.phase == Phase::Down
+                    && caught
+                    && d.touch()
+                    && !crate::edit::find_fields::active(s)
+                    && let Some(tab) = s.tab().filter(|t| !t.start && t.error.is_none() && t.doc.is_some() && !t.view.layout.is_empty() && t.view.pinch == 1.0)
+                {
+                    let focus = focused_split_side(s);
+                    s.finger = Some(Finger { tab: tab.id, side, focus, at: [d.x, d.y], scrolled: false, caught: true, clicks: raw_clicks });
+                    d.data = FINGER_DRAG;
+                    return;
+                }
+                match finger_drag(s, side, raw_clicks, d, tx) {
+                    FingerDrag::Handled => {}
+                    FingerDrag::Tap => {
+                        d.clicks = 1;
+                        on_drag(s, side, raw_clicks, true, d, tx);
+                    }
+                    FingerDrag::None => {
+                        // A non-Down event of a gesture originally claimed by finger scroll/catch
+                        // whose `s.finger` was cleared mid-drag (blur, tab switch, pinch): ignore.
+                        if d.phase != Phase::Down && d.data == FINGER_DRAG {
+                            return;
+                        }
+                        edge_scroll(s, d, tx);
+                        on_drag(s, side, raw_clicks, false, d, tx);
+                    }
+                }
             }
         })
-        .on_secondary_press_local(move |s: &mut App, p: rune::PointerEvent, tx: &mut rune::Tx| {
-            let before = (s.active, s.split.as_ref().map(|sp| sp.focus));
-            let dismissed = crate::link_preview::dismiss(s);
-            crate::split::pressed(s, side);
-            if !s.tab().is_some_and(|t| !t.start && t.error.is_none() && t.doc.is_some() && !t.view.layout.is_empty()) {
-                if !dismissed && (s.active, s.split.as_ref().map(|sp| sp.focus)) == before {
-                    tx.live_only();
-                }
-                return;
-            }
-            if s.tab().is_some_and(|t| bars_on(s, t) && bar_at(&t.view, s.viewport, p.x, p.y, BAR_STRIP).is_some()) {
-                if !dismissed && (s.active, s.split.as_ref().map(|sp| sp.focus)) == before {
-                    tx.live_only();
-                }
-                return;
-            }
-            // Finding form fields: the pages take clicks for its blanks alone.
-            if crate::edit::find_fields::active(s) {
-                if !dismissed && (s.active, s.split.as_ref().map(|sp| sp.focus)) == before {
-                    tx.live_only();
-                }
-                return;
-            }
-            // On a stamp placed here: its own menu.
-            if crate::edit::stamping::context_menu(s, p.x, p.y, crate::own_menu::At::Point(p.window_x, p.window_y)) {
-                return;
-            }
-            // On another annotation (a highlight, a shape, a text box): its menu, not the page's.
-            if crate::edit::markup::context_menu(s, p.x, p.y, crate::own_menu::At::Point(p.window_x, p.window_y)) {
-                return;
-            }
-            // On what the page draws, with the Edit tool on: its own.
-            if crate::edit::elements::context_menu(s, p.x, p.y, crate::own_menu::At::Point(p.window_x, p.window_y)) {
-                return;
-            }
-            crate::chrome::page_menu_at(s, (p.x, p.y), p.window_x, p.window_y, tx)
-        })
+        .on_secondary_press_local(move |s: &mut App, p: PointerEvent, tx: &mut rune::Tx| context_press(s, side, [p.x, p.y], [p.window_x, p.window_y], tx))
+        .long_press_pointer_kinds([rune::PointerKind::Touch])
+        .on_long_press_drag(move |s: &mut App, d: &mut Drag, tx: &mut rune::Tx| finger_hold(s, side, d, tx))
         .on_pointer_move_local(move |s: &mut App, p: PointerEvent, tx: &mut rune::Tx| {
             let shifted = tx.mods().shift;
             let (px, py, pressing) = (p.x, p.y, p.pressing);
@@ -2601,6 +2882,115 @@ mod tests {
         wheel_at(&mut rt, WheelEvent::new(0.0, 0.0).precise(true).phase(GesturePhase::Ended));
         let y = view(&rt.state).scroll[1];
         assert!((y - 14.0).abs() <= 1.0, "expected ~14.0 pt from 40 x 0.35 pt touchpad events, got {y}");
+    }
+
+    /// #1290: on a touchscreen one finger selected text and never scrolled. It now scrolls the pages
+    /// 1:1 and coasts, leaving what's selected; held on a word it selects from there and opens the
+    /// selection's menu. A mouse's drag still selects, and a text mark that's on keeps the finger.
+    #[test]
+    fn issue_1290_one_finger_scrolls_and_a_hold_selects() {
+        use rune::TouchPhase::{Ended, Moved, Started};
+        let fresh = || {
+            let mut s = readable_preview_app();
+            (s.viewport, s.canvas) = ([800.0, 600.0], [800.0, 600.0]);
+            // The second page, which has the text, from the middle of the window.
+            let v = &mut s.tab_mut().unwrap().view;
+            v.scroll = [0.0, v.layout.tops[1] - 300.0];
+            v.apply_scroll([800.0, 600.0], 1.0);
+            pane_rt(s)
+        };
+        let from = view(&fresh().state).scroll[1];
+        // The middle of a character near the start of the text's first line, and one later in it.
+        let words = |s: &App| {
+            let t = s.tab().unwrap();
+            let tp = t.doc.as_ref().unwrap().text_page(1).unwrap();
+            let line = tp.lines[0].chars.clone();
+            [line.start + 1, line.end - 2].map(|i| {
+                let c = tp.chars[i].quad.bbox();
+                let at = t.view.layout.to_view(1, Point::new((c.x0 + c.x1) / 2.0, (c.y0 + c.y1) / 2.0));
+                (at.x - t.view.scroll[0], at.y - t.view.scroll[1])
+            })
+        };
+        let text = |s: &App| {
+            let t = s.tab().unwrap();
+            t.view.selection.and_then(|sel| t.doc.as_ref().unwrap().selection_text(&sel).ok()).unwrap_or_default()
+        };
+        let drag = |rt: &mut rune::Runtime<App>, x: f32, y: f32, rest: f64| {
+            rt.touch(1, Started, x, y, 0.0);
+            frame(rt);
+            for i in 1..=10 {
+                rt.touch(1, Moved, x, y - 10.0 * i as f32, 0.016 * f64::from(i));
+                frame(rt);
+            }
+            rt.touch(1, Ended, x, y - 100.0, 0.16 + rest);
+            rt.frame(0.0);
+        };
+
+        let mut rt = fresh();
+        let [(x, y), (x2, y2)] = words(&rt.state);
+        drag(&mut rt, x, y, 0.5);
+        assert!((view(&rt.state).scroll[1] - from - 100.0).abs() <= 1.0, "{:?}", view(&rt.state).scroll);
+        assert!(view(&rt.state).selection.is_none() && !view(&rt.state).coasting());
+
+        let mut rt = fresh();
+        drag(&mut rt, x, y, 0.0);
+        assert!(view(&rt.state).coasting());
+        let mut frames = 0;
+        while view(&rt.state).coasting() {
+            frame(&mut rt);
+            frames += 1;
+            assert!(frames < 600, "the coast never landed");
+        }
+        assert!(view(&rt.state).scroll[1] > from + 150.0);
+
+        let mut rt = fresh();
+        rt.touch(1, Started, x, y, 0.0);
+        for _ in 0..40 {
+            frame(&mut rt);
+        }
+        let word = text(&rt.state);
+        assert!(!word.is_empty() && !word.contains(' '), "{word:?}");
+        rt.touch(1, Moved, x2, y2, 0.8);
+        frame(&mut rt);
+        rt.touch(1, Ended, x2, y2, 0.9);
+        frame(&mut rt);
+        let held = text(&rt.state);
+        assert!(held.starts_with(&word) && held.len() > word.len(), "{held:?}");
+        assert!(rt.state.own_menu.is_some());
+        assert_eq!(view(&rt.state).scroll[1], from);
+
+        // Off the text a hold is still the right-click it was, its menu there after the lift.
+        let mut rt = fresh();
+        rt.touch(1, Started, x, 150.0, 0.0);
+        for _ in 0..40 {
+            frame(&mut rt);
+        }
+        assert!(rt.state.own_menu.is_some() && view(&rt.state).selection.is_none());
+        rt.touch(1, Ended, x, 150.0, 0.8);
+        frame(&mut rt);
+        assert!(rt.state.own_menu.is_some());
+
+        let mut rt = fresh();
+        rt.pointer_down(x, y);
+        frame(&mut rt);
+        rt.pointer_move(x2, y2);
+        frame(&mut rt);
+        rt.pointer_up(x2, y2);
+        frame(&mut rt);
+        assert!(!text(&rt.state).is_empty());
+        assert_eq!(view(&rt.state).scroll[1], from);
+        let selected = view(&rt.state).selection;
+        drag(&mut rt, x, y, 0.5);
+        assert_eq!(view(&rt.state).selection, selected, "a finger's scroll keeps the selection");
+
+        let mut rt = fresh();
+        rt.state.edit.mk.tool = crate::edit::markup::Tool::Highlight;
+        rt.touch(1, Started, x, y, 0.0);
+        frame(&mut rt);
+        rt.touch(1, Moved, x2, y2, 0.1);
+        frame(&mut rt);
+        assert!(!text(&rt.state).is_empty());
+        assert_eq!(view(&rt.state).scroll[1], from);
     }
 
     /// #707: a phased Linux/BSD Wayland touchpad flick (Began -> Moved -> Ended with

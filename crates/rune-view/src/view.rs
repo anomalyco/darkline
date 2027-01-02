@@ -549,6 +549,10 @@ const SYNTH_TRACKPAD_MOMENTUM: bool = cfg!(all(
 const VELOCITY_WINDOW: f64 = 0.06;
 const FLING_HOLD: f64 = 0.10;
 const MIN_COAST_VELOCITY: f32 = 40.0;
+/// Minimum finger release velocity (pt/s) required to launch touchscreen momentum coasting,
+/// matching Rune's `touch_machine.rs` (`TOUCH_MIN_FLING_VEL = 250.0`) so slow positioning drags
+/// stop cleanly where the finger lifts while real flicks coast naturally.
+const TOUCH_MIN_FLING_VEL: f32 = 250.0;
 const MAX_COAST_VELOCITY: f32 = 8000.0;
 const COAST_STOP_VELOCITY: f64 = 1.0;
 /// Exponential deceleration rate (s^-1, iOS normal 0.998 / ms).
@@ -2113,38 +2117,66 @@ impl View {
                 self.settle(viewport);
                 self.gesture = Gesture::Return { from, at: inst };
             } else if synth && !e.cancelled {
-                let mut vel = self.trackpad.release(event_time);
-                let speed = vel[0].hypot(vel[1]);
-                if speed > f64::from(MAX_COAST_VELOCITY) {
-                    let k = f64::from(MAX_COAST_VELOCITY) / speed;
-                    vel[0] *= k;
-                    vel[1] *= k;
-                }
-                let pos = [
-                    (f64::from(self.scroll[0]) + f64::from(self.wheel_fraction[0])).clamp(0.0, f64::from(max[0])),
-                    (f64::from(self.scroll[1]) + f64::from(self.wheel_fraction[1])).clamp(0.0, f64::from(max[1])),
-                ];
-                for i in 0..2 {
-                    if (vel[i] < 0.0 && pos[i] <= 0.0) || (vel[i] > 0.0 && pos[i] >= f64::from(max[i])) {
-                        vel[i] = 0.0;
-                    }
-                }
-                if vel[0].hypot(vel[1]) > COAST_STOP_VELOCITY {
-                    self.coast = Some(Coast {
-                        last_time: now,
-                        pos,
-                        vel,
-                        last_scroll: self.scroll,
-                        size: [self.layout.width, self.layout.height],
-                    });
-                    self.gesture = Gesture::Momentum { axes };
-                } else {
-                    self.gesture = Gesture::Idle;
-                }
+                let vel = self.trackpad.release(event_time);
+                self.start_coast(vel, axes, viewport, now, COAST_STOP_VELOCITY);
             } else {
                 self.trackpad.reset();
                 self.gesture = if e.cancelled || synth { Gesture::Idle } else { Gesture::Momentum { axes } };
             }
+        }
+    }
+
+    /// Coast on from here at `vel` content points a second (`Self::step_coast`), unless that goes
+    /// only past the ends.
+    fn start_coast(&mut self, mut vel: [f64; 2], axes: Option<[bool; 2]>, viewport: [f32; 2], now: f64, min_vel: f64) {
+        let speed = vel[0].hypot(vel[1]);
+        if !now.is_finite() || !speed.is_finite() {
+            self.gesture = Gesture::Idle;
+            return;
+        }
+        if speed > f64::from(MAX_COAST_VELOCITY) {
+            let k = f64::from(MAX_COAST_VELOCITY) / speed;
+            vel[0] *= k;
+            vel[1] *= k;
+        }
+        let max = [(self.layout.width - viewport[0]).max(0.0), (self.layout.height - viewport[1]).max(0.0)];
+        let pos = [
+            (f64::from(self.scroll[0]) + f64::from(self.wheel_fraction[0])).clamp(0.0, f64::from(max[0])),
+            (f64::from(self.scroll[1]) + f64::from(self.wheel_fraction[1])).clamp(0.0, f64::from(max[1])),
+        ];
+        for i in 0..2 {
+            if (vel[i] < 0.0 && pos[i] <= 0.0) || (vel[i] > 0.0 && pos[i] >= f64::from(max[i])) {
+                vel[i] = 0.0;
+            }
+        }
+        let remaining = vel[0].hypot(vel[1]);
+        if remaining > COAST_STOP_VELOCITY && remaining >= min_vel {
+            self.coast = Some(Coast {
+                last_time: now,
+                pos,
+                vel,
+                last_scroll: self.scroll,
+                size: [self.layout.width, self.layout.height],
+            });
+            self.gesture = Gesture::Momentum { axes };
+        } else {
+            self.gesture = Gesture::Idle;
+        }
+    }
+
+    /// A finger on a touchscreen dragged the pages by `d` content points: they follow it on both
+    /// axes, stopping at the ends, with what the device pixel rounds off carried to its next move.
+    pub fn finger_pan(&mut self, d: [f32; 2], viewport: [f32; 2], scale: f32) {
+        self.stop_scroll_motion();
+        self.gesture = Gesture::Idle;
+        self.pan_fractional(d, false, viewport, scale);
+    }
+
+    /// The finger lifted at `vel` content points a second: the pages coast on, as after a
+    /// touchpad's flick. Every platform: none sends momentum for a touchscreen's drag.
+    pub fn finger_fling(&mut self, vel: [f32; 2], viewport: [f32; 2], now: f64) {
+        if now.is_finite() && vel[0].is_finite() && vel[1].is_finite() && self.pinch == 1.0 {
+            self.start_coast(vel.map(f64::from), None, viewport, now, f64::from(TOUCH_MIN_FLING_VEL));
         }
     }
 
