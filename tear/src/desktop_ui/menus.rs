@@ -57,8 +57,8 @@ fn check(s: &App) -> Result<(), String> {
             MenuLocation::App => "",
             _ => return Err("unexpected menu location".into()),
         };
-        let recent = top.item_id() == "open-recent";
-        let sub = (top.is_submenu() && !recent).then(|| top.item_id());
+        let dynamic = matches!(top.item_id(), "open-recent" | "move-tab-to-window");
+        let sub = (top.is_submenu() && !dynamic).then(|| top.item_id());
         if let Some(id) = sub {
             if !groups.insert((home, id)) || top.children().is_none_or(|cs| cs.is_empty() || cs.iter().any(MenuItem::is_submenu)) {
                 return Err(format!("empty, repeated or nested submenu {home}/{id}"));
@@ -73,7 +73,7 @@ fn check(s: &App) -> Result<(), String> {
             if !seen.insert(id) { return Err(format!("duplicate command {id} in {home}")); }
             let c = commands::by_id(id).ok_or_else(|| format!("unknown command {id}"))?;
             if home != (if c.is_app_menu() { "" } else { c.menu() }) || sub != c.sub().map(|m| m.english())
-                || item.is_enabled() != c.is_enabled(s) || (!recent && item.action().is_none()) {
+                || item.is_enabled() != c.is_enabled(s) || (!dynamic && item.action().is_none()) {
                 return Err(format!("wrong location or action for {id} in {home}/{sub:?}"));
             }
             if (id.starts_with("export-") || matches!(id, "save-as-pdfa" | "save-as-pdf")) && (home, sub) != ("File", Some("Export")) {
@@ -105,7 +105,10 @@ fn popup(rows: &[Row], home: &str, sub: Option<&str>, seen: &mut BTreeSet<&'stat
     for row in rows {
         let Row::Item(item) = row else { continue };
         let id = item.item_id();
-        if !item.children().is_empty() && id != "open-recent" {
+        if id.starts_with("focus-win-") && home == "Window" {
+            continue;
+        }
+        if !item.children().is_empty() && !matches!(id, "open-recent" | "move-tab-to-window") {
             if home.is_empty() {
                 popup(item.children(), id, None, seen)?;
             } else {
@@ -115,7 +118,7 @@ fn popup(rows: &[Row], home: &str, sub: Option<&str>, seen: &mut BTreeSet<&'stat
             }
             continue;
         }
-        let c = if id == "open-recent" {
+        let c = if matches!(id, "open-recent" | "move-tab-to-window") {
             commands::by_id(id)
         } else {
             id.parse::<usize>().ok().and_then(|i| commands::all().get(i))
