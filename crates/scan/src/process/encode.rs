@@ -119,30 +119,37 @@ fn smooth(g: &[u8], w: usize, h: usize) -> Vec<u8> {
 /// stroke beside dark ones stays, the paper's faint show-through doesn't. `r`: the window's half
 /// side. One byte a pixel, 1 black.
 fn sauvola(g: &[u8], w: usize, h: usize, r: usize, k: f64) -> Vec<u8> {
-    let iw = w + 1;
-    let (mut s1, mut s2) = (vec![0u64; iw * (h + 1)], vec![0u64; iw * (h + 1)]);
-    for y in 0..h {
-        let (mut a, mut b) = (0u64, 0u64);
-        for x in 0..w {
-            let v = g[y * w + x] as u64;
-            a += v;
-            b += v * v;
-            s1[(y + 1) * iw + x + 1] = s1[y * iw + x + 1] + a;
-            s2[(y + 1) * iw + x + 1] = s2[y * iw + x + 1] + b;
-        }
-    }
-    let area = |s: &[u64], x0: usize, y0: usize, x1: usize, y1: usize| (s[y1 * iw + x1] + s[y0 * iw + x0] - s[y0 * iw + x1] - s[y1 * iw + x0]) as f64;
+    // Each band of rows slides per-column sums of the window's rows [lo, hi) down, then sums along
+    // the row: the same integers as two page-sized integral images, without their 131 MB of peak
+    // memory at A4 300 dpi. Bands in parallel: -22 to -26 ms on 8 threads.
     let mut ink = vec![0u8; w * h];
-    for y in 0..h {
+    let band = |y: usize| (vec![[0i64; 2]; w], vec![[0i64; 2]; w + 1], y.saturating_sub(r), y.saturating_sub(r));
+    super::raster::par_rows(&mut ink, w, band, |(c, p, lo, hi), y, ink| {
         let (y0, y1) = (y.saturating_sub(r), (y + r + 1).min(h));
+        let mut add = |row: usize, s: i64| {
+            for (c, &v) in c.iter_mut().zip(&g[row * w..][..w]) {
+                let v = v as i64;
+                *c = [c[0] + s * v, c[1] + s * v * v];
+            }
+        };
+        for row in *hi..y1 {
+            add(row, 1);
+        }
+        for row in *lo..y0 {
+            add(row, -1);
+        }
+        (*lo, *hi) = (y0, y1);
+        for x in 0..w {
+            p[x + 1] = [p[x][0] + c[x][0], p[x][1] + c[x][1]];
+        }
         for x in 0..w {
             let (x0, x1) = (x.saturating_sub(r), (x + r + 1).min(w));
             let n = ((y1 - y0) * (x1 - x0)) as f64;
-            let m = area(&s1, x0, y0, x1, y1) / n;
-            let sd = (area(&s2, x0, y0, x1, y1) / n - m * m).max(0.0).sqrt();
-            ink[y * w + x] = ((g[y * w + x] as f64) < m * (1.0 + k * (sd / 128.0 - 1.0))) as u8;
+            let m = (p[x1][0] - p[x0][0]) as f64 / n;
+            let sd = ((p[x1][1] - p[x0][1]) as f64 / n - m * m).max(0.0).sqrt();
+            ink[x] = ((g[y * w + x] as f64) < m * (1.0 + k * (sd / 128.0 - 1.0))) as u8;
         }
-    }
+    });
     ink
 }
 
