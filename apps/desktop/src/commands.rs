@@ -303,7 +303,9 @@ pub fn has_ocr_candidate(s: &App) -> bool {
 
 /// Whether the open document has at least one recognised OCR page layer ready to embed.
 pub fn has_ocr_layer(s: &App) -> bool {
-    s.tab().and_then(|t| t.doc.as_ref()).is_some_and(|d| DocKind::Ocr.supports(d) && (0..d.page_count()).any(|p| d.ocr_page(p).is_some()))
+    // The menu bar asks this every turn (`menu::shown`) and the walk locks once a page, ~4 ns a
+    // page (~85 µs a turn on 20,000). Every OCR page bumps `text_epoch`, so 0 means none.
+    s.tab().and_then(|t| t.doc.as_ref()).is_some_and(|d| DocKind::Ocr.supports(d) && d.text_epoch() > 0 && (0..d.page_count()).any(|p| d.ocr_page(p).is_some()))
 }
 
 /// Whether the open document supports signatures (inspecting and verifying them).
