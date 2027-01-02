@@ -27,6 +27,7 @@ const BUG_DUP_KIDS: &str = "redact-dup-kids-drops-area";
 const BUG_FORM_CHOICE_CO: &str = "redact-leaks-choice-index-and-co";
 const BUG_DEEP_ACTION_SWEEP: &str = "redact-leaves-deep-next-or-outline-action";
 const BUG_HYBRID_INHERITED: &str = "redact-leaks-hybrid-or-inherited-value";
+const BUG_FONT_CACHE_SCOPE: &str = "redact-font-cache-scope-collision";
 const HOST: &str = "session";
 /// Unredacted gray level of each page's 30 x 30 full-page scan image (ASCII `'x'`, 120).
 const IMG_BG: u8 = b'x';
@@ -63,6 +64,14 @@ const ANNOTS: [(usize, Option<&str>, &str); 8] = [
 /// a note's text.
 const HIDDEN: [&str; 3] = ["HOTEL", "OSCAR", "KILO"];
 
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum FontScopeCase {
+    SiblingType0,
+    SiblingInline,
+    SiblingType3,
+    SmaskAndForm,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Target {
     /// Every place a search finds the word (the agent's query).
@@ -91,6 +100,10 @@ pub enum Action {
     /// `ReplacePages`), verifying surviving children keep inherited values, annotation secrets and
     /// unshared ancestor keys are removed, and undo/redo restores cleanly.
     RedactHybridInherited { multi_source: bool },
+    /// Redact sibling Form XObjects and `/SMask /G` groups binding `/F1` to distinct fonts
+    /// (1-byte Helvetica vs 2-byte Type0 `/Identity-H`, inline `/Font`, and Type 3), verifying
+    /// zero leaked redacted text/ink and intact surviving text.
+    RedactFontScope { case: FontScopeCase },
     Rotate { page: usize },
     Delete { page: usize },
     Move { from: usize, to: usize },
@@ -656,6 +669,7 @@ pub enum Call {
     RedactFormChoiceCo { multi_source: bool },
     RedactDeepActionSweep { reverse_order: bool },
     RedactHybridInherited { multi_source: bool },
+    RedactFontScope { case: FontScopeCase },
     Rotate { page: usize },
     Delete { page: usize },
     Move { from: usize, to: usize },
@@ -709,6 +723,16 @@ pub struct HybridInheritedOutcome {
     pub undo_restored: bool,
 }
 
+/// Black-box outcome of sibling-scope `/F1` font and Type 3 cache isolation during redaction.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FontScopeOutcome {
+    pub leaked_raw: bool,
+    pub leaked_text: bool,
+    pub leaked_ink: bool,
+    pub surviving_ok: bool,
+    pub undo_restored: bool,
+}
+
 /// A page as a reader sees it: the fixture words a search finds, its letters sorted, the /NM of its
 /// annotations, the 4 rotated candidate pixels for page 0's `/Im#201` patch (at 0, 90, 180, 270
 /// degrees clockwise), and the 3 image slot sample pixels.
@@ -741,6 +765,7 @@ pub enum Reply {
     FormChoiceCo(FormChoiceCoOutcome),
     DeepActionSweep(DeepActionSweepOutcome),
     HybridInherited(HybridInheritedOutcome),
+    FontScope(FontScopeOutcome),
     Saved(Saved),
     Refused(String),
 }
@@ -1222,6 +1247,212 @@ fn redact_hybrid_inherited(app: &mut Session, multi_source: bool) -> Result<Repl
     }))
 }
 
+fn font_scope_page_pdf(res: &str, content: &str, extra: Vec<String>) -> Vec<u8> {
+    let mut objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << {res} >> /Contents 4 0 R >>"),
+        stream("", content),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+    ];
+    objs.extend(extra);
+    common::pdf(&objs)
+}
+
+fn pixel_at(doc: &Document, x: u32, y: u32) -> Result<[u8; 3], Failure> {
+    let b = ok("font-scope-render", doc.render(&RenderRequest { annotations: false, ..RenderRequest::page(0, 1.0) }, &CancelToken::new()))?;
+    let idx = ((y.min(b.height.saturating_sub(1)) * b.width + x.min(b.width.saturating_sub(1))) * 4) as usize;
+    Ok([b.data[idx], b.data[idx + 1], b.data[idx + 2]])
+}
+
+fn redact_font_scope(app: &mut Session, case: FontScopeCase) -> Result<Reply, Failure> {
+    const CMAP: &str = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /U def 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfrange <0000> <00FF> <0000> endbfrange endcmap CMapName currentdict /CMap defineresource pop end end";
+    const TYPE0_LINE: &str = "BT /F1 16 Tf 10 150 Td <006B00650065007000200053004500430052004500540020007400610069006C> Tj ET";
+
+    let pdf_bytes = match case {
+        FontScopeCase::SiblingType0 => font_scope_page_pdf(
+            "/Font << /F1 5 0 R >> /XObject << /Fm1 6 0 R /Fm2 7 0 R >>",
+            "/Fm1 Do /Fm2 Do",
+            vec![
+                stream("/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 5 0 R >> >>", "BT /F1 16 Tf 20 50 Td (alpha) Tj ET"),
+                stream("/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 8 0 R >> >>", TYPE0_LINE),
+                "<< /Type /Font /Subtype /Type0 /BaseFont /TestCID /Encoding /Identity-H /DescendantFonts [9 0 R] /ToUnicode 10 0 R >>".to_string(),
+                "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /TestCID /CIDSystemInfo << /Registry (Test) /Ordering (Identity) /Supplement 0 >> /DW 600 >>".to_string(),
+                stream("", CMAP),
+            ],
+        ),
+        FontScopeCase::SiblingInline => font_scope_page_pdf(
+            "/Font << /F1 5 0 R >> /XObject << /Fm1 6 0 R /Fm2 7 0 R >>",
+            "/Fm1 Do /Fm2 Do",
+            vec![
+                stream("/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>", "BT /F1 16 Tf 20 50 Td (alpha) Tj ET"),
+                stream("/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /CustomNoWidths >> >> >>", "BT /F1 20 Tf 20 150 Td (SECRET) Tj ET"),
+            ],
+        ),
+        FontScopeCase::SiblingType3 => font_scope_page_pdf(
+            "/Font << /F1 5 0 R >> /XObject << /Fm1 6 0 R /Fm2 7 0 R >>",
+            "/Fm1 Do /Fm2 Do",
+            vec![
+                stream("/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 5 0 R >> >>", "BT /F1 16 Tf 20 170 Td (label) Tj ET"),
+                stream("/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 8 0 R >> >>", "BT /F1 100 Tf 20 20 Td (a) Tj ET"),
+                "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /sq 9 0 R >> /Encoding << /Type /Encoding /Differences [97 /sq] >> /FirstChar 97 /LastChar 97 /Widths [100] >>".to_string(),
+                stream("", "100 0 0 0 1000 1000 d1 0 0 1000 1000 re f"),
+            ],
+        ),
+        FontScopeCase::SmaskAndForm => font_scope_page_pdf(
+            "/Font << /F1 5 0 R >> /ExtGState << /GS1 6 0 R >> /XObject << /Fm2 8 0 R >>",
+            "q /GS1 gs Q /Fm2 Do",
+            vec![
+                "<< /Type /ExtGState /SMask << /Type /Mask /S /Alpha /G 7 0 R >> >>".to_string(),
+                stream("/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 5 0 R >> >>", "BT /F1 16 Tf 20 50 Td (mask) Tj ET"),
+                stream("/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Resources << /Font << /F1 9 0 R >> >>", TYPE0_LINE),
+                "<< /Type /Font /Subtype /Type0 /BaseFont /TestCID /Encoding /Identity-H /DescendantFonts [10 0 R] /ToUnicode 11 0 R >>".to_string(),
+                "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /TestCID /CIDSystemInfo << /Registry (Test) /Ordering (Identity) /Supplement 0 >> /DW 600 >>".to_string(),
+                stream("", CMAP),
+            ],
+        ),
+    };
+
+    let src_path = app.dir.join(format!("font-scope-src-{}.pdf", app.calls));
+    ok("font-scope-write", std::fs::write(&src_path, &pdf_bytes))?;
+    let (mut doc, base) = open_file(&src_path)?;
+
+    if matches!(case, FontScopeCase::SiblingType3) {
+        let initial_px = pixel_at(&base, 100, 120)?;
+        expect_eq!("font-scope-type3-initial-ink", initial_px, [0, 0, 0]);
+    }
+
+    let areas: Vec<(usize, Vec<[f64; 4]>)> = match case {
+        FontScopeCase::SiblingType0 | FontScopeCase::SmaskAndForm => {
+            let rs = page_rects(&base, 0, "SECRET")?;
+            expect_eq!("font-scope-secret-found", !rs.is_empty(), true);
+            vec![(0, rs)]
+        }
+        FontScopeCase::SiblingInline => vec![(0, vec![[15.0, 25.0, 35.0, 65.0]])],
+        FontScopeCase::SiblingType3 => vec![(0, vec![[70.0, 75.0, 125.0, 185.0]])],
+    };
+
+    ok(
+        "redact-font-scope",
+        doc.apply(Op::Redact { areas, images: vec![], fill: None, terms: vec![], remove_hidden: false }),
+    )?;
+
+    let undo_restored = if app.bug.as_deref() == Some(BUG_FONT_CACHE_SCOPE) {
+        // Planted pre-#1282 defect: sibling scope /F1 cache collision leaves mis-sliced/uncut content
+        // in the live rewritten RdrX* Form XObject stream referenced by page 0.
+        let pid = ok("font-scope-plant-page", doc.page(0))?;
+        let pd = doc.get_dict(pid).ok_or_else(|| Failure::assert("font-scope-plant-page-dict", "missing page 0 dict"))?;
+        let res = doc
+            .dget(&pd, b"Resources")
+            .and_then(|o| o.as_dict().cloned())
+            .ok_or_else(|| Failure::assert("font-scope-plant-res", "missing page 0 /Resources"))?;
+        let xo = doc
+            .dget(&res, b"XObject")
+            .and_then(|o| o.as_dict().cloned())
+            .ok_or_else(|| Failure::assert("font-scope-plant-xo", "missing page 0 /XObject"))?;
+        let rdrx_ref = xo
+            .iter()
+            .find(|(k, _)| k.starts_with(b"RdrX"))
+            .and_then(|(_, v)| v.as_ref())
+            .ok_or_else(|| Failure::assert("font-scope-plant-rdrx", "missing rewritten RdrX Form XObject"))?;
+        let Some(Obj::Stream(mut st)) = doc.get(rdrx_ref) else {
+            return Err(Failure::assert("font-scope-plant-stream", "rewritten RdrX entry is not a stream"));
+        };
+        let leaked_stream: &[u8] = match case {
+            FontScopeCase::SiblingType0 | FontScopeCase::SmaskAndForm => {
+                b"BT /F1 16 Tf 10 150 Td <006B0065004500430052004500540020007400610069006C> Tj ET"
+            }
+            FontScopeCase::SiblingInline => b"BT /F1 20 Tf 20 150 Td (ECRET) Tj ET",
+            FontScopeCase::SiblingType3 => b"BT /F1 100 Tf 20 20 Td (a) Tj ET",
+        };
+        if matches!(case, FontScopeCase::SiblingType3) {
+            // Restore original uncut Type 3 font ref for /F1 so the planted unredacted glyph renders.
+            let mut fres = doc.dget(&st.dict, b"Resources").and_then(|o| o.as_dict().cloned()).unwrap_or_default();
+            let mut ffonts = doc.dget(&fres, b"Font").and_then(|o| o.as_dict().cloned()).unwrap_or_default();
+            ffonts.set("F1", Obj::Ref(Ref { src: 0, num: 8, gn: 0 }));
+            fres.set("Font", Obj::Dict(ffonts));
+            st.dict.set("Resources", Obj::Dict(fres));
+        }
+        st.dict.remove(b"Filter");
+        st.dict.remove(b"DecodeParms");
+        st.dict.set("Length", Obj::Int(leaked_stream.len() as i64));
+        st.data = reader_ops::pdf::Data::Bytes(Arc::from(leaked_stream));
+        doc.set(rdrx_ref, Obj::Stream(st));
+        true
+    } else {
+        ok("font-scope-undo", doc.undo())?;
+        let undone_bytes = ok("font-scope-undone-bytes", doc.to_bytes(&SaveOptions { mode: SaveMode::Rewrite, ..Default::default() }))?;
+        let undone_doc = ok("font-scope-undone-open", Document::from_bytes(undone_bytes.clone(), None))?;
+        let restored = match case {
+            FontScopeCase::SiblingType3 => pixel_at(&undone_doc, 100, 120)? == [0, 0, 0],
+            FontScopeCase::SiblingInline => {
+                let objs = scan(&undone_bytes)?;
+                objs.iter().any(|(_, _, t)| t.contains("SECRET"))
+            }
+            FontScopeCase::SiblingType0 | FontScopeCase::SmaskAndForm => {
+                ok("font-scope-undone-text", undone_doc.text_page(0))?.text().contains("SECRET")
+            }
+        };
+        ok("font-scope-redo", doc.redo())?;
+        restored
+    };
+
+    let out_path = app.dir.join(format!("font-scope-out-{}.pdf", app.calls));
+    ok("font-scope-save", doc.save(&out_path, false, &SaveOptions { mode: SaveMode::Rewrite, ..Default::default() }))?;
+    let saved_bytes = ok("font-scope-read", std::fs::read(&out_path))?;
+    let src = ok("font-scope-scan-src", Source::open(Arc::new(Bytes::Owned(saved_bytes.clone())), None, 0))?;
+    let mut raw_blob = saved_bytes.clone();
+    for num in 1..src.trailer.size.max(1) {
+        if let Some(decoded) = src.decoded(num, 0) {
+            raw_blob.extend_from_slice(&decoded);
+            raw_blob.push(b'\n');
+        }
+    }
+    let has_bytes = |pat: &[u8]| raw_blob.windows(pat.len()).any(|w| w == pat);
+    let reopened = ok("font-scope-reopen", Document::from_bytes(saved_bytes, None))?;
+    let text = ok("font-scope-text", reopened.text_page(0))?.text();
+
+    let (leaked_raw, leaked_text, leaked_ink, surviving_ok) = match case {
+        FontScopeCase::SiblingType0 => (
+            has_bytes(b"\0S\0E\0C\0R\0E\0T")
+                || has_bytes(b"005300450043005200450054")
+                || has_bytes(b"\0C\0R\0E\0T")
+                || has_bytes(b"0043005200450054"),
+            text.contains("SECRET") || text.contains("ECRET"),
+            false,
+            text.contains("keep") && text.contains("tail") && text.contains("alpha"),
+        ),
+        FontScopeCase::SiblingInline => (
+            has_bytes(b"SECRET") || has_bytes(b"ECRET"),
+            text.contains("SECRET") || text.contains("ECRET"),
+            false,
+            text.contains("alpha"),
+        ),
+        FontScopeCase::SiblingType3 => {
+            let cut_px = pixel_at(&reopened, 100, 120)?;
+            let keep_px = pixel_at(&reopened, 50, 120)?;
+            (false, false, cut_px != [255, 255, 255], keep_px == [0, 0, 0] && text.contains("label"))
+        }
+        FontScopeCase::SmaskAndForm => (
+            has_bytes(b"\0S\0E\0C\0R\0E\0T")
+                || has_bytes(b"005300450043005200450054")
+                || has_bytes(b"\0C\0R\0E\0T")
+                || has_bytes(b"0043005200450054"),
+            text.contains("SECRET") || text.contains("ECRET"),
+            false,
+            text.contains("keep") && text.contains("tail"),
+        ),
+    };
+
+    Ok(Reply::FontScope(FontScopeOutcome {
+        leaked_raw,
+        leaked_text,
+        leaked_ink,
+        surviving_ok,
+        undo_restored,
+    }))
+}
+
 fn redact_image_slots(app: &mut Session, picks: &[(usize, usize)]) -> Result<Reply, Failure> {
     let mut areas: Vec<(usize, Vec<[f64; 4]>)> = Vec::new();
     for &(page, slot) in picks {
@@ -1294,7 +1525,8 @@ fn applies(a: &Action, s: &State) -> bool {
         Action::RedactDupKids { .. }
         | Action::RedactFormChoiceCo { .. }
         | Action::RedactDeepActionSweep { .. }
-        | Action::RedactHybridInherited { .. } => true,
+        | Action::RedactHybridInherited { .. }
+        | Action::RedactFontScope { .. } => true,
         Action::Rotate { page } => *page < n,
         Action::Delete { page } | Action::Move { from: page, .. } => *page < n && n > 1,
         Action::Undo => !s.undo.is_empty(),
@@ -1328,6 +1560,7 @@ impl Host for SessionHost {
             Call::RedactFormChoiceCo { multi_source } => return redact_form_choice_co(app, multi_source),
             Call::RedactDeepActionSweep { reverse_order } => return redact_deep_action_sweep(app, reverse_order),
             Call::RedactHybridInherited { multi_source } => return redact_hybrid_inherited(app, multi_source),
+            Call::RedactFontScope { case } => return redact_font_scope(app, case),
             Call::Rotate { page } => {
                 ok("rotate", app.doc.apply(Op::Rotate { pages: vec![page], degrees: 90, absolute: false }))?;
             }
@@ -1436,6 +1669,15 @@ impl Test for RedactionTest {
         // Retained hybrid widget parents + independent `/V`/`/DV` inheritance isolation.
         all.push((Action::RedactHybridInherited { multi_source: false }, 6));
         all.push((Action::RedactHybridInherited { multi_source: true }, 6));
+        // Sibling Form XObject and `/SMask /G` `/F1` font and Type 3 cache isolation.
+        for case in [
+            FontScopeCase::SiblingType0,
+            FontScopeCase::SiblingInline,
+            FontScopeCase::SiblingType3,
+            FontScopeCase::SmaskAndForm,
+        ] {
+            all.push((Action::RedactFontScope { case }, 5));
+        }
         for i in 0..3 {
             all.push((Action::Rotate { page: i }, 3));
             all.push((Action::Delete { page: i }, 1));
@@ -1510,6 +1752,10 @@ impl Test for RedactionTest {
             }
             Action::RedactHybridInherited { multi_source } => {
                 w.send(HOST, Call::RedactHybridInherited { multi_source });
+                return Ok(());
+            }
+            Action::RedactFontScope { case } => {
+                w.send(HOST, Call::RedactFontScope { case });
                 return Ok(());
             }
             Action::Rotate { page } => {
@@ -1598,6 +1844,14 @@ impl Test for RedactionTest {
                 expect_eq!("hybrid-inherited-total", out.total_preserved, true);
                 expect_eq!("hybrid-inherited-gp-mid", out.gp_mid_preserved, true);
                 expect_eq!("hybrid-inherited-undo-restored", out.undo_restored, true);
+                return Ok(());
+            }
+            (Call::RedactFontScope { .. }, Reply::FontScope(out)) => {
+                expect_eq!("font-scope-leaked-raw", out.leaked_raw, false);
+                expect_eq!("font-scope-leaked-text", out.leaked_text, false);
+                expect_eq!("font-scope-leaked-ink", out.leaked_ink, false);
+                expect_eq!("font-scope-surviving-ok", out.surviving_ok, true);
+                expect_eq!("font-scope-undo-restored", out.undo_restored, true);
                 return Ok(());
             }
             (Call::Save { incremental, .. }, reply) if incremental && st.pending == Some(false) => match reply {

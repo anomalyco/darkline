@@ -170,11 +170,41 @@ struct GState {
     rise: f64,
 }
 
+/// Cached font metrics and optional Type 3 glyph table for a font dictionary.
+pub(super) type FontEntry = (std::rc::Rc<FontInfo>, Option<std::rc::Rc<Type3>>);
+
+fn unknown_font_info() -> FontInfo {
+    FontInfo { two_byte: false, widths: HashMap::new(), default: 500.0, scale: 0.001, ascent: 0.8, descent: -0.2, known: false }
+}
+
+fn resolve_font(d: &EditDoc, font_dict: &Dict, fname: &[u8], local: &mut HashMap<Vec<u8>, FontEntry>, cx: &mut Ctx) -> FontEntry {
+    if let Some((f, t3)) = local.get(fname) {
+        return (std::rc::Rc::clone(f), t3.clone());
+    }
+    let parse = || {
+        let dict = d.dget(font_dict, fname).and_then(|o| o.as_dict().cloned());
+        let f = std::rc::Rc::new(dict.as_ref().map(|fd| font_info(d, fd)).unwrap_or_else(unknown_font_info));
+        let t3 = dict.as_ref().and_then(|fd| type3_of(d, fd)).map(std::rc::Rc::new);
+        (f, t3)
+    };
+    let entry = if let Some(fref) = d.dict_ref(font_dict, fname) {
+        let (f, t3) = cx.fonts.entry(fref).or_insert_with(parse);
+        (std::rc::Rc::clone(f), t3.clone())
+    } else {
+        parse()
+    };
+    local.insert(fname.to_vec(), (std::rc::Rc::clone(&entry.0), entry.1.clone()));
+    entry
+}
+
 pub(super) struct Ctx<'a> {
     pub(super) page: usize,
     pub(super) rects: &'a [[f64; 4]],
     pub(super) report: &'a mut RedactReport,
-    pub(super) fonts: HashMap<(Vec<u8>, usize), FontInfo>,
+    /// Parsed indirect font metrics and Type 3 glyph tables keyed by indirect font object `Ref`
+    /// (never by resource name/depth) so sibling Form XObjects, SMask groups, and Type 3
+    /// CharProcs cannot collide while still sharing parses for the same indirect font object.
+    pub(super) fonts: HashMap<Ref, FontEntry>,
     pub(super) depth: usize,
     /// The redacted text, normalised (`norm`).
     pub(super) terms: &'a [String],
@@ -186,8 +216,6 @@ pub(super) struct Ctx<'a> {
     /// Pictures to draw for regions that can't be cut exactly: the placeholder image, the region's
     /// pixels on the page at the scale, and the scale.
     pub(super) raster: Vec<(Ref, reader_core::PixelRect, f32)>,
-    /// Type 3 fonts' glyph procedures, by font as `fonts`.
-    pub(super) type3: HashMap<(Vec<u8>, usize), Option<std::rc::Rc<Type3>>>,
     /// Decoded pixels of source/prior images available for copy-on-write per-placement redaction.
     pub(super) images: &'a HashMap<Ref, &'a RedactImage>,
     /// Image refs whose `Do` operator was rewritten on this page.
@@ -343,7 +371,7 @@ pub(super) type Added = (&'static [u8], Vec<u8>, Ref);
 pub(super) fn rewrite(d: &mut EditDoc, ops: Vec<Operation>, res: &Dict, base: Affine, cx: &mut Ctx) -> Option<Rewritten> {
     let font_dict = d.dget(res, b"Font").and_then(|f| f.as_dict().cloned()).unwrap_or_default();
     let xobjects = d.dget(res, b"XObject").and_then(|f| f.as_dict().cloned()).unwrap_or_default();
-    let font_scope = cx.depth;
+    let mut local_fonts: HashMap<Vec<u8>, FontEntry> = HashMap::new();
     let mut gs = GState { ctm: base, tr: 0.0, clip: None, fill_pat: None, stroke_pat: None, font: None, size: 0.0, tc: 0.0, tw: 0.0, th: 1.0, tl: 0.0, rise: 0.0 };
     let mut stack: Vec<GState> = Vec::new();
     let (mut tm, mut tlm) = (Affine::IDENTITY, Affine::IDENTITY);
@@ -652,18 +680,9 @@ pub(super) fn rewrite(d: &mut EditDoc, ops: Vec<Operation>, res: &Dict, base: Af
                         o.get(2).cloned().into_iter().collect()
                     }
                 };
-                let fname = gs.font.clone().unwrap_or_default();
-                let key = (fname.clone(), font_scope);
-                if !cx.fonts.contains_key(&key) {
-                    let fi = d.dget(&font_dict, &fname).and_then(|f| f.as_dict().cloned()).map(|f| font_info(d, &f)).unwrap_or(FontInfo { two_byte: false, widths: HashMap::new(), default: 500.0, scale: 0.001, ascent: 0.8, descent: -0.2, known: false });
-                    cx.fonts.insert(key.clone(), fi);
-                }
-                if !cx.type3.contains_key(&key) {
-                    let t3 = d.dget(&font_dict, &fname).and_then(|f| f.as_dict().cloned()).and_then(|f| type3_of(d, &f)).map(std::rc::Rc::new);
-                    cx.type3.insert(key.clone(), t3);
-                }
-                let t3 = cx.type3[&key].clone().filter(|_| !matches!(gs.tr as i64, 3 | 7) && gs.size != 0.0);
-                let f = &cx.fonts[&key].clone();
+                let fname = gs.font.as_deref().unwrap_or(&[]);
+                let (f, t3) = resolve_font(d, &font_dict, fname, &mut local_fonts, cx);
+                let t3 = t3.filter(|_| !matches!(gs.tr as i64, 3 | 7) && gs.size != 0.0);
                 let trm = |tm: Affine| gs.ctm * tm * Affine::new([gs.size * gs.th, 0.0, 0.0, gs.size, 0.0, gs.rise]);
                 let mut new_items: Vec<Obj> = Vec::new();
                 let mut removed_here = 0;
@@ -999,7 +1018,7 @@ fn redact_cell(d: &mut EditDoc, res: &Dict, name: &[u8], base: Affine, areas: &[
     let pres = d.dget(&p.dict, b"Resources").and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let terms = cx.terms;
     let (pops, ok) = parse_complete(&content);
-    let mut sub = Ctx { page: cx.page, rects: &rects, report: &mut *cx.report, fonts: HashMap::new(), depth: cx.depth + 1, terms, mcids: Vec::new(), to_page: Affine::IDENTITY, page_box: kurbo::Rect::ZERO, raster: Vec::new(), type3: HashMap::new(), images: cx.images, rewritten_images: &mut *cx.rewritten_images, complete: ok };
+    let mut sub = Ctx { page: cx.page, rects: &rects, report: &mut *cx.report, fonts: HashMap::new(), depth: cx.depth + 1, terms, mcids: Vec::new(), to_page: Affine::IDENTITY, page_box: kurbo::Rect::ZERO, raster: Vec::new(), images: cx.images, rewritten_images: &mut *cx.rewritten_images, complete: ok };
     let res = rewrite(d, pops, &pres, Affine::IDENTITY, &mut sub);
     if !sub.complete {
         cx.complete = false;

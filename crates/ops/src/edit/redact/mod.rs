@@ -282,7 +282,6 @@ pub(crate) fn redact_inner(d: &mut EditDoc, areas: &[(usize, Vec<[f64; 4]>)], im
             to_page: g.to_page(),
             page_box: kurbo::Rect::new(v[0], v[1], v[2], v[3]),
             raster: Vec::new(),
-            type3: HashMap::new(),
             images: &images_by_ref,
             rewritten_images: &mut rewritten_images,
             complete: parsed_ok,

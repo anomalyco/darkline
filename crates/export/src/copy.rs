@@ -405,13 +405,39 @@ fn floor(s: &str, at: usize) -> usize {
 /// cores, joined in order. The same windows, so the same text; a window alone keeps only six pages'
 /// workers busy (the Arm manual's 17,150 pages took 22 s one window at a time).
 pub fn copy_pages(doc: &Document, pages: std::ops::Range<usize>, pass: &Pass, cancel: &CancelToken, c: &mut Copy) -> Result<()> {
+    if cancel.is_cancelled() {
+        return Err(reader_core::Error::cancelled());
+    }
     let windows: Vec<Vec<usize>> = pages.clone().step_by(6).map(|a| (a..(a + 6).min(pages.end)).collect()).collect();
-    let at_once = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(1, 16);
-    for batch in windows.chunks(at_once) {
-        let flows: Vec<Result<Flow>> = std::thread::scope(|s| {
-            let workers: Vec<_> = batch.iter().map(|w| s.spawn(move || crate::flow(doc, w, pass, cancel))).collect();
-            workers.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(reader_core::Error::new(reader_core::ErrorKind::Render, "a window's flow panicked")))).collect()
-        });
+    let max_workers = crate::worker_count(0);
+    let flow_panicked = || Err(reader_core::Error::new(reader_core::ErrorKind::Render, "a window's flow panicked"));
+    for batch in windows.chunks(max_workers) {
+        if cancel.is_cancelled() {
+            return Err(reader_core::Error::cancelled());
+        }
+        let flows: Vec<Result<Flow>> = if let [w] = batch {
+            vec![
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    crate::flow_with_threads(doc, w, pass, crate::Tables::Auto, max_workers, cancel)
+                }))
+                .unwrap_or_else(|_| flow_panicked()),
+            ]
+        } else {
+            // Share the worker budget across outer windows and inner page reads so active page workers
+            // stay bounded by `max_workers` (and full batches read each window inline) instead of
+            // spawning up to `max_workers * 6`.
+            let inner_threads = (max_workers / batch.len()).max(1);
+            reader_core::par::scope(|s| {
+                let workers: Vec<_> = batch
+                    .iter()
+                    .map(|w| s.spawn(move || crate::flow_with_threads(doc, w, pass, crate::Tables::Auto, inner_threads, cancel)))
+                    .collect();
+                workers.into_iter().map(|h| h.join().unwrap_or_else(|_| flow_panicked())).collect()
+            })
+        };
+        if cancel.is_cancelled() {
+            return Err(reader_core::Error::cancelled());
+        }
         for flow in flows {
             for fb in &flow?.blocks {
                 c.block(&fb.block, None, None);
