@@ -8,7 +8,8 @@
 //! slide's 40 arrows took 0.9 s), which must still draw each mask at its own size. A luminosity
 //! mask whose group has no `/CS` was dropped (#643), and images placed edge to edge showed a light
 //! line at each join inside a pixel, worse with each clipped to its own rectangle (#642). An
-//! enlarged image with `/Interpolate` whose soft mask had none drew the mask's shapes jagged (#660).
+//! enlarged image with `/Interpolate` whose soft mask had none drew the mask's shapes jagged (#660),
+//! and so did a slightly enlarged scan without `/Interpolate` its text (#1264).
 
 use reader_core::display::Sink;
 use reader_core::display::vello_cpu::kurbo::{Affine, BezPath, Rect, Stroke};
@@ -708,6 +709,30 @@ fn a_soft_mask_without_interpolate_is_smoothed_with_its_image() {
                     assert!((1.9..2.2).contains(&thick), "{side} px image at {scale}x, {how}: bar {k} is {thick:.2} pt");
                 }
             }
+        }
+    }
+}
+
+// #1264: a scan without /Interpolate, drawn 1.28x, had some rows drawn twice and others once, so
+// its strokes came out uneven. It draws as the same scan with /Interpolate true, upright and turned,
+// in the page and a tile; from 4x up its pixels stay as they are.
+#[test]
+fn a_slightly_enlarged_scan_without_interpolate_is_smoothed() {
+    let rows: Vec<u8> = (0..40u32).flat_map(|y| [if y % 4 == 1 { 0 } else { 255 }; 60]).collect();
+    let scan = |content: &str, extra: &str| {
+        let image = stream(&format!("/Type /XObject /Subtype /Image /Width 60 /Height 40 /BitsPerComponent 8 /ColorSpace /DeviceGray {extra}"), &rows);
+        Document::from_bytes(page("/XObject << /I 5 0 R >>", content, vec![image]), None).unwrap()
+    };
+    let draw = |doc: &Document, req: &RenderRequest| doc.render(req, &CancelToken::new()).unwrap().data;
+    for content in ["q 60 0 0 40 20 20 cm /I Do Q", "q 48 36 -24 32 60 20 cm /I Do Q"] {
+        let (plain, asked) = (scan(content, ""), scan(content, "/Interpolate true"));
+        for scale in [5.0f32, 1.28] {
+            let req = RenderRequest::page(0, scale);
+            // Inside the picture, top-down 100..140 pt.
+            let tile = req.region(PixelRect { x: (40.0 * scale) as u32, y: (105.0 * scale) as u32, w: 32, h: 32 });
+            let same = scale < 4.0;
+            assert_eq!(draw(&plain, &tile) == draw(&asked, &tile), same, "tile at {scale}x: {content}");
+            assert_eq!(draw(&plain, &req) == draw(&asked, &req), same, "page at {scale}x: {content}");
         }
     }
 }
